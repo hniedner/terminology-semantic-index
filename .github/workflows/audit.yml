@@ -1,0 +1,32 @@
+name: Audit
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  pip-audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      # actionlint does not yet accept the explicit self-repository reference.
+      - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
+      - name: Audit the locked dependency groups
+        run: |
+          set -euo pipefail
+          pdm export -G :all --without-hashes --no-extras -o "$RUNNER_TEMP/locked.txt"
+          # Keep dependencies for other platforms in scope; strip markers after export.
+          sed 's/;.*//' "$RUNNER_TEMP/locked.txt" > "$RUNNER_TEMP/audit.txt"
+          pdm run pip-audit -r "$RUNNER_TEMP/audit.txt" --no-deps --disable-pip --strict

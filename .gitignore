@@ -1,0 +1,10 @@
+.pdm-build/
+.pdm-python
+.venv/
+__pycache__/
+.coverage
+.coverage.*
+.pytest_cache/
+.ruff_cache/
+dist/
+site/
