@@ -12,15 +12,15 @@ reader yet.
 Use Python 3.14 and PDM. Install the locked environment and commit hooks:
 
 ```bash
-pdm install --frozen-lockfile
+pdm install --check
 pdm run pre-commit install
 pdm run lint
 pdm run test
 pdm run docs-build
 ```
 
-The test command enforces 95% package coverage. CI also builds the wheel and sdist and
-smoke-tests the wheel in a separate environment.
+The test command enforces 95% package coverage with branch measurement enabled. CI builds the
+wheel and sdist and smoke-tests the wheel in a separate environment.
 
 ## Delivery
 
@@ -36,6 +36,8 @@ the `github-pages` deployment environment for release tags. Use pull requests an
 merges with the PR title as the commit subject. Require `test`, `pip-audit`, `dependency-review`,
 `CodeQL` and `conventional commit subject`; Scorecard is advisory. For `pypi`, require a reviewer,
 allow only `v*` tags, and register the trusted publisher for this repository's `release.yml`
-workflow and `pypi` environment in PyPI.
+workflow and `pypi` environment in PyPI. Keep repository artifact retention at or above 35 days
+so Pages can deploy after a PyPI approval wait.
 
 Licensed under [Apache-2.0](LICENSE).
+Report vulnerabilities through the private channel in the [security policy](SECURITY.md).

@@ -9,4 +9,4 @@ runs:
         python-version: "3.14"
         cache: false
     - shell: bash
-      run: pdm install --frozen-lockfile
+      run: pdm install --check

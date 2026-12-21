@@ -43,10 +43,12 @@ docs-build = "zensical build --strict"
 testpaths = ["tests"]
 
 [tool.coverage.run]
+branch = true
 source = ["terminology_semantic_index"]
 
 [tool.coverage.report]
 fail_under = 95
+precision = 2
 
 [tool.ruff]
 target-version = "py314"
