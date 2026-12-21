@@ -1,0 +1,8 @@
+[project]
+site_name = "Terminology semantic index"
+site_description = "Semantic indexing for terminology records"
+site_url = "https://hniedner.github.io/terminology-semantic-index/"
+repo_url = "https://github.com/hniedner/terminology-semantic-index"
+docs_dir = "docs"
+site_dir = "site"
+nav = [{ "Overview" = "index.md" }]

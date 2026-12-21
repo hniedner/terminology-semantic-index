@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_call:
+    outputs:
+      dist-artifact-id:
+        description: Distribution from the tested tag in this run.
+        value: ${{ jobs.test.outputs.dist-artifact-id }}
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      dist-artifact-id: ${{ steps.dist.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0 # The tag check needs the ancestry of main.
+          persist-credentials: false
+      # actionlint does not yet accept the explicit self-repository reference.
+      - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
+      - name: Validate release tag and commit
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version=$(pdm run python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$TAG" == "v$version" ]]
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - run: pdm run pre-commit run --all-files
+      - run: pdm run test
+      - run: pdm run docs-build
+      - run: pdm build --no-isolation
+      - name: Import the wheel outside the checkout
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/wheel-smoke"
+          python_bin="$RUNNER_TEMP/wheel-smoke/bin/python"
+          "$python_bin" -m pip install --no-deps --no-index dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$python_bin" -I -c 'from terminology_semantic_index import __version__; print(__version__)'
+      - name: Retain the tested tag distribution for publication
+        if: github.ref_type == 'tag'
+        id: dist
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+      - name: Retain the built tag documentation for deployment
+        if: github.ref_type == 'tag'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: site/
