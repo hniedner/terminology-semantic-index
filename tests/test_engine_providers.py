@@ -152,6 +152,21 @@ def test_a_sample_update_with_another_revision_embeds_every_record_again(tmp_pat
     assert sorted(text for call in provider.calls for text in call) == ['elm', 'fir', 'oak']
 
 
+@pytest.mark.parametrize('changed', ['name', 'model'])
+def test_a_sample_update_refuses_another_model_of_the_same_width(tmp_path: Path, changed: str) -> None:
+    store = LocalIndex(tmp_path, profile=SourceProfile('plants.sqlite3'))
+    release = SourceRelease(SOURCE, '1')
+    built = store.upsert_records(trees('oak', 'fir'), release, OtherModel('v3'))
+    provider = OtherModel('v3')
+    setattr(provider, changed, 'another')
+
+    with pytest.raises(IndexCompatibilityError, match=f'^Embedding mismatch; rebuild {built.build_id} '):
+        _ = store.upsert_records(trees('elm'), release, provider)
+
+    assert provider.calls == []
+    assert store.list_builds() == [built]
+
+
 def test_a_build_passes_the_texts_of_64_records_in_one_call(tmp_path: Path) -> None:
     store = LocalIndex(tmp_path, profile=SourceProfile('plants.sqlite3'))
     provider = OtherModel('v3')

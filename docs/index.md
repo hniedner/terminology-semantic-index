@@ -61,8 +61,8 @@ provider's identity with every build and compares it:
   evaluation floors mix vectors that do not belong together, without an error. A default of the
   library that runs the model counts as a parameter: set it explicitly, or an upgrade can change
   the vectors under the same revision.
-- **Hosted service:** report the model version as `revision` if the service publishes one that
-  never changes. Otherwise leave it `None`. Such a provider can build and serve samples. It
+- **Hosted service:** if the service publishes a model version that never changes, report it as
+  `revision`, together with the other parameters in the table. Otherwise leave it `None`. Such a provider can build and serve samples. It
   cannot pass an evaluation, so it cannot serve a production build.
 - **Batches:** a build passes all texts of 64 records in one call. A provider whose service takes
   fewer texts splits them itself.
@@ -74,17 +74,18 @@ vector with another number of dimensions. A build that stores no revision is ser
 store emits `index_model_revision_unknown`.
 A sample update embeds all records of the sample again, so it accepts another revision of the
 same model and stores that one. To change the model, build again or `rebuild` with the new
-provider, then evaluate and activate the result.
+provider and activate the result; a production build needs a new evaluation first.
 
 **Another model needs its own calibration.** Write an evaluation set with judgments for the
-release, and state the provider, model, revision and dimensions together with floors measured on
-that build. Load it with `evaluation_sets.load_set` and pass it to `evaluate_build`.
+release, and state the terminology, provider, model, revision and dimensions together with floors
+measured on that build. Load it with `evaluation_sets.load_set` and pass it to `evaluate_build`.
 
 These values belong to the engine and cannot be configured, because the floors are measured with
 them: the hybrid weights (0.55 for BM25, 0.45 for the vector score), the top score for a query
-that equals a record's name, the first 64 words of a query that BM25 matches, and Hit@5. The
-number of records per embedding call (64) and the largest evaluation cutoff (1,000) are fixed
-too; they affect cost, not the order of results.
+that equals a record's name, the first 64 words of a query that BM25 matches, Hit@5 and the ten
+ranks that `evaluate_build` scores. The number of records per embedding call (64) and the largest
+evaluation cutoff (1,000) are fixed too. The engine's results do not depend on them, but a model
+can return slightly different numbers for another batch.
 
 ## Where a store can live
 
@@ -149,18 +150,19 @@ Both NCIt sets are bound to commit `090663c3ae57bf35ffe4d0d468a2a88d03051a4d` of
 `cambridgeltl/SapBERT-from-PubMedBERT-fulltext`. That revision stands for the weights as they were
 used in the measurement:
 
-| Parameter | Value | Source |
+| Parameter | Value | Where it comes from |
 | --- | --- | --- |
 | Normalisation | L2 | Set by the [provider](https://github.com/CBIIT/nci-sip-mcp/blob/241221a/src/ncit_index/embeddings.py#L70-L75) |
-| Text prefix | none | The same provider |
-| Pooling | mean over the tokens | Derived: the model has no pooling configuration at that commit, and sentence-transformers 6.3.0 then uses the mean |
-| Maximum length | 512 tokens | Derived: the same library caps it at the model's `max_position_embeddings` |
-| Precision | float32 weights and stored vectors | Derived from the weight file at that commit, and the provider |
+| Text prefix | none | The provider and the model set none |
+| Pooling | mean over the tokens | Library default, because the model has no pooling configuration at that commit |
+| Maximum length | 512 tokens | The model's `max_position_embeddings`, applied by the library |
+| Precision | float32 weights and stored vectors | The weight file and the provider |
 
-The 26.11e report records the library version but not the derived values. They come from reading
-the model files and that library version, not from the measurement. A provider that uses other
-values, for example the `[CLS]` pooling in the model card's example, must report another revision
-and needs its own floors.
+The evidence records the library, sentence-transformers 6.3.0 for 26.11e and 6.1.0 for 26.09d, but
+not the last three values. They were established afterwards, by reading the sources and by loading
+the model at that commit with both library versions. The measurement itself was not repeated. A
+provider that uses other values, for example the `[CLS]` pooling in the model card's example, must
+report another revision and needs its own floors.
 
 The standalone EVS reader remains separate. See the
 [extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386).
