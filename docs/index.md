@@ -62,6 +62,8 @@ The standalone EVS reader remains separate. See the
    `ncit`, any present `raw.terminology` and `raw.version` must also match. The build validator
    and stored-payload SQL both allow omitted raw identity keys and reject conflicting values,
    including explicit nulls. The stored checks read the concept payload, not just the manifest.
+   Active and candidate searches make this check before embedding the query. A stored field kind
+   that the schema does not define raises `IndexStorageError`.
 4. **Report errors:** Some compatibility messages still name NCIt or refer to MCP commands
    (`index-builds`, `index-rebuild`, `index-sample`, `index-activate`). The library does not
    provide those commands.
