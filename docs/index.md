@@ -21,7 +21,7 @@ not load models. It includes a deterministic hashing provider for offline tests 
 | Field | Meaning |
 | --- | --- |
 | `file_name` | The database file in the caller's data directory, a plain name. |
-| `identity_paths` | Payload keys that must equal the build's source or version wherever a record holds them. An omitted key is allowed, an explicit null is not. Keys cannot hold quotation marks, backslashes or control characters. |
+| `identity_paths` | Payload keys that must equal the build's source or version wherever a record holds them. An omitted key is allowed, an explicit null is not. Keys are printable ASCII without quotation marks or backslashes. A stored record that repeats a key on the way to such a value is refused. |
 | `project` | Turns a stored payload into the fields and status to index. Without it a store can be opened and searched, but not built, rebuilt or migrated. |
 
 Fields have the kind `name`, `synonym` or `definition`, with at most one name. Blank text is
@@ -81,7 +81,8 @@ The standalone EVS reader remains separate. See the
 ## Schema-6 compatibility
 
 1. **Open:** `ncit.PROFILE` names the file `nci_si.sqlite3`. A store older than schema 6 is
-   migrated with the profile's projection; without one it is refused and stays unchanged.
+   migrated with the profile's projection; without one it is refused and its content stays
+   unchanged. A record that the projection cannot read stops the migration, which changes nothing.
    A schema-5 migration checks each field vector's width against its build before packing it.
   If the manifest has no width, all vectors in that build must still have one nonzero width;
   the migration leaves the manifest's width unknown. An invalid width leaves schema 5 intact.

@@ -40,7 +40,7 @@ class SourceProfile:
         if not _are_identity_paths(self.identity_paths):
             raise ValueError(
                 'Identity paths must be pairs of a tuple of keys and "source" or "version"; '
-                'a key is nonempty text without quotation marks, backslashes or control characters'
+                'a key is nonempty printable ASCII text without quotation marks or backslashes'
             )
 
 
@@ -68,5 +68,12 @@ def _is_tuple(value: object) -> TypeGuard[tuple[object, ...]]:
 
 
 def _is_key(value: object) -> bool:
-    # SQLite releases read escapes in a quoted path differently, and one that misses the key would skip its check.
-    return isinstance(value, str) and bool(value) and value.isprintable() and not set(value) & set('"\\')
+    # Stored JSON escapes every other character, and older SQLite releases compare a path with the escaped key as it is
+    # written. They would miss the key and skip its check.
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and value.isascii()
+        and value.isprintable()
+        and not set(value) & set('"\\')
+    )

@@ -25,8 +25,8 @@ __all__ = ['IdentityRule', 'ServingIdentity', 'serving_identity']
 _CONFLICT_MESSAGE = 'contains stored records that do not match its source and release, or their own code'
 # Older writers could stamp one source on a manifest with mixed payloads.
 # At an identity path, json_type distinguishes a JSON null from an omitted key. For the code it refuses a JSON number,
-# which SQLite would convert to text to compare it with the column. The key count refuses a repeated identity key, of
-# which SQLite reads the first and Python the last.
+# which SQLite would convert to text to compare it with the column. The key counts refuse a repeated key on the way to
+# an identity value, of which SQLite reads the first and Python the last.
 _RECORD_CONFLICT = (
     "(SELECT count(*) FROM json_each(payload) WHERE key IN ('code', 'terminology', 'release_version')) != 3 OR "
     "json_type(payload, '$.code') IS NOT 'text' OR json_extract(payload, '$.code') IS NOT code OR "
@@ -40,18 +40,27 @@ class IdentityRule:
 
     def __init__(self, paths: tuple[IdentityPath, ...]) -> None:
         self._paths: tuple[IdentityPath, ...] = paths
-        self._bound_paths: dict[str, str] = {
-            f'path{number}': '$' + ''.join(f'."{key}"' for key in keys) for number, (keys, _) in enumerate(paths)
-        }
-        optional = ''.join(
-            f' OR (json_type(payload, :path{number}) IS NOT NULL'
-            f' AND json_extract(payload, :path{number}) IS NOT :{identity})'
-            for number, (_, identity) in enumerate(paths)
+        self._bound: dict[str, str] = {}
+        values = [
+            f'(json_type(payload, {path}) IS NOT NULL AND json_extract(payload, {path}) IS NOT :{identity})'
+            for path, identity in ((self._bind(_sql_path(keys)), identity) for keys, identity in paths)
+        ]
+        repeats = [
+            f'(SELECT count(*) != count(DISTINCT key) FROM json_each(payload, {self._bind(_sql_path(parent))})'  # noqa: S608
+            f' WHERE key IN ({", ".join(self._bind(key) for key in keys)}))'
+            for parent, keys in _keys_by_parent(paths).items()
+        ]
+        self.conflict: str = (
+            f'CASE WHEN json_valid(payload) THEN {" OR ".join([_RECORD_CONFLICT, *values, *repeats])} ELSE 1 END'
         )
-        self.conflict: str = f'CASE WHEN json_valid(payload) THEN {_RECORD_CONFLICT}{optional} ELSE 1 END'
+
+    def _bind(self, value: str) -> str:
+        name = f'bound{len(self._bound)}'
+        self._bound[name] = value
+        return f':{name}'
 
     def bindings(self, manifest: IndexManifest) -> dict[str, str]:
-        return self._bound_paths | {
+        return self._bound | {
             'build_id': manifest.build_id,
             'source': manifest.terminology,
             'version': manifest.release_version,
@@ -79,6 +88,21 @@ class IdentityRule:
             if requested_source is not None:
                 raise IndexIdentityError(message)
             raise IndexStateError(message)
+
+
+def _sql_path(keys: tuple[str, ...]) -> str:
+    return '$' + ''.join(f'."{key}"' for key in keys)
+
+
+def _keys_by_parent(paths: tuple[IdentityPath, ...]) -> dict[tuple[str, ...], list[str]]:
+    """Every key on the way to an identity value, grouped by the object that holds it."""
+    parents: dict[tuple[str, ...], list[str]] = {}
+    for keys, _ in paths:
+        for depth, key in enumerate(keys):
+            siblings = parents.setdefault(keys[:depth], [])
+            if key not in siblings:
+                siblings.append(key)
+    return parents
 
 
 def _differs(payload: object, keys: tuple[str, ...], expected: str) -> bool:

@@ -29,6 +29,7 @@ from terminology_semantic_index.index import LocalIndex
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.records import Concept
 from terminology_semantic_index.records import IndexManifest
+from terminology_semantic_index.storage import require_migratable
 
 if TYPE_CHECKING:
     from terminology_semantic_index.sources import SourceProfile
@@ -124,6 +125,7 @@ def test_a_profile_file_name_that_is_not_a_plain_name_is_refused(file_name: str)
         (('raw', 'say "hi"'), 'source'),
         (('raw', 'back\\slash'), 'source'),
         (('raw', 'line\nbreak'), 'source'),
+        (('raw', 'é'), 'source'),
     ],
     ids=[
         'empty-path',
@@ -137,6 +139,7 @@ def test_a_profile_file_name_that_is_not_a_plain_name_is_refused(file_name: str)
         'double-quotes',
         'backslash',
         'control-character',
+        'non-ascii',
     ],
 )
 def test_malformed_identity_paths_are_refused_at_construction(entry: object) -> None:
@@ -145,7 +148,7 @@ def test_malformed_identity_paths_are_refused_at_construction(entry: object) -> 
     valid = (('raw', 'terminology'), 'source')
     message = (
         '^Identity paths must be pairs of a tuple of keys and "source" or "version"; '
-        'a key is nonempty text without quotation marks, backslashes or control characters$'
+        'a key is nonempty printable ASCII text without quotation marks or backslashes$'
     )
     with pytest.raises(ValueError, match=message):
         _ = SourceProfile('store.db', identity_paths=cast('Any', (valid, entry)))
@@ -301,6 +304,59 @@ def test_a_projection_that_names_another_record_is_refused(tmp_path: Path) -> No
     assert store.list_builds() == []
 
 
+def test_a_projection_that_changes_the_record_identity_is_refused(tmp_path: Path) -> None:
+    def project(payload: Mapping[str, object]) -> SourceRecord:
+        cast('dict[str, object]', payload)['release_version'] = 'another'
+        return SourceRecord(key='C1', fields=(('name', 'alpha'),))
+
+    store = opened(tmp_path, project=project)
+    with pytest.raises(IndexBuildError, match='Cannot mix concept release versions'):
+        _ = store.build([concept()], None, HashingEmbeddingProvider())
+    assert store.list_builds() == []
+
+
+def broken_projection(payload: Mapping[str, object]) -> SourceRecord:
+    raise KeyError('missing')
+
+
+def test_a_failing_projection_names_the_record_of_a_build(tmp_path: Path) -> None:
+    store = opened(tmp_path, project=broken_projection)
+    with pytest.raises(KeyError, match='missing') as failed:
+        _ = store.build([concept()], None, HashingEmbeddingProvider())
+    assert failed.value.__notes__ == ['The projection failed on record C1']
+    assert store.list_builds() == []
+
+
+@pytest.mark.parametrize('version', [4, 5], ids=['schema4', 'schema5'])
+def test_a_failing_projection_names_the_record_of_a_migration_and_keeps_the_store(tmp_path: Path, version: int) -> None:
+    path = legacy_store(tmp_path, version)
+    with closing(sqlite3.connect(path)) as db:
+        before = list(db.iterdump())
+    with pytest.raises(KeyError, match='missing') as failed:
+        _ = LocalIndex(tmp_path, profile=source_profile('nci_si.sqlite3', project=broken_projection))
+    assert len(failed.value.__notes__) == 1
+    assert failed.value.__notes__[0].startswith('The projection failed on record C')
+    with closing(sqlite3.connect(path)) as db:
+        assert list(db.iterdump()) == before
+
+
+def test_a_status_that_cannot_be_stored_raises_the_database_error(tmp_path: Path) -> None:
+    store = opened(tmp_path)
+    with pytest.raises(sqlite3.ProgrammingError, match=r'type .list. is not supported'):
+        _ = store.build([concept(raw={'state': ['a', 'b']})], None, HashingEmbeddingProvider())
+
+
+def test_a_store_created_while_it_is_opened_without_a_projection_is_not_called_older(tmp_path: Path) -> None:
+    def created_meanwhile(conn: sqlite3.Connection, project: Projection | None) -> None:
+        with patch('terminology_semantic_index.index.require_migratable', require_migratable):
+            _ = opened(tmp_path)
+        require_migratable(conn, project)
+
+    with patch('terminology_semantic_index.index.require_migratable', created_meanwhile):
+        store = LocalIndex(tmp_path, profile=source_profile())
+    assert store.get_active_manifest() is None
+
+
 @pytest.mark.parametrize('code', ['UBERON:0001460', '8140/3', '2002:1.0', "x' OR 1=1 --"])
 def test_a_record_key_is_free_text(tmp_path: Path, code: str) -> None:
     store = opened(tmp_path)
@@ -386,9 +442,34 @@ def test_a_stored_value_at_an_identity_path_that_differs_is_refused(tmp_path: Pa
 
 
 @pytest.mark.parametrize(
+    ('once', 'repeated'),
+    [
+        ('"vocabulary": "ncit"', '"vocabulary": "ncit", "vocabulary": "another"'),
+        ('"origin": {"vocabulary": "ncit"}', '"origin": {"vocabulary": "ncit"}, "origin": {"vocabulary": "another"}'),
+        ('"raw": {', '"raw": {"origin": {"vocabulary": "ncit"}}, "raw": {'),
+        ('"pinned": "r1"', '"pinned": "r1", "pinned": "r1"'),
+    ],
+    ids=['last-key', 'inner-object', 'outer-object', 'equal-values'],
+)
+def test_a_stored_record_that_repeats_a_key_of_an_identity_path_is_refused(
+    tmp_path: Path, once: str, repeated: str
+) -> None:
+    """SQLite reads the first of two equal keys and Python the last, so a match on one says nothing about the other."""
+    store = opened(tmp_path, identity_paths=DEEP_PATHS)
+    built = store.build([deep_concept()], None, HashingEmbeddingProvider())
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        changed = db.execute(
+            'UPDATE concepts SET payload = replace(payload, ?, ?) WHERE instr(payload, ?)', (once, repeated, once)
+        )
+        assert changed.rowcount == 1
+
+    require_refused(store, built.build_id)
+
+
+@pytest.mark.parametrize(
     'key',
-    ['a.b', "x') OR 1=1 --", '$[0]', 'é'],
-    ids=['dots', 'sql-text', 'path-syntax', 'non-ascii'],
+    ['a.b', "x') OR 1=1 --", '$[0]'],
+    ids=['dots', 'sql-text', 'path-syntax'],
 )
 def test_an_identity_path_key_is_only_ever_a_key(tmp_path: Path, key: str) -> None:
     store = opened(tmp_path, identity_paths=((('raw', key), 'source'),))

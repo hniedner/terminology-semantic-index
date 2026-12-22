@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
     from numpy import errstate
 
+    from .ingest import SourceRecord
     from .sources import Projection
 
 SCHEMA_VERSION = 6
@@ -79,6 +80,14 @@ def _array_bytes(vector: _ArrayRow) -> bytes:
 def name_key(text: str) -> str:
     """Exact names ignore case and collapsed whitespace after Unicode NFC."""
     return ' '.join(unicodedata.normalize('NFC', text).casefold().split())
+
+
+def projected(project: Projection, payload: dict[str, object], code: str) -> SourceRecord:
+    try:
+        return project(payload)
+    except Exception as error:
+        error.add_note(f'The projection failed on record {code}')
+        raise
 
 
 def indexed_fields(fields: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -169,7 +178,11 @@ _NO_PROJECTION = 'This store has an older schema, and the source profile has no 
 
 def require_migratable(conn: sqlite3.Connection, project: Projection | None) -> None:
     """Refuse an older store before anything is written to it, its journal mode included."""
-    if project is None and holds_index(conn):
+    if project is not None or not holds_index(conn):
+        return
+    # Another opener can create or migrate the store between two reads, so this version is the later one.
+    (version,) = cast('tuple[int]', conn.execute('PRAGMA user_version').fetchone())
+    if version != SCHEMA_VERSION:
         raise IndexCapabilityError(_NO_PROJECTION)
 
 
@@ -236,14 +249,18 @@ def _migrate_field_vectors(conn: sqlite3.Connection, project: Projection) -> Non
     _store_statuses(conn, project)
 
 
+def _projected_row(project: Projection, row: sqlite3.Row) -> SourceRecord:
+    payload = cast('dict[str, object]', json.loads(_text(row, 'payload')))
+    return projected(project, payload, _text(row, 'code'))
+
+
 def _store_statuses(conn: sqlite3.Connection, project: Projection) -> None:
     last = -1
     while rows := conn.execute(
-        'SELECT rowid, payload FROM concepts WHERE rowid > ? ORDER BY rowid LIMIT 1000', (last,)
+        'SELECT rowid, code, payload FROM concepts WHERE rowid > ? ORDER BY rowid LIMIT 1000', (last,)
     ).fetchall():
         statuses = [
-            (project(cast('dict[str, object]', json.loads(_text(row, 'payload')))).status, cast('int', row['rowid']))
-            for row in cast('list[sqlite3.Row]', rows)
+            (_projected_row(project, row).status, cast('int', row['rowid'])) for row in cast('list[sqlite3.Row]', rows)
         ]
         _ = conn.executemany('UPDATE concepts SET status = ? WHERE rowid = ?', statuses)
         last = statuses[-1][1]
@@ -323,7 +340,7 @@ def _migrate_legacy_concepts(conn: sqlite3.Connection, release: str, build_id: s
     rows = _rows(conn.execute('SELECT code, payload FROM legacy_concepts WHERE release_version = ?', (release,)))
     for item in rows:
         payload = _text(item, 'payload')
-        record = project(cast('dict[str, object]', json.loads(payload)))
+        record = _projected_row(project, item)
         _ = conn.execute(
             'INSERT INTO concepts VALUES (?, ?, ?, ?, ?)',
             (

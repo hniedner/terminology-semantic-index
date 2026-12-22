@@ -59,6 +59,7 @@ from .storage import holds_index
 from .storage import indexed_fields
 from .storage import migrate
 from .storage import name_key
+from .storage import projected
 from .storage import require_migratable
 from .storage import vector_bytes
 
@@ -192,7 +193,7 @@ class _Entry(NamedTuple):
 
 
 def _entry(code: str, payload: dict[str, object], project: Projection) -> _Entry:
-    record = project(payload)
+    record = projected(project, payload, code)
     if record.key != code:
         raise IndexBuildError(f'The projection of record {code} names another key')
     fields = indexed_fields(record.fields)
@@ -320,7 +321,8 @@ class LocalIndex:
                 conn.close()
         except sqlite3.Error as exc:
             # The primary result code is the low byte; the rest names the sub-case.
-            if (exc.sqlite_errorcode or 0) & 0xFF in _STORAGE_ERROR_CODES:
+            # An error of the module itself, such as a value it cannot bind, has none.
+            if (getattr(exc, 'sqlite_errorcode', None) or 0) & 0xFF in _STORAGE_ERROR_CODES:
                 raise IndexStorageError(str(exc), index_file=self.db_path) from exc
             raise
 
@@ -541,9 +543,11 @@ class LocalIndex:
         seen: set[str] = set()
         for concept in concepts:
             payload = concept.to_stored()
-            self._identity.require_supplied(payload, manifest.terminology, manifest.release_version)
             _claim_code(concept.code, seen)
-            yield _entry(concept.code, payload, project)
+            entry = _entry(concept.code, payload, project)
+            # After the projection, so that one that changes the payload cannot get past the check.
+            self._identity.require_supplied(entry.payload, manifest.terminology, manifest.release_version)
+            yield entry
 
     def _write_batches(
         self,
