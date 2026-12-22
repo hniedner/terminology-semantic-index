@@ -130,12 +130,14 @@ def test_first_opener_uses_the_migration_a_second_opener_commits(tmp_path: Path)
         def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
             if sql == 'BEGIN IMMEDIATE':
                 # Let the second opener finish after the first selects WAL but before it takes the write lock.
-                with patch.object(sqlite3, 'connect', lambda path: connect(path, timeout=0)):
+                with patch.object(sqlite3, 'connect', lambda path, **options: connect(path, timeout=0, **options)):
                     other = ncit_index(tmp_path, on_event=lambda name, _: second_events.append(name))
                     completed.append(other.get_active_manifest())
             return super().execute(sql, parameters)
 
-    with patch.object(sqlite3, 'connect', lambda path: connect(path, timeout=0, factory=InterleavedConnection)):
+    with patch.object(
+        sqlite3, 'connect', lambda path, **options: connect(path, timeout=0, factory=InterleavedConnection, **options)
+    ):
         store = ncit_index(tmp_path, on_event=lambda name, _: first_events.append(name))
 
     (active,) = completed
@@ -386,9 +388,10 @@ def test_nonbusy_sql_failure_during_stale_cleanup_propagates_and_rolls_back(
 ) -> None:
     store, _stale = stale_build
     with closing(sqlite3.connect(store.db_path)) as db, db:
-        _ = db.execute('DROP TABLE fields')
+        # Not damage that the engine maps to a storage error: the statement itself no longer fits the schema.
+        _ = db.execute('ALTER TABLE fields RENAME COLUMN build_id TO gone')
     before = _contents(store.db_path)
-    with pytest.raises(sqlite3.OperationalError, match='no such table: fields') as refused:
+    with pytest.raises(sqlite3.OperationalError, match='no such column: build_id') as refused:
         _ = store.build(*supplied([_record('replacement')]), HashingEmbeddingProvider(2))
     assert refused.value.sqlite_errorcode == sqlite3.SQLITE_ERROR
     assert _contents(store.db_path) == before

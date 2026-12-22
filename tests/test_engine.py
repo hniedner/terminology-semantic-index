@@ -365,8 +365,8 @@ def test_activation_reports_failed_pruning_then_retries_on_no_op(tmp_path: Path)
         # Return a real SQLite BUSY immediately instead of waiting for its default timeout.
         connect = sqlite3.connect
 
-        def connect_now(path: str) -> sqlite3.Connection:
-            return connect(path, timeout=0)
+        def connect_now(path: str, **options: Any) -> sqlite3.Connection:
+            return connect(path, timeout=0, **options)
 
         with patch('terminology_semantic_index.index.sqlite3.connect', side_effect=connect_now):
             active, remaining = store.activate_and_report(candidate.build_id)
