@@ -139,7 +139,8 @@ def test_recorded_candidate_matches_donor_report_and_activation(tmp_path: Path) 
     witness = cast('_Witness', json.loads(gzip.decompress((FIXTURES / 'recorded-sample.json.gz').read_bytes())))
     records = [ncit_concept(**row) for row in witness['records']]
     loaded = load_set(FIXTURES / 'test-only-v1.json')
-    # The recorded set is test-only, which cannot approve a production build.
+    # Both recorded files say test-only, which cannot approve a production build.
+    assert loaded.test_only and witness['report']['test_only'] is True
     judgments = replace(loaded, terminology='ncit', embedding_revision='hashing-v1', test_only=False)
     provider = RecordedProvider(witness['vectors'], name='hashing', model='hashing-128', revision='hashing-v1')
     store = ncit_index(tmp_path)

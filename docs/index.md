@@ -75,11 +75,12 @@ consistent backup to local storage, and serve it from there.
 3. **Record evidence:** `evaluate_build` checks the candidate's terminology, provider, model,
    embedding revision, dimensions and release against the set. It refuses a set that names no
    terminology or no embedding revision, and a build whose revision is unknown. A set marked
-   `test_only` can evaluate sample builds but is refused for a production build. Reports stored
-   before this rule stay valid. Every expected code must be present for the report to pass, even
-   if another alternative ranks first. Vector and hybrid each have their own Hit@5 and MRR@10 floors. The summary score is the smaller of
-   their MRR@10 values. BM25 is reported but not gated. If the candidate disappears before the
-   report can be written, evaluation raises.
+   `test_only` can evaluate sample and legacy builds but is refused for a production build.
+   Reports stored before this rule stay valid. Every expected code must be present for the
+   report to pass, even if another alternative ranks first. Vector and hybrid each have their
+   own Hit@5 and MRR@10 floors. The summary score is the smaller of their MRR@10 values. BM25
+   is reported but not gated. If the candidate disappears before the report can be written,
+   evaluation raises.
 4. **Activate separately:** Evaluation never activates a build. A production candidate needs
    a passing report bound to that build. Rebuilds need fresh evidence. Activation keeps the
    report it relied on in `admission_report`.
