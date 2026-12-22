@@ -82,6 +82,12 @@ def test_a_packaged_version_accepts_only_its_own_binding(release: str, key: str)
         parse_set(payload | {key: 'other'})
 
 
+@pytest.mark.parametrize('changes', [{'terminology': 'mondo'}, {'terminology': None}, {'embedding_revision': None}])
+def test_a_packaged_calibration_cannot_be_rebound_in_code(changes: dict[str, str | None]) -> None:
+    with pytest.raises(ValueError, match='was measured with another terminology or embedding revision'):
+        replace(production_set(), **changes)
+
+
 @pytest.mark.parametrize(
     'present',
     [
@@ -309,6 +315,8 @@ _LABELS = {
     'hit_at_5': 'Hit@5 floor',
     'mrr_at_10': 'MRR@10 floor',
     'test_only': 'test_only',
+    'semantic': 'floors',
+    'hybrid': 'floors',
 }
 
 
@@ -352,7 +360,8 @@ def test_a_floor_refuses_invalid_values_at_construction(field: str, invalid: obj
         ],
         *[('embedding_dimensions', value) for value in (0, -1, True, 128.0, '128', None)],
         *[('test_only', value) for value in ('false', 0, 1, None)],
-        ('queries', ()),
+        *[(field, value) for field in ('semantic', 'hybrid') for value in (None, (0, 0), 1.0)],
+        *[('queries', value) for value in ((), [_JUDGMENT], ('alpha',), (_JUDGMENT, None), None)],
         ('queries', (_JUDGMENT, _JUDGMENT)),
         ('queries', (_JUDGMENT, GoldQuery(' alpha\t', ('C2',)))),
         ('terminology', ' '),

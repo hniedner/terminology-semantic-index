@@ -159,7 +159,8 @@ def evaluate_retrieval(
     """Score explicit judgments or the shipped NCIt set against one build.
 
     Without ``options.build_id`` the run scores the build that is active when it starts, also if another build is
-    activated meanwhile. The results do not name the build; pass its id to choose it.
+    activated meanwhile; if that build is removed, the run raises. The results do not name the build; pass its id to
+    choose it.
     """
     calibration = None
     if gold_queries is None:
