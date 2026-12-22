@@ -10,6 +10,7 @@ from collections.abc import Generator
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
+from contextlib import closing
 from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import replace
@@ -40,18 +41,21 @@ from .errors import IndexStorageError
 from .errors import NoActiveIndexError
 from .identity import IdentityRule
 from .identity import ServingIdentity
+from .identity import require_complete
 from .identity import serving_identity
 from .ingest import SourceRecord
 from .ingest import SourceRelease
 from .records import IndexManifest
 from .records import SearchHit
 from .records import StoredRecord
+from .records import is_manifest
 from .records import utc_now_iso
 from .scoring import PageQuery
 from .scoring import rank_page
 from .storage import FIELD_KINDS
 from .storage import SCHEMA_VERSION
 from .storage import build_lease
+from .storage import caller_code
 from .storage import clean_stale_builds
 from .storage import create_fts
 from .storage import delete_build
@@ -59,10 +63,12 @@ from .storage import field_name
 from .storage import fts_table
 from .storage import holds_index
 from .storage import indexed_fields
+from .storage import is_from_caller
 from .storage import migrate
 from .storage import name_key
 from .storage import projected
 from .storage import require_migratable
+from .storage import require_own_file
 from .storage import vector_bytes
 
 if TYPE_CHECKING:
@@ -120,7 +126,8 @@ def _require_release(release: SourceRelease) -> None:
 
 
 def _embed(embedding_provider: EmbeddingProvider, texts: list[str]) -> Sequence[Sequence[float]]:
-    vectors = embedding_provider.embed(texts)
+    with caller_code():
+        vectors = embedding_provider.embed(texts)
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
     dimensions = len(vectors[0])
@@ -130,7 +137,8 @@ def _embed(embedding_provider: EmbeddingProvider, texts: list[str]) -> Sequence[
 
 
 def _query_vector(embedding_provider: EmbeddingProvider, manifest: IndexManifest, query: str) -> Sequence[float]:
-    query_vectors = embedding_provider.embed([query])
+    with caller_code():
+        query_vectors = embedding_provider.embed([query])
     if len(query_vectors) != 1:
         raise IndexCompatibilityError('Embedding provider returned an unexpected query vector count')
     query_vector = query_vectors[0]
@@ -236,11 +244,10 @@ def _claim_code(code: str, seen: set[str]) -> None:
 
 def _require_store_source(conn: sqlite3.Connection, source: str, *, include_building: bool = True) -> None:
     # Activation and its pruning operate across the whole store, not just the active build.
-    if conn.execute(
-        "SELECT 1 FROM manifests WHERE json_extract(payload, '$.terminology') IS NOT ? "
-        "AND (? OR state != 'building') LIMIT 1",
-        (source, include_building),
-    ).fetchone():
+    rows = conn.execute(
+        "SELECT build_id, payload, active FROM manifests WHERE ? OR state != 'building'", (include_building,)
+    ).fetchall()
+    if any(_manifest(row).terminology != source for row in cast('list[sqlite3.Row]', rows)):
         raise IndexStateError('The index store contains builds from a different source')
 
 
@@ -286,7 +293,9 @@ def _superseded(conn: sqlite3.Connection) -> list[str]:
 
 
 def _active_build_id(conn: sqlite3.Connection) -> str | None:
-    row = cast('sqlite3.Row | None', conn.execute('SELECT build_id FROM manifests WHERE active = 1').fetchone())
+    row = cast(
+        'sqlite3.Row | None', conn.execute('SELECT build_id FROM manifests NOT INDEXED WHERE active = 1').fetchone()
+    )
     return cast('str', row[0]) if row else None
 
 
@@ -299,7 +308,8 @@ def _complete_build(conn: sqlite3.Connection, manifest: IndexManifest) -> None:
         raise IndexStateError('The staged index build is unavailable; retry the build')
 
 
-# SQLite result codes of the database file itself; other codes (SQL usage, constraints) are bugs.
+# SQLite result codes of the database file itself. Other codes (SQL usage, constraints) are bugs, except a missing
+# table: the engine creates every table it reads, so only damage removes one.
 _STORAGE_ERROR_CODES = frozenset(
     {
         sqlite3.SQLITE_BUSY,
@@ -312,6 +322,58 @@ _STORAGE_ERROR_CODES = frozenset(
         sqlite3.SQLITE_READONLY,
     }
 )
+
+
+# The oldest version the whole test suite passed on.
+_MINIMUM_SQLITE = (3, 37, 2)
+
+
+def _require_sqlite() -> None:
+    if sqlite3.sqlite_version_info < _MINIMUM_SQLITE:
+        needed = '.'.join(map(str, _MINIMUM_SQLITE))
+        raise IndexCapabilityError(
+            f'The index needs SQLite {needed} or later; this Python uses {sqlite3.sqlite_version}'
+        )
+
+
+_UNDECODABLE = 'The store holds text that is not valid UTF-8'
+
+
+def _storage_failure(error: sqlite3.Error) -> str | None:
+    """What a database error says about the store, or nothing if it is a bug or not about this store."""
+    if is_from_caller(error):
+        return None
+    return _failure_message(error, str(error))
+
+
+def _failure_message(error: sqlite3.Error, message: str) -> str | None:
+    # The primary result code is the low byte; the rest names the sub-case.
+    # An error of the module itself has none, such as a value it cannot bind or a text it cannot decode.
+    if (getattr(error, 'sqlite_errorcode', None) or 0) & 0xFF in _STORAGE_ERROR_CODES:
+        return message
+    if message.startswith('Could not decode to UTF-8'):
+        return _UNDECODABLE
+    return message if message.startswith('no such table: ') else None
+
+
+def _cause(error: sqlite3.Error, message: str) -> sqlite3.Error | None:
+    """The original error, unless it quotes stored text, which would then be in every traceback."""
+    return None if message is _UNDECODABLE else error
+
+
+@contextmanager
+def _storage_errors(path: Path) -> Generator[None]:
+    """Raise a failure of the store as IndexStorageError, with the file that is open."""
+    try:
+        yield
+    except IndexStorageError as error:
+        error.index_file = error.index_file or path
+        raise
+    except sqlite3.Error as error:
+        message = _storage_failure(error)
+        if message is None:
+            raise
+        raise IndexStorageError(message, index_file=path) from _cause(error, message)
 
 
 class LocalIndex:
@@ -327,37 +389,35 @@ class LocalIndex:
         # (event, build) pairs already recorded by this process, so a probe loop stays quiet.
         self._noted: set[tuple[str, str]] = set()
         self.data_dir: Path = Path(data_dir)
-        self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path: Path = self.data_dir / profile.file_name
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            raise IndexStorageError('The data directory is not usable', index_file=self.db_path) from error
         self._identity: IdentityRule = IdentityRule(profile.identity_paths)
         self._serving_identity: ServingIdentity = serving_identity(self.db_path, profile.identity_paths, self._identity)
         self._init_db()
 
     def _event(self, name: str, **details: object) -> None:
         if self.on_event is not None:
-            self.on_event(name, details)
+            with caller_code():
+                self.on_event(name, details)
 
     @contextmanager
-    def _connect(self) -> Generator[sqlite3.Connection]:
+    def _connect(self, *, create: bool = False) -> Generator[sqlite3.Connection]:
         """Commit or roll back and close; database failures retain their file context."""
-        try:
-            conn = sqlite3.connect(str(self.db_path))
-            try:
-                conn.row_factory = sqlite3.Row
-                with conn:
-                    yield conn
-            finally:
-                conn.close()
-        except sqlite3.Error as exc:
-            # The primary result code is the low byte; the rest names the sub-case.
-            # An error of the module itself, such as a value it cannot bind, has none.
-            if (getattr(exc, 'sqlite_errorcode', None) or 0) & 0xFF in _STORAGE_ERROR_CODES:
-                raise IndexStorageError(str(exc), index_file=self.db_path) from exc
-            raise
+        # Only the first opening may create the file: a store that disappeared is an error, not a new empty one.
+        uri = f'{self.db_path.absolute().as_uri()}?mode={"rwc" if create else "rw"}'
+        with _storage_errors(self.db_path), closing(sqlite3.connect(uri, uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            with conn:
+                yield conn
 
     def _init_db(self) -> None:
         migration: tuple[int, float] | None = None
-        with self._connect() as conn:
+        _require_sqlite()
+        with self._connect(create=True) as conn:
+            require_own_file(conn)
             if self._schema_version(conn) == SCHEMA_VERSION:
                 return
             require_migratable(conn, self.profile.project)
@@ -401,9 +461,12 @@ class LocalIndex:
 
     @staticmethod
     def _active_manifest(conn: sqlite3.Connection) -> IndexManifest | None:
+        # Read the few rows themselves: a damaged index would say that no build is active.
         row = cast(
             'sqlite3.Row | None',
-            conn.execute("SELECT payload, active FROM manifests WHERE active = 1 AND state = 'complete'").fetchone(),
+            conn.execute(
+                "SELECT build_id, payload, active FROM manifests NOT INDEXED WHERE active = 1 AND state = 'complete'"
+            ).fetchone(),
         )
         return _manifest(row) if row else None
 
@@ -439,7 +502,7 @@ class LocalIndex:
     def list_builds(self) -> list[IndexManifest]:
         """Completed snapshots, including the rollback target and pending activation."""
         with self._connect() as conn:
-            rows = conn.execute("SELECT payload, active FROM manifests WHERE state = 'complete'")
+            rows = conn.execute("SELECT build_id, payload, active FROM manifests WHERE state = 'complete'")
             return [_manifest(row) for row in cast('Iterable[sqlite3.Row]', rows)]
 
     def evaluation_inputs(
@@ -631,13 +694,14 @@ class LocalIndex:
         row = cast(
             'sqlite3.Row | None',
             conn.execute(
-                "SELECT payload, active FROM manifests WHERE build_id = ? AND state = 'complete'", (build_id,)
+                "SELECT build_id, payload, active FROM manifests WHERE build_id = ? AND state = 'complete'", (build_id,)
             ).fetchone(),
         )
         if not row:
             raise IndexStateError('Unknown completed build; list the available builds')
         manifest = _manifest(row)
         self._identity.require_stored(conn, manifest, requested_source=requested_source)
+        require_complete(conn, manifest)
         _require_store_source(conn, manifest.terminology)
         _require_evaluated(manifest)
         manifest = _keep_admission(conn, manifest)
@@ -648,7 +712,7 @@ class LocalIndex:
         if previous is not None:
             # From before admission reports existed: once it is inactive, a failed evaluation could erase its evidence.
             predecessor = _keep_admission(conn, previous).build_id
-        _ = conn.execute('UPDATE manifests SET active = 0 WHERE active = 1')
+        _ = conn.execute('UPDATE manifests NOT INDEXED SET active = 0 WHERE active = 1')
         _ = conn.execute('UPDATE manifests SET active = 1 WHERE build_id = ?', (build_id,))
         _ = conn.execute(
             "UPDATE manifests SET state = 'superseded' WHERE state = 'complete' AND build_id NOT IN (?, ?)",
@@ -685,7 +749,8 @@ class LocalIndex:
             row = cast(
                 'sqlite3.Row | None',
                 conn.execute(
-                    "SELECT payload, active FROM manifests WHERE build_id = ? AND state = 'complete'", (build_id,)
+                    "SELECT build_id, payload, active FROM manifests WHERE build_id = ? AND state = 'complete'",
+                    (build_id,),
                 ).fetchone(),
             )
             if not row:
@@ -693,6 +758,7 @@ class LocalIndex:
             old = _manifest(row)
             self._identity.require_stored(conn, old, requested_source=requested_source)
             _spool(self._stored_entries(conn, old), spool)
+            require_complete(conn, old)
             return old
 
     def _stored_entries(self, conn: sqlite3.Connection, manifest: IndexManifest) -> Iterator[_Entry]:
@@ -724,9 +790,7 @@ class LocalIndex:
             (build_id, code),
         )
         rows = [cast('tuple[str, str]', tuple(row)) for row in cast('Iterable[sqlite3.Row]', cursor)]
-        damaged = IndexStorageError(
-            f'The field rows of record {code} do not match its stored vectors', index_file=self.db_path
-        )
+        damaged = IndexStorageError(f'The field rows of record {code} do not match its stored vectors')
         try:
             fields = indexed_fields(rows)
         except IndexBuildError as error:
@@ -790,7 +854,9 @@ class LocalIndex:
             return {}
         _require_sample_compatibility(active, provider)
         self._identity.require_stored(conn, active)
-        return {entry.code: entry for entry in self._stored_entries(conn, active)}
+        entries = {entry.code: entry for entry in self._stored_entries(conn, active)}
+        require_complete(conn, active)
+        return entries
 
     def get_record_snapshot(self, key: str) -> tuple[IndexManifest | None, StoredRecord | None]:
         """Read a record and the release used to validate it in one snapshot."""
@@ -926,7 +992,12 @@ def _require_report_identity(manifest: IndexManifest, report: dict[str, object])
 
 
 def _manifest(row: sqlite3.Row) -> IndexManifest:
-    payload = cast('dict[str, object]', json.loads(cast('str', row['payload'])))
+    try:
+        payload = cast('object', json.loads(cast('str', row['payload'])))
+    except TypeError, ValueError, RecursionError:
+        payload = None  # refused below, without the stored text that the error quotes
+    if not is_manifest(payload) or payload['build_id'] != row['build_id']:
+        raise IndexStorageError(f'A stored build manifest is damaged: {row["build_id"]}')
     return replace(IndexManifest.from_payload(payload), active=bool(cast('int', row['active'])))
 
 
@@ -934,7 +1005,7 @@ def _completed_manifest(conn: sqlite3.Connection, build_id: str) -> IndexManifes
     row = cast(
         'sqlite3.Row | None',
         conn.execute(
-            "SELECT payload, active FROM manifests WHERE build_id = ? AND state = 'complete'",
+            "SELECT build_id, payload, active FROM manifests WHERE build_id = ? AND state = 'complete'",
             (build_id,),
         ).fetchone(),
     )

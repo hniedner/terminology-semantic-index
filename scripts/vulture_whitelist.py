@@ -28,3 +28,4 @@ matched_on  # MCP index_adapter.py:165 projects the winning field.
 score_components  # MCP index_adapter.py:166 projects lexical and vector scores.
 _StoredConcept  # Concept.from_record uses this type via a quoted cast.
 _StoredManifest  # IndexManifest.from_payload uses this type via a quoted cast at the SQLite boundary.
+index_path  # MCP reads IndexManifest.to_dict(), including this field; the engine names the opened file instead.

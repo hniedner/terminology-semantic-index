@@ -205,10 +205,36 @@ own row. The build and the stored checks apply the same rule. The stored checks 
 payloads, not just the manifest. Active and candidate searches make them before embedding the
 query, once per build while the process has the store open. Builds are immutable, so searches do
 not detect a later outside edit until every handle in the process is closed; activation and
-rebuild always check again. A search that reads a field kind or ordinal the schema does not
-define raises `IndexStorageError`.
+rebuild always check again.
+
+The same checks compare the rows of the build with each other and with the number of records it was
+written with. A build that lost or gained records, vectors, fields or search texts, or holds rows
+of another record, is refused as incomplete instead of giving fewer results or a smaller rebuild.
+A build marked `needs_rebuild` is not counted.
+
+**What the checks do not find:** values that changed while the rows stayed. A changed text, status
+or vector, or damage inside the search index, gives other results without an error. To exclude
+that, compare a hash of the whole file.
 
 A sample update keeps its build private until one transaction checks the active build and
 completes and activates the sample. If the active build changed, that transaction discards
 only the sample's unfinished build. Activation and rollback keep the former active build;
 cleanup deletes only inactive builds still marked `building` or `superseded`.
+
+## Damaged and missing stores
+
+A store that cannot be used raises `IndexStorageError`, whose `index_file` is the file that is
+open, also after it was copied from where it was built:
+
+- the file is not readable, not a database or full, or the data directory cannot be created;
+- a table is missing, a build manifest is damaged, or a text is not valid UTF-8. The error does
+  not repeat stored text;
+- a build is incomplete, or a search reads a vector, field kind or position that does not fit;
+- the file holds the tables of another application. Nothing is written to it;
+- the file disappeared after the store was opened. It is not created again. A `LocalIndex` that is
+  opened on a wrong or empty directory still creates a new, empty store there, and reports that no
+  index is active.
+
+A damaged store is not repaired. Restore it from a copy, or build again from the source in a new
+directory: a store with a damaged manifest refuses new builds, and the error names that manifest. SQLite
+older than 3.37.2 is refused with `IndexCapabilityError` when a store is opened.
