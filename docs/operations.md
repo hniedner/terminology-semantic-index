@@ -6,7 +6,8 @@ storage. File names here are the ones of the NCIt profile.
 
 ## Publish a store
 
-1. **Build:** run the build with `umask 077`. Build, evaluate and activate in the build store.
+1. **Build:** run the build with `umask 077`. Build, evaluate and activate in the build store, and
+   note the `build_id` that `activate` returns.
 2. **Copy** the store into a new, empty directory with the Python that runs the package:
 
     ```bash
@@ -15,35 +16,46 @@ storage. File names here are the ones of the NCIt profile.
     python -m sqlite3 /build/nci_si.sqlite3 "VACUUM INTO '/release/new/nci_si.sqlite3'"
     ```
 
-    If the command fails or is stopped, delete the new directory and start again.
+    If the command fails or is stopped, delete the new directory and start again. With an SQLite
+    version that has the [WAL-reset bug](#sqlite-version), run no build during the copy.
 
-3. **Check** that the copy holds the expected build. `provider` is the embedding provider of the
-   service:
+3. **Check** that the copy holds the expected build: compare the printed `build_id` with the one of
+   step 1. `provider` is the embedding provider of the service:
 
     ```python
     from pathlib import Path
     from terminology_semantic_index.index import LocalIndex
     from terminology_semantic_index.ncit import PROFILE
 
-    print(LocalIndex(Path('/release/new'), profile=PROFILE).verify_active(provider))
+    print(LocalIndex(Path('/release/new'), profile=PROFILE).verify_active(provider).build_id)
     ```
+
+    If this fails or prints another id, delete the new directory, correct the path and start again.
 
 4. **Record** the SHA-256 of the copy (`sha256sum /release/new/nci_si.sqlite3`), and keep it where
    nobody who can change the copy can change it.
-5. **Serve:** put the file into a new, empty directory on the server and give the service account
-   read permission only. Compare its SHA-256 with the recorded one, then start the service on this
-   directory. The directory and the file can be read-only, and so can the whole file system except a
-   [temporary directory](#space-and-time).
+5. **Serve:** put the file into a new, empty directory on the server. The service account needs
+   read permission on the file, and read and search permission (`r-x`) on the directory. It must
+   own neither, because an owner can give itself write permission again. Compare the file's
+   SHA-256 with the recorded one, then start the service on this directory. The directory and the
+   file can be read-only, and so can the whole file system except a [temporary
+   directory](#space-and-time).
 
 **Replace a store:** publish it into another new directory and restart the service with that
-directory. Never copy a file over a store that exists. To go back, restart with the old directory.
+directory. Never copy a file over a store that exists. Keep the old directory: to go back, restart
+with it.
 
-**Move a build store:** stop the builds, make the copy of step 2, and switch the copy back to
-write-ahead logging, which the engine needs to build and search at the same time:
+**Move a build store:** stop the builds, then copy and check the store with steps 2 and 3, using the
+new build directory, here `/build2`, instead of `/release/new`. The engine needs write-ahead logging
+to build and search at the same time, so switch the copy back to it, then check it again as in
+step 3:
 
 ```bash
 python -m sqlite3 /build2/nci_si.sqlite3 "PRAGMA journal_mode = WAL"
 ```
+
+A wrong path in this command creates an empty database there and reports no error; the check shows
+it.
 
 ## Why this procedure
 
@@ -60,8 +72,9 @@ python -m sqlite3 /build2/nci_si.sqlite3 "PRAGMA journal_mode = WAL"
   can exist only in the `-wal` file. In our test such a copy served the build before it, without an
   error.
 - **An old `-wal` file hides a new main file.** A process that is killed leaves it behind. In our
-  test, a new store copied over the old one gave the old store's build and results. `verify_active`
-  and SQLite's `integrity_check` reported no problem.
+  tests, a new store copied over the old one gave the old store's build and results, and
+  `verify_active` and SQLite's `integrity_check` reported no problem. In another test the store
+  could not be opened.
 - **The check in step 3 is needed:** if the path of the build store is wrong, the copy command
   creates an empty file there, copies it and reports no error.
 - **The copy is only for searches.** On read-only storage, `build`, `rebuild`, `upsert_records` and
@@ -83,25 +96,26 @@ not encrypt the store.
 
 | Need | What to plan |
 | --- | --- |
-| Disk of the build store | More than four times the size of one build. The file grows to three builds (active, previous, new) and does not shrink, and during an activation the `-wal` file took the size of one more. This is a measurement with five builds of the same 5,000 records and no other reader, not a limit: while a search or another reader stays open, the `-wal` file keeps growing. Leave room, watch its size, and serve searches from the copy. |
+| Disk of the build store | More than four times the size of one build. The file grows to three builds (active, previous, new), plus one for each completed build that was not activated; the next activation removes those. It does not shrink, and during an activation the `-wal` file took the size of one more. This is a measurement with five builds of the same 5,000 records and no other reader, not a limit: while a search or another reader stays open, the `-wal` file keeps growing. Leave room, watch its size, and serve searches from the copy. |
 | Disk for the copy | The size of all builds in the store, usually two. |
 | Temporary space to serve | A search whose words match very many fields writes temporary files. Measured: up to 10 MB for one search that matched all 927,000 fields of a synthetic store. Searches that run at the same time add up. |
-| Temporary space to build and copy | Creating a store and the copy command need a temporary directory; 1 MB was enough to copy a store of 280 MB. `rebuild` and `reconcile_pages` write all their records to a temporary file. |
+| Temporary space to build and copy | Creating a store, every build and sample update, and the copy command need a temporary directory; 1 MB was enough to copy a store of 280 MB. `rebuild` and `reconcile_pages` write all their records to a temporary file. |
 
 **Temporary directory:** set `TMPDIR` to a writable directory before the process starts. SQLite and
 Python both use it. On a read-only root file system, mount a small writable volume for it.
 
 - [SQLite](https://sqlite.org/tempfiles.html#temporary_file_storage_locations) takes the first
   writable directory of `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`, `/usr/tmp`, `/tmp` and the current
-  directory. If there is none, large searches and the first opening of a new store raise
-  `IndexStorageError` with `disk I/O error`, and the copy command fails with the same message. Small
-  searches still work.
+  directory. If there is none, large searches, every build and sample update, and the first opening
+  of a new store raise `IndexStorageError` with `disk I/O error`, and the copy command fails with
+  the same message. Small searches and activation still work.
 - [Python](https://docs.python.org/3/library/tempfile.html#tempfile.gettempdir), for `rebuild` and
   `reconcile_pages`, takes `TMPDIR`, `TEMP`, `TMP`, `/tmp`, `/var/tmp`, `/usr/tmp` and the current
   directory. If there is none, they raise `FileNotFoundError`.
 
 **Full disk:** a build stops with `IndexStorageError` and `database or disk is full`. The active
-build stays and is still served. The unfinished build keeps its space until the next build or
+build is not lost, but searches in the build store can fail too until there is space, because SQLite
+may have to create its `-shm` file. The unfinished build keeps its space until the next build or
 `rebuild` removes it, which can itself fail while the disk is full. Add space and build again. Empty
 files named `build-<id>.sqlite3` can stay; delete them when no build is running.
 
@@ -117,6 +131,7 @@ The version belongs to the Python that runs the package, not to the package:
 python -c "import sqlite3; print(sqlite3.sqlite_version)"
 ```
 
+- **Minimum:** 3.37.2. An older version is refused when a store is opened.
 - **Tested:** the engine's tests pass with 3.40.0 (Python 3.14 of Amazon Linux 2023), 3.46.1 (the
   `python:3.14-slim` image), 3.53.1 and 3.55.0. The CI job `tests` prints its version.
 - **WAL-reset bug:** SQLite describes [a rare bug](https://sqlite.org/wal.html#the_wal_reset_bug)

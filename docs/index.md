@@ -213,8 +213,9 @@ of another record, is refused as incomplete instead of giving fewer results or a
 A build marked `needs_rebuild` is not counted.
 
 **What the checks do not find:** values that changed while the rows stayed. A changed text, status
-or vector, or damage inside the search index, gives other results without an error. To exclude
-that, compare a hash of the whole file.
+or vector, or damage inside the search index, gives other results without an error. A lost manifest
+looks like a store without that build. To exclude both, [publish a copy](operations.md#publish-a-store)
+and compare its SHA-256 before each start.
 
 A sample update keeps its build private until one transaction checks the active build and
 completes and activates the sample. If the active build changed, that transaction discards
