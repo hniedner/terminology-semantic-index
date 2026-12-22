@@ -1,0 +1,846 @@
+{
+  "status": "engineering calibration pending NCI SME validation",
+  "model_revision": "090663c3ae57bf35ffe4d0d468a2a88d03051a4d",
+  "build": {
+    "manifest": {
+      "terminology": "ncit",
+      "release_version": "26.11e",
+      "release_date": "2026-11-30",
+      "embedding_provider": "sentence-transformers",
+      "embedding_model": "cambridgeltl/SapBERT-from-PubMedBERT-fulltext",
+      "concept_count": 213992,
+      "built_at": "2026-12-07T03:12:57.775011Z",
+      "embedding_dimensions": 768,
+      "active": false,
+      "build_id": "e383aa0419d94bbfbd72a133204db315",
+      "needs_rebuild": false,
+      "evaluation_version": null,
+      "evaluation_score": null,
+      "build_kind": "production",
+      "evaluation_report": null,
+      "unclassified_source_build": null,
+      "embedding_revision": "090663c3ae57bf35ffe4d0d468a2a88d03051a4d"
+    },
+    "fields": 931725,
+    "fields_per_concept": 4.354017907211484,
+    "min_fields_per_concept": 1,
+    "max_fields_per_concept": 89,
+    "vector_bytes": 2862259200,
+    "database_bytes": 4248240128,
+    "build_seconds": 2062.4058248329675,
+    "measurement_seconds": 249.588523750077,
+    "checkpoint_peak_bytes": 4818398233,
+    "source_commit": "84f3796d7d632bda4c6d877517b4f615f8b2cbdd",
+    "source_sha256": {
+      "src/ncit_index/index.py": "5d8af7af777fe76700a4fbfa299d7f976500c4f3908dd573555c50dfe3841b58",
+      "src/ncit_index/storage.py": "a11436e9f34fffc9cd87c7c70a6f1ac08d8e2f074a38e78287e49d29d7e5cd5d",
+      "src/ncit_index/scoring.py": "b98013115188ca8fe77f8ffae41359a0b76f055628a73b71fdf6501d7f55c47d",
+      "src/ncit_index/embeddings.py": "8f0d6a99333c6a5348dd30a3d07379b4931194dfde4fb8324f9c711d9bb53d73",
+      "src/nci_sip_mcp/indexing.py": "0ac63e6e193b47894ca383d23e34345e2322a2405c4ded76f63c7640b13f67f9",
+      "src/nci_sip_mcp/evs.py": "64b7424004acfe49ee59603e9d2e707230724c1aeceb2cc85a6fb9e42fd9dd66",
+      "src/nci_sip_mcp/evaluation.py": "9ed82c3ced48c4e6d54f253b7060f65d6d7508ce6ec6b02a9ab58e31da74b61b",
+      "src/nci_sip_mcp/evaluation_sets.py": "f4469cd195f850ed1e9005ca0b6517a87deea289183ad53aef7c869598a0c695"
+    }
+  },
+  "runtime": {
+    "chip": "Apple M2 Pro",
+    "memory_bytes": 17179869184,
+    "sampled_device": "mps:0",
+    "versions": {
+      "nci-sip-mcp": "0.44.9.dev2+g84f3796",
+      "sentence-transformers": "6.3.0",
+      "transformers": "5.24.1",
+      "torch": "2.15.0",
+      "huggingface-hub": "1.33.0"
+    }
+  },
+  "requests": {
+    "successful_http_responses": 215,
+    "all_http_200": true,
+    "response_bytes": 274485727
+  },
+  "results": [
+    {
+      "mode": "bm25",
+      "query_count": 12,
+      "hit_at_1": 0.9166666666666666,
+      "hit_at_5": 1.0,
+      "mean_reciprocal_rank": 0.9375,
+      "limit": 10,
+      "per_query": [
+        {
+          "query": "kinase inhibition",
+          "category": "furnished",
+          "expected_codes": [
+            "C40704",
+            "C116938"
+          ],
+          "ranked_codes": [
+            "C40704",
+            "C153397",
+            "C69145",
+            "C117963",
+            "C42791",
+            "C116939",
+            "C15486",
+            "C15525",
+            "C15568",
+            "C15780"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "tumor",
+          "category": "furnished",
+          "expected_codes": [
+            "C3262"
+          ],
+          "ranked_codes": [
+            "C159210",
+            "C177519",
+            "C18009",
+            "C3262",
+            "C98275",
+            "C158768",
+            "C158772",
+            "C177394",
+            "C229018",
+            "C229019"
+          ],
+          "first_expected_rank": 4
+        },
+        {
+          "query": "neoplasm",
+          "category": "furnished",
+          "expected_codes": [
+            "C3262"
+          ],
+          "ranked_codes": [
+            "C3262",
+            "C164184",
+            "C6283",
+            "C88025",
+            "C102883",
+            "C103012",
+            "C103013",
+            "C103015",
+            "C103016",
+            "C103017"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Ewing Sarcoma",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C4817"
+          ],
+          "ranked_codes": [
+            "C4817",
+            "C103038",
+            "C132849",
+            "C142853",
+            "C159208",
+            "C172634",
+            "C173175",
+            "C174456",
+            "C178459",
+            "C181977"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Disease or Disorder",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C2991"
+          ],
+          "ranked_codes": [
+            "C2991",
+            "C7057",
+            "C89328",
+            "C62601",
+            "C35760",
+            "C18020",
+            "C26951",
+            "C2959",
+            "C171956",
+            "C213836"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Anemia",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C2869"
+          ],
+          "ranked_codes": [
+            "C2869",
+            "C143283",
+            "C129699",
+            "C197938",
+            "C197967",
+            "C220794",
+            "C220801",
+            "C27947",
+            "C2870",
+            "C2871"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Fever",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C3038"
+          ],
+          "ranked_codes": [
+            "C3038",
+            "C143485",
+            "C104929",
+            "C114374",
+            "C114405",
+            "C128335",
+            "C128418",
+            "C154941",
+            "C173825",
+            "C176080"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "CDK4/6 Inhibition",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C116938"
+          ],
+          "ranked_codes": [
+            "C116938",
+            "C125899",
+            "C138165",
+            "C171344",
+            "C174417",
+            "C175968",
+            "C176509",
+            "C190861",
+            "C192804",
+            "C200556"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Ewing tumor",
+          "category": "synonym",
+          "expected_codes": [
+            "C4817"
+          ],
+          "ranked_codes": [
+            "C4817",
+            "C121799",
+            "C174456",
+            "C4835",
+            "C7135",
+            "C7806",
+            "C9341",
+            "C174261",
+            "C27291",
+            "C153286"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Decreased blood erythrocyte volume",
+          "category": "synonym",
+          "expected_codes": [
+            "C2869"
+          ],
+          "ranked_codes": [
+            "C2869",
+            "C64796",
+            "C12521",
+            "C23455",
+            "C64799",
+            "C35141",
+            "C143494",
+            "C221322",
+            "C50524",
+            "C137835"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Pyrexia",
+          "category": "synonym",
+          "expected_codes": [
+            "C3038"
+          ],
+          "ranked_codes": [
+            "C3038",
+            "C114374",
+            "C114405",
+            "C35367",
+            "C35662"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Tyrosine Kinase Receptor Inhibition",
+          "category": "synonym",
+          "expected_codes": [
+            "C40704"
+          ],
+          "ranked_codes": [
+            "C40704",
+            "C17660",
+            "C28558",
+            "C120406",
+            "C141240",
+            "C156028",
+            "C156029",
+            "C165943",
+            "C17495",
+            "C18509"
+          ],
+          "first_expected_rank": 1
+        }
+      ]
+    },
+    {
+      "mode": "vector",
+      "query_count": 12,
+      "hit_at_1": 0.8333333333333334,
+      "hit_at_5": 0.9166666666666666,
+      "mean_reciprocal_rank": 0.8854166666666666,
+      "limit": 10,
+      "per_query": [
+        {
+          "query": "kinase inhibition",
+          "category": "furnished",
+          "expected_codes": [
+            "C40704",
+            "C116938"
+          ],
+          "ranked_codes": [
+            "C2147",
+            "C1404",
+            "C1967",
+            "C153397",
+            "C61074",
+            "C62721",
+            "C41594",
+            "C40704",
+            "C200085",
+            "C224658"
+          ],
+          "first_expected_rank": 8
+        },
+        {
+          "query": "tumor",
+          "category": "furnished",
+          "expected_codes": [
+            "C3262"
+          ],
+          "ranked_codes": [
+            "C18009",
+            "C3262",
+            "C98275",
+            "C6283",
+            "C88025",
+            "C23988",
+            "C166229",
+            "C19150",
+            "C21188",
+            "C156849"
+          ],
+          "first_expected_rank": 2
+        },
+        {
+          "query": "neoplasm",
+          "category": "furnished",
+          "expected_codes": [
+            "C3262"
+          ],
+          "ranked_codes": [
+            "C3262",
+            "C6283",
+            "C88025",
+            "C23988",
+            "C45315",
+            "C18009",
+            "C98275",
+            "C80359",
+            "C3263",
+            "C18121"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Ewing Sarcoma",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C4817"
+          ],
+          "ranked_codes": [
+            "C4817",
+            "C103038",
+            "C4835",
+            "C178459",
+            "C27291",
+            "C189002",
+            "C7135",
+            "C186611",
+            "C121799",
+            "C174456"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Disease or Disorder",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C2991"
+          ],
+          "ranked_codes": [
+            "C2991",
+            "C7057",
+            "C175249",
+            "C27992",
+            "C93554",
+            "C218503",
+            "C212646",
+            "C43571",
+            "C156809",
+            "C154631"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Anemia",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C2869"
+          ],
+          "ranked_codes": [
+            "C2869",
+            "C143283",
+            "C84484",
+            "C194987",
+            "C220794",
+            "C2870",
+            "C35228",
+            "C61236",
+            "C2871",
+            "C35141"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Fever",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C3038"
+          ],
+          "ranked_codes": [
+            "C3038",
+            "C143485",
+            "C107198",
+            "C144046",
+            "C104929",
+            "C173825",
+            "C118502",
+            "C201985",
+            "C50720",
+            "C26921"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "CDK4/6 Inhibition",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C116938"
+          ],
+          "ranked_codes": [
+            "C116938",
+            "C40552",
+            "C17786",
+            "C192741",
+            "C17784",
+            "C95701",
+            "C125899",
+            "C141430",
+            "C192742",
+            "C49176"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Ewing tumor",
+          "category": "synonym",
+          "expected_codes": [
+            "C4817"
+          ],
+          "ranked_codes": [
+            "C4817",
+            "C27291",
+            "C103038",
+            "C4835",
+            "C121799",
+            "C178459",
+            "C9341",
+            "C189002",
+            "C7135",
+            "C174456"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Decreased blood erythrocyte volume",
+          "category": "synonym",
+          "expected_codes": [
+            "C2869"
+          ],
+          "ranked_codes": [
+            "C2869",
+            "C35141",
+            "C50595",
+            "C96203",
+            "C64802",
+            "C35142",
+            "C37033",
+            "C206312",
+            "C37034",
+            "C34381"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Pyrexia",
+          "category": "synonym",
+          "expected_codes": [
+            "C3038"
+          ],
+          "ranked_codes": [
+            "C3038",
+            "C143485",
+            "C107198",
+            "C50720",
+            "C111817",
+            "C201985",
+            "C173825",
+            "C144046",
+            "C104929",
+            "C26921"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Tyrosine Kinase Receptor Inhibition",
+          "category": "synonym",
+          "expected_codes": [
+            "C40704"
+          ],
+          "ranked_codes": [
+            "C40704",
+            "C42789",
+            "C1967",
+            "C62721",
+            "C2167",
+            "C155765",
+            "C2147",
+            "C213472",
+            "C224658",
+            "C69128"
+          ],
+          "first_expected_rank": 1
+        }
+      ]
+    },
+    {
+      "mode": "hybrid",
+      "query_count": 12,
+      "hit_at_1": 0.9166666666666666,
+      "hit_at_5": 1.0,
+      "mean_reciprocal_rank": 0.9583333333333334,
+      "limit": 10,
+      "per_query": [
+        {
+          "query": "kinase inhibition",
+          "category": "furnished",
+          "expected_codes": [
+            "C40704",
+            "C116938"
+          ],
+          "ranked_codes": [
+            "C40704",
+            "C153397",
+            "C2147",
+            "C41594",
+            "C69145",
+            "C1967",
+            "C41600",
+            "C40577",
+            "C1404",
+            "C42791"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "tumor",
+          "category": "furnished",
+          "expected_codes": [
+            "C3262"
+          ],
+          "ranked_codes": [
+            "C18009",
+            "C3262",
+            "C98275",
+            "C166229",
+            "C19150",
+            "C21188",
+            "C156849",
+            "C14150",
+            "C54705",
+            "C157120"
+          ],
+          "first_expected_rank": 2
+        },
+        {
+          "query": "neoplasm",
+          "category": "furnished",
+          "expected_codes": [
+            "C3262"
+          ],
+          "ranked_codes": [
+            "C3262",
+            "C6283",
+            "C88025",
+            "C7077",
+            "C102883",
+            "C103024",
+            "C103094",
+            "C8509",
+            "C4005",
+            "C9305"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Ewing Sarcoma",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C4817"
+          ],
+          "ranked_codes": [
+            "C4817",
+            "C103038",
+            "C4835",
+            "C178459",
+            "C189002",
+            "C7135",
+            "C186611",
+            "C174456",
+            "C172634",
+            "C159208"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Disease or Disorder",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C2991"
+          ],
+          "ranked_codes": [
+            "C2991",
+            "C7057",
+            "C89328",
+            "C18020",
+            "C35760",
+            "C213836",
+            "C62601",
+            "C175885",
+            "C2959",
+            "C117517"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Anemia",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C2869"
+          ],
+          "ranked_codes": [
+            "C2869",
+            "C143283",
+            "C220794",
+            "C2870",
+            "C2871",
+            "C35141",
+            "C82909",
+            "C35142",
+            "C35228",
+            "C2872"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Fever",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C3038"
+          ],
+          "ranked_codes": [
+            "C3038",
+            "C143485",
+            "C104929",
+            "C173825",
+            "C26921",
+            "C118502",
+            "C35367",
+            "C35662",
+            "C72199",
+            "C35052"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "CDK4/6 Inhibition",
+          "category": "preferred-name",
+          "expected_codes": [
+            "C116938"
+          ],
+          "ranked_codes": [
+            "C116938",
+            "C17786",
+            "C192741",
+            "C40552",
+            "C138165",
+            "C179766",
+            "C17680",
+            "C18250",
+            "C190861",
+            "C150474"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Ewing tumor",
+          "category": "synonym",
+          "expected_codes": [
+            "C4817"
+          ],
+          "ranked_codes": [
+            "C4817",
+            "C121799",
+            "C4835",
+            "C9341",
+            "C7135",
+            "C174456",
+            "C7806",
+            "C27291",
+            "C103038",
+            "C27293"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Decreased blood erythrocyte volume",
+          "category": "synonym",
+          "expected_codes": [
+            "C2869"
+          ],
+          "ranked_codes": [
+            "C2869",
+            "C35141",
+            "C64796",
+            "C23455",
+            "C12521",
+            "C64799",
+            "C50595",
+            "C50524",
+            "C143494",
+            "C221322"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Pyrexia",
+          "category": "synonym",
+          "expected_codes": [
+            "C3038"
+          ],
+          "ranked_codes": [
+            "C3038",
+            "C35367",
+            "C114374",
+            "C114405",
+            "C143485",
+            "C107198",
+            "C50720",
+            "C111817",
+            "C201985",
+            "C173825"
+          ],
+          "first_expected_rank": 1
+        },
+        {
+          "query": "Tyrosine Kinase Receptor Inhibition",
+          "category": "synonym",
+          "expected_codes": [
+            "C40704"
+          ],
+          "ranked_codes": [
+            "C40704",
+            "C42789",
+            "C17660",
+            "C28558",
+            "C213472",
+            "C20719",
+            "C141240",
+            "C2167",
+            "C1967",
+            "C156028"
+          ],
+          "first_expected_rank": 1
+        }
+      ]
+    }
+  ],
+  "old_floor_comparison": {
+    "vector": {
+      "hitAt5": 0.9166666666666666,
+      "mrrAt10": 0.8854166666666666,
+      "oldHitAt5Floor": 0.8333333333333334,
+      "oldMrrAt10Floor": 0.8354166666666666,
+      "meetsOldFloors": true
+    },
+    "hybrid": {
+      "hitAt5": 1.0,
+      "mrrAt10": 0.9583333333333334,
+      "oldHitAt5Floor": 0.9166666666666666,
+      "oldMrrAt10Floor": 0.9083333333333333,
+      "meetsOldFloors": true
+    }
+  },
+  "aggregate_metrics_equal_historical": true,
+  "first_expected_ranks_equal_historical": true,
+  "margins": {
+    "mrr_at_10": 0.05,
+    "hit_at_5_misses": 1
+  },
+  "thresholds": {
+    "semantic": {
+      "hit_at_5": 0.8333333333333334,
+      "mrr_at_10": 0.8354166666666666
+    },
+    "hybrid": {
+      "hit_at_5": 0.9166666666666666,
+      "mrr_at_10": 0.9083333333333333
+    }
+  },
+  "raw_evidence": "tmp/issue-294/evaluation-20261207/full-build/",
+  "publication_note": "Measured values and per-query rankings are preserved; the private absolute index path is omitted. No activation or SME validation is claimed."
+}

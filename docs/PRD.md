@@ -37,6 +37,15 @@ Candidate activation and rollback must retain their current build and evaluation
 - **Reason:** The standalone engine must be interchangeable with the pinned source implementation.
 - **Priority:** must
 
+#### PRD-P5
+
+Offline evaluation must score caller-supplied embeddings, keep every judgment in the metric
+denominator, and persist only a complete report for the chosen build and matching calibration.
+Preserve the versioned engineering judgments and measured floors without downloading a model.
+
+- **Reason:** A production snapshot needs reproducible evidence for its own release and embedding space.
+- **Priority:** must
+
 ## Release
 
 #### PRD-R1

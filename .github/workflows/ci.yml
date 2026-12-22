@@ -91,16 +91,16 @@ jobs:
           print('python', version)
           assert version.startswith(os.environ['PY'] + '.'), version
           EOF
-      - name: Import the engine with NumPy installed but not loaded
+      - name: Import the evaluator with NumPy installed but not loaded
         run: |
           uv run --frozen python -I - <<'EOF'
           from importlib.util import find_spec
           import sys
 
           assert find_spec('numpy') is not None, 'NumPy is missing from the test environment'
-          import terminology_semantic_index.index
+          import terminology_semantic_index.evaluation
 
-          assert 'numpy' not in sys.modules, 'Importing the engine loaded NumPy'
+          assert 'numpy' not in sys.modules, 'Importing the evaluator loaded NumPy'
           EOF
       - if: matrix.python != '3.14'
         run: uv run --frozen pytest
@@ -229,12 +229,14 @@ jobs:
           from importlib.metadata import distributions
           from pathlib import Path
           import terminology_semantic_index
+          from terminology_semantic_index.evaluation_sets import production_set
           from terminology_semantic_index.index import LocalIndex
 
           where = Path(terminology_semantic_index.__file__)
           assert 'site-packages' in where.parts, where
           assert {item.metadata['Name'] for item in distributions()} == {'terminology-semantic-index'}
           assert LocalIndex(Path('empty-index')).get_active_manifest() is None
+          assert production_set().version == 'ncit-26.11e-sapbert-v1'
           EOF
 
   # Builds the sdist, and the wheel from that sdist, as a release does, and uploads both. A release publishes these

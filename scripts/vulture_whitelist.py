@@ -11,14 +11,11 @@ public_message  # MCP invocation.py:142 projects a storage error without its loc
 get_active_manifest  # MCP index_adapter.py:118 reads the serving snapshot.
 verify_active  # MCP container_entry.py:89 checks readiness without embedding.
 list_builds  # MCP handlers.py:433 serializes the operator build inventory.
-evaluation_inputs  # MCP evaluation.py:146 reads candidate judgments.
-record_evaluation  # MCP evaluation.py:170 commits the candidate evaluation report.
 activate  # MCP tests/test_evaluation_gate.py:93 exercises the portable activation API.
 rebuild  # MCP handlers.py:440 runs the index-rebuild operator.
 upsert_concepts  # MCP handlers.py:407 builds and activates the combined sample.
 get_concept_snapshot  # MCP index_adapter.py:125 reads a concept and its snapshot together.
 search  # MCP evaluation.py:69 evaluates the active snapshot.
-search_build  # MCP evaluation.py:71 evaluates an inactive candidate.
 source_vocabulary  # MCP index_adapter.py:67 reads Concept.to_stored(), including this field.
 retrieved_at  # MCP index_adapter.py:67 reads Concept.to_stored(), including this field.
 built_at  # MCP index_adapter.py:41 projects the manifest timestamp.
