@@ -338,3 +338,10 @@ def test_direct_construction_accepts_boundary_values_and_non_ncit_codes() -> Non
     floor = MetricFloor(0, 1)
     built = replace(_SET, queries=judgments, semantic=floor, hybrid=MetricFloor(0.0, 1.0), embedding_dimensions=1)
     assert (built.queries, built.semantic, built.embedding_dimensions) == (judgments, floor, 1)
+
+
+def test_a_judgment_that_no_search_would_accept_is_refused_when_it_is_made() -> None:
+    # The evaluator strips a query before it searches, so padding does not count.
+    assert GoldQuery('x' * 10_000 + ' ', ('C1',)).query.endswith(' ')
+    with pytest.raises(ValueError, match=r'^A query can have at most 10000 characters$'):
+        _ = GoldQuery('x' * 10_001, ('C1',))

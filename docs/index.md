@@ -14,6 +14,11 @@ offset, and a mode of `bm25`, `vector`, or `hybrid`. Invalid page arguments rais
 before ranking or embedding. With a `status`, a search ranks and counts only the records whose
 stored status equals it.
 
+BM25 matches the first 64 words of a query, and that bounds its work. The worst case, 64 words
+that every field contains, took about 10 seconds on a synthetic store of NCIt's size (214,000
+records, 927,000 fields) on a laptop; an ordinary query took one or two. A service that takes
+queries from users should set its own, lower limit on their length and a timeout.
+
 The caller supplies an [`EmbeddingProvider`](#embedding-provider) for snapshot build and search.
 The package does not load models. It includes a deterministic hashing provider for offline tests
 and development.

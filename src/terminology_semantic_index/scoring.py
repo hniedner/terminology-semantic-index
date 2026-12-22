@@ -52,7 +52,7 @@ class FieldScore(NamedTuple):
     kind: str
 
 
-def _require_bounded(query: str) -> None:
+def require_bounded(query: str) -> None:
     if len(query) > MAX_QUERY_LENGTH:
         raise ValueError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
 
@@ -71,7 +71,7 @@ class PageQuery:
     status: str | None = None
 
     def __post_init__(self) -> None:
-        _require_bounded(self.query)
+        require_bounded(self.query)
         if self.limit < 1:
             raise ValueError('Page limit must be positive')
         if self.offset < 0:
