@@ -95,11 +95,23 @@ def require_distinct(queries: Sequence[GoldQuery]) -> None:
         raise ValueError('Evaluation queries must be distinct')
 
 
+def _require_judgments(value: object) -> None:
+    if not isinstance(value, tuple) or not value:
+        raise ValueError('Evaluation queries must be a nonempty tuple')
+    if not all(isinstance(query, GoldQuery) for query in cast('tuple[object, ...]', value)):
+        raise ValueError('Evaluation queries must be GoldQuery values')
+
+
+def _require_floors(*values: object) -> None:
+    if not all(isinstance(value, MetricFloor) for value in values):
+        raise ValueError('Evaluation floors must be MetricFloor values')
+
+
 @dataclass(frozen=True, slots=True)
 class EvaluationSet:
     """Judgments and floors, with the build identity the floors were measured on.
 
-    ``evaluate_build`` refuses a set without a ``terminology``.
+    ``evaluate_build`` refuses a set without a ``terminology``. A packaged version accepts only its own binding.
     """
 
     version: str
@@ -116,9 +128,9 @@ class EvaluationSet:
 
     def __post_init__(self) -> None:
         _ = _text(self.version, 'version')
-        if not self.queries:
-            raise ValueError('Evaluation queries must be nonempty')
+        _require_judgments(self.queries)
         require_distinct(self.queries)
+        _require_floors(self.semantic, self.hybrid)
         _ = _text(self.embedding_provider, 'embedding provider')
         _ = _text(self.embedding_model, 'embedding model')
         _ = _dimensions(self.embedding_dimensions)
@@ -126,6 +138,11 @@ class EvaluationSet:
         _ = _test_label(self.test_only)
         _ = _optional_text(self.terminology, 'terminology')
         _ = _optional_text(self.embedding_revision, 'embedding revision')
+        stated = {'terminology': self.terminology, 'embedding_revision': self.embedding_revision}
+        if stated != _PACKAGED_BINDINGS.get(self.version, stated):
+            raise ValueError(
+                f'Evaluation set {self.version} was measured with another terminology or embedding revision'
+            )
 
 
 def _floor(value: object) -> MetricFloor:
@@ -170,12 +187,9 @@ def _queries(value: object) -> tuple[GoldQuery, ...]:
 
 
 def _binding(row: dict[str, object], version: str) -> dict[str, str]:
-    """What the set says it was measured with; a packaged version is always bound to its own measurement."""
+    """What the set was measured with; the packaged files do not say, so their versions are looked up."""
     stated = {key: _text(row[key], key.replace('_', ' ')) for key in sorted(_BINDING_KEYS & row.keys())}
-    measured = _PACKAGED_BINDINGS.get(version, stated)
-    if stated.items() - measured.items():
-        raise ValueError(f'Evaluation set {version} was measured with another terminology or embedding revision')
-    return measured
+    return _PACKAGED_BINDINGS.get(version, {}) | stated
 
 
 def parse_set(value: object) -> EvaluationSet:

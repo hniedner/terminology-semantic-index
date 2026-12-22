@@ -259,6 +259,23 @@ def test_one_run_scores_the_build_that_was_active_when_it_started(tmp_path: Path
     assert [result.hit_at_1 for result in results] == [1.0, 1.0, 1.0]
 
 
+def test_a_run_whose_build_is_removed_meanwhile_is_refused(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = ActivatingProvider()
+    _ = store.upsert_concepts([concept('C1', 'alpha')], None, provider)
+
+    def replace_twice() -> None:
+        other = LocalIndex(tmp_path)  # activation keeps one predecessor, so the second removes the evaluated build
+        for code in ('C2', 'C3'):
+            _ = other.activate(other.build([concept(code, 'alpha')], None, provider).build_id)
+
+    provider.pending = replace_twice
+    queries = [GoldQuery('alpha', ('C1',)), GoldQuery('beta', ('C1',))]
+
+    with pytest.raises(IndexEvaluationError, match='build is unavailable'):
+        _ = evaluate_retrieval(store, provider, queries, options=EvaluationOptions(('vector',)))
+
+
 @pytest.mark.parametrize(
     'judgments', [[GoldQuery('alpha', ('C1',))], None], ids=['explicit-judgments', 'default-judgments']
 )
