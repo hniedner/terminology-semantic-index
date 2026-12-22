@@ -1,11 +1,48 @@
 # terminology-semantic-index
 
-A semantic index for terminology records. The NCI Thesaurus (NCIt) is one configured source,
-not the index's identity. This repository will host the index independently of the MCP server;
-see [the extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386).
+[![CI](https://github.com/hniedner/terminology-semantic-index/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/terminology-semantic-index/actions/workflows/ci.yml?query=branch%3Amain)
+[![CodeQL](https://github.com/hniedner/terminology-semantic-index/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/hniedner/terminology-semantic-index/actions/workflows/github-code-scanning/codeql?query=branch%3Amain)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hniedner/terminology-semantic-index/badge)](https://scorecard.dev/viewer/?uri=github.com/hniedner/terminology-semantic-index)
+[![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https://raw.githubusercontent.com/hniedner/terminology-semantic-index/main/pyproject.toml)](pyproject.toml)
+[![Licence: Apache-2.0](https://img.shields.io/github/license/hniedner/terminology-semantic-index)](LICENSE)
 
-This change sets up the package and delivery checks. It does not contain the index or EVS
-reader yet.
+This project is building a general-purpose semantic index for versioned terminology records,
+independent of the MCP server. The NCI Thesaurus (NCIt) is one configured source, not a
+requirement of the index. Today this repository contains the package scaffold and delivery
+checks, but not the index or standalone EVS reader. See the
+[extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386).
+
+## Planned index flow
+
+The [source boundary](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7928111204)
+separates source-specific policy from building and searching snapshots. The
+[Advisor verdict](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7928405424)
+preserves the scorer and caller contract. Reconciliation alone does not establish that
+storage works for another source; that still needs a build, reopen, and search proof.
+
+```mermaid
+flowchart TD
+  S["Source plug-in · pinned release and record pages"] --> R["Reconcile pages · identity, counts and unique keys"]
+  R --> B["Build snapshot · pinned model revision"]
+  B --> E{"Does evaluation pass?"}
+  E -->|Yes| A["Activate snapshot"]
+  A --> Q["Exact search · BM25 and vector scoring"]
+  Q --> P["Results · pinned release and deterministic paging"]
+  R -->|Invalid or incomplete pages| F["Report an explicit failure"]
+  B -->|Build fails| F
+  E -->|No| F
+  Q -->|Release or cursor mismatch| F
+```
+
+## Status
+
+| Area | State | Detail |
+| --- | --- | --- |
+| Package scaffold | In place | [Python metadata and PDM tooling](pyproject.toml), [locked dependencies](pdm.lock), and [Apache-2.0](LICENSE). |
+| Quality gates | In place | [CI](.github/workflows/ci.yml) checks lint, tests and the built wheel. [Audit](.github/workflows/audit.yml), [dependency review](.github/workflows/dependency-review.yml) and CodeQL check dependencies and code. Scorecard is advisory. |
+| Release and docs path | In place | [Tag workflow](.github/workflows/release.yml) is configured. No PyPI release or Pages deployment yet. |
+| Snapshot build and exact search | Planned | [Move the index package](https://github.com/CBIIT/nci-sip-mcp/issues/1386) and preserve [the scorer and caller contract](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7928405424). |
+| Standalone NCIt source reader | Planned | [Read and verify EVS pages for one release](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7929025323). |
 
 ## Develop
 
@@ -22,22 +59,7 @@ pdm run docs-build
 The test command enforces 95% package coverage with branch measurement enabled. CI builds the
 wheel and sdist and smoke-tests the wheel in a separate environment.
 
-## Delivery
+## Release and security
 
-The [documentation](https://hniedner.github.io/terminology-semantic-index/) is deployed from
-a release tag by GitHub Actions. Only an authorized `vX.Y.Z` tag on `main` matching the package
-version can start publication. The release workflow tests and builds before requesting review
-in the `pypi` environment. Only the PyPI upload job has PyPI OIDC access; no PyPI API token is
-stored. This scaffold does not create a tag or upload a package.
-
-The owner configures the `main` and `v*` rulesets, enables the dependency graph and CodeQL
-default setup (Python and Actions), selects GitHub Actions as the Pages source, and configures
-the `github-pages` deployment environment for release tags. Use pull requests and squash
-merges with the PR title as the commit subject. Require `test`, `pip-audit`, `dependency-review`,
-`CodeQL` and `conventional commit subject`; Scorecard is advisory. For `pypi`, require a reviewer,
-allow only `v*` tags, and register the trusted publisher for this repository's `release.yml`
-workflow and `pypi` environment in PyPI. Keep repository artifact retention at or above 35 days
-so Pages can deploy after a PyPI approval wait.
-
-Licensed under [Apache-2.0](LICENSE).
-Report vulnerabilities through the private channel in the [security policy](SECURITY.md).
+- **Release:** The [tag workflow](.github/workflows/release.yml) publishes to PyPI after approval, then deploys Pages. See [maintainer settings](CONTRIBUTING.md).
+- **Security:** Report vulnerabilities privately through the [security policy](SECURITY.md), not in a public issue or PR.
