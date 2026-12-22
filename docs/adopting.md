@@ -52,13 +52,15 @@ The pinned commit is `6c7c5d9`.
 
 ### Interface
 
+The parts that `nci-sip-mcp` uses:
+
 | At the pin | Now |
 | --- | --- |
 | `LocalIndex(data_dir, on_event=...)` | `LocalIndex(data_dir, profile=ncit.PROFILE, on_event=...)` |
 | `records.Concept`, `evaluation_sets.production_set` | `ncit.Concept`, `ncit.production_set` |
-| `build(concepts, date, provider, expected_release_version)` | `build(records, release, provider, *, build_kind)`. Convert each concept with `Concept.to_record()`; `release` is a `SourceRelease`. |
+| `build(concepts, date, provider, expected_release_version, *, build_kind)` | `build(records, release, provider, *, build_kind)`. Convert each concept with `Concept.to_record()`; `release` is a `SourceRelease`. |
 | `upsert_concepts` | `upsert_records`, with records and a release as for `build` |
-| `get_concept_snapshot` | `get_record_snapshot`, which returns a `StoredRecord` |
+| `get_concept_snapshot` | `get_record_snapshot`. It still returns a pair, now of the manifest and a `StoredRecord`; each can be `None`. Convert the record with `Concept.from_record`. |
 | `SearchHit.concept` | `SearchHit.record`; `Concept.from_record(hit.record)` gives the concept |
 | `PageQuery.retired_status` | `PageQuery.status`, at the same position |
 | `IndexCursorError.details`: `cursorRelease`, `currentRelease` | `requested`, `served` |
@@ -68,8 +70,8 @@ The pinned commit is `6c7c5d9`.
 
 - **Error details:** the server forwards `details` unchanged, so it must map the new keys to the ones in
   its responses.
-- **A new event:** `index_evaluation_regressed` says that a build which was approved before failed a
-  later evaluation. The server logs events that it does not know as information; this one is a warning.
+- **A new event:** `index_evaluation_regressed` says that a build which was activated before failed
+  a later evaluation. The server logs events that it does not know as information; this one is a warning.
 - **Next steps:** messages no longer name commands such as `index-rebuild`. Where a build has
   `needs_rebuild`, the server should name its command. `IndexCapabilityError` has other causes too, such
   as missing NumPy or an old SQLite version.

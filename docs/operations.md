@@ -134,8 +134,8 @@ python -c "import sqlite3; print(sqlite3.sqlite_version)"
 ```
 
 - **Minimum:** 3.37.2. An older version is refused when a store is opened.
-- **Tested:** the engine's tests pass with 3.40.0 (Python 3.14 of Amazon Linux 2023), 3.46.1 (the
-  `python:3.14-slim` image), 3.53.1 and 3.55.0. The CI job `tests` prints its version.
+- **Tested:** the engine's tests pass with 3.37.2, 3.40.0 (Python 3.14 of Amazon Linux 2023), 3.46.1
+  (the `python:3.14-slim` image), 3.53.1 and 3.55.0. The CI job `tests` prints its version.
 - **WAL-reset bug:** SQLite describes [a rare bug](https://sqlite.org/wal.html#the_wal_reset_bug)
   that can damage a database in WAL mode when two connections write or run a checkpoint at the same
   instant. It affects 3.7.0 to 3.51.2. It is fixed in 3.51.3 and later, and in 3.44.6 and 3.50.7.
