@@ -37,6 +37,35 @@ def test_no_job_of_a_tag_run_restores_a_cache() -> None:
     assert {value for name, value in settings if name in {'dist', 'dist-check'}} == {False}
 
 
+def test_coverage_consumes_the_single_ci_data_file_and_keeps_the_diff_gate() -> None:
+    jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
+    upload = jobs['tests']['steps'][-1]
+    assert upload['if'] == "matrix.python == '3.14'"
+    assert upload['with'] == {
+        'name': 'coverage-tests',
+        'path': '.coverage',
+        'include-hidden-files': True,
+        'if-no-files-found': 'error',
+        'retention-days': 7,
+    }
+    coverage = jobs['coverage']
+    assert coverage['needs'] == 'tests'
+    download, report, _ = coverage['steps'][-3:]
+    assert re.fullmatch(r'actions/download-artifact@[0-9a-f]{40}', download['uses'])
+    assert download['with'] == {'name': upload['with']['name'], 'path': '.'}
+    assert report['env'] == {'BASE': '${{ github.event.pull_request.base.sha || github.event.before }}'}
+    assert report['run'].splitlines() == [
+        'test -s .coverage',
+        'uv run --frozen coverage report',
+        'uv run --frozen coverage xml',
+        'if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then',
+        '  echo "This event names no base commit (a new branch or tag, or a manual run): comparing with HEAD~1."',
+        '  BASE=HEAD~1',
+        'fi',
+        'uv run --frozen diff-cover coverage.xml --compare-branch="$BASE" --fail-under=95',
+    ]
+
+
 def test_codecov_is_informational_and_only_coverage_gets_oidc_in_ci() -> None:
     jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
     assert {name for name, job in jobs.items() if 'id-token' in job.get('permissions', {})} == {'coverage'}

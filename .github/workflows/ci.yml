@@ -342,13 +342,13 @@ jobs:
       - run: uv sync --locked
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: coverage-*
-          path: legs
-      - name: Combined coverage, then coverage of the changed lines
+          name: coverage-tests
+          path: .
+      - name: Report coverage and enforce coverage of the changed lines
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          uv run --frozen coverage combine legs/*/.coverage
+          test -s .coverage
           uv run --frozen coverage report
           uv run --frozen coverage xml
           if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
