@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 from .errors import IndexEvaluationError
 from .evaluation_sets import GoldQuery
-from .evaluation_sets import production_set
 from .evaluation_sets import require_distinct
 from .index import PageQuery
 from .index import evaluation_identity
@@ -152,27 +151,21 @@ def _metrics(ranks: list[int | None]) -> tuple[float, float, float]:
 def evaluate_retrieval(
     index: LocalIndex,
     embedding_provider: EmbeddingProvider,
-    gold_queries: Iterable[GoldQuery] | None = None,
+    gold_queries: Iterable[GoldQuery],
     *,
     options: EvaluationOptions = _DEFAULT_OPTIONS,
 ) -> list[EvaluationResult]:
-    """Score explicit judgments or the shipped NCIt set against one build.
+    """Score judgments against one build.
 
     Without ``options.build_id`` the run scores the build that is active when it starts, also if another build is
     activated meanwhile; if that build is removed, the next query raises. Every returned rank comes from that one build.
     The results do not name it; pass its id to choose it.
     """
-    calibration = None
-    if gold_queries is None:
-        calibration = production_set()
-        gold_queries = calibration.queries
     queries = list(gold_queries)
     if not queries:
         raise ValueError('Evaluation queries must be nonempty')
     require_distinct(queries)
     manifest, _ = index.evaluation_inputs(options.build_id, set())
-    if calibration is not None:
-        _require_terminology(calibration, manifest)
     target = _Target(index, embedding_provider, manifest.build_id)
     return [_evaluate_mode(target, queries, mode, options.limit) for mode in options.modes]
 

@@ -229,8 +229,8 @@ jobs:
           from importlib.metadata import distributions
           from pathlib import Path
           import terminology_semantic_index
-          from terminology_semantic_index.evaluation_sets import production_set
           from terminology_semantic_index.index import LocalIndex
+          from terminology_semantic_index.ncit import production_set
 
           where = Path(terminology_semantic_index.__file__)
           assert 'site-packages' in where.parts, where
