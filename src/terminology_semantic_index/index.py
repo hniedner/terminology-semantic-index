@@ -179,7 +179,7 @@ def _supplied_entry(record: SourceRecord, release: SourceRelease, identity: Iden
     reserved = {'code': record.key, 'terminology': release.source, 'release_version': release.version}
     payload = record.payload | {key: value for key, value in reserved.items() if key not in record.payload}
     identity.require_supplied(payload, reserved)
-    return _Entry(record.key, json.dumps(payload), _require_text(record), record.status)
+    return _Entry(record.key, json.dumps(payload, allow_nan=False), _require_text(record), record.status)
 
 
 def _projected_entry(code: str, payload: str, project: Projection) -> _Entry:
@@ -192,6 +192,17 @@ def _require_text(record: SourceRecord) -> list[tuple[str, str]]:
     if not fields:
         raise IndexBuildError(f'Record {record.key} has no indexable text')
     return fields
+
+
+def _vector_kinds(conn: sqlite3.Connection, build_id: str, code: str) -> list[int] | None:
+    """The field kinds a record's vectors were stored for, in order of kind, or none without vectors."""
+    row = cast(
+        'tuple[bytes] | None',
+        conn.execute(
+            'SELECT CAST(kinds AS BLOB) FROM concept_vectors WHERE build_id = ? AND code = ?', (build_id, code)
+        ).fetchone(),
+    )
+    return None if row is None else sorted(row[0])
 
 
 def _claimed(entries: Iterable[_Entry]) -> Generator[_Entry]:
@@ -702,12 +713,20 @@ class LocalIndex:
         return (_projected_entry(code, payload, project) for code, payload, _ in rows)
 
     def _stored_fields(self, conn: sqlite3.Connection, build_id: str, code: str) -> list[tuple[str, str]]:
+        """The indexable fields of a stored record, refused unless they are the ones its vectors were made from."""
         rows = conn.execute(
-            'SELECT kind, text FROM fields WHERE build_id = ? AND code = ? ORDER BY position', (build_id, code)
+            "SELECT kind, text FROM fields WHERE build_id = ? AND code = ? AND typeof(text) = 'text' ORDER BY position",
+            (build_id, code),
         )
-        fields = indexed_fields(cast('tuple[str, str]', tuple(row)) for row in cast('Iterable[sqlite3.Row]', rows))
-        if not fields:
-            raise IndexStorageError(f'The stored record {code} has no field rows', index_file=self.db_path)
+        damaged = IndexStorageError(
+            f'The field rows of record {code} do not match its stored vectors', index_file=self.db_path
+        )
+        try:
+            fields = indexed_fields(cast('tuple[str, str]', tuple(row)) for row in cast('Iterable[sqlite3.Row]', rows))
+        except IndexBuildError as error:
+            raise damaged from error
+        if _vector_kinds(conn, build_id, code) != [FIELD_KINDS.index(kind) for kind, _ in fields]:
+            raise damaged
         return fields
 
     def upsert_records(
