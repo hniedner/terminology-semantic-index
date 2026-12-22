@@ -33,6 +33,7 @@ _VECTOR_BATCH_SIZE = 256
 _PRIORITY = {kind: number for number, kind in enumerate(FIELD_KINDS)}
 _ORDINALS = bytes(_PRIORITY.values())
 _WEIGHTS = {'bm25': (1.0, 0.0), 'vector': (0.0, 1.0), 'hybrid': (0.55, 0.45)}
+SEARCH_MODES = tuple(_WEIGHTS)
 _BM25_INSERT = 'INSERT INTO query_bm25 SELECT rowid, -bm25({table}) FROM {table} WHERE {table} MATCH ?'
 
 # The owner-approved 64-token prefix bounds SQLite OR-expression work, not vector input.
