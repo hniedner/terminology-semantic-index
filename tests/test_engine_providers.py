@@ -1,5 +1,6 @@
 """Offline contracts for the hashing provider and vector storage."""
 
+from array import array
 from collections.abc import Sequence
 import struct
 from typing import cast
@@ -31,6 +32,11 @@ def array_row(values: Sequence[float]) -> Sequence[float]:
 
 def test_caller_array_is_stored_as_little_endian_float32() -> None:
     assert vector_bytes(array_row([0.25, -0.5, 0.1, -0.0])) == struct.pack('<ffff', 0.25, -0.5, 0.1, -0.0)
+
+
+def test_standard_library_array_is_stored_as_a_numeric_sequence() -> None:
+    vector = array('f', [0.25, -0.5, -0.0])
+    assert vector_bytes(vector) == struct.pack('<fff', 0.25, -0.5, -0.0)
 
 
 @pytest.mark.parametrize(

@@ -167,6 +167,43 @@ def test_schema_five_rejects_bad_vectors_without_partial_migration(
     assert _contents(path) == before
 
 
+@pytest.mark.parametrize('case', ['repartitioned', 'empty', 'unknown-width', 'invalid-manifest-width'])
+def test_schema_five_refuses_field_width_mismatches_without_losing_json(tmp_path: Path, case: str) -> None:
+    path = _legacy_file(tmp_path, 5)
+    with closing(sqlite3.connect(path)) as db, db:
+        if case == 'repartitioned':
+            # The concatenated length is correct even though both field boundaries are wrong.
+            _ = db.executemany('UPDATE fields SET vector = ? WHERE id = ?', [('[1]', 3), ('[2,3,4]', 7)])
+        elif case == 'empty':
+            _ = db.execute("UPDATE fields SET vector = '[]' WHERE id = 12")
+        elif case == 'unknown-width':
+            _ = db.execute("UPDATE manifests SET payload=json_remove(payload, '$.embedding_dimensions')")
+            _ = db.execute("UPDATE fields SET vector = '[1]' WHERE id = 2")
+        else:
+            _ = db.execute("UPDATE manifests SET payload=json_set(payload, '$.embedding_dimensions', '2')")
+    before = _contents(path)
+
+    with pytest.raises(IndexCompatibilityError, match='field vector width'):
+        _ = LocalIndex(tmp_path)
+    assert _contents(path) == before
+
+
+def test_schema_five_checks_each_build_without_recording_an_unknown_width(tmp_path: Path) -> None:
+    path = _legacy_file(tmp_path, 5)
+    with closing(sqlite3.connect(path)) as db, db:
+        _ = db.execute("UPDATE manifests SET payload=json_remove(payload, '$.embedding_dimensions')")
+        _ = db.execute("UPDATE fields SET vector = '[-1,0,0]' WHERE id = 15")
+    _ = LocalIndex(tmp_path)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT json_type(payload, '$.embedding_dimensions') FROM manifests").fetchall() == [
+            (None,),
+            (None,),
+        ]
+        assert db.execute('SELECT vector FROM concept_vectors WHERE build_id = ?', (BACKUP,)).fetchall() == [
+            (struct.pack('<3f', -1.0, 0.0, 0.0),)
+        ]
+
+
 def test_newer_schema_is_refused_without_mutation(tmp_path: Path) -> None:
     path = _legacy_file(tmp_path, 5)
     with closing(sqlite3.connect(path)) as db, db:

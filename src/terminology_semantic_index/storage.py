@@ -21,6 +21,7 @@ from typing import NotRequired
 from typing import Protocol
 from typing import TypedDict
 from typing import cast
+from typing import runtime_checkable
 import unicodedata
 from uuid import uuid4
 
@@ -39,6 +40,7 @@ SCHEMA_VERSION = 6
 FIELD_KINDS = ('name', 'synonym', 'definition')
 
 
+@runtime_checkable
 class _ArrayRow(Protocol):
     def astype(self, _dtype: str, /) -> _ArrayRow: ...
     def tobytes(self) -> bytes: ...
@@ -50,7 +52,7 @@ class _FiniteMask(Protocol):
 
 def vector_bytes(vector: Sequence[float]) -> bytes:
     """Round all providers consistently to the stored little-endian float32 format."""
-    if hasattr(vector, 'tobytes'):  # a NumPy row from a model provider
+    if isinstance(vector, _ArrayRow):  # NumPy row, not just a byte-exporting sequence
         return _array_bytes(vector)
     if not all(math.isfinite(value) for value in vector):
         raise IndexCompatibilityError('An embedding contains non-finite values')
@@ -60,8 +62,7 @@ def vector_bytes(vector: Sequence[float]) -> bytes:
         raise IndexCompatibilityError('An embedding value cannot be stored as float32') from None
 
 
-def _array_bytes(row: object) -> bytes:
-    vector = cast('_ArrayRow', row)
+def _array_bytes(vector: _ArrayRow) -> bytes:
     np = import_module('numpy')  # an array exists only where NumPy is installed
     isfinite: Callable[[_ArrayRow], _FiniteMask] = cast('Callable[[_ArrayRow], _FiniteMask]', np.isfinite)
     suppress_overflow = cast('type[errstate]', np.errstate)
@@ -208,8 +209,10 @@ def _migrate_field_vectors(conn: sqlite3.Connection) -> None:
     rows = _rows(
         conn.execute('SELECT id, build_id, code, kind, text, vector FROM json_fields ORDER BY build_id, code, id')
     )
-    for (build, code), fields in groupby(rows, lambda row: (_text(row, 'build_id'), _text(row, 'code'))):
-        _migrate_concept_vectors(conn, build, code, fields)
+    for build, build_rows in groupby(rows, lambda row: _text(row, 'build_id')):
+        width = _legacy_field_width(conn, build)
+        for code, fields in groupby(build_rows, lambda row: _text(row, 'code')):
+            width = _migrate_concept_vectors(conn, build, code, fields, width)
     for statement in (
         'DROP TABLE json_fields',
         'DROP TABLE vector_lsh',
@@ -221,26 +224,47 @@ def _migrate_field_vectors(conn: sqlite3.Connection) -> None:
         _ = conn.execute(statement)
 
 
+def _legacy_field_width(conn: sqlite3.Connection, build: str) -> int | None:
+    rows = _rows(
+        conn.execute(
+            "SELECT json_extract(payload, '$.embedding_dimensions') FROM manifests WHERE build_id = ?", (build,)
+        )
+    )
+    row = next(rows, None)
+    width: object = row[0] if row is not None else None
+    if width is not None and not isinstance(width, int):
+        raise IndexCompatibilityError('Schema-5 manifest has invalid field vector width; repair before migration')
+    return width
+
+
 def _migrate_concept_vectors(
     conn: sqlite3.Connection,
     build: str,
     code: str,
     rows: Iterable[sqlite3.Row],
-) -> None:
+    width: int | None,
+) -> int | None:
     vectors: list[bytes] = []
     kinds: list[int] = []
     for position, row in enumerate(rows):
         kind = _text(row, 'kind')
+        vector = cast('list[float]', json.loads(_text(row, 'vector')))
+        if not vector or (width is not None and len(vector) != width):
+            raise IndexCompatibilityError(
+                'Schema-5 field vector width does not match its build; repair before migration'
+            )
+        width = len(vector)  # Check the whole build without rewriting a manifest that records no width.
         _ = conn.execute(
             'INSERT INTO fields VALUES (?, ?, ?, ?, ?, ?)',
             (cast('int', row['id']), build, code, kind, _text(row, 'text'), position),
         )
-        vectors.append(vector_bytes(cast('list[float]', json.loads(_text(row, 'vector')))))
+        vectors.append(vector_bytes(vector))
         kinds.append(FIELD_KINDS.index(kind))
     _ = conn.execute(
         'INSERT INTO concept_vectors VALUES (?, ?, ?, ?)',
         (build, code, bytes(kinds), b''.join(vectors)),
     )
+    return width
 
 
 def _legacy_active(rows: list[sqlite3.Row]) -> str | None:

@@ -277,6 +277,24 @@ def test_filtering_all_records_returns_empty_page_of_the_same_build(tmp_path: Pa
     assert manifest == store.verify_active(provider)
 
 
+@pytest.mark.parametrize(
+    ('limit', 'mode', 'offset', 'message'),
+    [
+        (1, 'bm25', -1, 'offset must be nonnegative'),
+        (0, 'vector', 0, 'limit must be positive'),
+        (1, 'unknown', 0, 'mode must be one of'),
+    ],
+    ids=['negative-offset', 'zero-limit', 'unknown-mode'],
+)
+def test_search_refuses_invalid_page_parameters(
+    tmp_path: Path, limit: int, mode: str, offset: int, message: str
+) -> None:
+    _ = sqlite_file(tmp_path)
+    store = LocalIndex(tmp_path)
+    with pytest.raises(ValueError, match=message):
+        _ = store.search_page(PageQuery('alpha', limit, mode, offset), HashingEmbeddingProvider())
+
+
 def test_fresh_build_filters_by_the_status_in_the_raw_record(tmp_path: Path) -> None:
     retired = replace(concept('C1', 'alpha', '', ''), raw={'conceptStatus': 'retired-test'})
     active = concept('C2', 'alpha', '', '')

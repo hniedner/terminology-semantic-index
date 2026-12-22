@@ -836,13 +836,14 @@ class LocalIndex:
         mode: str = 'hybrid',
     ) -> tuple[list[SearchHit], IndexManifest]:
         """Evaluate a completed candidate without changing activation or rollback state."""
+        page = PageQuery(query, limit, mode)
         with self._connect() as conn:
             _ = conn.execute('PRAGMA temp_store = FILE')
             _ = conn.execute('BEGIN')
             manifest = _completed_manifest(conn, build_id)
             _require_searchable(manifest, provider)
             self._require_revision(manifest, provider)
-            hits, _ = _ranked_page(conn, manifest, provider, PageQuery(query, limit, mode))
+            hits, _ = _ranked_page(conn, manifest, provider, page)
             return hits, manifest
 
     def _searchable_manifest(

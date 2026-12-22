@@ -48,11 +48,21 @@ class FieldScore(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class PageQuery:
+    """A ranked page with a positive limit, nonnegative offset and supported scoring mode."""
+
     query: str
     limit: int
     mode: str
     offset: int = 0
     retired_status: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.limit < 1:
+            raise ValueError('Page limit must be positive')
+        if self.offset < 0:
+            raise ValueError('Page offset must be nonnegative')
+        if self.mode not in _WEIGHTS:
+            raise ValueError(f'Search mode must be one of: {", ".join(_WEIGHTS)}')
 
 
 @dataclass(frozen=True, slots=True)
