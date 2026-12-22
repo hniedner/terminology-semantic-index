@@ -80,7 +80,7 @@ class IndexManifest:
         """Ignore unknown stored fields, preserving legacy defaults."""
         known = {item.name for item in fields(cls)}
         stored: object = {key: value for key, value in payload.items() if key in known}
-        # The stored manifest shape is the writer's contract, not an MCP DTO.
+        # The stored manifest shape is the writer's contract, not a transport type.
         return cls(**cast('_StoredManifest', cast('object', stored)))
 
     def embedding_matches(self, provider: str, model: str, dimensions: int | None = None) -> bool:

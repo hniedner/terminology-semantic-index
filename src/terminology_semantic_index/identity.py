@@ -35,9 +35,9 @@ _RECORD_CONFLICT = (
 )
 
 _SUPPLIED_CONFLICTS = {
-    'code': 'The payload of a supplied concept holds another code',
-    'terminology': 'Cannot mix concept sources in one index build',
-    'release_version': 'Cannot mix concept release versions in one index build',
+    'code': 'The payload of a supplied record holds another key',
+    'terminology': 'Cannot mix sources in one index build',
+    'release_version': 'Cannot mix release versions in one index build',
 }
 
 
@@ -79,7 +79,7 @@ class IdentityRule:
                 raise IndexBuildError(problem)
         expected = {'source': reserved['terminology'], 'version': reserved['release_version']}
         if any(_differs(payload, keys, expected[identity]) for keys, identity in self._paths):
-            raise IndexBuildError('The supplied concept has conflicting raw identity')
+            raise IndexBuildError('A supplied record holds another source or version at an identity path')
 
     def require_stored(
         self, conn: sqlite3.Connection, manifest: IndexManifest, *, requested_source: str | None = None

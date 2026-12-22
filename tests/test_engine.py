@@ -298,7 +298,7 @@ def test_filtering_all_records_returns_empty_page_of_the_same_build(tmp_path: Pa
     _ = sqlite_file(tmp_path)
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
-    filtered, total, manifest = store.search_page(PageQuery('alpha', 2, 'vector', retired_status='not-found'), provider)
+    filtered, total, manifest = store.search_page(PageQuery('alpha', 2, 'vector', status='not-found'), provider)
     assert filtered == [] and total == 0
     assert manifest == store.verify_active(provider)
 
@@ -328,7 +328,7 @@ def test_fresh_build_filters_by_the_status_in_the_raw_record(tmp_path: Path) -> 
     store = ncit_index(tmp_path)
     _ = store.upsert_records(*supplied([retired, active], DATE), provider)
 
-    hits, total, _ = store.search_page(PageQuery('alpha', 10, 'vector', retired_status='retired-test'), provider)
+    hits, total, _ = store.search_page(PageQuery('alpha', 10, 'vector', status='retired-test'), provider)
     assert ([hit.record.key for hit in hits], total) == (['C1'], 1)
 
 
@@ -396,9 +396,9 @@ def test_empty_and_mismatched_release_builds_do_not_write(tmp_path: Path, operat
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     build = store.build if operation == 'build' else store.upsert_records
-    with pytest.raises(IndexBuildError, match='No concepts were provided'):
+    with pytest.raises(IndexBuildError, match=r'^No records were provided for indexing$'):
         _ = build([], SourceRelease(SOURCE, RELEASE, DATE), provider)
-    with pytest.raises(IndexBuildError, match='Cannot mix concept release versions'):
+    with pytest.raises(IndexBuildError, match=r'^Cannot mix release versions in one index build$'):
         _ = build(supplied(records())[0], SourceRelease(SOURCE, 'different-release', DATE), provider)
     assert store.list_builds() == []
 
@@ -408,18 +408,27 @@ def test_empty_and_mismatched_release_builds_do_not_write(tmp_path: Path, operat
     [
         (lambda: (replace(records()[0], release_version=''),), 'must include a release version'),
         (lambda: (replace(records()[0], terminology=' '),), 'must include a source'),
-        (lambda: (records()[0], replace(records()[1], terminology='other')), 'Cannot mix concept sources'),
-        (lambda: (records()[0], replace(records()[1], release_version='other')), 'Cannot mix concept release versions'),
-        (lambda: (records()[0], records()[0]), 'missing or duplicate concept code'),
-        (lambda: (replace(records()[0], code=''),), 'missing or duplicate concept code'),
+        (lambda: (records()[0], replace(records()[1], terminology='other')), '^Cannot mix sources in one index build$'),
+        (
+            lambda: (records()[0], replace(records()[1], release_version='other')),
+            '^Cannot mix release versions in one index build$',
+        ),
+        (lambda: (records()[0], records()[0]), 'missing or duplicate record key'),
+        (lambda: (replace(records()[0], code=''),), 'missing or duplicate record key'),
         (lambda: (replace(records()[0], preferred_name='', evidence={}),), 'has no indexable text'),
         (
             lambda: (replace(records()[0], terminology='ncit', raw={'terminology': 'other'}),),
-            'conflicting raw identity',
+            'another source or version at an identity path',
         ),
-        (lambda: (replace(records()[0], terminology='ncit', raw={'version': 'other'}),), 'conflicting raw identity'),
-        (lambda: (replace(records()[0], raw={'terminology': 'other'}),), 'conflicting raw identity'),
-        (lambda: (replace(records()[0], raw={'version': None}),), 'conflicting raw identity'),
+        (
+            lambda: (replace(records()[0], terminology='ncit', raw={'version': 'other'}),),
+            'another source or version at an identity path',
+        ),
+        (
+            lambda: (replace(records()[0], raw={'terminology': 'other'}),),
+            'another source or version at an identity path',
+        ),
+        (lambda: (replace(records()[0], raw={'version': None}),), 'another source or version at an identity path'),
     ],
 )
 def test_invalid_build_inputs_never_complete_or_activate(
@@ -435,7 +444,7 @@ def test_index_checks_release_cursor_and_provider_before_serving(tmp_path: Path)
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     query = PageQuery('alpha', 2, 'bm25')
-    with pytest.raises(NoActiveIndexError, match='No active NCIt index'):
+    with pytest.raises(NoActiveIndexError, match=r'^No active index is available$'):
         _ = store.search_page(query, provider)
     assert store.get_record_snapshot('C1') == (None, None)
     active = store.upsert_records(*supplied(records(), DATE), provider)
@@ -590,7 +599,7 @@ def activate_evaluated(store: LocalIndex, provider: HashingEmbeddingProvider) ->
 
 def test_unknown_candidates_and_no_op_activation_do_not_change_active_state(tmp_path: Path) -> None:
     store = ncit_index(tmp_path)
-    with pytest.raises(NoActiveIndexError, match='No active NCIt index'):
+    with pytest.raises(NoActiveIndexError, match=r'^No active index is available$'):
         _ = store.evaluation_inputs(None, set())
     with pytest.raises(IndexEvaluationError, match='Evaluation build is unavailable'):
         _ = store.evaluation_inputs('missing', set())
@@ -776,7 +785,9 @@ def test_legacy_rebuild_requirement_is_preserved_in_reads_and_sample(tmp_path: P
     update_payload(path, 'manifest', {'needs_rebuild': True})
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
-    with pytest.raises(IndexCapabilityError, match='index-rebuild with this build id'):
+    with pytest.raises(
+        IndexCapabilityError, match=r'^Rebuild this build and activate the result to enable field search$'
+    ):
         _ = store.search('alpha', provider)
-    with pytest.raises(IndexCapabilityError, match='before updating a legacy sample'):
+    with pytest.raises(IndexCapabilityError, match='before updating its sample'):
         _ = store.upsert_records(*supplied(records(), DATE), provider)

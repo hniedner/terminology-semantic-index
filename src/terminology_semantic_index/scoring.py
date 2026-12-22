@@ -50,13 +50,16 @@ class FieldScore(NamedTuple):
 
 @dataclass(frozen=True, slots=True)
 class PageQuery:
-    """A ranked page with a positive limit, nonnegative offset and supported scoring mode."""
+    """A ranked page with a positive limit, nonnegative offset and supported scoring mode.
+
+    With a ``status``, only records whose stored status equals it are ranked and counted.
+    """
 
     query: str
     limit: int
     mode: str
     offset: int = 0
-    retired_status: str | None = None
+    status: str | None = None
 
     def __post_init__(self) -> None:
         if self.limit < 1:
@@ -306,8 +309,8 @@ def _vector_page(
 ) -> tuple[list[tuple[str, FieldScore]], int]:
     numpy = _numpy()
     vector = _query(values)
-    codes = _eligible_codes(conn, manifest.build_id, page.retired_status)
-    fields = _scan(conn, manifest, page.retired_status, vector, dict(zip(codes, range(len(codes)), strict=True)))
+    codes = _eligible_codes(conn, manifest.build_id, page.status)
+    fields = _scan(conn, manifest, page.status, vector, dict(zip(codes, range(len(codes)), strict=True)))
     raw, bm25 = fields.cosines, fields.bm25
     if not len(raw):
         return [], 0
@@ -343,7 +346,7 @@ def _bm25_page(
     lexical: _LexicalMatches,
 ) -> tuple[list[tuple[str, FieldScore]], int]:
     best: dict[str, FieldScore] = {}
-    for code, kind, value in _bm25_rows(conn, manifest.build_id, page.retired_status):
+    for code, kind, value in _bm25_rows(conn, manifest.build_id, page.status):
         _require_kind(kind, manifest.index_path)
         score = _normal(value, lexical.limits)
         candidate = FieldScore(score, score, 0.0, kind)
@@ -368,7 +371,7 @@ def rank_page(
     """Keep numeric field scores, never the full vector matrix or a sorted full ranking."""
     lexical = _LexicalMatches(
         _bm25(conn, manifest.build_id, page.query, page.mode),
-        _exact(conn, manifest.build_id, page.query, page.retired_status),
+        _exact(conn, manifest.build_id, page.query, page.status),
     )
     if vector is None:
         return _bm25_page(conn, manifest, page, lexical)

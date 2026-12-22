@@ -190,7 +190,7 @@ def require_migratable(conn: sqlite3.Connection, project: Projection | None) -> 
 
 
 def migrate(conn: sqlite3.Connection, project: Projection | None) -> None:
-    """Retain every legacy raw concept and manifest, without relabelling its vectors."""
+    """Retain every legacy record and manifest, without relabelling its vectors."""
     if not holds_index(conn):
         create_schema(conn)
         return
@@ -219,7 +219,7 @@ def _migrate_legacy(conn: sqlite3.Connection, project: Projection) -> None:
     if conn.execute(
         'SELECT 1 WHERE (SELECT COUNT(*) FROM legacy_concepts) != (SELECT COUNT(*) FROM concepts)'
     ).fetchone():
-        raise IndexCompatibilityError('Legacy index has concepts without a manifest; repair before migration')
+        raise IndexCompatibilityError('Legacy index has records without a manifest; repair before migration')
     _ = conn.execute('DROP TABLE legacy_concepts')
     _ = conn.execute('DROP TABLE legacy_manifests')
 
