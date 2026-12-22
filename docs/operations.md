@@ -34,11 +34,12 @@ storage. File names here are the ones of the NCIt profile.
 
 4. **Record** the SHA-256 of the copy (`sha256sum /release/new/nci_si.sqlite3`), and keep it where
    nobody who can change the copy can change it.
-5. **Serve:** put the file into a new, empty directory on the server. The service account needs read
-   permission on the file, and read and search permission (`r-x`) on the directory. It must own
-   neither, because an owner can give itself write permission again. Compare the file's SHA-256 with the recorded one, then start the service on this
-   directory. The directory and the file can be read-only, and so can the whole file system except a
-   [temporary directory](#space-and-time).
+5. **Serve:** put the file into a new, empty directory on the server. The service account needs
+   read permission on the file, and read and search permission (`r-x`) on the directory. It must
+   own neither, because an owner can give itself write permission again. Compare the file's
+   SHA-256 with the recorded one, then start the service on this directory. The directory and the
+   file can be read-only, and so can the whole file system except a [temporary
+   directory](#space-and-time).
 
 **Replace a store:** publish it into another new directory and restart the service with that
 directory. Never copy a file over a store that exists. Keep the old directory: to go back, restart
