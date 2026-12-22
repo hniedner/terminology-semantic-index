@@ -7,10 +7,10 @@ incompatibly, include `!` in the title (for example `fix(api)!: ...`); the squas
 
 ## Maintainer settings
 
-- **Main:** Require pull requests. Protect against force-pushes and deletion. After the new
-  workflows land, require `gate` and `dependency-review` and keep the CodeQL code-scanning rule
-  on `main`. Keep the dependency graph and CodeQL default setup for Python and Actions enabled.
-  Scorecard and Codecov are advisory; Codecov uses OIDC, not a stored token.
+- **Main:** Require pull requests and up-to-date branches. Protect against force-pushes and
+  deletion. Keep the dependency graph and CodeQL `code_scanning` rule enabled. See the
+  [required checks](#required-checks). Scorecard and Codecov are advisory; Codecov uses OIDC,
+  not a stored token.
 - **Release tags:** The creation ruleset allows only repository admins to bypass the `v*` tag
   creation restriction. The separate immutability ruleset has no bypass for updates, force
   pushes, or deletion of `v*` tags. The Actions workflow receives no permission to create tags.
@@ -33,3 +33,25 @@ incompatibly, include `!` in the title (for example `fix(api)!: ...`); the squas
 - **Pages:** Select GitHub Actions as the source, with `v*` tag deployments allowed in the
   `github-pages` environment. Keep repository artifact retention at or above 35 days so Pages
   can still deploy after a PyPI approval wait.
+
+### Required checks
+
+After the CodeQL switch, ruleset `30165827` requires these GitHub Actions contexts:
+
+| Exact context | Producer |
+| --- | --- |
+| `gate` | CI |
+| `dependency-review` | Dependency Review |
+| `Analyze (actions)` | CodeQL (integration 15368) |
+| `Analyze (python)` | CodeQL (integration 15368) |
+
+[CodeQL](.github/workflows/codeql.yml) runs the default suite for Actions and Python on pull
+requests, pushes to `main`, and weekly. The workflow is separate from CI so the release workflow's
+CI call does not need `security-events: write`.
+
+For the [#1399 switch](https://github.com/CBIIT/nci-sip-mcp/issues/1399), the Coordinator waits
+for Advisor PASS with the introducing PR open, disables default setup, and reruns both jobs.
+Before editing the ruleset, confirm both uploads for the current PR merge commit under analysis
+key `.github/workflows/codeql.yml:analyze`. Then add the two `Analyze` contexts to `30165827`
+without changing `gate`, `dependency-review`, or `code_scanning`. Merge after the edit and normal
+clearance.
