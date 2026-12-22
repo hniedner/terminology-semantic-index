@@ -12,6 +12,8 @@ from weakref import WeakValueDictionary
 from .errors import IndexBuildError
 from .errors import IndexIdentityError
 from .errors import IndexStateError
+from .errors import IndexStorageError
+from .storage import fts_table
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -120,6 +122,29 @@ def _differs(payload: object, keys: tuple[str, ...], expected: str) -> bool:
     return payload != expected
 
 
+def require_complete(conn: sqlite3.Connection, manifest: IndexManifest) -> None:
+    """Refuse a build that lost or gained rows since it was written."""
+    if manifest.needs_rebuild:  # from before field rows existed
+        return
+    concepts, vectors, kinds, fields, indexed = cast(
+        'tuple[int, int, int, int, int]',
+        conn.execute(
+            'SELECT (SELECT count(*) FROM concepts WHERE build_id = :build), '  # noqa: S608
+            'count(*), coalesce(sum(length(kinds)), 0), '
+            '(SELECT count(*) FROM fields WHERE build_id = :build), '
+            f'(SELECT count(*) FROM {fts_table(manifest.build_id)}) '
+            'FROM concept_vectors WHERE build_id = :build',
+            {'build': manifest.build_id},
+        ).fetchone(),
+    )
+    if (concepts, vectors, fields, indexed) != (manifest.concept_count, manifest.concept_count, kinds, kinds):
+        raise IndexStorageError(
+            f'Build {manifest.build_id} is incomplete: it was written with {manifest.concept_count} records and '
+            f'{kinds} vectors, and holds {concepts} records, {vectors} vector rows, {fields} fields and '
+            f'{indexed} search texts. Restore the store from a copy, or build again from the source'
+        )
+
+
 class ServingIdentity:
     """Verdicts for immutable builds, shared while the store has open handles."""
 
@@ -152,6 +177,8 @@ class ServingIdentity:
             for build_id in cast('list[str]', json.loads(retained_ids))
             if build_id in self._conflicts
         }
+        if not conflicts:
+            require_complete(conn, manifest)
         self._conflicts[manifest.build_id] = bool(conflicts)
 
 

@@ -176,6 +176,16 @@ def holds_index(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'manifests'").fetchone() is not None
 
 
+def require_own_file(conn: sqlite3.Connection) -> None:
+    """Refuse a database of something else before anything is written to it."""
+    # One statement, because another opener can create the store between two.
+    if conn.execute(
+        'SELECT 1 WHERE EXISTS (SELECT 1 FROM sqlite_master) '
+        "AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'manifests')"
+    ).fetchone():
+        raise IndexStorageError('The file is a database of something else, not an index store')
+
+
 _NO_PROJECTION = 'This store has an older schema, and the source profile has no projection to migrate it'
 
 

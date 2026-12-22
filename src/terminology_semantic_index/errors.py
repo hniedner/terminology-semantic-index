@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from typing import override
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -56,9 +57,14 @@ class IndexStorageError(RuntimeError):
     public_message: str = 'Index storage is unavailable.'
 
     def __init__(self, message: str, *, index_file: Path | None = None) -> None:
+        super().__init__(message)
+        # The connection that raises it names the opened file, where the code that found the damage does not know it.
         self.index_file: Path | None = index_file
-        context = f'{message} ({index_file})' if index_file is not None else message
-        super().__init__(context)
+
+    @override
+    def __str__(self) -> str:
+        message = super().__str__()
+        return message if self.index_file is None else f'{message} ({self.index_file})'
 
 
 class IndexCapabilityError(RuntimeError):

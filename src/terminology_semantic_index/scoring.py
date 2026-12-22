@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import heapq
 from importlib import import_module
-from pathlib import Path
 import re
 from typing import TYPE_CHECKING
 from typing import NamedTuple
@@ -149,22 +148,22 @@ def _bm25_rows(
         yield from batch
 
 
-def _vector_row(row: tuple[str, object, object], width: int, path: str) -> tuple[str, bytes, bytes]:
+def _vector_row(row: tuple[str, object, object], width: int) -> tuple[str, bytes, bytes]:
     code, kinds, vector = row
     if not isinstance(kinds, bytes) or not isinstance(vector, bytes) or len(vector) != len(kinds) * width * 4:
-        raise IndexStorageError('Stored vector length does not match the manifest', index_file=Path(path))
+        raise IndexStorageError('Stored vector length does not match the manifest')
     if kinds.translate(None, _ORDINALS):
-        raise IndexStorageError('Stored vectors contain an unknown field ordinal', index_file=Path(path))
+        raise IndexStorageError('Stored vectors contain an unknown field ordinal')
     return code, kinds, vector
 
 
-def _cosines(blobs: bytes, query: _Array[np.float32], path: str) -> _Array[np.float32]:
+def _cosines(blobs: bytes, query: _Array[np.float32]) -> _Array[np.float32]:
     numpy = _numpy()
     width = len(query)
     float32_le = numpy.dtype(numpy.float32).newbyteorder('<')
     matrix = numpy.frombuffer(blobs, dtype=float32_le).reshape(-1, width)
     if not numpy.isfinite(matrix).all():
-        raise IndexStorageError('Stored vectors contain non-finite values', index_file=Path(path))
+        raise IndexStorageError('Stored vectors contain non-finite values')
     scores = numpy.zeros(len(matrix), dtype=numpy.float32)
     for start in range(0, len(matrix), CHUNK_SIZE):
         chunk = matrix[start : start + CHUNK_SIZE]
@@ -224,43 +223,48 @@ def _scan(
     kinds = numpy.empty(count, dtype=numpy.int8)
     bm25 = numpy.zeros(count, dtype=numpy.float64)
     offset = 0
-    starts: dict[str, int] = {}
+    slots: dict[str, range] = {}
     cursor = conn.execute(f'SELECT code, kinds, vector {scanned}', arguments)
-    for row_codes, encoded_kinds, vectors in _vector_batches(cursor, len(query), manifest.index_path):
-        scores = _cosines(b''.join(vectors), query, manifest.index_path)
+    for row_codes, encoded_kinds, vectors in _vector_batches(cursor, len(query)):
+        scores = _cosines(b''.join(vectors), query)
         lengths = numpy.fromiter(map(len, encoded_kinds), dtype=numpy.int32)
         end = offset + int(lengths.sum())
         cosines[offset:end] = scores
         concepts[offset:end] = numpy.fromiter(map(codes.__getitem__, row_codes), dtype=numpy.int32).repeat(lengths)
         kinds[offset:end] = numpy.frombuffer(b''.join(encoded_kinds), dtype=numpy.int8)
-        positions = numpy.cumsum(lengths, dtype=numpy.intp).reshape(-1) - lengths + offset
-        starts.update(zip(row_codes, map(int, positions), strict=True))
+        ends = numpy.cumsum(lengths, dtype=numpy.intp).reshape(-1) + offset
+        slots.update(zip(row_codes, map(range, ends - lengths, ends, strict=True), strict=True))
         offset = end
     lexical_rows = conn.execute('SELECT f.code, f.position, b.score FROM query_bm25 b JOIN fields f ON f.id = b.id')
-    _scatter_bm25(lexical_rows, bm25, starts)
+    _scatter_bm25(lexical_rows, bm25, slots)
     return _VectorFields(cosines, concepts, kinds, bm25)
 
 
-def _vector_batches(
-    cursor: sqlite3.Cursor, width: int, path: str
-) -> Iterator[tuple[list[str], list[bytes], list[bytes]]]:
+def _vector_batches(cursor: sqlite3.Cursor, width: int) -> Iterator[tuple[list[str], list[bytes], list[bytes]]]:
     while chunk := cursor.fetchmany(_VECTOR_BATCH_SIZE):
         rows: list[tuple[str, object, object]] = chunk
         codes: list[str] = []
         kinds: list[bytes] = []
         vectors: list[bytes] = []
         for row in rows:
-            code, encoded_kinds, vector = _vector_row(row, width, path)
+            code, encoded_kinds, vector = _vector_row(row, width)
             codes.append(code)
             kinds.append(encoded_kinds)
             vectors.append(vector)
         yield codes, kinds, vectors
 
 
-def _scatter_bm25(rows: Iterator[tuple[str, int, float]], bm25: _Array[np.float64], starts: dict[str, int]) -> None:
+def _scatter_bm25(rows: Iterator[tuple[str, int, float]], bm25: _Array[np.float64], slots: dict[str, range]) -> None:
     for code, position, score in rows:
-        if code in starts:
-            bm25[starts[code] + position] = score
+        if code in slots:
+            bm25[_slot(slots[code], position)] = score
+
+
+def _slot(slots: range, position: object) -> int:
+    """The place of a field among all vectors; damage can store a position of any type or size."""
+    if not isinstance(position, int) or not 0 <= position < len(slots):
+        raise IndexStorageError('A stored field position does not match the vectors of its record')
+    return slots[position]
 
 
 def _normal_array(values: _Array[np.float32] | _Array[np.float64], limits: tuple[float, float]) -> _Array[np.float64]:
@@ -345,9 +349,9 @@ def _vector_page(
     return results, len(codes)
 
 
-def _require_kind(kind: str, path: str) -> None:
+def _require_kind(kind: str) -> None:
     if kind not in _PRIORITY:
-        raise IndexStorageError('Stored fields contain an unknown field kind', index_file=Path(path))
+        raise IndexStorageError('Stored fields contain an unknown field kind')
 
 
 def _bm25_page(
@@ -358,7 +362,7 @@ def _bm25_page(
 ) -> tuple[list[tuple[str, FieldScore]], int]:
     best: dict[str, FieldScore] = {}
     for code, kind, value in _bm25_rows(conn, manifest.build_id, page.status):
-        _require_kind(kind, manifest.index_path)
+        _require_kind(kind)
         score = _normal(value, lexical.limits)
         candidate = FieldScore(score, score, 0.0, kind)
         previous = best.get(code, FieldScore(float('-inf'), 0.0, 0.0, 'definition'))

@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Mapping
 from contextlib import closing
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import shutil
@@ -20,6 +21,7 @@ import pytest
 
 from stores import ncit_index
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.evaluation import evaluate_build
 from terminology_semantic_index.evaluation_sets import EvaluationSet
@@ -572,3 +574,17 @@ def test_a_data_directory_that_may_not_be_created_is_a_storage_error(tmp_path: P
 
     assert_names(refused.value, tmp_path / 'data' / FILE)
     assert refused.value.__cause__ is denied
+
+
+@pytest.mark.parametrize(('version', 'accepted'), [((3, 37, 2), True), ((3, 37, 1), False), ((3, 7, 17), False)])
+def test_an_sqlite_older_than_the_tested_ones_is_refused_at_opening(
+    tmp_path: Path, version: tuple[int, int, int], accepted: bool
+) -> None:
+    expected = (
+        nullcontext() if accepted else pytest.raises(IndexCapabilityError, match=r'needs SQLite 3\.37\.2 or later')
+    )
+
+    with patch.object(sqlite3, 'sqlite_version_info', version), expected:
+        _ = opened(tmp_path)
+
+    assert (tmp_path / FILE).exists() is accepted

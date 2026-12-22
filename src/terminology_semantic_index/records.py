@@ -10,6 +10,7 @@ from typing import Literal
 from typing import NotRequired
 from typing import Self
 from typing import TypedDict
+from typing import TypeGuard
 from typing import cast
 
 __all__ = ['IndexManifest', 'SearchHit', 'StoredRecord', 'utc_now_iso']
@@ -35,6 +36,43 @@ class _StoredManifest(TypedDict):
     unclassified_source_build: NotRequired[str | None]
     embedding_revision: NotRequired[str | None]
     admission_report: NotRequired[dict[str, object] | None]
+
+
+_TEXT: tuple[type, ...] = (str,)
+_OPTIONAL_TEXT = (str, type(None))
+_REPORT = (dict, type(None))
+_REQUIRED: dict[str, tuple[type, ...]] = {
+    'terminology': _TEXT,
+    'release_version': _TEXT,
+    'release_date': _OPTIONAL_TEXT,
+    'embedding_provider': _TEXT,
+    'embedding_model': _TEXT,
+    'concept_count': (int,),
+    'built_at': _TEXT,
+    'index_path': _TEXT,
+}
+_KEYS = _REQUIRED | {
+    'embedding_dimensions': (int, type(None)),
+    'build_id': _TEXT,
+    'needs_rebuild': (bool,),
+    'evaluation_version': _OPTIONAL_TEXT,
+    'evaluation_score': (int, float, type(None)),
+    'build_kind': _TEXT,
+    'evaluation_report': _REPORT,
+    'unclassified_source_build': _OPTIONAL_TEXT,
+    'embedding_revision': _OPTIONAL_TEXT,
+    'admission_report': _REPORT,
+}
+
+
+def is_manifest(payload: object) -> TypeGuard[dict[str, object]]:
+    """Whether a stored value has the keys of a build manifest, each with a type the engine can use."""
+    if not isinstance(payload, dict):
+        return False
+    stored = cast('dict[str, object]', payload)
+    return stored.keys() >= _REQUIRED.keys() and all(
+        type(stored[key]) in types for key, types in _KEYS.items() if key in stored
+    )
 
 
 def utc_now_iso() -> str:
