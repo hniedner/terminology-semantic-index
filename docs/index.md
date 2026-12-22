@@ -69,7 +69,9 @@ provider's identity with every build and compares it:
 - **Queries:** records and queries go through the same `embed`. A model that needs another prefix
   for queries than for records is not supported.
 
-A search with another name, model, revision or number of dimensions than the build's is refused.
+A search with another name, model or revision than the build's is refused, and so is a query
+vector with another number of dimensions. A build that stores no revision is served, and the
+store emits `index_model_revision_unknown`.
 A sample update embeds all records of the sample again, so it accepts another revision of the
 same model and stores that one. To change the model, build again or `rebuild` with the new
 provider, then evaluate and activate the result.
@@ -79,9 +81,10 @@ release, and state the provider, model, revision and dimensions together with fl
 that build. Load it with `evaluation_sets.load_set` and pass it to `evaluate_build`.
 
 These values belong to the engine and cannot be configured, because the floors are measured with
-them: the hybrid weights (0.55 for BM25, 0.45 for the vector score), the top score for a query that
-equals a record's name, the first 64 words of a query that BM25 matches, and Hit@5. The number of records per embedding call (64) and the largest
-evaluation cutoff (1,000) are fixed too; they affect cost, not the order of results.
+them: the hybrid weights (0.55 for BM25, 0.45 for the vector score), the top score for a query
+that equals a record's name, the first 64 words of a query that BM25 matches, and Hit@5. The
+number of records per embedding call (64) and the largest evaluation cutoff (1,000) are fixed
+too; they affect cost, not the order of results.
 
 ## Where a store can live
 
