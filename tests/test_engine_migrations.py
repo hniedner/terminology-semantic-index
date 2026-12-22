@@ -403,7 +403,7 @@ def test_cleanup_refuses_invalid_persisted_build_identifier(stale_build: tuple[L
     with closing(sqlite3.connect(store.db_path)) as db, db:
         _ = db.execute("UPDATE manifests SET build_id = 'not-hex' WHERE build_id = ?", (stale,))
     before = _contents(store.db_path)
-    with pytest.raises(ValueError, match='Invalid stored index build identifier'):
+    with pytest.raises(IndexStorageError, match=r'^Invalid stored index build identifier'):
         _ = store.build(*supplied([_record('replacement')]), HashingEmbeddingProvider(2))
     assert _contents(store.db_path) == before
     assert list(store.data_dir.glob('build-*.sqlite3')) == []

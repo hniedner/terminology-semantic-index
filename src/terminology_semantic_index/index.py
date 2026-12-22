@@ -123,8 +123,20 @@ def _require_release(release: SourceRelease) -> None:
         raise IndexBuildError('Indexed records must include a source')
 
 
+_PROVIDER_NOTE = 'Raised by the embedding provider, not by the index store'
+
+
+def _provided(provider: EmbeddingProvider, texts: list[str]) -> Sequence[Sequence[float]]:
+    try:
+        return provider.embed(texts)
+    except sqlite3.Error as error:
+        # A provider can keep its vectors in a database of its own; see _storage_failure.
+        error.add_note(_PROVIDER_NOTE)
+        raise
+
+
 def _embed(embedding_provider: EmbeddingProvider, texts: list[str]) -> Sequence[Sequence[float]]:
-    vectors = embedding_provider.embed(texts)
+    vectors = _provided(embedding_provider, texts)
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
     dimensions = len(vectors[0])
@@ -134,7 +146,7 @@ def _embed(embedding_provider: EmbeddingProvider, texts: list[str]) -> Sequence[
 
 
 def _query_vector(embedding_provider: EmbeddingProvider, manifest: IndexManifest, query: str) -> Sequence[float]:
-    query_vectors = embedding_provider.embed([query])
+    query_vectors = _provided(embedding_provider, [query])
     if len(query_vectors) != 1:
         raise IndexCompatibilityError('Embedding provider returned an unexpected query vector count')
     query_vector = query_vectors[0]
@@ -334,8 +346,13 @@ _UNDECODABLE = 'The store holds text that is not valid UTF-8'
 
 
 def _storage_failure(error: sqlite3.Error) -> str | None:
-    """What a database error says about the store, or nothing if it is a bug."""
-    message = str(error)
+    """What a database error says about the store, or nothing if it is a bug or not about this store."""
+    if _PROVIDER_NOTE in getattr(error, '__notes__', ()):
+        return None
+    return _failure_message(error, str(error))
+
+
+def _failure_message(error: sqlite3.Error, message: str) -> str | None:
     # The primary result code is the low byte; the rest names the sub-case.
     # An error of the module itself has none, such as a value it cannot bind or a text it cannot decode.
     if (getattr(error, 'sqlite_errorcode', None) or 0) & 0xFF in _STORAGE_ERROR_CODES:
@@ -978,7 +995,7 @@ def _require_report_identity(manifest: IndexManifest, report: dict[str, object])
 def _manifest(row: sqlite3.Row) -> IndexManifest:
     try:
         payload = cast('object', json.loads(cast('str', row['payload'])))
-    except ValueError:
+    except ValueError, RecursionError:
         payload = None  # refused below, without the stored text that the error quotes
     if not is_manifest(payload):
         raise IndexStorageError('A stored build manifest is damaged')

@@ -6,6 +6,7 @@ from dataclasses import field
 from dataclasses import fields
 from datetime import UTC
 from datetime import datetime
+import re
 from typing import Literal
 from typing import NotRequired
 from typing import Self
@@ -38,6 +39,10 @@ class _StoredManifest(TypedDict):
     admission_report: NotRequired[dict[str, object] | None]
 
 
+def is_build_id(value: str) -> bool:
+    return re.fullmatch(r'[0-9a-f]{32}', value) is not None
+
+
 _TEXT: tuple[type, ...] = (str,)
 _OPTIONAL_TEXT = (str, type(None))
 _REPORT = (dict, type(None))
@@ -50,10 +55,10 @@ _REQUIRED: dict[str, tuple[type, ...]] = {
     'concept_count': (int,),
     'built_at': _TEXT,
     'index_path': _TEXT,
+    'build_id': _TEXT,
 }
 _KEYS = _REQUIRED | {
     'embedding_dimensions': (int, type(None)),
-    'build_id': _TEXT,
     'needs_rebuild': (bool,),
     'evaluation_version': _OPTIONAL_TEXT,
     'evaluation_score': (int, float, type(None)),
@@ -67,12 +72,16 @@ _KEYS = _REQUIRED | {
 
 def is_manifest(payload: object) -> TypeGuard[dict[str, object]]:
     """Whether a stored value has the keys of a build manifest, each with a type the engine can use."""
-    if not isinstance(payload, dict):
-        return False
-    stored = cast('dict[str, object]', payload)
-    return stored.keys() >= _REQUIRED.keys() and all(
-        type(stored[key]) in types for key, types in _KEYS.items() if key in stored
+    return (
+        isinstance(payload, dict)
+        and payload.keys() >= _REQUIRED.keys()
+        and _is_typed(cast('dict[str, object]', payload))
+        and is_build_id(cast('str', payload['build_id']))
     )
+
+
+def _is_typed(payload: dict[str, object]) -> bool:
+    return all(type(value) in _KEYS[key] for key, value in payload.items() if key in _KEYS)
 
 
 def utc_now_iso() -> str:

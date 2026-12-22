@@ -13,7 +13,6 @@ from importlib import import_module
 from itertools import groupby
 import json
 import math
-import re
 import sqlite3
 import struct
 from typing import TYPE_CHECKING
@@ -29,6 +28,7 @@ from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStorageError
 from .records import IndexManifest
+from .records import is_build_id
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -121,8 +121,8 @@ def field_name(fields: Sequence[tuple[str, str]]) -> str:
 
 def fts_table(build_id: str) -> str:
     """Only internal hexadecimal ids can form SQL identifiers, never caller input."""
-    if not re.fullmatch(r'[0-9a-f]{32}', build_id):
-        raise ValueError('Invalid stored index build identifier')
+    if not is_build_id(build_id):
+        raise IndexStorageError('Invalid stored index build identifier')
     return f'fts_{build_id}'
 
 
@@ -178,10 +178,11 @@ def holds_index(conn: sqlite3.Connection) -> bool:
 
 def require_own_file(conn: sqlite3.Connection) -> None:
     """Refuse a database of something else before anything is written to it."""
-    # One statement, because another opener can create the store between two.
+    # Every schema has a manifests table with these two columns. One statement, because another opener can create the
+    # store between two.
     if conn.execute(
-        'SELECT 1 WHERE EXISTS (SELECT 1 FROM sqlite_master) '
-        "AND NOT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'manifests')"
+        'SELECT 1 WHERE EXISTS (SELECT 1 FROM sqlite_master) AND '
+        "(SELECT count(*) FROM pragma_table_info('manifests') WHERE name IN ('payload', 'active')) < 2"
     ).fetchone():
         raise IndexStorageError('The file is a database of something else, not an index store')
 

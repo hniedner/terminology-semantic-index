@@ -236,6 +236,7 @@ REQUIRED_KEYS = {
     'concept_count': '3',
     'built_at': 5,
     'index_path': 5,
+    'build_id': 5,
 }
 
 
@@ -260,6 +261,8 @@ MANIFEST_DAMAGE: dict[str, Callable[[dict[str, object]], str]] = {
     'null': lambda manifest: 'null',
     'key-lacking': without('embedding_model'),
     'wrong-type': mistyped('concept_count'),
+    'nested-too-deep': lambda manifest: '[' * 100_000,
+    'other-build-id': lambda manifest: json.dumps(manifest | {'build_id': 'not one of ours'}),
 }
 
 
@@ -397,13 +400,37 @@ def test_text_that_is_not_utf8_is_a_storage_error_that_does_not_repeat_it(
     assert STORED not in ''.join(traceback.format_exception(refused.value))
 
 
-@pytest.mark.parametrize('failure', [RuntimeError, KeyError, sqlite3.OperationalError])
-def test_a_failure_of_the_embedding_provider_is_not_a_storage_error(tmp_path: Path, failure: type[Exception]) -> None:
-    store, _, _ = active_and_candidate(tmp_path)
-    error = failure('the provider failed')
+def locked() -> sqlite3.Error:
+    """What a provider meets that keeps its vectors in a database of its own."""
+    with closing(sqlite3.connect('file:provider?mode=memory&cache=shared', uri=True)) as holder:
+        _ = holder.execute('CREATE TABLE vectors (value)')
+        _ = holder.execute('BEGIN EXCLUSIVE')
+        with closing(sqlite3.connect('file:provider?mode=memory&cache=shared', uri=True, timeout=0)) as other:
+            try:
+                _ = other.execute('SELECT * FROM vectors')
+            except sqlite3.Error as error:
+                return error
+    raise AssertionError('the provider database was not locked')
 
-    with patch.object(PROVIDER, 'embed', side_effect=error), pytest.raises(failure) as raised:
-        _ = store.search('alpha', PROVIDER)
+
+@pytest.mark.parametrize('operation', ['search-hybrid', 'search_build', 'build', 'rebuild', 'upsert_records'])
+@pytest.mark.parametrize(
+    'error',
+    [
+        RuntimeError('the provider failed'),
+        KeyError('the provider failed'),
+        sqlite3.OperationalError('no such table: vectors'),
+        locked(),
+    ],
+    ids=['runtime', 'key', 'own-table', 'own-lock'],
+)
+def test_a_failure_of_the_embedding_provider_is_not_a_storage_error(
+    tmp_path: Path, error: Exception, operation: str
+) -> None:
+    store, _, candidate = active_and_candidate(tmp_path)
+
+    with patch.object(PROVIDER, 'embed', side_effect=error), pytest.raises(type(error)) as raised:
+        _ = OPERATIONS[operation](store, candidate)
 
     assert raised.value is error
 
@@ -518,11 +545,12 @@ def database(path: Path, *statements: str) -> None:
 
 @pytest.mark.parametrize('project', [None, _project], ids=['no-projection', 'projection'])
 @pytest.mark.parametrize('version', [0, 5, 6])
+@pytest.mark.parametrize('table', ['theirs', 'manifests'])
 def test_a_database_of_something_else_is_refused_and_left_as_it_was(
-    tmp_path: Path, version: int, project: Projection | None
+    tmp_path: Path, table: str, version: int, project: Projection | None
 ) -> None:
     path = tmp_path / FILE
-    database(path, 'CREATE TABLE theirs (value TEXT)', "INSERT INTO theirs VALUES ('kept')")
+    database(path, f'CREATE TABLE {table} (value TEXT)', f"INSERT INTO {table} VALUES ('kept')")  # noqa: S608
     database(path, f'PRAGMA user_version = {version}')
     before = path.read_bytes()
 
