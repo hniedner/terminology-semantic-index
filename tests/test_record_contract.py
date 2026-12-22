@@ -566,3 +566,27 @@ def test_a_query_of_more_than_10000_characters_is_refused_before_embedding(tmp_p
         with pytest.raises(ValueError, match=r'^A query can have at most 10000 characters$'):
             _ = store.search('alpha ' + 'x' * 9995, provider)
         embed.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ('key', 'release'),
+    [
+        ('K\0', RELEASE),
+        ('K1', SourceRelease(f'{SOURCE}\0', 'release/a')),
+        ('K1', SourceRelease(SOURCE, 'release\0a')),
+    ],
+    ids=['key', 'source', 'version'],
+)
+@pytest.mark.parametrize('operation', OPERATIONS)
+def test_a_name_with_a_nul_character_is_refused_before_embedding(
+    tmp_path: Path, operation: str, key: str, release: SourceRelease
+) -> None:
+    # SQLite 3.40 would refuse to activate the finished build; later versions accept it.
+    store = opened(tmp_path)
+
+    with patch.object(HashingEmbeddingProvider, 'embed') as embed:
+        with pytest.raises(IndexBuildError, match=r'^A record key, source or version cannot contain a NUL character$'):
+            _ = written(store, operation, [record(key)], release)
+        embed.assert_not_called()
+
+    assert store.list_builds() == []

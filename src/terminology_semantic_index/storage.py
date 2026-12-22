@@ -223,7 +223,7 @@ def migrate(conn: sqlite3.Connection, project: Projection | None) -> None:
     if not holds_index(conn):
         create_schema(conn)
         return
-    if project is None:
+    if project is None:  # an older version of the package created the store after require_migratable looked
         raise IndexCapabilityError(_NO_PROJECTION)
     if conn.execute("SELECT 1 FROM pragma_table_info('manifests') WHERE name = 'build_id'").fetchone():
         _migrate_field_vectors(conn, project)
@@ -299,13 +299,14 @@ def _store_statuses(conn: sqlite3.Connection, project: Projection) -> None:
 
 
 def _legacy_field_width(conn: sqlite3.Connection, build: str) -> int | None:
-    rows = _rows(
+    # A scalar subquery is NULL also for field rows that have no manifest.
+    [(width,)] = cast(
+        'list[tuple[object]]',
         conn.execute(
-            "SELECT json_extract(payload, '$.embedding_dimensions') FROM manifests WHERE build_id = ?", (build,)
-        )
+            "SELECT (SELECT json_extract(payload, '$.embedding_dimensions') FROM manifests WHERE build_id = ?)",
+            (build,),
+        ).fetchall(),
     )
-    row = next(rows, None)
-    width: object = row[0] if row is not None else None
     if width is not None and not isinstance(width, int):
         raise IndexCompatibilityError('Schema-5 manifest has invalid field vector width; repair before migration')
     return width
