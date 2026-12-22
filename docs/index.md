@@ -9,9 +9,17 @@ Page reconciliation produces `SourceRecord` values. The caller completes them wi
 and status to index and passes them to the engine with their `SourceRelease`. The engine can build, reopen, search, activate,
 and roll back a snapshot. BM25 needs no optional dependency; vector and hybrid search use the
 `index` extra, which loads NumPy only when needed.
-`PageQuery` requires a positive limit, a nonnegative offset, and a mode of `bm25`, `vector`,
-or `hybrid`. Invalid page arguments raise `ValueError` before ranking or embedding. With a
-`status`, a search ranks and counts only the records whose stored status equals it.
+`PageQuery` requires a query of at most 10,000 characters, a positive limit, a nonnegative
+offset, and a mode of `bm25`, `vector`, or `hybrid`. Invalid page arguments raise `ValueError`
+before ranking or embedding. With a `status`, a search ranks and counts only the records whose
+stored status equals it.
+
+BM25 matches only the first 64 words of a query. SQLite still scores every field that holds one of
+them, so the time grows with the store. As a measurement, not a limit: 64 words that every field
+contains took about 10 seconds on a synthetic store of NCIt's size (214,000 records, 927,000
+fields) on a laptop, and an ordinary query one or two. A service that takes queries from users
+should set its own, lower limit on their length. A running search cannot be cancelled: a timeout
+in the caller does not stop its work.
 
 The caller supplies an [`EmbeddingProvider`](#embedding-provider) for snapshot build and search.
 The package does not load models. It includes a deterministic hashing provider for offline tests
@@ -82,10 +90,11 @@ measured on that build. Load it with `evaluation_sets.load_set` and pass it to `
 
 These values belong to the engine and cannot be configured, because the floors are measured with
 them: the hybrid weights (0.55 for BM25, 0.45 for the vector score), the top score for a query
-that equals a record's name, the first 64 words of a query that BM25 matches, Hit@5 and the ten
-ranks that `evaluate_build` scores. The number of records per embedding call (64) and the largest
-evaluation cutoff (1,000) are fixed too. The engine's results do not depend on them, but a model
-can return slightly different numbers for another batch.
+that equals a record's name, the first 64 words of a query that BM25 matches (parts joined by a
+hyphen or an underscore are words of their own), Hit@5 and the ten ranks that `evaluate_build`
+scores. The number of records per embedding call (64) and the largest evaluation cutoff (1,000)
+are fixed too. The engine's results do not depend on them, but a model can return slightly
+different numbers for another batch.
 
 ## Where a store can live
 

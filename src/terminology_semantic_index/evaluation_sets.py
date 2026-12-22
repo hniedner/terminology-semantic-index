@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 from typing import TypeGuard
 from typing import cast
 
+from .scoring import require_bounded
+
 if TYPE_CHECKING:
     from pathlib import Path
     import re
@@ -72,7 +74,7 @@ class GoldQuery:
     category: str = 'furnished'
 
     def __post_init__(self) -> None:
-        _ = _text(self.query, 'query')
+        require_bounded(_text(self.query, 'query').strip())
         _ = _distinct_codes(self.expected_codes)
         _ = _text(self.category, 'category')
 
