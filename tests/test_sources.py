@@ -28,8 +28,7 @@ from terminology_semantic_index.errors import IndexIdentityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.index import LocalIndex
 from terminology_semantic_index.ingest import SourceRecord
-from terminology_semantic_index.records import Concept
-from terminology_semantic_index.records import IndexManifest
+from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.storage import require_migratable
 
 if TYPE_CHECKING:
@@ -38,6 +37,7 @@ if TYPE_CHECKING:
 FIXTURES = Path(__file__).parent / 'fixtures' / 'engine'
 SOURCE = 'ncit'
 RELEASE = 'r1'
+SUPPLIED = SourceRelease(SOURCE, RELEASE)
 _ABSENT = object()
 
 type Projection = Callable[[Mapping[str, object]], SourceRecord]
@@ -73,18 +73,15 @@ def opened(directory: Path, *, identity_paths: Any = (), project: Projection | N
     return LocalIndex(directory, profile=profile)
 
 
-def concept(code: str = 'C1', *, raw: dict[str, object] | None = None, evidence: Any = None) -> Concept:
-    return Concept(
-        code,
-        'alpha',
-        'Vocabulary',
-        SOURCE,
-        RELEASE,
-        None,
-        '2026-01-02T00:00:00Z',
-        'active_cache',
-        evidence=evidence or {},
-        raw=raw or {},
+def record(
+    code: str = 'C1',
+    *,
+    raw: dict[str, object] | None = None,
+    evidence: dict[str, object] | None = None,
+    fields: tuple[tuple[str, str], ...] = (('name', 'alpha'),),
+) -> SourceRecord:
+    return SourceRecord(
+        key=code, fields=fields, payload={'preferred_name': 'alpha', 'raw': raw or {}, 'evidence': evidence or {}}
     )
 
 
@@ -172,111 +169,44 @@ def test_opening_a_store_without_a_profile_is_a_type_error_that_creates_no_file(
 
 def test_the_store_is_the_profile_file_in_the_data_directory(tmp_path: Path) -> None:
     store = opened(tmp_path)
-    built = store.build([concept()], None, HashingEmbeddingProvider())
+    built = store.build([record()], SUPPLIED, HashingEmbeddingProvider())
     assert store.db_path == tmp_path / 'store.sqlite3'
     assert built.index_path == str(store.db_path)
     assert [path.name for path in tmp_path.iterdir()] == ['store.sqlite3']
 
 
-def written_by(operation: str, directory: Path, records: list[Concept], project: Projection) -> IndexManifest:
-    """Write ``records`` under ``project``; a sample update and a rebuild start from rows of another projection."""
-    provider = HashingEmbeddingProvider()
-    store = opened(directory, project=project)
-    if operation == 'build':
-        return store.build(records, None, provider)
-    if operation == 'upsert_concepts':
-        _ = opened(directory).upsert_concepts(records[:1], None, provider)
-        return store.upsert_concepts(records[1:], None, provider)
-    old = opened(directory).build(records, None, provider)
-    return store.rebuild(old.build_id, provider)
-
-
-@pytest.mark.parametrize('operation', ['build', 'upsert_concepts', 'rebuild'])
-def test_every_build_takes_its_fields_and_status_from_the_projection(tmp_path: Path, operation: str) -> None:
-    raw: dict[str, object] = {
-        'fields': [['name', 'old name']],
-        'state': 'old',
-        'conceptStatus': 'ignored',
-        'other': [['name', 'new name'], ['synonym', 'new synonym']],
-    }
-    records = [concept('C1', raw=raw | {'new_state': 'gone'}), concept('C2', raw=raw)]
-    seen: list[Mapping[str, object]] = []
-    project = projection('other', 'new_state')
-
-    def observed(payload: Mapping[str, object]) -> SourceRecord:
-        seen.append(payload)
-        return project(payload)
-
-    built = written_by(operation, tmp_path, records, observed)
-
-    store = opened(tmp_path)
-    assert rows(
-        store, 'SELECT code, kind, text FROM fields WHERE build_id = ? ORDER BY code, position', built.build_id
-    ) == [
-        ('C1', 'name', 'new name'),
-        ('C1', 'synonym', 'new synonym'),
-        ('C2', 'name', 'new name'),
-        ('C2', 'synonym', 'new synonym'),
-    ]
-    assert rows(store, 'SELECT code, status FROM concepts WHERE build_id = ? ORDER BY code', built.build_id) == [
-        ('C1', 'gone'),
-        ('C2', None),
-    ]
-    assert all(record.to_stored() in seen for record in records)
-
-
-@pytest.mark.parametrize('operation', ['build', 'upsert_concepts', 'rebuild'])
-def test_a_build_without_a_projection_is_refused_before_embedding(tmp_path: Path, operation: str) -> None:
-    provider = HashingEmbeddingProvider()
-    old = opened(tmp_path).upsert_concepts([concept()], None, provider)
-    store = LocalIndex(tmp_path, profile=source_profile())
-    calls: dict[str, Callable[[], IndexManifest]] = {
-        'build': lambda: store.build([concept()], None, provider),
-        'upsert_concepts': lambda: store.upsert_concepts([concept('C2')], None, provider),
-        'rebuild': lambda: store.rebuild(old.build_id, provider),
-    }
-
-    with patch.object(provider, 'embed', wraps=provider.embed) as embed:
-        with pytest.raises(IndexBuildError) as refused:
-            _ = calls[operation]()
-        embed.assert_not_called()
-
-    assert 'no indexable text' not in str(refused.value)  # the record has text; the profile has no projection
-    assert store.list_builds() == [old]
-
-
 @pytest.mark.parametrize(
     ('fields', 'message'),
     [
-        ([['name', 'alpha'], ['label', 'beta']], '^Indexed field kinds must be one of: name, synonym, definition$'),
-        ([['name', 'alpha'], ['name', 'beta']], '^A record can have only one indexed name$'),
+        ((('name', 'alpha'), ('label', 'beta')), '^Indexed field kinds must be one of: name, synonym, definition$'),
+        ((('name', 'alpha'), ('name', 'beta')), '^A record can have only one indexed name$'),
     ],
     ids=['unknown-kind', 'two-names'],
 )
-def test_projected_fields_that_break_the_kind_rules_are_refused(
-    tmp_path: Path, fields: list[list[str]], message: str
+def test_supplied_fields_that_break_the_kind_rules_are_refused(
+    tmp_path: Path, fields: tuple[tuple[str, str], ...], message: str
 ) -> None:
     store = opened(tmp_path)
     with pytest.raises(IndexBuildError, match=message):
-        _ = store.build([concept(raw={'fields': fields})], None, HashingEmbeddingProvider())
+        _ = store.build([record(fields=fields)], SUPPLIED, HashingEmbeddingProvider())
     assert store.list_builds() == []
 
 
 @pytest.mark.parametrize('step', [1, -1], ids=['name-first', 'name-last'])
-def test_identical_projected_text_is_indexed_once_under_the_first_kind(tmp_path: Path, step: int) -> None:
-    fields = [
-        ['name', 'shared by all'],
-        ['synonym', 'shared by all'],
-        ['synonym', 'shared by two'],
-        ['definition', 'shared by all'],
-        ['definition', 'shared by two'],
-        ['definition', 'its own'],
-        ['synonym', ' \t\n'],
-        ['definition', ''],
-    ]
+def test_identical_supplied_text_is_indexed_once_under_the_first_kind(tmp_path: Path, step: int) -> None:
+    fields = (
+        ('name', 'shared by all'),
+        ('synonym', 'shared by all'),
+        ('synonym', 'shared by two'),
+        ('definition', 'shared by all'),
+        ('definition', 'shared by two'),
+        ('definition', 'its own'),
+        ('synonym', ' \t\n'),
+        ('definition', ''),
+    )
     store = opened(tmp_path)
 
-    built = store.build([concept(raw={'fields': fields[::step]})], None, HashingEmbeddingProvider())
+    built = store.build([record(fields=fields[::step])], SUPPLIED, HashingEmbeddingProvider())
 
     assert sorted(rows(store, 'SELECT kind, text FROM fields WHERE build_id = ?', built.build_id)) == [
         ('definition', 'its own'),
@@ -287,46 +217,32 @@ def test_identical_projected_text_is_indexed_once_under_the_first_kind(tmp_path:
 
 def test_a_record_without_a_name_is_not_an_exact_name_match(tmp_path: Path) -> None:
     store = opened(tmp_path)
-    records = [concept('C1', raw={'fields': [['synonym', 'beta']]}), concept('C2', raw={'fields': [['name', 'beta']]})]
-    built = store.build(records, None, HashingEmbeddingProvider())
+    records = [record('C1', fields=(('synonym', 'beta'),)), record('C2', fields=(('name', 'beta'),))]
+    built = store.build(records, SUPPLIED, HashingEmbeddingProvider())
     hits, _ = store.search_build(built.build_id, 'beta', HashingEmbeddingProvider(), mode='bm25')
-    assert [(hit.concept.code, hit.matched_on) for hit in hits] == [('C2', 'name'), ('C1', 'synonym')]
+    assert [(hit.record.key, hit.matched_on) for hit in hits] == [('C2', 'name'), ('C1', 'synonym')]
     names = rows(store, 'SELECT code, name_key FROM concepts WHERE build_id = ? ORDER BY code', built.build_id)
     assert names == [('C1', ''), ('C2', 'beta')]
+
+
+def marked_for_rebuild(directory: Path) -> str:
+    """The id of a build whose manifest says its fields and status must come from the projection again."""
+    build = opened(directory).build([record()], SUPPLIED, HashingEmbeddingProvider()).build_id
+    with closing(sqlite3.connect(directory / 'store.sqlite3')) as db, db:
+        _ = db.execute("UPDATE manifests SET payload = json_set(payload, '$.needs_rebuild', json('true'))")
+    return build
 
 
 def test_a_projection_that_names_another_record_is_refused(tmp_path: Path) -> None:
     def project(payload: Mapping[str, object]) -> SourceRecord:
         return SourceRecord(key=f'{payload["code"]}x', fields=(('name', 'alpha'),))
 
+    build = marked_for_rebuild(tmp_path)
     store = opened(tmp_path, project=project)
+    before = store.list_builds()
     with pytest.raises(IndexBuildError, match=r'^The projection of record C1 names another key$'):
-        _ = store.build([concept()], None, HashingEmbeddingProvider())
-    assert store.list_builds() == []
-
-
-def test_a_projection_cannot_change_what_is_stored(tmp_path: Path) -> None:
-    def project(payload: Mapping[str, object]) -> SourceRecord:
-        record = projection()(payload)
-        cast('dict[str, object]', payload).clear()
-        return record
-
-    supplied = concept(raw={'state': 'kept'})
-    store = opened(tmp_path, project=project)
-    built = store.upsert_concepts([supplied], None, HashingEmbeddingProvider())
-    assert store.get_concept_snapshot('C1') == (built, supplied)
-
-
-def test_a_projection_cannot_hide_a_record_of_another_release(tmp_path: Path) -> None:
-    def project(payload: Mapping[str, object]) -> SourceRecord:
-        cast('dict[str, object]', payload)['release_version'] = RELEASE
-        return projection()(payload)
-
-    store = opened(tmp_path, project=project)
-    records = [concept(), replace(concept('C2'), release_version='another')]
-    with pytest.raises(IndexBuildError, match='Cannot mix concept release versions'):
-        _ = store.build(records, None, HashingEmbeddingProvider())
-    assert store.list_builds() == []
+        _ = store.rebuild(build, HashingEmbeddingProvider())
+    assert store.list_builds() == before
 
 
 @pytest.mark.parametrize('version', [4, 5], ids=['schema4', 'schema5'])
@@ -345,12 +261,14 @@ def broken_projection(payload: Mapping[str, object]) -> SourceRecord:
     raise KeyError('missing')
 
 
-def test_a_failing_projection_names_the_record_of_a_build(tmp_path: Path) -> None:
+def test_a_failing_projection_names_the_record_of_a_rebuild(tmp_path: Path) -> None:
+    build = marked_for_rebuild(tmp_path)
     store = opened(tmp_path, project=broken_projection)
+    before = store.list_builds()
     with pytest.raises(KeyError, match='missing') as failed:
-        _ = store.build([concept()], None, HashingEmbeddingProvider())
+        _ = store.rebuild(build, HashingEmbeddingProvider())
     assert failed.value.__notes__ == ['The projection failed on record C1']
-    assert store.list_builds() == []
+    assert store.list_builds() == before
 
 
 @pytest.mark.parametrize('version', [4, 5], ids=['schema4', 'schema5'])
@@ -368,8 +286,9 @@ def test_a_failing_projection_names_the_record_of_a_migration_and_keeps_the_stor
 
 def test_a_status_that_cannot_be_stored_raises_the_database_error(tmp_path: Path) -> None:
     store = opened(tmp_path)
+    unstorable = replace(record(), status=cast('str', cast('object', ['a', 'b'])))
     with pytest.raises(sqlite3.ProgrammingError, match=r'type .list. is not supported'):
-        _ = store.build([concept(raw={'state': ['a', 'b']})], None, HashingEmbeddingProvider())
+        _ = store.build([unstorable], SUPPLIED, HashingEmbeddingProvider())
 
 
 def test_a_store_created_while_it_is_opened_without_a_projection_is_not_called_older(tmp_path: Path) -> None:
@@ -386,15 +305,16 @@ def test_a_store_created_while_it_is_opened_without_a_projection_is_not_called_o
 @pytest.mark.parametrize('code', ['UBERON:0001460', '8140/3', '2002:1.0', "x' OR 1=1 --"])
 def test_a_record_key_is_free_text(tmp_path: Path, code: str) -> None:
     store = opened(tmp_path)
-    _ = store.upsert_concepts([concept(code)], None, HashingEmbeddingProvider())
-    assert [hit.concept.code for hit in store.search('alpha', HashingEmbeddingProvider())] == [code]
-    _, found = store.get_concept_snapshot(code)
-    assert found == concept(code)
+    _ = store.upsert_records([record(code)], SUPPLIED, HashingEmbeddingProvider())
+    assert [hit.record.key for hit in store.search('alpha', HashingEmbeddingProvider())] == [code]
+    _, found = store.get_record_snapshot(code)
+    assert found is not None
+    assert (found.key, found.payload['code']) == (code, code)
 
 
 def test_handles_under_different_profiles_do_not_share_an_identity_verdict(tmp_path: Path) -> None:
     lenient = opened(tmp_path)
-    built = lenient.build([deep_concept(vocabulary='another')], None, HashingEmbeddingProvider())
+    built = lenient.build([deep_record(vocabulary='another')], SUPPLIED, HashingEmbeddingProvider())
     assert lenient.search_build(built.build_id, 'alpha', HashingEmbeddingProvider())[1] == built
 
     require_refused(opened(tmp_path, identity_paths=DEEP_PATHS), built.build_id)
@@ -404,10 +324,10 @@ def test_handles_under_different_profiles_do_not_share_an_identity_verdict(tmp_p
 DEEP_PATHS = ((('raw', 'origin', 'vocabulary'), 'source'), (('evidence', 'pinned'), 'version'))
 
 
-def deep_concept(vocabulary: object = SOURCE, pinned: object = RELEASE) -> Concept:
+def deep_record(vocabulary: object = SOURCE, pinned: object = RELEASE) -> SourceRecord:
     origin = {} if vocabulary is _ABSENT else {'vocabulary': vocabulary}
     evidence = {} if pinned is _ABSENT else {'pinned': pinned}
-    return concept(raw={'origin': origin}, evidence=evidence)
+    return record(raw={'origin': origin}, evidence=evidence)
 
 
 CONFLICTS = [
@@ -423,8 +343,13 @@ CONFLICT_IDS = ['null-source', 'other-source', 'null-version', 'other-version', 
 @pytest.mark.parametrize('values', CONFLICTS, ids=CONFLICT_IDS)
 def test_a_build_refuses_a_value_at_an_identity_path_that_differs(tmp_path: Path, values: dict[str, object]) -> None:
     store = opened(tmp_path, identity_paths=DEEP_PATHS)
-    with pytest.raises(IndexBuildError, match='conflicting raw identity'):
-        _ = store.build([deep_concept(**values)], None, HashingEmbeddingProvider())
+    provider = HashingEmbeddingProvider()
+    # A good record of the same batch comes first: nothing of the batch may be embedded.
+    batch = [record('C0'), deep_record(**values)]
+    with patch.object(provider, 'embed', wraps=provider.embed) as embed:
+        with pytest.raises(IndexBuildError, match='conflicting raw identity'):
+            _ = store.build(batch, SUPPLIED, provider)
+        embed.assert_not_called()
     assert store.list_builds() == []
 
 
@@ -432,7 +357,7 @@ def require_served(store: LocalIndex, build: str) -> None:
     """The stored checks of a candidate's search, its activation and its rebuild all pass."""
     provider = HashingEmbeddingProvider()
     hits, _ = store.search_build(build, 'alpha', provider)
-    assert [hit.concept.code for hit in hits] == ['C1']
+    assert [hit.record.key for hit in hits] == ['C1']
     assert store.activate(build).active
     assert store.rebuild(build, provider).concept_count == 1
 
@@ -449,17 +374,17 @@ def require_refused(store: LocalIndex, build: str) -> None:
 
 def test_a_record_that_omits_the_identity_keys_is_built_and_served(tmp_path: Path) -> None:
     store = opened(tmp_path, identity_paths=DEEP_PATHS)
-    built = store.build([deep_concept(_ABSENT, _ABSENT)], None, HashingEmbeddingProvider())
+    built = store.build([deep_record(_ABSENT, _ABSENT)], SUPPLIED, HashingEmbeddingProvider())
     require_served(store, built.build_id)
 
 
 @pytest.mark.parametrize('values', CONFLICTS, ids=CONFLICT_IDS)
 def test_a_stored_value_at_an_identity_path_that_differs_is_refused(tmp_path: Path, values: dict[str, object]) -> None:
     store = opened(tmp_path, identity_paths=DEEP_PATHS)
-    built = store.build([deep_concept()], None, HashingEmbeddingProvider())
+    built = store.build([deep_record()], SUPPLIED, HashingEmbeddingProvider())
 
     def conflict(payload: dict[str, Any]) -> None:
-        stored = deep_concept(**values).to_stored()
+        stored = deep_record(**values).payload
         payload['raw'], payload['evidence'] = stored['raw'], stored['evidence']
 
     rewrite_stored(store, built.build_id, conflict)
@@ -482,7 +407,7 @@ def test_a_stored_record_that_repeats_a_key_of_an_identity_path_is_refused(
 ) -> None:
     """SQLite reads the first of two equal keys and Python the last, so a match on one says nothing about the other."""
     store = opened(tmp_path, identity_paths=DEEP_PATHS)
-    built = store.build([deep_concept()], None, HashingEmbeddingProvider())
+    built = store.build([deep_record()], SUPPLIED, HashingEmbeddingProvider())
     with closing(sqlite3.connect(store.db_path)) as db, db:
         changed = db.execute(
             'UPDATE concepts SET payload = replace(payload, ?, ?) WHERE instr(payload, ?)', (once, repeated, once)
@@ -500,13 +425,13 @@ def test_a_stored_record_that_repeats_a_key_of_an_identity_path_is_refused(
 def test_an_identity_path_key_is_only_ever_a_key(tmp_path: Path, key: str) -> None:
     store = opened(tmp_path, identity_paths=((('raw', key), 'source'),))
     # What the key would name if it were read as path syntax holds another value, and is not looked at.
-    record = concept(raw={key: SOURCE, 'a': {'b': 'another'}})
-    built = store.build([record], None, HashingEmbeddingProvider())
+    supplied = record(raw={key: SOURCE, 'a': {'b': 'another'}})
+    built = store.build([supplied], SUPPLIED, HashingEmbeddingProvider())
     require_served(store, built.build_id)
     with pytest.raises(IndexBuildError, match='conflicting raw identity'):
-        _ = store.build([concept(raw={key: 'another'})], None, HashingEmbeddingProvider())
+        _ = store.build([record(raw={key: 'another'})], SUPPLIED, HashingEmbeddingProvider())
 
-    corrupt = store.build([record], None, HashingEmbeddingProvider())
+    corrupt = store.build([supplied], SUPPLIED, HashingEmbeddingProvider())
     rewrite_stored(store, corrupt.build_id, lambda payload: payload['raw'].update({key: 'another'}))
 
     require_refused(store, corrupt.build_id)
@@ -514,8 +439,8 @@ def test_an_identity_path_key_is_only_ever_a_key(tmp_path: Path, key: str) -> No
 
 def test_a_profile_without_identity_paths_accepts_conflicting_raw_values(tmp_path: Path) -> None:
     store = opened(tmp_path)
-    record = concept(raw={'terminology': 'another', 'version': None})
-    built = store.build([record], None, HashingEmbeddingProvider())
+    supplied = record(raw={'terminology': 'another', 'version': None})
+    built = store.build([supplied], SUPPLIED, HashingEmbeddingProvider())
     require_served(store, built.build_id)
 
 
@@ -565,7 +490,7 @@ def test_a_migration_stores_the_projected_status_of_every_record(tmp_path: Path)
 
 
 def test_a_current_store_is_opened_and_searched_without_a_projection(tmp_path: Path) -> None:
-    built = opened(tmp_path).upsert_concepts([concept()], None, HashingEmbeddingProvider())
+    built = opened(tmp_path).upsert_records([record()], SUPPLIED, HashingEmbeddingProvider())
     store = LocalIndex(tmp_path, profile=source_profile())
     [hit] = store.search('alpha', HashingEmbeddingProvider())
-    assert (hit.concept.code, store.get_active_manifest()) == ('C1', built)
+    assert (hit.record.key, store.get_active_manifest()) == ('C1', built)

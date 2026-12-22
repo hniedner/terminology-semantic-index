@@ -13,8 +13,10 @@ verify_active  # MCP container_entry.py:89 checks readiness without embedding.
 list_builds  # MCP handlers.py:433 serializes the operator build inventory.
 activate  # MCP tests/test_evaluation_gate.py:93 exercises the portable activation API.
 rebuild  # MCP handlers.py:440 runs the index-rebuild operator.
-upsert_concepts  # MCP handlers.py:407 builds and activates the combined sample.
-get_concept_snapshot  # MCP index_adapter.py:125 reads a concept and its snapshot together.
+upsert_records  # Replaces upsert_concepts, with which MCP handlers.py:407 builds and activates the combined sample.
+get_record_snapshot  # Replaces get_concept_snapshot, with which MCP index_adapter.py:125 reads a concept.
+to_record  # MCP needs it to pass a concept to the index; tests/test_ncit.py exercises it outside this scan.
+from_record  # MCP needs it to read a concept from a hit; tests/test_ncit.py exercises it outside this scan.
 search  # MCP container/smoke_assets.py:38 runs the unpaged search in the image smoke check.
 preferred_name  # MCP index_adapter.py:67 reads Concept.to_stored(), including this field.
 source_vocabulary  # MCP index_adapter.py:67 reads Concept.to_stored(), including this field.
@@ -24,5 +26,5 @@ evaluation_score  # MCP handlers.py:433 reads IndexManifest.to_dict(), including
 rank  # MCP index_adapter.py:164 projects the ranked hit.
 matched_on  # MCP index_adapter.py:165 projects the winning field.
 score_components  # MCP index_adapter.py:166 projects lexical and vector scores.
-_StoredConcept  # Concept.from_json uses this type via a quoted cast at the SQLite boundary.
+_StoredConcept  # Concept.from_record uses this type via a quoted cast.
 _StoredManifest  # IndexManifest.from_payload uses this type via a quoted cast at the SQLite boundary.

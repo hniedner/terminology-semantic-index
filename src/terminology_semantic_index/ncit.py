@@ -3,10 +3,16 @@
 The engine does not import this module; a caller that indexes NCIt does.
 """
 
+from dataclasses import asdict
+from dataclasses import dataclass
+from dataclasses import field
 from dataclasses import replace
 from pathlib import Path
 import re
 from typing import TYPE_CHECKING
+from typing import NotRequired
+from typing import Self
+from typing import TypedDict
 from typing import cast
 
 from . import evaluation_sets
@@ -18,8 +24,9 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from .evaluation_sets import EvaluationSet
+    from .records import StoredRecord
 
-__all__ = ['PROFILE', 'load_set', 'parse_set', 'production_set']
+__all__ = ['PROFILE', 'Concept', 'load_set', 'parse_set', 'production_set']
 
 _CODE = re.compile(r'C[1-9][0-9]*')
 # The terminology and SapBERT commit each packaged set was measured with. The files are byte copies without these keys,
@@ -53,6 +60,48 @@ def _bound(stated: EvaluationSet) -> EvaluationSet:
             f'embedding revision {measured["embedding_revision"]}; it accepts no other'
         )
     return replace(stated, **measured)
+
+
+class _StoredConcept(TypedDict):
+    code: str
+    preferred_name: str
+    source_vocabulary: str
+    terminology: str
+    release_version: str
+    release_date: str | None
+    retrieved_at: str
+    source: str
+    evidence: NotRequired[dict[str, object]]
+    raw: NotRequired[dict[str, object]]
+
+
+@dataclass(frozen=True, slots=True)
+class Concept:
+    """The EVS-shaped record that nci-sip-mcp stores."""
+
+    code: str
+    preferred_name: str
+    source_vocabulary: str
+    terminology: str
+    release_version: str
+    release_date: str | None
+    retrieved_at: str
+    source: str
+    evidence: dict[str, object] = field(default_factory=dict)
+    raw: dict[str, object] = field(default_factory=dict)
+
+    def to_stored(self) -> dict[str, object]:
+        return cast('dict[str, object]', asdict(self))
+
+    def to_record(self) -> SourceRecord:
+        """The record as the index takes it; the caller supplies the release of the build."""
+        payload = self.to_stored()
+        return replace(_project(payload), payload=payload)
+
+    @classmethod
+    def from_record(cls, record: StoredRecord) -> Self:
+        """Restore a concept from a search hit or a snapshot."""
+        return cls(**cast('_StoredConcept', cast('object', record.payload)))
 
 
 def _project(payload: Mapping[str, object]) -> SourceRecord:

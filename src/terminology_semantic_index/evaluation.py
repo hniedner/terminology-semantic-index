@@ -124,7 +124,7 @@ def _first_expected_rank(ranked_codes: tuple[str, ...], expected: tuple[str, ...
 
 def _evaluate_query(target: _Target, gold: GoldQuery, mode: str, limit: int) -> QueryResult:
     page = PageQuery(gold.query.strip(), limit, mode.lower())
-    codes = tuple(hit.concept.code for hit in target.search(page))
+    codes = tuple(hit.record.key for hit in target.search(page))
     return QueryResult(
         gold.query, gold.category, gold.expected_codes, codes, _first_expected_rank(codes, gold.expected_codes)
     )

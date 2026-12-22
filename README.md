@@ -22,7 +22,7 @@ is planned after the MCP cutover (PR 4).
 ```mermaid
 flowchart TD
   S["Source plug-in · pinned release and record pages"] --> R["Reconcile pages · identity, counts and unique keys"]
-  R --> C["Caller supplies schema-6 Concept records"]
+  R --> C["Caller supplies SourceRecord values for one release"]
   C --> B["Build snapshot · pinned model revision"]
   B --> E{"Does external evaluation pass?"}
   E -->|Yes| A["Activate snapshot"]

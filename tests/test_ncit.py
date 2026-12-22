@@ -268,3 +268,64 @@ def test_the_profile_projects_names_synonyms_definitions_and_the_concept_status(
         ('definition', 'A growth.'),
     )
     assert (projected.status, bare.fields, bare.status) == ('Retired_Concept', (('name', 'Cell'),), None)
+
+
+_STORED_CONCEPT: dict[str, object] = {
+    'code': 'C1',
+    'preferred_name': 'Neoplasm',
+    'source_vocabulary': 'NCI Thesaurus',
+    'terminology': 'ncit',
+    'release_version': 'r1',
+    'release_date': None,
+    'retrieved_at': '2026-01-02T00:00:00Z',
+    'source': 'active_cache',
+}
+
+
+def test_a_concept_gives_the_record_the_profile_projects_from_its_stored_shape() -> None:
+    from terminology_semantic_index.ncit import Concept
+
+    evidence: dict[str, object] = {
+        'synonyms': [{'name': 'Tumor'}, {'name': 'Tumor'}, {'name': ' '}],
+        'definitions': [{'definition': 'A growth.'}],
+    }
+    raw: dict[str, object] = {'conceptStatus': 'Retired_Concept'}
+    concept = Concept(**(_STORED_CONCEPT | {'evidence': evidence, 'raw': raw}))  # pyright: ignore[reportArgumentType]
+
+    record = concept.to_record()
+
+    # As projected: the engine, not the adapter, drops blank and repeated text.
+    fields = (('name', 'Neoplasm'), ('synonym', 'Tumor'), ('synonym', 'Tumor'), ('synonym', ' '))
+    assert (record.key, record.fields, record.status) == (
+        'C1',
+        (*fields, ('definition', 'A growth.')),
+        'Retired_Concept',
+    )
+    # The order of the keys is the order of the stored bytes.
+    assert list(record.payload.items()) == list((_STORED_CONCEPT | {'evidence': evidence, 'raw': raw}).items())
+
+
+@pytest.mark.parametrize(
+    'optional',
+    [{}, {'evidence': {'synonyms': [{'name': 'Tumor'}]}, 'raw': {'conceptStatus': 'Retired_Concept'}}],
+    ids=['without-optional-keys', 'with-optional-keys'],
+)
+def test_a_concept_is_restored_from_a_stored_record(optional: dict[str, object]) -> None:
+    from terminology_semantic_index.ncit import Concept
+    from terminology_semantic_index.records import StoredRecord
+
+    stored = StoredRecord(key='C1', source='ncit', release='r1', payload=_STORED_CONCEPT | optional)
+
+    restored = Concept.from_record(stored)
+
+    assert restored.to_stored() == _STORED_CONCEPT | {'evidence': {}, 'raw': {}} | optional
+
+
+def test_the_record_of_a_concept_without_evidence_or_raw_stores_them_empty() -> None:
+    from terminology_semantic_index.ncit import Concept
+
+    record = Concept(**_STORED_CONCEPT).to_record()  # pyright: ignore[reportArgumentType]
+
+    # The writer has always stored both keys, so leaving one out would change the stored bytes.
+    assert list(record.payload.items()) == list((_STORED_CONCEPT | {'evidence': {}, 'raw': {}}).items())
+    assert (record.fields, record.status) == ((('name', 'Neoplasm'),), None)

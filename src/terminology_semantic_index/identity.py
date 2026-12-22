@@ -34,6 +34,12 @@ _RECORD_CONFLICT = (
     "json_extract(payload, '$.release_version') IS NOT :version"
 )
 
+_SUPPLIED_CONFLICTS = {
+    'code': 'The payload of a supplied concept holds another code',
+    'terminology': 'Cannot mix concept sources in one index build',
+    'release_version': 'Cannot mix concept release versions in one index build',
+}
+
 
 class IdentityRule:
     """The identity check of one source profile. SQL text holds only names from this module; paths are bound."""
@@ -66,12 +72,12 @@ class IdentityRule:
             'version': manifest.release_version,
         }
 
-    def require_supplied(self, payload: Mapping[str, object], source: str, version: str) -> None:
-        if payload['terminology'] != source:
-            raise IndexBuildError('Cannot mix concept sources in one index build')
-        if payload['release_version'] != version:
-            raise IndexBuildError('Cannot mix concept release versions in one index build')
-        expected = {'source': source, 'version': version}
+    def require_supplied(self, payload: Mapping[str, object], reserved: Mapping[str, str]) -> None:
+        """Compare a payload with its record's key, source and version, under the names they have in a payload."""
+        for name, problem in _SUPPLIED_CONFLICTS.items():
+            if payload[name] != reserved[name]:
+                raise IndexBuildError(problem)
+        expected = {'source': reserved['terminology'], 'version': reserved['release_version']}
         if any(_differs(payload, keys, expected[identity]) for keys, identity in self._paths):
             raise IndexBuildError('The supplied concept has conflicting raw identity')
 

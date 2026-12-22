@@ -252,8 +252,8 @@ jobs:
           from terminology_semantic_index.evaluation import EvaluationOptions, evaluate_retrieval
           from terminology_semantic_index.evaluation_sets import load_set
           from terminology_semantic_index.index import LocalIndex
-          from terminology_semantic_index.ncit import PROFILE
-          from terminology_semantic_index.records import Concept
+          from terminology_semantic_index.ingest import SourceRelease
+          from terminology_semantic_index.ncit import PROFILE, Concept
 
           assert find_spec('numpy') is None, 'NumPy is installed beside the base wheel'
           fixtures = Path(sys.argv[1])
@@ -261,8 +261,10 @@ jobs:
           judgments = load_set(fixtures / 'test-only-v1.json')
           provider = HashingEmbeddingProvider()
           index = LocalIndex(Path('bm25-index'), profile=PROFILE)
-          records = [Concept.from_json(json.dumps(row)) for row in recorded['records']]
-          build = index.build(records, None, provider, build_kind='production')
+          concepts = [Concept(**row) for row in recorded['records']]
+          release = SourceRelease(concepts[0].terminology, concepts[0].release_version)
+          records = [concept.to_record() for concept in concepts]
+          build = index.build(records, release, provider, build_kind='production')
           options = EvaluationOptions(('bm25',), build_id=build.build_id)
           [result] = evaluate_retrieval(index, provider, judgments.queries, options=options)
           [expected] = [row for row in recorded['report']['results'] if row['mode'] == 'bm25']
