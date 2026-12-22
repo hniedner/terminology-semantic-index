@@ -84,10 +84,13 @@ def name_key(text: str) -> str:
 
 def projected(project: Projection, payload: dict[str, object], code: str) -> SourceRecord:
     try:
-        return project(payload)
+        record = project(payload)
     except Exception as error:
         error.add_note(f'The projection failed on record {code}')
         raise
+    if record.key != code:
+        raise IndexBuildError(f'The projection of record {code} names another key')
+    return record
 
 
 def indexed_fields(fields: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:

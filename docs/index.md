@@ -82,7 +82,7 @@ The standalone EVS reader remains separate. See the
 
 1. **Open:** `ncit.PROFILE` names the file `nci_si.sqlite3`. A store older than schema 6 is
    migrated with the profile's projection; without one it is refused and its content stays
-   unchanged. A record that the projection cannot read stops the migration, which changes nothing.
+   unchanged. A record that the projection cannot read stops the migration, and the content stays unchanged.
    A schema-5 migration checks each field vector's width against its build before packing it.
   If the manifest has no width, all vectors in that build must still have one nonzero width;
   the migration leaves the manifest's width unknown. An invalid width leaves schema 5 intact.

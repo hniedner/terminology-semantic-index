@@ -187,19 +187,18 @@ class _Entry(NamedTuple):
     """A supplied record with what its source profile indexes of it."""
 
     code: str
-    payload: dict[str, object]
+    payload: str
     fields: list[tuple[str, str]]
     status: str | None
 
 
 def _entry(code: str, payload: dict[str, object], project: Projection) -> _Entry:
+    stored = json.dumps(payload)  # before the projection, which could change the payload it is given
     record = projected(project, payload, code)
-    if record.key != code:
-        raise IndexBuildError(f'The projection of record {code} names another key')
     fields = indexed_fields(record.fields)
     if not fields:
         raise IndexBuildError(f'Concept {code} has no indexable text')
-    return _Entry(code, payload, fields, record.status)
+    return _Entry(code, stored, fields, record.status)
 
 
 def _claim_code(code: str, seen: set[str]) -> None:
@@ -227,7 +226,7 @@ def _write_batch(
             (
                 build_id,
                 entry.code,
-                json.dumps(entry.payload),
+                entry.payload,
                 name_key(field_name(entry.fields)),
                 entry.status,
             )
@@ -543,11 +542,9 @@ class LocalIndex:
         seen: set[str] = set()
         for concept in concepts:
             payload = concept.to_stored()
+            self._identity.require_supplied(payload, manifest.terminology, manifest.release_version)
             _claim_code(concept.code, seen)
-            entry = _entry(concept.code, payload, project)
-            # After the projection, so that one that changes the payload cannot get past the check.
-            self._identity.require_supplied(entry.payload, manifest.terminology, manifest.release_version)
-            yield entry
+            yield _entry(concept.code, payload, project)
 
     def _write_batches(
         self,

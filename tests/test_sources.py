@@ -10,6 +10,7 @@ from collections.abc import Callable
 from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import FrozenInstanceError
+from dataclasses import replace
 import json
 from pathlib import Path
 import sqlite3
@@ -304,15 +305,40 @@ def test_a_projection_that_names_another_record_is_refused(tmp_path: Path) -> No
     assert store.list_builds() == []
 
 
-def test_a_projection_that_changes_the_record_identity_is_refused(tmp_path: Path) -> None:
+def test_a_projection_cannot_change_what_is_stored(tmp_path: Path) -> None:
     def project(payload: Mapping[str, object]) -> SourceRecord:
-        cast('dict[str, object]', payload)['release_version'] = 'another'
-        return SourceRecord(key='C1', fields=(('name', 'alpha'),))
+        record = projection()(payload)
+        cast('dict[str, object]', payload).clear()
+        return record
+
+    supplied = concept(raw={'state': 'kept'})
+    store = opened(tmp_path, project=project)
+    built = store.upsert_concepts([supplied], None, HashingEmbeddingProvider())
+    assert store.get_concept_snapshot('C1') == (built, supplied)
+
+
+def test_a_projection_cannot_hide_a_record_of_another_release(tmp_path: Path) -> None:
+    def project(payload: Mapping[str, object]) -> SourceRecord:
+        cast('dict[str, object]', payload)['release_version'] = RELEASE
+        return projection()(payload)
 
     store = opened(tmp_path, project=project)
+    records = [concept(), replace(concept('C2'), release_version='another')]
     with pytest.raises(IndexBuildError, match='Cannot mix concept release versions'):
-        _ = store.build([concept()], None, HashingEmbeddingProvider())
+        _ = store.build(records, None, HashingEmbeddingProvider())
     assert store.list_builds() == []
+
+
+@pytest.mark.parametrize('version', [4, 5], ids=['schema4', 'schema5'])
+def test_a_migration_refuses_a_projection_that_names_another_record(tmp_path: Path, version: int) -> None:
+    path = legacy_store(tmp_path, version)
+    with closing(sqlite3.connect(path)) as db:
+        before = list(db.iterdump())
+    project: Projection = lambda payload: SourceRecord(key=f'{payload["code"]}x', fields=())  # noqa: E731
+    with pytest.raises(IndexBuildError, match=r'^The projection of record C\d+ names another key$'):
+        _ = LocalIndex(tmp_path, profile=source_profile('nci_si.sqlite3', project=project))
+    with closing(sqlite3.connect(path)) as db:
+        assert list(db.iterdump()) == before
 
 
 def broken_projection(payload: Mapping[str, object]) -> SourceRecord:
@@ -525,11 +551,11 @@ def test_a_migration_stores_the_projected_status_of_every_record(tmp_path: Path)
             "SELECT build_id, (SELECT group_concat(name) FROM pragma_table_info('concepts')) FROM manifests LIMIT 1"
         ).fetchall()
         assert columns == 'build_id,code,payload,name_key'
-        payload = json.dumps({'code': 'X', 'preferred_name': 'x', 'raw': {'state': 'kept'}})
-        _ = db.execute('UPDATE concepts SET payload = ?', (payload,))
         _ = db.executemany(
-            'INSERT INTO concepts VALUES (?, ?, ?, ?)', [(build, f'X{number}', payload, 'x') for number in range(2500)]
+            'INSERT INTO concepts VALUES (?, ?, ?, ?)', [(build, f'X{number}', '{}', 'x') for number in range(2500)]
         )
+        payload = json.dumps({'preferred_name': 'x', 'raw': {'state': 'kept'}})
+        _ = db.execute("UPDATE concepts SET payload = json_set(?, '$.code', code)", (payload,))
 
     _ = LocalIndex(tmp_path, profile=source_profile('nci_si.sqlite3', project=projection()))
 
