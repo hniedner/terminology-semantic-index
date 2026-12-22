@@ -48,11 +48,11 @@ not load models. It includes a deterministic hashing provider for offline tests 
 5. **Evaluate again:** `evaluation_report` always holds the latest report, also a failed one. A
    build that was activated before stays available for rollback on its `admission_report`, and
    the store emits `index_evaluation_regressed`. A build that was never activated is judged on
-   its latest report. An inactive rollback target from a store written before this field existed
-   has no `admission_report` until its next activation, so do not evaluate it again before then.
-   A package version from before this field drops it when it records an evaluation, and
-   does not write it when it activates one, so do not evaluate or activate with an older version
-   once a store is in use with this one.
+   its latest report. A build that was already inactive when a store from before this field was
+   first used with this version has no `admission_report` until its next activation, so do not evaluate it
+   again before then. A package version from before this field drops it when it records an
+   evaluation and does not write it when it activates a build, so do not evaluate or activate
+   with an older version once a store is in use with this one.
 
 The shipped floors are engineering regression floors, not clinical or acceptance validation.
 The [26.11e full-corpus report](https://github.com/CBIIT/nci-sip-mcp/blob/954ffd687bb768a74010e9a64a9a916bcce1c10c/docs/evaluation/ncit-26.11e-sapbert-v1.json)

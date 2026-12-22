@@ -706,16 +706,14 @@ class LocalIndex:
         _require_stored_identity(conn, manifest, requested_source=requested_source)
         _require_store_source(conn, manifest.terminology)
         _require_evaluated(manifest)
-        admitted = _with_admission(manifest)
-        if admitted is not manifest:
-            manifest = admitted
-            _ = conn.execute(
-                'UPDATE manifests SET payload = ? WHERE build_id = ?', (json.dumps(manifest.to_dict()), build_id)
-            )
+        manifest = _keep_admission(conn, manifest)
         if manifest.active:
             return _Activation(manifest, False, _superseded(conn))
-        previous = _active_build_id(conn)
-        predecessor = previous if previous is not None else build_id
+        previous = self._active_manifest(conn)
+        predecessor = build_id
+        if previous is not None:
+            # From before admission reports existed: once it is inactive, a failed evaluation could erase its evidence.
+            predecessor = _keep_admission(conn, previous).build_id
         _ = conn.execute('UPDATE manifests SET active = 0 WHERE active = 1')
         _ = conn.execute('UPDATE manifests SET active = 1 WHERE build_id = ?', (build_id,))
         _ = conn.execute(
@@ -1022,6 +1020,15 @@ def _with_admission(manifest: IndexManifest) -> IndexManifest:
     if manifest.build_kind != 'production' or _is_admitted(manifest) or not _has_passing_evaluation(manifest):
         return manifest
     return replace(manifest, admission_report=manifest.evaluation_report)
+
+
+def _keep_admission(conn: sqlite3.Connection, manifest: IndexManifest) -> IndexManifest:
+    kept = _with_admission(manifest)
+    if kept is not manifest:
+        _ = conn.execute(
+            'UPDATE manifests SET payload = ? WHERE build_id = ?', (json.dumps(kept.to_dict()), kept.build_id)
+        )
+    return kept
 
 
 def evaluation_next_step(manifest: IndexManifest) -> str:

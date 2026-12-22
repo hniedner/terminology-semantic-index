@@ -669,6 +669,21 @@ def test_reevaluating_the_active_build_of_an_older_store_keeps_its_passing_repor
     assert store.activate(candidate.build_id).active
 
 
+def test_replacing_the_active_build_of_an_older_store_keeps_its_passing_report(tmp_path: Path) -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+    store = LocalIndex(tmp_path, on_event=lambda name, details: events.append((name, details)))
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    admitted_on = report_for(store.activate(candidate.build_id))
+    forget_admission(store, candidate.build_id)
+    activate_successor(store, provider)
+
+    assert admission(stored(store, candidate.build_id)) == admitted_on
+    _ = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
+    assert len(regressions(events)) == 1
+    assert store.activate(candidate.build_id).active
+
+
 def test_activating_the_active_build_of_an_older_store_keeps_its_passing_report(tmp_path: Path) -> None:
     store = LocalIndex(tmp_path)
     provider = HashingEmbeddingProvider()
@@ -688,12 +703,12 @@ def test_an_older_store_gains_admission_evidence_only_for_an_active_passing_prod
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     _ = store.activate(candidate.build_id)
-    forget_admission(store, candidate.build_id)
     if older == 'inactive':
         activate_successor(store, provider)
-    elif older == 'latest-report-failed':
+    forget_admission(store, candidate.build_id)
+    if older == 'latest-report-failed':
         rewrite_payload(store, candidate.build_id, "json_set(payload, '$.evaluation_report.passed', json('false'))")
-    else:
+    elif older != 'inactive':
         rewrite_payload(store, candidate.build_id, "json_set(payload, '$.build_kind', ?)", older)
 
     recorded = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
