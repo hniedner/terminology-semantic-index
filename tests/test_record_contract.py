@@ -495,7 +495,7 @@ def test_a_sample_update_refuses_vectors_of_another_width_than_the_stored_ones(t
 
     with pytest.raises(
         IndexCompatibilityError,
-        match=f'^Embedding mismatch; rebuild {FIXTURE_BUILD} with this provider before updating it$',
+        match=f'^Embedding mismatch; rebuild {FIXTURE_BUILD} with this provider and activate the result before updating the sample$',
     ):
         _ = store.upsert_records([record('C9')], RELEASE, provider)
 

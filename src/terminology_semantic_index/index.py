@@ -269,7 +269,8 @@ def _check_dimensions(previous: int, width: int, compatible: IndexManifest | Non
         raise IndexCompatibilityError('Embedding dimensions changed during the build')
     if compatible and compatible.embedding_dimensions not in (None, width):
         raise IndexCompatibilityError(
-            f'Embedding mismatch; rebuild {compatible.build_id} with this provider before updating it'
+            f'Embedding mismatch; rebuild {compatible.build_id} with this provider '
+            'and activate the result before updating the sample'
         )
 
 
@@ -900,7 +901,8 @@ def _require_sample_compatibility(active: IndexManifest, provider: EmbeddingProv
         raise IndexCapabilityError('Rebuild the active build and activate the result before updating the sample')
     if not active.embedding_matches(provider.name, provider.model):
         raise IndexCompatibilityError(
-            f'Embedding mismatch; rebuild {active.build_id} with this provider before updating it'
+            f'Embedding mismatch; rebuild {active.build_id} with this provider '
+            'and activate the result before updating the sample'
         )
 
 

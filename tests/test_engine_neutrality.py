@@ -14,17 +14,18 @@ _POLICY = re.compile(
 )
 _PACKAGE = Path(terminology_semantic_index.__file__).parent
 _ADAPTERS = {'ncit'}  # modules that may hold the policy of a source; everything else is engine
-_ENGINE = sorted(
-    module
+_ENGINE = {
+    '.'.join(path.relative_to(_PACKAGE).with_suffix('').parts).removesuffix('.__init__'): path
     for path in _PACKAGE.rglob('*.py')
-    if (module := '.'.join(path.relative_to(_PACKAGE).with_suffix('').parts)) not in _ADAPTERS
-)
+}
+for _adapter in _ADAPTERS:
+    del _ENGINE[_adapter]
 
 
-@pytest.mark.parametrize('module', _ENGINE)
+@pytest.mark.parametrize('module', sorted(_ENGINE))
 def test_an_engine_module_names_no_source_policy(module: str) -> None:
     # PRD-P6: the engine holds no policy of a particular source, server or command.
-    text = _PACKAGE.joinpath(*module.split('.')).with_suffix('.py').read_text(encoding='utf-8')
+    text = _ENGINE[module].read_text(encoding='utf-8')
     assert [line.strip() for line in text.splitlines() if _POLICY.search(line)] == []
 
 
