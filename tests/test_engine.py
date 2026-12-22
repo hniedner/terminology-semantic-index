@@ -1,8 +1,10 @@
 """Portable engine parity against a database written by pinned MCP source, no service calls."""
 
 from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Sequence
 from contextlib import closing
+from contextlib import contextmanager
 from dataclasses import replace
 import gzip
 import json
@@ -34,6 +36,7 @@ from terminology_semantic_index.records import Concept
 from terminology_semantic_index.records import IndexManifest
 from terminology_semantic_index.records import SearchHit
 from terminology_semantic_index.storage import FIELD_KINDS
+from terminology_semantic_index.storage import build_lease
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'engine'
 DATE = '2026-01-02'
@@ -470,6 +473,33 @@ def test_sample_updates_combine_same_release_and_refuse_a_production_base(tmp_pa
     with pytest.raises(IndexEvaluationError, match='Sample updates cannot modify production build'):
         _ = store.upsert_concepts(records(), DATE, provider)
     assert store.verify_active(provider).build_id == active.build_id
+
+
+@pytest.mark.parametrize('select_candidate', [True, False], ids=['same-candidate', 'different-candidate'])
+def test_sample_update_keeps_the_snapshot_selected_by_another_handle(tmp_path: Path, select_candidate: bool) -> None:
+    store = LocalIndex(tmp_path)
+    other = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    original = store.upsert_concepts(records()[:1], DATE, provider)
+    competing = None if select_candidate else other.build(records()[:1], DATE, provider)
+
+    @contextmanager
+    def activate_first(directory: Path, candidate: str) -> Iterator[None]:
+        with build_lease(directory, candidate):
+            yield
+        # A second handle acts after the candidate commits and before the sample compares its base.
+        _ = other.activate(competing.build_id if competing else candidate)
+
+    with patch('terminology_semantic_index.index.build_lease', activate_first):
+        if competing is None:
+            expected = store.upsert_concepts(records()[1:2], DATE, provider)
+            assert expected.concept_count == 2
+        else:
+            with pytest.raises(IndexStateError, match='active index changed during sample indexing'):
+                _ = store.upsert_concepts(records()[1:2], DATE, provider)
+            expected = replace(competing, active=True)
+    assert other.verify_active(provider) == expected
+    assert {build.build_id for build in other.list_builds()} == {original.build_id, expected.build_id}
 
 
 def activate_evaluated(store: LocalIndex, provider: HashingEmbeddingProvider) -> IndexManifest:

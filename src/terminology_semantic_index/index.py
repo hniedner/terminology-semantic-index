@@ -349,10 +349,9 @@ def _superseded(conn: sqlite3.Connection) -> list[str]:
     return sorted(cast('str', row[0]) for row in cast('Iterable[sqlite3.Row]', rows))
 
 
-def _sample_base_is_active(conn: sqlite3.Connection, active: IndexManifest | None) -> bool:
-    """Whether the build a sample extended is still the active one."""
+def _active_build_id(conn: sqlite3.Connection) -> str | None:
     row = cast('sqlite3.Row | None', conn.execute('SELECT build_id FROM manifests WHERE active = 1').fetchone())
-    return (cast('str', row[0]) if row else None) == (active.build_id if active else None)
+    return cast('str', row[0]) if row else None
 
 
 # SQLite result codes of the database file itself; other codes (SQL usage, constraints) are bugs.
@@ -668,10 +667,8 @@ class LocalIndex:
         _require_evaluated(manifest)
         if manifest.active:
             return _Activation(manifest, False, _superseded(conn))
-        previous = cast(
-            'sqlite3.Row | None', conn.execute('SELECT build_id FROM manifests WHERE active = 1').fetchone()
-        )
-        predecessor = cast('str', previous['build_id']) if previous else build_id
+        previous = _active_build_id(conn)
+        predecessor = previous if previous is not None else build_id
         _ = conn.execute('UPDATE manifests SET active = 0 WHERE active = 1')
         _ = conn.execute('UPDATE manifests SET active = 1 WHERE build_id = ?', (build_id,))
         _ = conn.execute(
@@ -718,7 +715,8 @@ class LocalIndex:
                 raise IndexStateError('Unknown build; list available builds with index-builds')
             old = _manifest(row)
             _require_stored_identity(conn, old, requested_source=requested_source)
-            rows = conn.execute('SELECT payload FROM concepts WHERE build_id = ? ORDER BY code', (build_id,))
+            # Legacy payloads may span lines; keep each spool record on one line without rewriting SQLite.
+            rows = conn.execute('SELECT json(payload) FROM concepts WHERE build_id = ? ORDER BY code', (build_id,))
             for item in cast('Iterable[sqlite3.Row]', rows):
                 _ = spool.write(cast('str', item[0]) + '\n')
             return old
@@ -756,7 +754,9 @@ class LocalIndex:
     def _activate_sample(self, build_id: str, base: IndexManifest | None) -> IndexManifest:
         with self._connect() as conn:
             _ = conn.execute('BEGIN IMMEDIATE')
-            if _sample_base_is_active(conn, base):
+            base_id = base.build_id if base is not None else None
+            # The same build may already have been activated by another handle; it is not a stale candidate.
+            if _active_build_id(conn) in (base_id, build_id):
                 activation = self._activate(conn, build_id)
             else:
                 # Committed before the error is raised: the unreferenced snapshot is not kept.

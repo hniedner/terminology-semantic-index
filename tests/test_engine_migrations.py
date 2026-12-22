@@ -134,6 +134,20 @@ def test_schema_four_keeps_recorded_width_and_requires_rebuild_for_search(tmp_pa
         _ = store.search('café cell', HashingEmbeddingProvider(2))
 
 
+def test_rebuild_reads_each_multiline_migrated_payload_as_one_record(tmp_path: Path) -> None:
+    _ = _legacy_file(tmp_path, 4)
+    store = LocalIndex(tmp_path)
+    active, original = store.get_concept_snapshot('C1')
+    assert active is not None and original is not None
+    provider = HashingEmbeddingProvider(2)
+
+    rebuilt = store.rebuild(active.build_id, provider)
+    hits, found = store.search_build(rebuilt.build_id, 'café cell', provider, mode='bm25')
+    assert [hit.concept for hit in hits] == [original]
+    assert found == rebuilt and not found.needs_rebuild
+    assert store.get_active_manifest() == active
+
+
 def test_schema_four_orphan_aborts_migration_without_losing_data(tmp_path: Path) -> None:
     path = _legacy_file(tmp_path, 4)
     with closing(sqlite3.connect(path)) as db, db:
