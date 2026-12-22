@@ -105,7 +105,7 @@ def rewrite_stored(store: LocalIndex, build: str, change: Callable[[dict[str, An
 def test_a_profile_file_name_that_is_not_a_plain_name_is_refused(file_name: str) -> None:
     from terminology_semantic_index.sources import SourceProfile
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=r'^A source profile needs a plain file name, without a directory$'):
         _ = SourceProfile(file_name)
 
 
@@ -143,7 +143,11 @@ def test_malformed_identity_paths_are_refused_at_construction(entry: object) -> 
     from terminology_semantic_index.sources import SourceProfile
 
     valid = (('raw', 'terminology'), 'source')
-    with pytest.raises(ValueError):
+    message = (
+        '^Identity paths must be pairs of a tuple of keys and "source" or "version"; '
+        'a key is nonempty text without quotation marks, backslashes or control characters$'
+    )
+    with pytest.raises(ValueError, match=message):
         _ = SourceProfile('store.db', identity_paths=cast('Any', (valid, entry)))
 
 
@@ -238,13 +242,18 @@ def test_a_build_without_a_projection_is_refused_before_embedding(tmp_path: Path
 
 
 @pytest.mark.parametrize(
-    'fields',
-    [[['name', 'alpha'], ['label', 'beta']], [['name', 'alpha'], ['name', 'beta']]],
+    ('fields', 'message'),
+    [
+        ([['name', 'alpha'], ['label', 'beta']], '^Indexed field kinds must be one of: name, synonym, definition$'),
+        ([['name', 'alpha'], ['name', 'beta']], '^A record can have only one indexed name$'),
+    ],
     ids=['unknown-kind', 'two-names'],
 )
-def test_projected_fields_that_break_the_kind_rules_are_refused(tmp_path: Path, fields: list[list[str]]) -> None:
+def test_projected_fields_that_break_the_kind_rules_are_refused(
+    tmp_path: Path, fields: list[list[str]], message: str
+) -> None:
     store = opened(tmp_path)
-    with pytest.raises(IndexBuildError):
+    with pytest.raises(IndexBuildError, match=message):
         _ = store.build([concept(raw={'fields': fields})], None, HashingEmbeddingProvider())
     assert store.list_builds() == []
 
@@ -270,6 +279,44 @@ def test_identical_projected_text_is_indexed_once_under_the_first_kind(tmp_path:
         ('name', 'shared by all'),
         ('synonym', 'shared by two'),
     ]
+
+
+def test_a_record_without_a_name_is_not_an_exact_name_match(tmp_path: Path) -> None:
+    store = opened(tmp_path)
+    records = [concept('C1', raw={'fields': [['synonym', 'beta']]}), concept('C2', raw={'fields': [['name', 'beta']]})]
+    built = store.build(records, None, HashingEmbeddingProvider())
+    hits, _ = store.search_build(built.build_id, 'beta', HashingEmbeddingProvider(), mode='bm25')
+    assert [(hit.concept.code, hit.matched_on) for hit in hits] == [('C2', 'name'), ('C1', 'synonym')]
+    names = rows(store, 'SELECT code, name_key FROM concepts WHERE build_id = ? ORDER BY code', built.build_id)
+    assert names == [('C1', ''), ('C2', 'beta')]
+
+
+def test_a_projection_that_names_another_record_is_refused(tmp_path: Path) -> None:
+    def project(payload: Mapping[str, object]) -> SourceRecord:
+        return SourceRecord(key=f'{payload["code"]}x', fields=(('name', 'alpha'),))
+
+    store = opened(tmp_path, project=project)
+    with pytest.raises(IndexBuildError, match=r'^The projection of record C1 names another key$'):
+        _ = store.build([concept()], None, HashingEmbeddingProvider())
+    assert store.list_builds() == []
+
+
+@pytest.mark.parametrize('code', ['UBERON:0001460', '8140/3', '2002:1.0', "x' OR 1=1 --"])
+def test_a_record_key_is_free_text(tmp_path: Path, code: str) -> None:
+    store = opened(tmp_path)
+    _ = store.upsert_concepts([concept(code)], None, HashingEmbeddingProvider())
+    assert [hit.concept.code for hit in store.search('alpha', HashingEmbeddingProvider())] == [code]
+    _, found = store.get_concept_snapshot(code)
+    assert found == concept(code)
+
+
+def test_handles_under_different_profiles_do_not_share_an_identity_verdict(tmp_path: Path) -> None:
+    lenient = opened(tmp_path)
+    built = lenient.build([deep_concept(vocabulary='another')], None, HashingEmbeddingProvider())
+    assert lenient.search_build(built.build_id, 'alpha', HashingEmbeddingProvider())[1] == built
+
+    require_refused(opened(tmp_path, identity_paths=DEEP_PATHS), built.build_id)
+    assert lenient.search_build(built.build_id, 'alpha', HashingEmbeddingProvider())[1] == built
 
 
 DEEP_PATHS = ((('raw', 'origin', 'vocabulary'), 'source'), (('evidence', 'pinned'), 'version'))
@@ -382,11 +429,32 @@ def test_an_older_store_is_not_opened_without_a_projection_and_stays_as_it_was(t
     before = path.read_bytes()
     profile = source_profile('nci_si.sqlite3')
 
-    with pytest.raises(IndexCapabilityError):
+    message = '^This store has an older schema, and the source profile has no projection to migrate it$'
+    with pytest.raises(IndexCapabilityError, match=message):
         _ = LocalIndex(tmp_path, profile=profile)
 
     assert path.read_bytes() == before
     assert [entry.name for entry in tmp_path.iterdir()] == ['nci_si.sqlite3']
+
+
+def test_a_migration_stores_the_projected_status_of_every_record(tmp_path: Path) -> None:
+    path = legacy_store(tmp_path, 5)
+    with closing(sqlite3.connect(path)) as db, db:
+        [(build, columns)] = db.execute(
+            "SELECT build_id, (SELECT group_concat(name) FROM pragma_table_info('concepts')) FROM manifests LIMIT 1"
+        ).fetchall()
+        assert columns == 'build_id,code,payload,name_key'
+        payload = json.dumps({'code': 'X', 'preferred_name': 'x', 'raw': {'state': 'kept'}})
+        _ = db.execute('UPDATE concepts SET payload = ?', (payload,))
+        _ = db.executemany(
+            'INSERT INTO concepts VALUES (?, ?, ?, ?)', [(build, f'X{number}', payload, 'x') for number in range(2500)]
+        )
+
+    _ = LocalIndex(tmp_path, profile=source_profile('nci_si.sqlite3', project=projection()))
+
+    with closing(sqlite3.connect(path)) as db:
+        statuses = db.execute('SELECT status, count(*) > 2500 FROM concepts GROUP BY status').fetchall()
+    assert statuses == [('kept', 1)]
 
 
 def test_a_current_store_is_opened_and_searched_without_a_projection(tmp_path: Path) -> None:

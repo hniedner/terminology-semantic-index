@@ -193,6 +193,8 @@ class _Entry(NamedTuple):
 
 def _entry(code: str, payload: dict[str, object], project: Projection) -> _Entry:
     record = project(payload)
+    if record.key != code:
+        raise IndexBuildError(f'The projection of record {code} names another key')
     fields = indexed_fields(record.fields)
     if not fields:
         raise IndexBuildError(f'Concept {code} has no indexable text')

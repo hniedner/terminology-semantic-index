@@ -164,11 +164,13 @@ def holds_index(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'manifests'").fetchone() is not None
 
 
+_NO_PROJECTION = 'This store has an older schema, and the source profile has no projection to migrate it'
+
+
 def require_migratable(conn: sqlite3.Connection, project: Projection | None) -> None:
+    """Refuse an older store before anything is written to it, its journal mode included."""
     if project is None and holds_index(conn):
-        raise IndexCapabilityError(
-            'This store has an older schema, and the source profile has no projection to migrate it'
-        )
+        raise IndexCapabilityError(_NO_PROJECTION)
 
 
 def migrate(conn: sqlite3.Connection, project: Projection | None) -> None:
@@ -177,8 +179,7 @@ def migrate(conn: sqlite3.Connection, project: Projection | None) -> None:
         create_schema(conn)
         return
     if project is None:
-        require_migratable(conn, project)
-        return
+        raise IndexCapabilityError(_NO_PROJECTION)
     if conn.execute("SELECT 1 FROM pragma_table_info('manifests') WHERE name = 'build_id'").fetchone():
         _migrate_field_vectors(conn, project)
         return
