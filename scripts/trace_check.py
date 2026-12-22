@@ -28,9 +28,10 @@ Findings, one line each on stderr, exit status 1:
 - an ``xfail`` in the tests, or in a ``*.py`` file under each ``--xfail-dirs`` directory (``scripts`` by default,
   where references to requirements are not counted), that is not a call of a mark with ``strict=True``,
   ``raises=`` and a ``reason`` that names an issue (``#47``): a bare mark, ``pytest.xfail()`` (it cannot be strict)
-  and ``xfail`` imported by name are findings too. That the issue exists, is still open and is the right one is not
-  checked, as that needs GitHub and this check runs offline: a fixed behaviour makes a strict xfail fail, and the
-  reviewer reads the rest at each issue close;
+  and ``xfail`` imported by name are findings too. The mark must omit ``run`` or set it to literal ``True`` and must
+  not unpack keywords: a test that never runs cannot produce a strict XPASS. That the issue exists, is still open and
+  is the right one is not checked, as that needs GitHub and this check runs offline. A fixed behaviour makes a strict
+  xfail fail, and the reviewer reads the rest at each issue close;
 - an ``--enforce`` entry (or ``ENFORCED`` one) that is neither a PRD id nor the letter of one.
 
 An unreadable PRD, tests or ``--xfail-dirs`` directory is a usage error (exit status 2).
@@ -135,11 +136,14 @@ def _xfail_finding(name: str, node: ast.AST, calls: dict[int, ast.Call]) -> str 
 
 
 def _mark_finding(call: ast.Call, where: str) -> str | None:
-    """The first of strict, raises and an issue in the reason that an xfail mark's call lacks."""
+    """The first policy finding for a called xfail mark."""
     keywords = {keyword.arg: keyword.value for keyword in call.keywords}
     strict, reason = keywords.get('strict'), keywords.get('reason')
     if not (isinstance(strict, ast.Constant) and strict.value is True):
         return f'{where} is not strict'
+    run = keywords.get('run')
+    if None in keywords or (run is not None and not (isinstance(run, ast.Constant) and run.value is True)):
+        return f'{where} must run; omit run or use run=True, without keyword unpacking'
     raises = keywords.get('raises')
     if raises is None or (isinstance(raises, ast.Constant) and raises.value is None):
         return f'{where} names no expected exception (raises=)'

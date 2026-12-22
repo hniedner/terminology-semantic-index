@@ -29,11 +29,14 @@ PAGES = {'docs/index.md': 'index.md'}
 # One pass over a page, in this order: code, which stays as it is; an inline link or image `](target)`; a reference
 # definition `[label]: target` that is not a footnote (`[^1]: text`). A target is taken without its anchor and holds no
 # whitespace, so an inline link with a title (`](x.md "t")`) is not rewritten. Code is a fenced block, which ends at a
-# line holding a fence at least as long as its own (a backtick fence's opening line holds no other backtick), or a code
-# span: a run of backticks that no backslash escapes, closed by a run of the same length within the paragraph. A link
-# wrongly left alone fails the strict build only when it is relative (a GitHub URL passes), and a wrongly rewritten one
-# never does, so code ends where CommonMark ends it, no later.
-FENCE = r'^[ \t]*(?:(?P<fence>`{3,})[^`\n]*|(?P<tilde>~{3,})[^\n]*)\n.*?^[ \t]*(?:(?P=fence)`*|(?P=tilde)~*)[ \t]*$'
+# line holding a matching fence at least as long as its own, or at end of file if unclosed. A backtick fence's opening
+# line holds no other backtick. A code span is a run of backticks that no backslash escapes, closed by a run of the same
+# length within the paragraph. A wrongly spared relative link can fail the strict build; a wrongly rewritten link
+# can escape it, so code ends where CommonMark ends it, no later.
+FENCE = (
+    r'^[ \t]*(?:(?P<fence>`{3,})[^`\n]*|(?P<tilde>~{3,})[^\n]*)'
+    r'(?:\n.*?(?:^[ \t]*(?:(?P=fence)`*|(?P=tilde)~*)[ \t]*$|\Z)|\Z)'
+)
 SPAN = r'(?<![`\\])(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)'
 PATTERN = re.compile(
     rf'(?P<code>{FENCE}|{SPAN})'
