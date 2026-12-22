@@ -27,7 +27,7 @@ not load models. It includes a deterministic hashing provider for offline tests 
    [MCP 954ffd68](https://github.com/CBIIT/nci-sip-mcp/tree/954ffd687bb768a74010e9a64a9a916bcce1c10c/src/nci_sip_mcp/data).
 2. **Rank:** `evaluate_retrieval` ranks an active or explicitly selected completed build with
    the caller's provider. One run scores one build, even if another is activated meanwhile;
-   if that build is removed, the run raises.
+   if that build is removed, the next query of the run raises.
    Queries must be distinct after surrounding whitespace is removed; reports keep the original
    text. `EvaluationOptions` selects the build, scoring modes, and cutoff.
    It stores the ordered modes at construction, so callers can reuse the same options.
