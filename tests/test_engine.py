@@ -602,7 +602,7 @@ def test_stored_identity_refusal_precedes_scoring_and_rebuild(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize('mode', ['bm25', 'vector', 'hybrid'])
-@pytest.mark.parametrize('field', ['release_version', 'terminology'])
+@pytest.mark.parametrize('field', ['release_version', 'terminology', 'code'])
 def test_candidate_with_a_foreign_stored_identity_is_refused_before_the_query_is_embedded(
     tmp_path: Path, field: str, mode: str
 ) -> None:

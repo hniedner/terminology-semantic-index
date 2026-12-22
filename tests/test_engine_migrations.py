@@ -336,6 +336,20 @@ def test_delete_build_removes_nothing_outside_the_callers_discardable_state(
     assert _contents(store.db_path) == before
 
 
+def test_delete_build_keeps_an_active_build_of_a_migrated_store_whatever_its_state(tmp_path: Path) -> None:
+    """A store migrated from schema 5 keeps a manifests table without the CHECK that makes this state impossible."""
+    db_path = _legacy_file(tmp_path, 5)
+    _ = LocalIndex(tmp_path)
+    with closing(sqlite3.connect(db_path)) as db, db:
+        assert db.execute("UPDATE manifests SET state = 'superseded' WHERE active = 1").rowcount == 1
+    before = _contents(db_path)
+
+    with closing(sqlite3.connect(db_path)) as db, db:
+        delete_build(db, ACTIVE, state='superseded')
+
+    assert _contents(db_path) == before
+
+
 @pytest.fixture
 def stale_build(tmp_path: Path) -> tuple[LocalIndex, str]:
     store = LocalIndex(tmp_path)

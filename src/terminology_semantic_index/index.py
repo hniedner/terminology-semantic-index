@@ -223,10 +223,12 @@ def _require_store_source(conn: sqlite3.Connection, source: str, *, include_buil
         raise IndexStateError('The index store contains builds from a different source')
 
 
+_CONFLICT_MESSAGE = 'contains stored records that do not match its source and release, or their own code'
 # Older writers could stamp one source on a manifest with mixed payloads.
 # For raw EVS fields, json_type distinguishes a JSON null from an omitted key.
 _IDENTITY_CONFLICT = (
     'CASE WHEN json_valid(payload) THEN '
+    "json_extract(payload, '$.code') IS NOT code OR "
     "json_extract(payload, '$.terminology') IS NOT :source OR "
     "json_extract(payload, '$.release_version') IS NOT :release OR "
     "(:source = 'ncit' AND ("
@@ -246,7 +248,7 @@ def _require_stored_identity(
         f'SELECT 1 FROM concepts WHERE build_id = :build_id AND {_IDENTITY_CONFLICT} LIMIT 1',  # noqa: S608
         _identity_bindings(manifest),
     ).fetchone():
-        message = 'The build contains stored records that do not match its source and release'
+        message = f'The build {_CONFLICT_MESSAGE}'
         if requested_source is not None:
             raise IndexIdentityError(message)
         raise IndexStateError(message)
@@ -272,8 +274,7 @@ class _ServingIdentity:
             self._check(conn, manifest)
         if self.conflicts[manifest.build_id]:
             raise IndexIdentityError(
-                f'{"The active build" if manifest.active else f"Build {manifest.build_id}"} contains stored records '
-                'that do not match its source and release'
+                f'{"The active build" if manifest.active else f"Build {manifest.build_id}"} {_CONFLICT_MESSAGE}'
             )
 
     def _check(self, conn: sqlite3.Connection, manifest: IndexManifest) -> None:
