@@ -1,0 +1,29 @@
+# Proposes updates of the pinned actions and of the direct dependencies in uv.lock once a week, one pull request each.
+# They pass the same checks and reviews as any other. `chore` does not release (cliff.toml). The wait lets a bad upload
+# be found first. If a title is too long for the `commits` check, shorten it by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      ci: # short, because the group is part of a title of at most 100 characters
+        patterns: ['*']
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      python:
+        patterns: ['*']

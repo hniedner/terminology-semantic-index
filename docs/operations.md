@@ -51,8 +51,8 @@ to build and search at the same time, so switch the copy back to it. Run both co
 directory:
 
 ```bash
-cd /build2
-python -m sqlite3 nci_si.sqlite3 "PRAGMA journal_mode = WAL"
+cd /build2 &&
+python -m sqlite3 nci_si.sqlite3 "PRAGMA journal_mode = WAL" &&
 python -m sqlite3 nci_si.sqlite3 "PRAGMA journal_mode"
 ```
 
