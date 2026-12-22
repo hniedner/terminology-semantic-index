@@ -21,3 +21,35 @@ Only the latest release on PyPI receives security fixes.
 We will acknowledge the report, then provide a fix or explain why we are not treating the
 report as a vulnerability. We will coordinate disclosure with you. Keep details private until
 the agreed disclosure date.
+
+## Cryptography
+
+The package uses no cryptography for security. SHA-256 only spreads words over the dimensions of
+the hashing provider, which is for tests and development. Build ids are random UUIDs (`uuid4`) and
+are not secrets. Not tested: a host in FIPS mode.
+
+## Release files
+
+- **PyPI:** the [release workflow](.github/workflows/release.yml) publishes by trusted publishing
+  with `pypa/gh-action-pypi-publish` v1.14.3. The source of this action signs a
+  [PEP 740 attestation](https://docs.pypi.org/attestations/) for each file and uploads it, unless
+  that is switched off, which the workflow does not do.
+- **GitHub releases:** the workflow attaches the same two files, without an attestation. Install
+  from PyPI, or compare the SHA-256 with the one on PyPI.
+- **SBOM:** none is published. The wheel has no required dependencies; the `index` extra adds NumPy.
+  The CycloneDX export of uv is still marked experimental (uv 0.14.0).
+
+## OpenSSF Scorecard findings
+
+Scorecard is advisory. These findings were open on 22 December 2026:
+
+| Check | What it means here |
+| --- | --- |
+| Dangerous-Workflow | [`tag.yml`](.github/workflows/tag.yml) checks out the commit of a finished CI run. It runs only after a successful run for a push to this repository's `main`, checks that the commit is on `main` before it runs a script from it, has read-only permission and uses no stored secret. |
+| Branch-Protection | A ruleset without bypass protects `main`: pull requests, required checks, no force push, no deletion. It requires no approval, because the project has one maintainer and GitHub does not let authors approve their own pull requests. |
+| Code-Review | Scorecard counts approvals, and with one maintainer there are none. Copilot has reviewed every merged pull request, and most also record a review by a separate agent. |
+| SAST | CodeQL runs on every pull request and every push to `main`. The score counts past commits, and one of 22 was not checked. |
+| Maintained | Scorecard gives 0 to every repository in its first 90 days. This one was created on 21 December 2026. |
+| Fuzzing | Not planned for the first release. |
+| CII-Best-Practices | The badge is not planned for the first release. |
+| Dependency-Update-Tool | Open: the maintainer has not decided on Dependabot. The [audit workflow](.github/workflows/audit.yml) checks the locked packages for known vulnerabilities every day. |
