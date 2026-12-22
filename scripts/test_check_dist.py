@@ -28,9 +28,15 @@ def git(*args: str) -> bytes:
 
 
 PROJECT = tomllib.loads(git('show', 'HEAD:pyproject.toml').decode())['project']
+OPTIONAL = [
+    f"{requirement}; extra == '{extra}'"
+    for extra, requirements in PROJECT['optional-dependencies'].items()
+    for requirement in requirements
+]
 METADATA = (
     f'Name: terminology-semantic-index\nVersion: {VERSION}\nLicense-Expression: Apache-2.0\n'
-    'Requires-Python: >=3.14\n' + ''.join(f'Requires-Dist: {requirement}\n' for requirement in PROJECT['dependencies'])
+    'Requires-Python: >=3.14\n'
+    + ''.join(f'Requires-Dist: {requirement}\n' for requirement in [*PROJECT['dependencies'], *OPTIONAL])
 ).encode()
 PACKAGE = git('ls-files', '-z', f'src/{NAME}').decode().rstrip('\0').split('\0')
 GOOD_SDIST = {

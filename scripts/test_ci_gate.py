@@ -18,6 +18,19 @@ def test_gate_needs_every_other_job() -> None:
     assert set(jobs) - {'gate'} == set(jobs['gate']['needs'])
 
 
+def test_dependency_review_allows_numpy_licenses_without_exempting_packages_or_scopes() -> None:
+    workflow = yaml.safe_load((ROOT / '.github/workflows/dependency-review.yml').read_text())
+    (review,) = [step for step in workflow['jobs']['dependency-review']['steps'] if step.get('id') == 'review']
+    assert review['with'] == {
+        'fail-on-severity': 'low',
+        'fail-on-scopes': 'runtime, development',
+        'allow-licenses': (
+            'MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-2-Clause-Views, BSD-3-Clause, 0BSD, ISC, PSF-2.0, Python-2.0, '
+            'Python-2.0.1, MPL-2.0, Unlicense, Zlib, CC0-1.0'
+        ),
+    }
+
+
 def test_every_job_on_a_runner_has_a_time_limit() -> None:
     """A workflow call has no runner of its own; its jobs have their own limits."""
     unlimited = [

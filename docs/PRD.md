@@ -5,7 +5,9 @@
 #### PRD-P1
 
 The installed `terminology-semantic-index` package must expose `terminology_semantic_index.__version__`
-with the same value as its distribution metadata and declare no runtime dependencies.
+with the same value as its distribution metadata and declare no base runtime dependencies.
+NumPy is optional and importing the engine must not load it. The caller supplies the
+embedding provider; the package does not install or load a model.
 
 - **Reason:** Callers can identify an installed release without installing development tools.
 - **Priority:** must
@@ -24,6 +26,15 @@ Identified input pages must reconcile to one pinned source and version before re
 Reject duplicate or missing keys, stalled continuation, changed totals and incomplete pages.
 
 - **Reason:** A partial or mixed release must not reach a snapshot writer.
+- **Priority:** must
+
+#### PRD-P4
+
+SQLite snapshots must retain schema-6 field ordinals, packed vectors, source and release identity,
+and the embedding identity used to build them. Reopening must preserve exact ordered scores and pages.
+Candidate activation and rollback must retain their current build and evaluation checks.
+
+- **Reason:** The standalone engine must be interchangeable with the pinned source implementation.
 - **Priority:** must
 
 ## Release

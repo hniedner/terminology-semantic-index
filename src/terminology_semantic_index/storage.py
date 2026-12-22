@@ -1,0 +1,384 @@
+"""Snapshot schema and explicit migration of the legacy concatenated index."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from collections.abc import Generator
+from collections.abc import Iterable
+from collections.abc import Iterator
+from collections.abc import Sequence
+from contextlib import contextmanager
+from dataclasses import replace
+from importlib import import_module
+from itertools import groupby
+import json
+import math
+import re
+import sqlite3
+import struct
+from typing import TYPE_CHECKING
+from typing import Literal
+from typing import NotRequired
+from typing import Protocol
+from typing import TypedDict
+from typing import cast
+from typing import runtime_checkable
+import unicodedata
+from uuid import uuid4
+
+from .errors import IndexCompatibilityError
+from .errors import IndexStorageError
+from .records import IndexManifest
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from numpy import errstate
+
+    from .records import Concept
+
+SCHEMA_VERSION = 6
+FIELD_KINDS = ('name', 'synonym', 'definition')
+
+
+@runtime_checkable
+class _ArrayRow(Protocol):
+    def astype(self, _dtype: str, /) -> _ArrayRow: ...
+    def tobytes(self) -> bytes: ...
+
+
+class _FiniteMask(Protocol):
+    def all(self) -> bool: ...
+
+
+def vector_bytes(vector: Sequence[float]) -> bytes:
+    """Round all providers consistently to the stored little-endian float32 format."""
+    if isinstance(vector, _ArrayRow):  # NumPy row, not just a byte-exporting sequence
+        return _array_bytes(vector)
+    if not all(math.isfinite(value) for value in vector):
+        raise IndexCompatibilityError('An embedding contains non-finite values')
+    try:
+        return struct.pack(f'<{len(vector)}f', *vector)
+    except OverflowError, struct.error:
+        raise IndexCompatibilityError('An embedding value cannot be stored as float32') from None
+
+
+def _array_bytes(vector: _ArrayRow) -> bytes:
+    np = import_module('numpy')  # an array exists only where NumPy is installed
+    isfinite: Callable[[_ArrayRow], _FiniteMask] = cast('Callable[[_ArrayRow], _FiniteMask]', np.isfinite)
+    suppress_overflow = cast('type[errstate]', np.errstate)
+    if not isfinite(vector).all():
+        raise IndexCompatibilityError('An embedding contains non-finite values')
+    with suppress_overflow(over='ignore'):
+        rounded = vector.astype('<f4')
+    if not isfinite(rounded).all():
+        raise IndexCompatibilityError('An embedding value cannot be stored as float32')
+    return rounded.tobytes()
+
+
+def name_key(text: str) -> str:
+    """Exact names ignore case and collapsed whitespace after Unicode NFC."""
+    return ' '.join(unicodedata.normalize('NFC', text).casefold().split())
+
+
+class _Synonym(TypedDict):
+    name: str
+
+
+class _Definition(TypedDict):
+    definition: str
+
+
+def _concept_texts(concept: Concept) -> list[tuple[str, str]]:
+    candidates = [('name', concept.preferred_name)]
+    synonyms: Iterable[_Synonym] = cast('Iterable[_Synonym]', concept.evidence.get('synonyms', ()))
+    candidates.extend(('synonym', item['name']) for item in synonyms)
+    definitions: Iterable[_Definition] = cast('Iterable[_Definition]', concept.evidence.get('definitions', ()))
+    candidates.extend(('definition', definition['definition']) for definition in definitions)
+    return candidates
+
+
+def concept_fields(concept: Concept) -> list[tuple[str, str]]:
+    """Embed identical text once; precedence is name, synonym, then definition."""
+    by_text: dict[str, str] = {}
+    for kind, text in _concept_texts(concept):
+        if text.strip():
+            _ = by_text.setdefault(text, kind)
+    return [(kind, text) for text, kind in by_text.items()]
+
+
+def fts_table(build_id: str) -> str:
+    """Only internal hexadecimal ids can form SQL identifiers, never caller input."""
+    if not re.fullmatch(r'[0-9a-f]{32}', build_id):
+        raise ValueError('Invalid stored index build identifier')
+    return f'fts_{build_id}'
+
+
+def create_fts(conn: sqlite3.Connection, build_id: str) -> None:
+    # Per-build FTS keeps an inactive snapshot from changing active BM25 statistics.
+    _ = conn.execute(
+        f'CREATE VIRTUAL TABLE {fts_table(build_id)} USING fts5('
+        "code UNINDEXED, kind UNINDEXED, text, tokenize = 'unicode61')"
+    )
+
+
+_FIELD_TABLE = (
+    'CREATE TABLE fields (id INTEGER PRIMARY KEY, build_id TEXT NOT NULL, '
+    'code TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, position INTEGER NOT NULL)'
+)
+_VECTOR_TABLE = (
+    'CREATE TABLE concept_vectors (build_id TEXT NOT NULL, code TEXT NOT NULL, '
+    'kinds BLOB NOT NULL, vector BLOB NOT NULL, PRIMARY KEY (build_id, code))'
+)
+_FIELD_INDEX = 'CREATE INDEX fields_concept ON fields(build_id, code)'
+_VECTOR_SCAN = 'CREATE INDEX concept_vectors_scan ON concept_vectors(build_id)'
+_STATUS_INDEX = 'CREATE INDEX concepts_status ON concepts(build_id, status, code)'
+
+
+def create_schema(conn: sqlite3.Connection) -> None:
+    statements = (
+        (
+            'CREATE TABLE manifests (build_id TEXT PRIMARY KEY, payload TEXT NOT NULL, '
+            "active INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT 'complete', "
+            "CHECK (active = 0 OR state = 'complete'))"
+        ),
+        'CREATE UNIQUE INDEX manifests_single_active ON manifests(active) WHERE active = 1',
+        (
+            'CREATE TABLE concepts (build_id TEXT NOT NULL, code TEXT NOT NULL, '
+            'payload TEXT NOT NULL, name_key TEXT NOT NULL, status TEXT, '
+            'PRIMARY KEY (build_id, code))'
+        ),
+        'CREATE INDEX concepts_name ON concepts(build_id, name_key)',
+        _STATUS_INDEX,
+        _FIELD_TABLE,
+        _FIELD_INDEX,
+        _VECTOR_TABLE,
+        _VECTOR_SCAN,
+    )
+    for statement in statements:
+        _ = conn.execute(statement)
+
+
+def holds_index(conn: sqlite3.Connection) -> bool:
+    """Whether the file already held an index of any schema, as opposed to being new and empty."""
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'manifests'").fetchone() is not None
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Retain every legacy raw concept and manifest, without relabelling its vectors."""
+    if not holds_index(conn):
+        create_schema(conn)
+        return
+    if conn.execute("SELECT 1 FROM pragma_table_info('manifests') WHERE name = 'build_id'").fetchone():
+        _migrate_field_vectors(conn)
+        return
+    _migrate_legacy(conn)
+
+
+def _migrate_legacy(conn: sqlite3.Connection) -> None:
+    _ = conn.execute('ALTER TABLE manifests RENAME TO legacy_manifests')
+    _ = conn.execute('ALTER TABLE concepts RENAME TO legacy_concepts')
+    for name in ('manifests_single_active', 'vector_lsh_lookup'):
+        _ = conn.execute(f'DROP INDEX IF EXISTS {name}')
+    for name in ('concepts_fts', 'vector_lsh'):
+        _ = conn.execute(f'DROP TABLE IF EXISTS {name}')
+    create_schema(conn)
+    rows = list(
+        _rows(conn.execute('SELECT release_version, active, payload FROM legacy_manifests ORDER BY release_version'))
+    )
+    selected = _legacy_active(rows)
+    for row in rows:
+        _migrate_build(conn, row, selected)
+    if conn.execute(
+        'SELECT 1 WHERE (SELECT COUNT(*) FROM legacy_concepts) != (SELECT COUNT(*) FROM concepts)'
+    ).fetchone():
+        raise IndexCompatibilityError('Legacy index has concepts without a manifest; repair before migration')
+    _ = conn.execute('DROP TABLE legacy_concepts')
+    _ = conn.execute('DROP TABLE legacy_manifests')
+
+
+def _migrate_field_vectors(conn: sqlite3.Connection) -> None:
+    """Preserve schema-5 field ids/FTS, snapshots and activation while changing vector encoding."""
+    for statement in (
+        'ALTER TABLE fields RENAME TO json_fields',
+        'DROP INDEX fields_concept',
+        _FIELD_TABLE,
+        _VECTOR_TABLE,
+        _VECTOR_SCAN,
+    ):
+        _ = conn.execute(statement)
+    rows = _rows(
+        conn.execute('SELECT id, build_id, code, kind, text, vector FROM json_fields ORDER BY build_id, code, id')
+    )
+    for build, build_rows in groupby(rows, lambda row: _text(row, 'build_id')):
+        width = _legacy_field_width(conn, build)
+        for code, fields in groupby(build_rows, lambda row: _text(row, 'code')):
+            width = _migrate_concept_vectors(conn, build, code, fields, width)
+    for statement in (
+        'DROP TABLE json_fields',
+        'DROP TABLE vector_lsh',
+        _FIELD_INDEX,
+        'ALTER TABLE concepts ADD COLUMN status TEXT',
+        "UPDATE concepts SET status = json_extract(payload, '$.raw.conceptStatus')",
+        _STATUS_INDEX,
+    ):
+        _ = conn.execute(statement)
+
+
+def _legacy_field_width(conn: sqlite3.Connection, build: str) -> int | None:
+    rows = _rows(
+        conn.execute(
+            "SELECT json_extract(payload, '$.embedding_dimensions') FROM manifests WHERE build_id = ?", (build,)
+        )
+    )
+    row = next(rows, None)
+    width: object = row[0] if row is not None else None
+    if width is not None and not isinstance(width, int):
+        raise IndexCompatibilityError('Schema-5 manifest has invalid field vector width; repair before migration')
+    return width
+
+
+def _migrate_concept_vectors(
+    conn: sqlite3.Connection,
+    build: str,
+    code: str,
+    rows: Iterable[sqlite3.Row],
+    width: int | None,
+) -> int | None:
+    vectors: list[bytes] = []
+    kinds: list[int] = []
+    for position, row in enumerate(rows):
+        kind = _text(row, 'kind')
+        vector = cast('list[float]', json.loads(_text(row, 'vector')))
+        if not vector or (width is not None and len(vector) != width):
+            raise IndexCompatibilityError(
+                'Schema-5 field vector width does not match its build; repair before migration'
+            )
+        width = len(vector)  # Check the whole build without rewriting a manifest that records no width.
+        _ = conn.execute(
+            'INSERT INTO fields VALUES (?, ?, ?, ?, ?, ?)',
+            (cast('int', row['id']), build, code, kind, _text(row, 'text'), position),
+        )
+        vectors.append(vector_bytes(vector))
+        kinds.append(FIELD_KINDS.index(kind))
+    _ = conn.execute(
+        'INSERT INTO concept_vectors VALUES (?, ?, ?, ?)',
+        (build, code, bytes(kinds), b''.join(vectors)),
+    )
+    return width
+
+
+def _legacy_active(rows: list[sqlite3.Row]) -> str | None:
+    active = [_text(row, 'release_version') for row in rows if cast('object', row['active'])]
+    return active[-1] if active else None
+
+
+def _migrate_build(conn: sqlite3.Connection, row: sqlite3.Row, active: str | None) -> None:
+    release = _text(row, 'release_version')
+    payload = cast('dict[str, object]', json.loads(_text(row, 'payload')))
+    manifest = replace(
+        IndexManifest.from_payload(payload),
+        build_id=uuid4().hex,
+        needs_rebuild=True,
+        active=release == active,
+    )
+    if manifest.embedding_dimensions is None:
+        rows = _rows(conn.execute('SELECT vector FROM legacy_concepts WHERE release_version = ? LIMIT 1', (release,)))
+        vector = next(rows, None)
+        if vector is not None:
+            dimensions = len(cast('list[object]', json.loads(_text(vector, 'vector'))))
+            manifest = replace(manifest, embedding_dimensions=dimensions)
+    _ = conn.execute(
+        'INSERT INTO manifests(build_id, payload, active) VALUES (?, ?, ?)',
+        (manifest.build_id, json.dumps(manifest.to_dict()), int(manifest.active)),
+    )
+    _migrate_legacy_concepts(conn, release, manifest.build_id)
+
+
+class _LegacyConcept(TypedDict):
+    preferred_name: str
+    raw: NotRequired[dict[str, object]]
+
+
+def _migrate_legacy_concepts(conn: sqlite3.Connection, release: str, build_id: str) -> None:
+    rows = _rows(conn.execute('SELECT code, payload FROM legacy_concepts WHERE release_version = ?', (release,)))
+    for item in rows:
+        payload = _text(item, 'payload')
+        concept: _LegacyConcept = cast('_LegacyConcept', json.loads(payload))
+        _ = conn.execute(
+            'INSERT INTO concepts VALUES (?, ?, ?, ?, ?)',
+            (
+                build_id,
+                _text(item, 'code'),
+                payload,
+                name_key(concept['preferred_name']),
+                concept.get('raw', {}).get('conceptStatus'),
+            ),
+        )
+
+
+def _rows(cursor: sqlite3.Cursor) -> Iterator[sqlite3.Row]:
+    """Storage callers set sqlite3.Row on the index connection."""
+    return cast('Iterator[sqlite3.Row]', cursor)
+
+
+def _text(row: sqlite3.Row, field: str) -> str:
+    return cast('str', row[field])  # the index writes these columns as text
+
+
+def delete_build(conn: sqlite3.Connection, build_id: str, *, state: Literal['building', 'superseded']) -> None:
+    """Under the store write lock, delete only a build still in the caller's discardable state."""
+    removed = conn.execute('DELETE FROM manifests WHERE build_id = ? AND state = ? AND active = 0', (build_id, state))
+    if removed.rowcount == 0:
+        return
+    for statement in (
+        'DELETE FROM concepts WHERE build_id = ?',
+        'DELETE FROM fields WHERE build_id = ?',
+        'DELETE FROM concept_vectors WHERE build_id = ?',
+    ):
+        _ = conn.execute(statement, (build_id,))
+    _ = conn.execute(f'DROP TABLE IF EXISTS {fts_table(build_id)}')
+
+
+@contextmanager
+def build_lease(directory: Path, build_id: str) -> Generator[None]:
+    """A separate SQLite lock distinguishes a running writer from a stale build.
+
+    No lock on the index is held while embedding. SQLite releases this small
+    sidecar lock even after process death, on every supported operating system.
+    """
+    _ = fts_table(build_id)
+    path = directory / f'build-{build_id}.sqlite3'
+    lock = _open_lease(path)
+    try:
+        yield
+    finally:
+        lock.close()
+        path.unlink(missing_ok=True)
+
+
+def _open_lease(path: Path) -> sqlite3.Connection:
+    lock = None
+    try:
+        lock = sqlite3.connect(str(path), timeout=0)
+        _ = lock.execute('BEGIN EXCLUSIVE')
+    except sqlite3.Error as exc:
+        if lock is not None:
+            lock.close()
+        if exc.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+            raise
+        raise IndexStorageError(str(exc), index_file=path) from exc
+    return lock
+
+
+def clean_stale_builds(conn: sqlite3.Connection, directory: Path) -> None:
+    """Called under the index write lock; a live builder keeps its private lease."""
+    rows = list(_rows(conn.execute("SELECT build_id FROM manifests WHERE state = 'building'")))
+    for row in rows:
+        build_id = _text(row, 'build_id')
+        try:
+            with build_lease(directory, build_id):
+                delete_build(conn, build_id, state='building')
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                raise

@@ -1,0 +1,324 @@
+"""Package-only migration and build-lock contracts from MCP 50b1bdca."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import closing
+import json
+from pathlib import Path
+import sqlite3
+import struct
+
+import pytest
+
+from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+from terminology_semantic_index.errors import IndexCapabilityError
+from terminology_semantic_index.errors import IndexCompatibilityError
+from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.index import LocalIndex
+from terminology_semantic_index.index import PageQuery
+from terminology_semantic_index.records import Concept
+from terminology_semantic_index.storage import SCHEMA_VERSION
+
+FIXTURES = Path(__file__).parent / 'fixtures' / 'engine' / 'migration'
+ACTIVE = 'a' * 32
+BACKUP = 'b' * 32
+
+
+def _legacy_file(directory: Path, version: int) -> Path:
+    path = directory / 'nci_si.sqlite3'
+    with closing(sqlite3.connect(path)) as db, db:
+        _ = db.executescript((FIXTURES / f'schema{version}.sql').read_text(encoding='utf-8'))
+    return path
+
+
+def _contents(path: Path) -> tuple[object, list[str]]:
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute('PRAGMA user_version').fetchone(), list(db.iterdump())
+
+
+def test_schema_five_preserves_field_positions_packed_bytes_and_fts_rowids(tmp_path: Path) -> None:
+    db_path = _legacy_file(tmp_path, 5)
+    _ = LocalIndex(tmp_path)
+    with closing(sqlite3.connect(db_path)) as db:
+        assert db.execute(
+            'SELECT id, kind, position FROM fields WHERE code = ? ORDER BY position', ('C2',)
+        ).fetchall() == [
+            (3, 'synonym', 0),
+            (7, 'name', 1),
+            (12, 'definition', 2),
+        ]
+        vector = db.execute('SELECT kinds, vector FROM concept_vectors WHERE code = ?', ('C2',)).fetchone()
+        assert vector == (b'\x01\x00\x02', struct.pack('<6f', -0.0, 0.1, 0.0, -1.0, 0.25, -1.0))
+        assert db.execute(
+            'SELECT rowid, code, kind FROM fts_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa WHERE text MATCH ?', ('Kinase',)
+        ).fetchall() == [(3, 'C2', 'synonym')]
+
+
+@pytest.mark.parametrize('mode', ['bm25', 'vector', 'hybrid'])
+def test_schema_five_build_remains_searchable(tmp_path: Path, mode: str) -> None:
+    _ = _legacy_file(tmp_path, 5)
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider(2)
+    first = store.search('Kinase', provider, mode=mode)[0]
+    assert (first.concept.code, first.matched_on) == ('C2', 'synonym')
+
+
+def test_schema_five_keeps_status_filter_and_rollback_target(tmp_path: Path) -> None:
+    _ = _legacy_file(tmp_path, 5)
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider(2)
+    assert {(item.build_id, item.release_version, item.active) for item in store.list_builds()} == {
+        (ACTIVE, 'r2', True),
+        (BACKUP, 'r1', False),
+    }
+    retired, total, manifest = store.search_page(
+        PageQuery('Kinase', 10, 'hybrid', retired_status='retired-test'), provider
+    )
+    assert ([hit.concept.code for hit in retired], total, manifest.build_id) == (['C1'], 1, ACTIVE)
+    _ = store.activate(BACKUP)
+    previous = store.search('Older', provider)[0]
+    assert (previous.concept.code, previous.concept.release_version) == ('C3', 'r1')
+
+
+def test_migration_reports_start_before_commit_and_finish_once_after_commit(tmp_path: Path) -> None:
+    path = _legacy_file(tmp_path, 5)
+    # Put the fixture in WAL mode before the migration's event callback opens a reader.
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
+    events: list[tuple[str, dict[str, object], object]] = []
+
+    def observe(name: str, details: dict[str, object]) -> None:
+        with closing(sqlite3.connect(path)) as db:
+            events.append((name, details, db.execute('PRAGMA user_version').fetchone()))
+
+    _ = LocalIndex(tmp_path, on_event=observe)
+    _ = LocalIndex(tmp_path, on_event=observe)
+    started, finished = events
+    assert started == ('index_migration_started', {'from_version': 5, 'to_version': SCHEMA_VERSION}, (5,))
+    name, details, committed = finished
+    elapsed = details.pop('elapsed_seconds')
+    assert isinstance(elapsed, float) and elapsed >= 0
+    assert (name, details, committed) == (
+        'index_migration_finished',
+        {'from_version': 5, 'to_version': SCHEMA_VERSION},
+        (SCHEMA_VERSION,),
+    )
+
+
+def test_schema_four_preserves_raw_payloads_and_status(tmp_path: Path) -> None:
+    path = _legacy_file(tmp_path, 4)
+    with closing(sqlite3.connect(path)) as db:
+        before = db.execute('SELECT payload FROM concepts ORDER BY release_version').fetchall()
+    _ = LocalIndex(tmp_path)
+    with closing(sqlite3.connect(path)) as db:
+        after = db.execute(
+            "SELECT payload FROM concepts ORDER BY json_extract(payload, '$.release_version')"
+        ).fetchall()
+        assert after == before
+        assert db.execute('SELECT name_key, status FROM concepts WHERE status IS NOT NULL').fetchall() == [
+            ('café cell', 'Retired_Concept')
+        ]
+
+
+def test_schema_four_keeps_recorded_width_and_requires_rebuild_for_search(tmp_path: Path) -> None:
+    path = _legacy_file(tmp_path, 4)
+    store = LocalIndex(tmp_path)
+    assert {(m.release_version, m.embedding_dimensions, m.active, m.needs_rebuild) for m in store.list_builds()} == {
+        ('r1', 768, False, True),
+        ('r2', 2, True, True),
+    }
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute('SELECT * FROM concept_vectors').fetchall() == []
+    with pytest.raises(IndexCapabilityError, match='Run index-rebuild'):
+        _ = store.search('café cell', HashingEmbeddingProvider(2))
+
+
+def test_rebuild_reads_each_multiline_migrated_payload_as_one_record(tmp_path: Path) -> None:
+    _ = _legacy_file(tmp_path, 4)
+    store = LocalIndex(tmp_path)
+    active, original = store.get_concept_snapshot('C1')
+    assert active is not None and original is not None
+    provider = HashingEmbeddingProvider(2)
+
+    rebuilt = store.rebuild(active.build_id, provider)
+    hits, found = store.search_build(rebuilt.build_id, 'café cell', provider, mode='bm25')
+    assert [hit.concept for hit in hits] == [original]
+    assert found == rebuilt and not found.needs_rebuild
+    assert store.get_active_manifest() == active
+
+
+def test_schema_four_orphan_aborts_migration_without_losing_data(tmp_path: Path) -> None:
+    path = _legacy_file(tmp_path, 4)
+    with closing(sqlite3.connect(path)) as db, db:
+        _ = db.execute("UPDATE concepts SET release_version = 'orphan' WHERE release_version = 'r2'")
+    before = _contents(path)
+    events: list[tuple[str, dict[str, object]]] = []
+    with pytest.raises(IndexCompatibilityError, match='without a manifest; repair before migration'):
+        _ = LocalIndex(tmp_path, on_event=lambda name, details: events.append((name, details)))
+    assert events == [('index_migration_started', {'from_version': 4, 'to_version': SCHEMA_VERSION})]
+    assert _contents(path) == before
+
+
+@pytest.mark.parametrize(
+    ('vector', 'error', 'message'),
+    [
+        ('invalid JSON', json.JSONDecodeError, 'Expecting value'),
+        ('[Infinity,0]', IndexCompatibilityError, 'An embedding contains non-finite values'),
+        ('[1e39,0]', IndexCompatibilityError, 'An embedding value cannot be stored as float32'),
+    ],
+    ids=['malformed', 'non-finite', 'overflow'],
+)
+def test_schema_five_rejects_bad_vectors_without_partial_migration(
+    tmp_path: Path, vector: str, error: type[Exception], message: str
+) -> None:
+    path = _legacy_file(tmp_path, 5)
+    with closing(sqlite3.connect(path)) as db, db:
+        _ = db.execute('UPDATE fields SET vector = ? WHERE id = 12', (vector,))
+    before = _contents(path)
+    with pytest.raises(error, match=message):
+        _ = LocalIndex(tmp_path)
+    assert _contents(path) == before
+
+
+@pytest.mark.parametrize('case', ['repartitioned', 'empty', 'unknown-width', 'invalid-manifest-width'])
+def test_schema_five_refuses_field_width_mismatches_without_losing_json(tmp_path: Path, case: str) -> None:
+    path = _legacy_file(tmp_path, 5)
+    with closing(sqlite3.connect(path)) as db, db:
+        if case == 'repartitioned':
+            # The concatenated length is correct even though both field boundaries are wrong.
+            _ = db.executemany('UPDATE fields SET vector = ? WHERE id = ?', [('[1]', 3), ('[2,3,4]', 7)])
+        elif case == 'empty':
+            _ = db.execute("UPDATE fields SET vector = '[]' WHERE id = 12")
+        elif case == 'unknown-width':
+            _ = db.execute("UPDATE manifests SET payload=json_remove(payload, '$.embedding_dimensions')")
+            _ = db.execute("UPDATE fields SET vector = '[1]' WHERE id = 2")
+        else:
+            _ = db.execute("UPDATE manifests SET payload=json_set(payload, '$.embedding_dimensions', '2')")
+    before = _contents(path)
+
+    with pytest.raises(IndexCompatibilityError, match='field vector width'):
+        _ = LocalIndex(tmp_path)
+    assert _contents(path) == before
+
+
+def test_schema_five_checks_each_build_without_recording_an_unknown_width(tmp_path: Path) -> None:
+    path = _legacy_file(tmp_path, 5)
+    with closing(sqlite3.connect(path)) as db, db:
+        _ = db.execute("UPDATE manifests SET payload=json_remove(payload, '$.embedding_dimensions')")
+        _ = db.execute("UPDATE fields SET vector = '[-1,0,0]' WHERE id = 15")
+    _ = LocalIndex(tmp_path)
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT json_type(payload, '$.embedding_dimensions') FROM manifests").fetchall() == [
+            (None,),
+            (None,),
+        ]
+        assert db.execute('SELECT vector FROM concept_vectors WHERE build_id = ?', (BACKUP,)).fetchall() == [
+            (struct.pack('<3f', -1.0, 0.0, 0.0),)
+        ]
+
+
+def test_newer_schema_is_refused_without_mutation(tmp_path: Path) -> None:
+    path = _legacy_file(tmp_path, 5)
+    with closing(sqlite3.connect(path)) as db, db:
+        _ = db.execute(f'PRAGMA user_version = {SCHEMA_VERSION + 1}')
+    before = _contents(path)
+    with pytest.raises(IndexCompatibilityError, match=rf'newer than supported {SCHEMA_VERSION}$'):
+        _ = LocalIndex(tmp_path)
+    assert _contents(path) == before
+
+
+def _record(code: str) -> Concept:
+    return Concept(code, f'Record {code}', 'NCIt', 'ncit', 'r1', None, '2026-01-02T00:00:00Z', 'active_cache')
+
+
+def _build_storage(store: LocalIndex, build: str) -> tuple[object, ...]:
+    with closing(sqlite3.connect(store.db_path)) as db:
+        row = db.execute(
+            'SELECT (SELECT state FROM manifests WHERE build_id = :build), '
+            '(SELECT COUNT(*) FROM concepts WHERE build_id = :build), '
+            '(SELECT COUNT(*) FROM fields WHERE build_id = :build), '
+            '(SELECT COUNT(*) FROM concept_vectors WHERE build_id = :build), '
+            '(SELECT COUNT(*) FROM sqlite_schema WHERE name = :fts)',
+            {'build': build, 'fts': f'fts_{build}'},
+        ).fetchone()
+    assert row is not None
+    return row
+
+
+def test_running_build_survives_cleanup_then_retry_removes_its_abandoned_rows(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider(2)
+    live = store.upsert_concepts([_record('active')], None, provider)
+
+    class CancelledError(RuntimeError):
+        pass
+
+    interrupted: list[str] = []
+
+    def cancel_after_competing_write() -> Iterator[Concept]:
+        # The next read happens after the first 64-concept transaction commits.
+        yield from (_record(f'partial-{number}') for number in range(64))
+        [lease] = tmp_path.glob('build-*.sqlite3')
+        build = lease.stem.removeprefix('build-')
+        interrupted.append(build)
+        candidate = store.build([_record('other writer')], None, provider)
+        assert _build_storage(store, build) == ('building', 64, 64, 64, 1)
+        assert {item.build_id for item in store.list_builds()} == {live.build_id, candidate.build_id}
+        raise CancelledError('interrupted input')
+
+    with pytest.raises(CancelledError, match='interrupted input'):
+        _ = store.build(cancel_after_competing_write(), None, provider)
+    [build] = interrupted
+    assert list(tmp_path.glob('build-*.sqlite3')) == []
+    assert _build_storage(store, build) == ('building', 64, 64, 64, 1)
+    retry = store.build([_record('partial-0')], None, provider)
+    assert _build_storage(store, build) == (None, 0, 0, 0, 0)
+    assert retry.concept_count == 1 and store.verify_active(provider) == live
+
+
+@pytest.fixture
+def stale_build(tmp_path: Path) -> tuple[LocalIndex, str]:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider(2)
+    _ = store.upsert_concepts([_record('active')], None, provider)
+    stale = store.build([_record('abandoned')], None, provider)
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute("UPDATE manifests SET state = 'building' WHERE build_id = ?", (stale.build_id,))
+    return store, stale.build_id
+
+
+def test_unusable_stale_lease_reports_the_file_and_leaves_existing_builds(stale_build: tuple[LocalIndex, str]) -> None:
+    store, stale = stale_build
+    lease = store.data_dir / f'build-{stale}.sqlite3'
+    lease.mkdir()
+    before = _contents(store.db_path)
+    with pytest.raises(IndexStorageError) as refused:
+        _ = store.build([_record('replacement')], None, HashingEmbeddingProvider(2))
+    assert refused.value.index_file == lease
+    assert _contents(store.db_path) == before
+
+
+def test_nonbusy_sql_failure_during_stale_cleanup_propagates_and_rolls_back(
+    stale_build: tuple[LocalIndex, str],
+) -> None:
+    store, _stale = stale_build
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute('DROP TABLE fields')
+    before = _contents(store.db_path)
+    with pytest.raises(sqlite3.OperationalError, match='no such table: fields') as refused:
+        _ = store.build([_record('replacement')], None, HashingEmbeddingProvider(2))
+    assert refused.value.sqlite_errorcode == sqlite3.SQLITE_ERROR
+    assert _contents(store.db_path) == before
+    assert list(store.data_dir.glob('build-*.sqlite3')) == []
+
+
+def test_cleanup_refuses_invalid_persisted_build_identifier(stale_build: tuple[LocalIndex, str]) -> None:
+    store, stale = stale_build
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute("UPDATE manifests SET build_id = 'not-hex' WHERE build_id = ?", (stale,))
+    before = _contents(store.db_path)
+    with pytest.raises(ValueError, match='Invalid stored index build identifier'):
+        _ = store.build([_record('replacement')], None, HashingEmbeddingProvider(2))
+    assert _contents(store.db_path) == before
+    assert list(store.data_dir.glob('build-*.sqlite3')) == []

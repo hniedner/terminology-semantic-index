@@ -1,0 +1,52 @@
+"""Caller-supplied embedding contract and deterministic provider for offline use."""
+
+from __future__ import annotations
+
+from abc import ABC
+from abc import abstractmethod
+from collections.abc import Iterable
+from collections.abc import Sequence
+import hashlib
+import math
+from typing import override
+
+
+class EmbeddingProvider(ABC):
+    name: str
+    model: str
+    # Commit, content hash or algorithm name of the model in use; None when unknown.
+    revision: str | None = None
+
+    @abstractmethod
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        """Return one vector per text, all of one length."""
+
+
+class HashingEmbeddingProvider(EmbeddingProvider):
+    # Names the algorithm of `_embed_one`; change it whenever those vectors change.
+    revision: str | None = 'hashing-v1'
+
+    def __init__(self, dimensions: int = 128) -> None:
+        if dimensions < 1:
+            raise ValueError('Hashing embedding dimensions must be at least 1')
+        self.name: str = 'hashing'
+        self.model: str = f'hashing-{dimensions}'
+        self.dimensions: int = dimensions
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        return [self._embed_one(text) for text in texts]
+
+    def _embed_one(self, text: str) -> list[float]:
+        vector = [0.0] * self.dimensions
+        for token in text.lower().split():
+            digest = hashlib.sha256(token.encode('utf-8')).digest()
+            idx = int.from_bytes(digest[:4], 'big') % self.dimensions
+            sign = -1.0 if digest[4] % 2 else 1.0
+            vector[idx] += sign
+        return _unit_vector(vector)
+
+
+def _unit_vector(vector: list[float]) -> list[float]:
+    norm = math.sqrt(sum(value * value for value in vector))
+    return [value / norm for value in vector] if norm else vector
