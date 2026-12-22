@@ -243,3 +243,28 @@ assert 'terminology_semantic_index.ncit' not in sys.modules, 'importing {module}
 """
     run = subprocess.run([sys.executable, '-I', '-c', script], capture_output=True, text=True, check=False, timeout=60)  # noqa: S603
     assert run.returncode == 0, run.stderr
+
+
+def test_the_profile_projects_names_synonyms_definitions_and_the_concept_status() -> None:
+    from terminology_semantic_index.ncit import PROFILE
+
+    assert PROFILE.project is not None
+    stored: dict[str, object] = {
+        'code': 'C1',
+        'preferred_name': 'Neoplasm',
+        'evidence': {
+            'definitions': [{'definition': 'A growth.'}],
+            'synonyms': [{'name': 'Tumor'}, {'name': 'Tumour'}],
+        },
+        'raw': {'conceptStatus': 'Retired_Concept'},
+    }
+    projected = PROFILE.project(stored)
+    bare = PROFILE.project({'code': 'C2', 'preferred_name': 'Cell'})
+
+    assert projected.fields == (
+        ('name', 'Neoplasm'),
+        ('synonym', 'Tumor'),
+        ('synonym', 'Tumour'),
+        ('definition', 'A growth.'),
+    )
+    assert (projected.status, bare.fields, bare.status) == ('Retired_Concept', (('name', 'Cell'),), None)

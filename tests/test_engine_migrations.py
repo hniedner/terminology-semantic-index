@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
+from stores import ncit_index
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
@@ -51,7 +52,7 @@ def _contents(path: Path) -> tuple[object, list[str]]:
 
 def test_schema_five_preserves_field_positions_packed_bytes_and_fts_rowids(tmp_path: Path) -> None:
     db_path = _legacy_file(tmp_path, 5)
-    _ = LocalIndex(tmp_path)
+    _ = ncit_index(tmp_path)
     with closing(sqlite3.connect(db_path)) as db:
         assert db.execute(
             'SELECT id, kind, position FROM fields WHERE code = ? ORDER BY position', ('C2',)
@@ -70,7 +71,7 @@ def test_schema_five_preserves_field_positions_packed_bytes_and_fts_rowids(tmp_p
 @pytest.mark.parametrize('mode', ['bm25', 'vector', 'hybrid'])
 def test_schema_five_build_remains_searchable(tmp_path: Path, mode: str) -> None:
     _ = _legacy_file(tmp_path, 5)
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider(2)
     first = store.search('Kinase', provider, mode=mode)[0]
     assert (first.concept.code, first.matched_on) == ('C2', 'synonym')
@@ -78,7 +79,7 @@ def test_schema_five_build_remains_searchable(tmp_path: Path, mode: str) -> None
 
 def test_schema_five_keeps_status_filter_and_rollback_target(tmp_path: Path) -> None:
     _ = _legacy_file(tmp_path, 5)
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider(2)
     assert {(item.build_id, item.release_version, item.active) for item in store.list_builds()} == {
         (ACTIVE, 'r2', True),
@@ -102,8 +103,8 @@ def test_migration_reports_start_before_commit_and_finish_once_after_commit(tmp_
             events.append((name, details, db.execute('PRAGMA user_version').fetchone()))
 
     with patch('terminology_semantic_index.index.monotonic', side_effect=[10.0, 12.5]):
-        _ = LocalIndex(tmp_path, on_event=observe)
-    _ = LocalIndex(tmp_path, on_event=observe)
+        _ = ncit_index(tmp_path, on_event=observe)
+    _ = ncit_index(tmp_path, on_event=observe)
     assert events == [
         ('index_migration_started', {'from_version': 5, 'to_version': SCHEMA_VERSION}, (5,)),
         (
@@ -126,12 +127,12 @@ def test_first_opener_uses_the_migration_a_second_opener_commits(tmp_path: Path)
             if sql == 'BEGIN IMMEDIATE':
                 # Let the second opener finish after the first selects WAL but before it takes the write lock.
                 with patch.object(sqlite3, 'connect', lambda path: connect(path, timeout=0)):
-                    other = LocalIndex(tmp_path, on_event=lambda name, _: second_events.append(name))
+                    other = ncit_index(tmp_path, on_event=lambda name, _: second_events.append(name))
                     completed.append(other.get_active_manifest())
             return super().execute(sql, parameters)
 
     with patch.object(sqlite3, 'connect', lambda path: connect(path, timeout=0, factory=InterleavedConnection)):
-        store = LocalIndex(tmp_path, on_event=lambda name, _: first_events.append(name))
+        store = ncit_index(tmp_path, on_event=lambda name, _: first_events.append(name))
 
     (active,) = completed
     assert active is not None and active.build_id == ACTIVE
@@ -143,7 +144,7 @@ def test_schema_four_preserves_raw_payloads_and_status(tmp_path: Path) -> None:
     path = _legacy_file(tmp_path, 4)
     with closing(sqlite3.connect(path)) as db:
         before = db.execute('SELECT payload FROM concepts ORDER BY release_version').fetchall()
-    _ = LocalIndex(tmp_path)
+    _ = ncit_index(tmp_path)
     with closing(sqlite3.connect(path)) as db:
         after = db.execute(
             "SELECT payload FROM concepts ORDER BY json_extract(payload, '$.release_version')"
@@ -156,7 +157,7 @@ def test_schema_four_preserves_raw_payloads_and_status(tmp_path: Path) -> None:
 
 def test_schema_four_keeps_recorded_width_and_requires_rebuild_for_search(tmp_path: Path) -> None:
     path = _legacy_file(tmp_path, 4)
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     assert {(m.release_version, m.embedding_dimensions, m.active, m.needs_rebuild) for m in store.list_builds()} == {
         ('r1', 768, False, True),
         ('r2', 2, True, True),
@@ -169,7 +170,7 @@ def test_schema_four_keeps_recorded_width_and_requires_rebuild_for_search(tmp_pa
 
 def test_rebuild_reads_each_multiline_migrated_payload_as_one_record(tmp_path: Path) -> None:
     _ = _legacy_file(tmp_path, 4)
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     active, original = store.get_concept_snapshot('C1')
     assert active is not None and original is not None
     provider = HashingEmbeddingProvider(2)
@@ -188,7 +189,7 @@ def test_schema_four_orphan_aborts_migration_without_losing_data(tmp_path: Path)
     before = _contents(path)
     events: list[tuple[str, dict[str, object]]] = []
     with pytest.raises(IndexCompatibilityError, match='without a manifest; repair before migration'):
-        _ = LocalIndex(tmp_path, on_event=lambda name, details: events.append((name, details)))
+        _ = ncit_index(tmp_path, on_event=lambda name, details: events.append((name, details)))
     assert events == [('index_migration_started', {'from_version': 4, 'to_version': SCHEMA_VERSION})]
     assert _contents(path) == before
 
@@ -210,7 +211,7 @@ def test_schema_five_rejects_bad_vectors_without_partial_migration(
         _ = db.execute('UPDATE fields SET vector = ? WHERE id = 12', (vector,))
     before = _contents(path)
     with pytest.raises(error, match=message):
-        _ = LocalIndex(tmp_path)
+        _ = ncit_index(tmp_path)
     assert _contents(path) == before
 
 
@@ -231,7 +232,7 @@ def test_schema_five_refuses_field_width_mismatches_without_losing_json(tmp_path
     before = _contents(path)
 
     with pytest.raises(IndexCompatibilityError, match='field vector width'):
-        _ = LocalIndex(tmp_path)
+        _ = ncit_index(tmp_path)
     assert _contents(path) == before
 
 
@@ -240,7 +241,7 @@ def test_schema_five_checks_each_build_without_recording_an_unknown_width(tmp_pa
     with closing(sqlite3.connect(path)) as db, db:
         _ = db.execute("UPDATE manifests SET payload=json_remove(payload, '$.embedding_dimensions')")
         _ = db.execute("UPDATE fields SET vector = '[-1,0,0]' WHERE id = 15")
-    _ = LocalIndex(tmp_path)
+    _ = ncit_index(tmp_path)
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT json_type(payload, '$.embedding_dimensions') FROM manifests").fetchall() == [
             (None,),
@@ -257,7 +258,7 @@ def test_newer_schema_is_refused_without_mutation(tmp_path: Path) -> None:
         _ = db.execute(f'PRAGMA user_version = {SCHEMA_VERSION + 1}')
     before = _contents(path)
     with pytest.raises(IndexCompatibilityError, match=rf'newer than supported {SCHEMA_VERSION}$'):
-        _ = LocalIndex(tmp_path)
+        _ = ncit_index(tmp_path)
     assert _contents(path) == before
 
 
@@ -280,7 +281,7 @@ def _build_storage(store: LocalIndex, build: str) -> tuple[object, ...]:
 
 
 def test_running_build_survives_cleanup_then_retry_removes_its_abandoned_rows(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider(2)
     live = store.upsert_concepts([_record('active')], None, provider)
 
@@ -324,7 +325,7 @@ def test_delete_build_removes_nothing_outside_the_callers_discardable_state(
     tmp_path: Path, stored_state: str, active: int, caller_state: Literal['building', 'superseded']
 ) -> None:
     """Direct storage contract: no public call asks to delete a build in another state."""
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     build = store.build([_record('kept')], None, HashingEmbeddingProvider(2)).build_id
     with closing(sqlite3.connect(store.db_path)) as db, db:
         _ = db.execute('UPDATE manifests SET state = ?, active = ? WHERE build_id = ?', (stored_state, active, build))
@@ -339,7 +340,7 @@ def test_delete_build_removes_nothing_outside_the_callers_discardable_state(
 def test_delete_build_keeps_an_active_build_of_a_migrated_store_whatever_its_state(tmp_path: Path) -> None:
     """A store migrated from schema 5 keeps a manifests table without the CHECK that makes this state impossible."""
     db_path = _legacy_file(tmp_path, 5)
-    _ = LocalIndex(tmp_path)
+    _ = ncit_index(tmp_path)
     with closing(sqlite3.connect(db_path)) as db, db:
         assert db.execute("UPDATE manifests SET state = 'superseded' WHERE active = 1").rowcount == 1
     before = _contents(db_path)
@@ -352,7 +353,7 @@ def test_delete_build_keeps_an_active_build_of_a_migrated_store_whatever_its_sta
 
 @pytest.fixture
 def stale_build(tmp_path: Path) -> tuple[LocalIndex, str]:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider(2)
     _ = store.upsert_concepts([_record('active')], None, provider)
     stale = store.build([_record('abandoned')], None, provider)

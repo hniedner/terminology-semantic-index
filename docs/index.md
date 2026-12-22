@@ -1,8 +1,9 @@
 # Terminology semantic index
 
 The engine builds and searches SQLite snapshots from versioned terminology records. A build
-names its source, release, and embedding model revision. The engine retains the NCI Thesaurus
-(NCIt) record policy without importing the MCP server.
+names its source, release, and embedding model revision. What is specific to one source is in
+its `SourceProfile`, which every `LocalIndex` needs. `ncit.PROFILE` is the profile for the NCI
+Thesaurus (NCIt).
 
 Page reconciliation produces `SourceRecord` values. The caller maps those values to `Concept`
 records before passing them to the engine. The engine can build, reopen, search, activate,
@@ -15,6 +16,17 @@ The caller supplies an `EmbeddingProvider` for snapshot build and search. It ide
 embedding model and revision and returns one vector per text in input order. The package does
 not load models. It includes a deterministic hashing provider for offline tests and development.
 
+## Source profile
+
+| Field | Meaning |
+| --- | --- |
+| `file_name` | The database file in the caller's data directory, a plain name. |
+| `identity_paths` | Payload keys that must equal the build's source or version wherever a record holds them. An omitted key is allowed, an explicit null is not. Keys are printable ASCII without quotation marks or backslashes. A stored record that repeats a key on the way to such a value is refused. |
+| `project` | Turns a stored payload into the fields and status to index. Without it a store can be opened and searched, but not built, rebuilt or migrated. |
+
+Fields have the kind `name`, `synonym` or `definition`, with at most one name. Blank text is
+skipped. Identical text is indexed once, under the first of these kinds.
+
 ## Evaluation and calibration
 
 1. **Load judgments:** `evaluation_sets.load_set` reads a versioned set and rejects incomplete or
@@ -23,6 +35,8 @@ not load models. It includes a deterministic hashing provider for offline tests 
    and `embedding_revision` it was measured with; `evaluate_build` needs both.
    The `ncit` module loads NCIt sets: codes are `C` followed by digits, with no leading zero, and
    the two packaged versions accept only the terminology and revision they were measured with.
+   Only these loaders check that, so a version id in a report does not prove by itself that the
+   packaged calibration was used; the report also holds the thresholds and revision it applied.
    `ncit.production_set()` selects the packaged `ncit-26.11e-sapbert-v1` set.
    `ncit-26.09d-sapbert-v1` remains packaged for explicit historical evaluation. Both sets come
    from [MCP 954ffd68](https://github.com/CBIIT/nci-sip-mcp/tree/954ffd687bb768a74010e9a64a9a916bcce1c10c/src/nci_sip_mcp/data).
@@ -66,20 +80,19 @@ The standalone EVS reader remains separate. See the
 
 ## Schema-6 compatibility
 
-1. **Open:** The engine opens `nci_si.sqlite3` in the caller's data directory.
+1. **Open:** `ncit.PROFILE` names the file `nci_si.sqlite3`. A store older than schema 6 is
+   migrated with the profile's projection; without one it is refused and its content stays
+   unchanged. A record that the projection cannot read stops the migration, and the content stays unchanged.
    A schema-5 migration checks each field vector's width against its build before packing it.
   If the manifest has no width, all vectors in that build must still have one nonzero width;
   the migration leaves the manifest's width unknown. An invalid width leaves schema 5 intact.
    Rebuilding a migrated snapshot reads each complete stored JSON record, even when it spans lines.
-2. **Build:** From the EVS-shaped `Concept`, the engine indexes `preferred_name`,
-   `evidence.synonyms[].name`, and `evidence.definitions[].definition` in that order. Blank
-   text is skipped. Identical text is indexed once under the first field kind. The writer
-   copies `raw.conceptStatus` to the SQLite `status` column for retirement filtering; a
-   missing value stays NULL.
-3. **Check identity:** Every concept's source and release must match its build. For source
-   `ncit`, any present `raw.terminology` and `raw.version` must also match. The build validator
-   and stored-payload SQL both allow omitted raw identity keys and reject conflicting values,
-   including explicit nulls. The stored checks read the concept payload, not just the manifest.
+2. **Build:** From the EVS-shaped `Concept`, the NCIt profile takes `preferred_name` as the name,
+   `evidence.synonyms[].name`, `evidence.definitions[].definition`, and `raw.conceptStatus` as
+   the status for retirement filtering. A missing status stays NULL.
+3. **Check identity:** Every concept's source and release must match its build. The NCIt profile
+   adds `raw.terminology` and `raw.version` as identity paths, for every source in its store.
+   The build validator and the stored-payload SQL apply the same rule. The stored checks read the concept payload, not just the manifest.
    A record's payload must also hold the code of its own row. Active and candidate searches make
    these checks before embedding the query, once per build while the process has the store open.
    Builds are immutable, so searches do not detect a later outside edit until every handle in the
