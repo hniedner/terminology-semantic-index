@@ -169,15 +169,11 @@ def evaluate_retrieval(
     if not queries:
         raise ValueError('Evaluation queries must be nonempty')
     require_distinct(queries)
-    manifest = _evaluated_manifest(index, embedding_provider, options.build_id)
+    manifest, _ = index.evaluation_inputs(options.build_id, set())
     if calibration is not None:
         _require_terminology(calibration, manifest)
     target = _Target(index, embedding_provider, manifest.build_id)
     return [_evaluate_mode(target, queries, mode, options.limit) for mode in options.modes]
-
-
-def _evaluated_manifest(index: LocalIndex, provider: EmbeddingProvider, build_id: str | None) -> IndexManifest:
-    return index.verify_active(provider) if build_id is None else index.evaluation_inputs(build_id, set())[0]
 
 
 def _require_terminology(dataset: EvaluationSet, manifest: IndexManifest) -> None:

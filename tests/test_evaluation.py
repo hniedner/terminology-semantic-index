@@ -212,12 +212,21 @@ def test_evaluation_options_keep_their_ordered_modes_across_uses(tmp_path: Path,
 
 
 @pytest.mark.parametrize(
-    'modes',
-    [(), [], 'bm25', 'hybrid', ('unknown',), ('bm25', 'unknown'), (' bm25',), (None,)],
+    ('modes', 'message'),
+    [
+        ((), 'must be nonempty'),
+        ([], 'must be nonempty'),
+        ('bm25', r"such as \('bm25',\)"),
+        ('hybrid', r"such as \('hybrid',\)"),
+        *[
+            (modes, 'one of: bm25, vector, hybrid$')
+            for modes in (('unknown',), ('bm25', 'unknown'), (' bm25',), (None,))
+        ],
+    ],
     ids=['empty-tuple', 'empty-list', 'bare-bm25', 'bare-hybrid', 'unknown', 'late-unknown', 'padded', 'nontext'],
 )
-def test_options_refuse_invalid_modes_at_construction(modes: object) -> None:
-    with pytest.raises(ValueError):
+def test_options_refuse_invalid_modes_at_construction(modes: object, message: str) -> None:
+    with pytest.raises(ValueError, match=f'^Evaluation modes? .*{message}'):
         _ = EvaluationOptions(cast('Iterable[str]', modes))
 
 
@@ -228,7 +237,7 @@ def test_repeated_judgments_are_refused_before_anything_is_embedded(tmp_path: Pa
     provider.texts.clear()
     queries = [GoldQuery('alpha', ('C1',)), GoldQuery('beta', ('C2',)), GoldQuery(' alpha\t', ('C2',))]
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='queries must be distinct'):
         _ = evaluate_retrieval(store, provider, queries, options=EvaluationOptions(('vector', 'hybrid')))
 
     assert provider.texts == []
@@ -271,7 +280,7 @@ def test_default_ncit_judgments_refuse_a_build_of_another_terminology(tmp_path: 
         _ = store.activate(build.build_id)
     options = EvaluationOptions(('bm25',), build_id=build.build_id if selected else None)
 
-    with pytest.raises(IndexEvaluationError):
+    with pytest.raises(IndexEvaluationError, match='judges ncit, but the build holds mondo'):
         _ = evaluate_retrieval(store, provider, options=options)
 
 
@@ -288,7 +297,8 @@ def test_a_set_not_bound_to_the_build_terminology_records_nothing(
     if terminology is not None:
         selected = replace(selected, terminology=terminology)
 
-    with pytest.raises(IndexEvaluationError):
+    message = 'judges mondo, but the build holds ncit' if terminology else 'names no terminology'
+    with pytest.raises(IndexEvaluationError, match=f'^Evaluation set fixture-v1 {message}'):
         _ = evaluate_build(store, provider, selected, candidate.build_id)
 
     assert provider.texts == []

@@ -78,7 +78,7 @@ def test_a_packaged_version_accepts_only_its_own_binding(release: str, key: str)
     payload = _sample_payload(version=f'ncit-{release}-sapbert-v1')
     bound = parse_set(payload | {key: NCIT_BINDING[key]})
     assert (bound.terminology, bound.embedding_revision) == tuple(NCIT_BINDING.values())
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='was measured with another terminology or embedding revision'):
         parse_set(payload | {key: 'other'})
 
 
@@ -304,6 +304,19 @@ def test_parse_set_rejects_invalid_metric_fractions(
 
 
 _JUDGMENT = GoldQuery('alpha', ('C1',), 'name')
+_LABELS = {
+    'expected_codes': '(expected_codes|expected code)',
+    'hit_at_5': 'Hit@5 floor',
+    'mrr_at_10': 'MRR@10 floor',
+    'test_only': 'test_only',
+}
+
+
+def _names(field: str) -> str:
+    """The start of an error that names the refused field."""
+    return f'^Evaluation {_LABELS.get(field, field.replace("_", " "))} must '
+
+
 _FLOOR = MetricFloor(1, 0.5)
 _SET = EvaluationSet('v1', (_JUDGMENT,), _FLOOR, _FLOOR, 'hashing', 'hashing-128', 128, '26.09d', True)
 
@@ -316,7 +329,7 @@ _SET = EvaluationSet('v1', (_JUDGMENT,), _FLOOR, _FLOOR, 'hashing', 'hashing-128
     ],
 )
 def test_a_judgment_refuses_invalid_values_at_construction(field: str, invalid: object) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=_names(field)):
         replace(_JUDGMENT, **{field: invalid})
 
 
@@ -325,7 +338,7 @@ def test_a_judgment_refuses_invalid_values_at_construction(field: str, invalid: 
 )
 @pytest.mark.parametrize('field', ['hit_at_5', 'mrr_at_10'])
 def test_a_floor_refuses_invalid_values_at_construction(field: str, invalid: object) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=_names(field)):
         replace(_FLOOR, **{field: invalid})
 
 
@@ -347,7 +360,7 @@ def test_a_floor_refuses_invalid_values_at_construction(field: str, invalid: obj
     ],
 )
 def test_a_set_refuses_invalid_values_at_construction(field: str, invalid: object) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=_names(field)):
         replace(_SET, **{field: invalid})
 
 
