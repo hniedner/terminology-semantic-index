@@ -123,6 +123,13 @@ def _require_release(release: SourceRelease) -> None:
         raise IndexBuildError('Indexed records must include a release version')
     if not release.source.strip():
         raise IndexBuildError('Indexed records must include a source')
+    _require_no_nul(release.source + release.version)
+
+
+def _require_no_nul(name: str) -> None:
+    # SQLite versions differ in how they compare such text in a payload, so one can refuse what another built.
+    if '\0' in name:
+        raise IndexBuildError('A record key, source or version cannot contain a NUL character')
 
 
 def _embed(embedding_provider: EmbeddingProvider, texts: list[str]) -> Sequence[Sequence[float]]:
@@ -184,6 +191,7 @@ class _Entry(NamedTuple):
 
 
 def _supplied_entry(record: SourceRecord, release: SourceRelease, identity: IdentityRule) -> _Entry:
+    _require_no_nul(record.key)
     reserved = {'code': record.key, 'terminology': release.source, 'release_version': release.version}
     payload = record.payload | {key: value for key, value in reserved.items() if key not in record.payload}
     identity.require_supplied(payload, reserved)

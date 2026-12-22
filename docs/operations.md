@@ -131,10 +131,10 @@ Not tested: network file systems, also for the read-only copy, and Windows.
 
 ## Limits on records
 
-SQLite versions differ in how they read these values, so the package does not support them. The
-build accepts them, and activation can then refuse it with `IndexStateError`:
+SQLite versions differ in how they read these values, so the package does not support them:
 
-- **NUL characters** (`\0`) in a record key, a source or a version: refused with 3.40.0, accepted
-  with 3.46.1, 3.53.1 and 3.55.0.
-- **Payloads nested deeper than 1,000 levels**, counting the payload itself as the first: 3.40.0
-  accepts up to 2,000 levels, the other three versions 1,000.
+- **NUL characters** (`\0`) in a record key, a source or a version: a build refuses them with
+  `IndexBuildError`.
+- **Payloads nested deeper than 1,000 levels**, counting the payload itself as the first: the build
+  accepts them, and activation can then refuse it with `IndexStateError`. 3.40.0 accepts up to
+  2,000 levels, the other three versions 1,000.
