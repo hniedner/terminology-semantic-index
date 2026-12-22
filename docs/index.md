@@ -18,18 +18,22 @@ not load models. It includes a deterministic hashing provider for offline tests 
 ## Evaluation and calibration
 
 1. **Load judgments:** `load_set` reads a versioned set and rejects incomplete or malformed
-   calibration. The retained set format accepts NCIt codes (`C` followed by digits, with no
-   leading zero). `production_set()` selects the packaged `ncit-26.11e-sapbert-v1` set.
+   calibration. Sets and judgments built in code follow the same rules, except that they may hold
+   codes of any terminology. The retained set format accepts NCIt codes (`C` followed by digits,
+   with no leading zero). A set may name the `terminology` and `embedding_revision` it was measured
+   with. The two packaged sets are always bound to theirs, wherever the file is loaded from. `production_set()` selects the packaged `ncit-26.11e-sapbert-v1` set.
    `ncit-26.09d-sapbert-v1` remains packaged for explicit historical evaluation. Both sets
    come from [MCP 954ffd68](https://github.com/CBIIT/nci-sip-mcp/tree/954ffd687bb768a74010e9a64a9a916bcce1c10c/src/nci_sip_mcp/data).
 2. **Rank:** `evaluate_retrieval` ranks an active or explicitly selected completed build with
-   the caller's provider. `EvaluationOptions` selects the build, scoring modes, and cutoff.
+   the caller's provider. One run scores one build, even if another is activated meanwhile.
+   Queries must be distinct after surrounding whitespace is removed; reports keep the original
+   text. `EvaluationOptions` selects the build, scoring modes, and cutoff.
    It stores the ordered modes at construction, so callers can reuse the same options.
    It records per-query rankings and Hit@1, Hit@5 and mean reciprocal
    rank. A miss contributes zero without shrinking the denominator. The default limit is ten.
    BM25 does not need NumPy; vector and hybrid modes need `index`.
-3. **Record evidence:** `evaluate_build` checks the candidate's provider, model, dimensions and
-   release against the set. Every expected code must be present for the report to pass, even
+3. **Record evidence:** `evaluate_build` checks the candidate's terminology, provider, model,
+   dimensions and release against the set, and refuses a set that names no terminology. Every expected code must be present for the report to pass, even
    if another alternative ranks first. Vector and hybrid each have their own Hit@5 and MRR@10
    floors. The summary score is the smaller of their MRR@10 values. BM25 is reported but not
    gated. If the candidate disappears before the report can be written, evaluation raises.

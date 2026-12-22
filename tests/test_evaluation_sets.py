@@ -1,5 +1,6 @@
 """Published calibration evidence and the versioned-set parser contract."""
 
+from dataclasses import replace
 from hashlib import sha256
 from importlib.resources import as_file
 from importlib.resources import files
@@ -18,6 +19,8 @@ from terminology_semantic_index.evaluation_sets import production_set
 
 if TYPE_CHECKING:
     from importlib.resources.abc import Traversable
+
+NCIT_BINDING = {'terminology': 'ncit', 'embedding_revision': '090663c3ae57bf35ffe4d0d468a2a88d03051a4d'}
 
 
 def _calibration(release: str) -> Traversable:
@@ -54,6 +57,46 @@ def test_production_set_matches_recorded_build(report: dict[str, object]) -> Non
         manifest['embedding_provider'],
         manifest['embedding_model'],
         manifest['embedding_dimensions'],
+    )
+    assert (result.terminology, result.embedding_revision) == (
+        manifest['terminology'],
+        manifest['embedding_revision'],
+    )
+
+
+@pytest.mark.parametrize('release', ['26.09d', '26.11e'])
+def test_a_copy_of_a_packaged_calibration_stays_bound(tmp_path: Path, release: str) -> None:
+    path = tmp_path / 'copied.json'
+    _ = path.write_bytes(_calibration(release).read_bytes())
+    result = load_set(path)
+    assert (result.terminology, result.embedding_revision) == tuple(NCIT_BINDING.values())
+
+
+@pytest.mark.parametrize('key', ['terminology', 'embedding_revision'])
+@pytest.mark.parametrize('release', ['26.09d', '26.11e'])
+def test_a_packaged_version_accepts_only_its_own_binding(release: str, key: str) -> None:
+    payload = _sample_payload(version=f'ncit-{release}-sapbert-v1')
+    bound = parse_set(payload | {key: NCIT_BINDING[key]})
+    assert (bound.terminology, bound.embedding_revision) == tuple(NCIT_BINDING.values())
+    with pytest.raises(ValueError):
+        parse_set(payload | {key: 'other'})
+
+
+@pytest.mark.parametrize(
+    'present',
+    [
+        {},
+        {'terminology': 'mondo'},
+        {'embedding_revision': 'abc'},
+        {'terminology': 'mondo', 'embedding_revision': 'abc'},
+    ],
+    ids=['neither', 'terminology', 'revision', 'both'],
+)
+def test_parse_set_keeps_the_optional_binding_keys(present: dict[str, str]) -> None:
+    result = parse_set(_sample_payload(**present))
+    assert (result.terminology, result.embedding_revision) == (
+        present.get('terminology'),
+        present.get('embedding_revision'),
     )
 
 
@@ -180,6 +223,10 @@ def test_parse_set_rejects_nonexact_objects(payload: object, scope: str) -> None
         pytest.param(_sample_payload(release=''), 'release', id='empty-release'),
         pytest.param(_sample_payload(queries=[_query(query='\n')]), 'query', id='blank-query'),
         pytest.param(_sample_payload(queries=[_query(category=3)]), 'category', id='nontext-category'),
+        pytest.param(_sample_payload(terminology=' '), 'terminology', id='blank-terminology'),
+        pytest.param(_sample_payload(terminology=None), 'terminology', id='null-terminology'),
+        pytest.param(_sample_payload(embedding_revision=''), 'embedding revision', id='empty-revision'),
+        pytest.param(_sample_payload(embedding_revision=3), 'embedding revision', id='nontext-revision'),
     ],
 )
 def test_parse_set_rejects_invalid_text(payload: object, label: str) -> None:
@@ -206,6 +253,9 @@ def test_parse_set_rejects_nonboolean_test_label(invalid: object) -> None:
         pytest.param({'queries': []}, 'queries must be a nonempty list', id='empty-queries'),
         pytest.param({'queries': {}}, 'queries must be a nonempty list', id='nonlist-queries'),
         pytest.param({'queries': [_query(), _query()]}, 'queries must be distinct', id='duplicate-query'),
+        pytest.param(
+            {'queries': [_query(), _query(query='Neoplasm')]}, 'queries must be distinct', id='padded-duplicate-query'
+        ),
         pytest.param(
             {'queries': [_query(expected_codes=[])]}, 'expected_codes must be a nonempty list', id='empty-codes'
         ),
@@ -251,3 +301,58 @@ def test_parse_set_rejects_invalid_metric_fractions(
     with pytest.raises(ValueError) as caught:
         parse_set(_sample_payload(thresholds=_thresholds(**{mode: floor})))
     assert str(caught.value) == f'Evaluation {label} floor must be {reason}'
+
+
+_JUDGMENT = GoldQuery('alpha', ('C1',), 'name')
+_FLOOR = MetricFloor(1, 0.5)
+_SET = EvaluationSet('v1', (_JUDGMENT,), _FLOOR, _FLOOR, 'hashing', 'hashing-128', 128, '26.09d', True)
+
+
+@pytest.mark.parametrize(
+    ('field', 'invalid'),
+    [
+        *[(field, value) for field in ('query', 'category') for value in ('', ' \t\n', None, 3)],
+        *[('expected_codes', value) for value in ((), ('C1', 'C1'), ('',), ('C1', ' '), (1,), ('C1', None), 'C4817')],
+    ],
+)
+def test_a_judgment_refuses_invalid_values_at_construction(field: str, invalid: object) -> None:
+    with pytest.raises(ValueError):
+        replace(_JUDGMENT, **{field: invalid})
+
+
+@pytest.mark.parametrize(
+    'invalid', [True, False, '0.9', None, float('nan'), float('inf'), -0.1, 1.01, pytest.param(10**400, id='huge')]
+)
+@pytest.mark.parametrize('field', ['hit_at_5', 'mrr_at_10'])
+def test_a_floor_refuses_invalid_values_at_construction(field: str, invalid: object) -> None:
+    with pytest.raises(ValueError):
+        replace(_FLOOR, **{field: invalid})
+
+
+@pytest.mark.parametrize(
+    ('field', 'invalid'),
+    [
+        *[
+            (field, value)
+            for field in ('version', 'embedding_provider', 'embedding_model', 'release')
+            for value in ('', ' \n', None, 3)
+        ],
+        *[('embedding_dimensions', value) for value in (0, -1, True, 128.0, '128', None)],
+        *[('test_only', value) for value in ('false', 0, 1, None)],
+        ('queries', ()),
+        ('queries', (_JUDGMENT, _JUDGMENT)),
+        ('queries', (_JUDGMENT, GoldQuery(' alpha\t', ('C2',)))),
+        ('terminology', ' '),
+        ('embedding_revision', ''),
+    ],
+)
+def test_a_set_refuses_invalid_values_at_construction(field: str, invalid: object) -> None:
+    with pytest.raises(ValueError):
+        replace(_SET, **{field: invalid})
+
+
+def test_direct_construction_accepts_boundary_values_and_non_ncit_codes() -> None:
+    judgments = (GoldQuery('alpha', ('MONDO:0000001', 'x')), GoldQuery('Alpha', ('C1',)))
+    floor = MetricFloor(0, 1)
+    built = replace(_SET, queries=judgments, semantic=floor, hybrid=MetricFloor(0.0, 1.0), embedding_dimensions=1)
+    assert (built.queries, built.semantic, built.embedding_dimensions) == (judgments, floor, 1)

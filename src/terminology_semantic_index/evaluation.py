@@ -8,10 +8,12 @@ from typing import TYPE_CHECKING
 from .errors import IndexEvaluationError
 from .evaluation_sets import GoldQuery
 from .evaluation_sets import production_set
+from .evaluation_sets import require_distinct
 from .index import PageQuery
 from .index import evaluation_identity
 from .index import evaluation_next_step
 from .records import utc_now_iso
+from .scoring import SEARCH_MODES
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -43,7 +45,22 @@ class EvaluationOptions:
             raise ValueError('Evaluation limit must be an integer of at least five for Hit@5')
         if self.limit > _MAX_EVALUATION_LIMIT:
             raise ValueError(f'Search limit must be between 1 and {_MAX_EVALUATION_LIMIT}')
-        object.__setattr__(self, 'modes', tuple(self.modes))
+        object.__setattr__(self, 'modes', _modes(self.modes))
+
+
+def _modes(value: Iterable[str]) -> tuple[str, ...]:
+    if isinstance(value, str):
+        raise ValueError(f'Evaluation modes must be a collection of modes, such as ({value!r},)')
+    modes = tuple(value)
+    if not modes:
+        raise ValueError('Evaluation modes must be nonempty')
+    if not all(_is_mode(mode) for mode in modes):
+        raise ValueError(f'Evaluation mode must be one of: {", ".join(SEARCH_MODES)}')
+    return modes
+
+
+def _is_mode(value: object) -> bool:
+    return isinstance(value, str) and value.lower() in SEARCH_MODES
 
 
 _DEFAULT_OPTIONS = EvaluationOptions()
@@ -93,11 +110,9 @@ class EvaluationResult:
 class _Target:
     index: LocalIndex
     provider: EmbeddingProvider
-    build_id: str | None
+    build_id: str
 
     def search(self, page: PageQuery) -> list[SearchHit]:
-        if self.build_id is None:
-            return self.index.search_page(page, self.provider)[0]
         return self.index.search_build(self.build_id, page.query, self.provider, page.limit, page.mode)[0]
 
 
@@ -109,10 +124,8 @@ def _first_expected_rank(ranked_codes: tuple[str, ...], expected: tuple[str, ...
 
 
 def _evaluate_query(target: _Target, gold: GoldQuery, mode: str, limit: int) -> QueryResult:
-    query = gold.query.strip()
-    if not query:
-        raise ValueError('Search query must not be blank')
-    codes = tuple(hit.concept.code for hit in target.search(PageQuery(query, limit, mode.lower())))
+    page = PageQuery(gold.query.strip(), limit, mode.lower())
+    codes = tuple(hit.concept.code for hit in target.search(page))
     return QueryResult(
         gold.query, gold.category, gold.expected_codes, codes, _first_expected_rank(codes, gold.expected_codes)
     )
@@ -143,15 +156,37 @@ def evaluate_retrieval(
     *,
     options: EvaluationOptions = _DEFAULT_OPTIONS,
 ) -> list[EvaluationResult]:
-    """Score explicit judgments or the shipped NCIt set against an active or selected build."""
-    queries = list(production_set().queries if gold_queries is None else gold_queries)
-    selected_modes = list(options.modes)
+    """Score explicit judgments or the shipped NCIt set against one build.
+
+    Without ``options.build_id`` the run scores the build that is active when it starts, also if another build is
+    activated meanwhile. The results do not name the build; pass its id to choose it.
+    """
+    calibration = None
+    if gold_queries is None:
+        calibration = production_set()
+        gold_queries = calibration.queries
+    queries = list(gold_queries)
     if not queries:
         raise ValueError('Evaluation queries must be nonempty')
-    if not selected_modes:
-        raise ValueError('Evaluation modes must be nonempty')
-    target = _Target(index, embedding_provider, options.build_id)
-    return [_evaluate_mode(target, queries, mode, options.limit) for mode in selected_modes]
+    require_distinct(queries)
+    manifest = _evaluated_manifest(index, embedding_provider, options.build_id)
+    if calibration is not None:
+        _require_terminology(calibration, manifest)
+    target = _Target(index, embedding_provider, manifest.build_id)
+    return [_evaluate_mode(target, queries, mode, options.limit) for mode in options.modes]
+
+
+def _evaluated_manifest(index: LocalIndex, provider: EmbeddingProvider, build_id: str | None) -> IndexManifest:
+    return index.verify_active(provider) if build_id is None else index.evaluation_inputs(build_id, set())[0]
+
+
+def _require_terminology(dataset: EvaluationSet, manifest: IndexManifest) -> None:
+    if dataset.terminology is None:
+        raise IndexEvaluationError(f'Evaluation set {dataset.version} names no terminology')
+    if dataset.terminology != manifest.terminology:
+        raise IndexEvaluationError(
+            f'Evaluation set {dataset.version} judges {dataset.terminology}, but the build holds {manifest.terminology}'
+        )
 
 
 def evaluate_build(
@@ -165,6 +200,7 @@ def evaluate_build(
     manifest, missing = index.evaluation_inputs(build_id, codes)
     if manifest.build_kind not in {'sample', 'legacy', 'production'}:
         raise IndexEvaluationError(f'Build {build_id} has an unknown classification; rebuild and evaluate it')
+    _require_terminology(dataset, manifest)
     calibrated = (dataset.embedding_provider, dataset.embedding_model, dataset.embedding_dimensions, dataset.release)
     actual = (
         manifest.embedding_provider,
