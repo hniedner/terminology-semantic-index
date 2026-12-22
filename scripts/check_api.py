@@ -13,12 +13,16 @@ Griffe does not compare annotations, so changes to parameter, attribute, and ret
 is empty or not a commit of the clone, the check compares ``HEAD~1``, as ``check_commits.py`` does. A break that no
 commit of ``BASE..HEAD`` declares fails: each break goes to stderr on its own line, then the fix, with exit status 1.
 
+On GitHub's ``pull_request`` event, a break also needs ``!`` before the colon in ``PR_TITLE``: the title becomes
+the squash commit's subject and contributor footers do not reach its empty body.
+
 ``check_release.py`` asks ``breaks`` the same question against the last final tag, so a release whose bump is smaller
 than a break needs is refused even when the commits were not checked.
 """
 
 import argparse
 from collections.abc import Iterator
+import os
 import re
 import subprocess
 import sys
@@ -128,6 +132,22 @@ def declared(base: str, head: str) -> bool:
     return any(declares_break(message.lstrip('\n')) for message in log.split('\0'))
 
 
+def declaration_findings(base: str, head: str) -> list[str]:
+    """How to fix each missing declaration of a known API break."""
+    missing: list[str] = []
+    if not declared(base, head):
+        missing.append(
+            f'{base}..{head} breaks the public API and no commit declares it: mark the commit that breaks it with `!` '
+            'in its header (`fix!: ...`) or a `BREAKING CHANGE: ...` footer, so the release bumps the version.'
+        )
+    if os.environ.get('GITHUB_EVENT_NAME') == 'pull_request' and not BANG.match(os.environ.get('PR_TITLE', '')):
+        missing.append(
+            'For a squash commit with an empty body, the pull request title must declare the public API break '
+            'with `!` before its colon (`fix!: ...`).'
+        )
+    return missing
+
+
 def range_base(head: str, base: str) -> str:
     """BASE, or ``HEAD~1`` when BASE is empty or not a commit of the clone."""
     if base and git('cat-file', '-e', f'{base}^{{commit}}').returncode == 0:
@@ -150,16 +170,12 @@ def main(argv: list[str] | None = None) -> int:
     if not found:
         print(f'No break of the public API in {base}..{args.head}.')
         return 0
-    if declared(base, args.head):
+    missing = declaration_findings(base, args.head)
+    if not missing:
         print(f'{len(found)} break(s) of the public API in {base}..{args.head}, declared by a commit.')
         return 0
-    for line in found:
+    for line in [*found, *missing]:
         print(line, file=sys.stderr)
-    print(
-        f'{base}..{args.head} breaks the public API and no commit declares it: mark the commit that breaks it with `!` '
-        'in its header (`fix!: ...`) or a `BREAKING CHANGE: ...` footer, so the release bumps the version.',
-        file=sys.stderr,
-    )
     return 1
 
 

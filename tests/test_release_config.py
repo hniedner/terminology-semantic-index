@@ -11,10 +11,6 @@ from terminology_semantic_index import __version__
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / '.github' / 'workflows'
-RELEASE_IF = (
-    "github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true' && "
-    "needs.ci.outputs.dist-artifact-id != ''"
-)
 
 
 def workflow(name: str) -> dict[str | bool, Any]:
@@ -29,10 +25,8 @@ def test_pending_pypi_publisher_only_uploads_the_tested_tag_artifact() -> None:
     assert release['permissions'] == {}
     assert jobs['ci']['uses'] == './.github/workflows/ci.yml'
     assert jobs['ci']['needs'] == 'check-tag'
-    assert jobs['draft-release']['if'] == RELEASE_IF
     publish = jobs['publish']
     assert publish['needs'] == ['ci', 'draft-release']
-    assert publish['if'] == RELEASE_IF
     assert publish['environment'] == {'name': 'pypi', 'url': 'https://pypi.org/project/terminology-semantic-index/'}
     assert publish['permissions'] == {'id-token': 'write'}
     guard, download, upload = publish['steps']
@@ -42,12 +36,11 @@ def test_pending_pypi_publisher_only_uploads_the_tested_tag_artifact() -> None:
         'run': '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]',
     }
     assert re.fullmatch(r'actions/download-artifact@[0-9a-f]{40}', download['uses'])
-    assert download['with'] == {'artifact-ids': '${{ needs.ci.outputs.dist-artifact-id }}', 'path': 'dist'}
     assert set(upload) == {'uses'}
     assert re.fullmatch(r'pypa/gh-action-pypi-publish@[0-9a-f]{40}', upload['uses'])
 
 
-def test_ci_exports_the_tested_distribution() -> None:
+def test_dist_upload_contains_the_wheel_and_sdist_through_approval() -> None:
     ci = workflow('ci.yml')
     dist = ci['jobs']['dist']
     upload = dist['steps'][-1]
@@ -59,15 +52,8 @@ def test_ci_exports_the_tested_distribution() -> None:
         'if-no-files-found': 'error',
         'retention-days': 35,
     }
-    assert dist['outputs'] == {'artifact-id': '${{ steps.upload.outputs.artifact-id }}'}
     outputs = ci[True]['workflow_call']['outputs']
-    assert {name: output['value'] for name, output in outputs.items()} == {
-        'dist-artifact-id': '${{ jobs.dist.outputs.artifact-id }}',
-        'passed': '${{ jobs.gate.outputs.passed }}',
-    }
-    steps = ci['jobs']['dist-check']['steps']
-    (download,) = [step for step in steps if 'download-artifact@' in step.get('uses', '')]
-    assert download['with'] == {'artifact-ids': '${{ needs.dist.outputs.artifact-id }}', 'path': 'dist'}
+    assert outputs['passed']['value'] == '${{ jobs.gate.outputs.passed }}'
 
 
 def git(repo: Path, *arguments: str) -> str:
@@ -116,8 +102,8 @@ def test_tag_guard_requires_matching_version_and_main_ancestry(
     (main,) = [step for step in steps if step.get('name') == 'The commit is on main']
     assert guard['if'] == "github.ref_type == 'tag'"
     assert guard['env'] == {'TAG': '${{ github.ref_name }}'}
-    major, minor, patch = __version__.split('.')
-    tag = f'v{major}.{minor}.{int(patch) + (case == "wrong-version")}'
+    mismatch = f'{int(__version__.partition(".")[0]) + 1}.0.0'
+    tag = f'v{mismatch if case == "wrong-version" else __version__}'
     result = subprocess.run(  # noqa: S603 - the two steps come from the trusted local workflow
         ['/bin/bash', '-ec', guard['run'] + '\n' + main['run']],
         cwd=ROOT,

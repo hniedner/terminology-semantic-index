@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, edited, synchronize, reopened]
   # release.yml runs this whole workflow on the commit it is about to publish, and publishes what `dist` uploads.
   workflow_call:
     outputs:
@@ -45,12 +46,11 @@ jobs:
       - run: uv run --frozen ruff format --check .
       - run: uv run --frozen ruff check .
       - run: uv run --frozen python scripts/trace_check.py
-      # The duplicate-code and layering gates (#589); the layering contracts are in pyproject.toml
+      # The layering contracts are in pyproject.toml.
       - run: uv run --frozen python scripts/duplicate_check.py
       - run: uv run --frozen lint-imports
-      # The complexity gate (#589): every block of the package at grade A, as its pre-commit hook says
+      # Apply the same complexity and dead-code checks as the local hooks.
       - run: uv run --frozen pre-commit run complexity --all-files
-      # The dead-code gate (#589): no unused code in the package, as its pre-commit hook says
       - run: uv run --frozen pre-commit run dead-code --all-files
 
   types:
@@ -118,10 +118,8 @@ jobs:
       - run: uv sync --locked
       - run: uv run --frozen pre-commit run --all-files --show-diff-on-failure
 
-  # Every commit a pull request or a push to main brings, merge commits aside, has a conventional header (decision 009,
-  # section 4), and none is work in progress: scripts/check_commits.py says what it refuses. The range is the pull
-  # request's base..head, or the push's before..after; an event with no base commit in this clone checks the commits
-  # the head's first parent lacks, as the `coverage` job falls back to HEAD~1.
+  # Check the contributor commit range and, on pull requests, the title that becomes the squash subject.
+  # A push checks before..after; if the base is absent, use the head's first parent.
   commits:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -132,25 +130,23 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv sync --locked
-      - name: Every commit of the change has a conventional header
+      - name: Validate commit headers and the pull request squash subject
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: uv run --frozen python scripts/check_commits.py "$HEAD_SHA" "$BASE"
-      # A break of the public Python API in the same range needs a commit that declares it (`!` or a `BREAKING
-      # CHANGE:` footer), or git-cliff releases it as a patch (#476): scripts/check_api.py says what it compares.
+      # A contributor commit must declare a break. On a pull request, the title also needs a bang
+      # because the squash commit has a blank body and discards contributor footers.
       - name: A break of the public API is declared
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
         run: uv run --frozen python scripts/check_api.py "$HEAD_SHA" "$BASE"
 
-  # A pull request that changes `__version__` is a release pull request (a branch name is no sign: past ones were
-  # `release/0.1.0rc3`, `release/0.1.0-prep` and `release/0.1.1`): its version must be git-cliff's for the commits it
-  # releases and have a dated CHANGELOG section, as the tag run will check (scripts/check_release.py). Only a pull
-  # request into main is checked, since only main is tagged: a merge of main into a release branch brings main's version
-  # and is no release. A push is not checked. The `if:` is on the step, not the job, because `gate` fails on a skipped
-  # job.
+  # A version change in a pull request to main needs git-cliff's version and a dated changelog entry.
+  # Apply the condition to the step, not the job: gate must not pass a skipped job.
   release-version:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -356,9 +352,10 @@ jobs:
             BASE=HEAD~1
           fi
           uv run --frozen diff-cover coverage.xml --compare-branch="$BASE" --fail-under=95
-      # Codecov reports only; diff-cover above is the coverage gate. Do not upload from release tags.
+      # Only the advisory upload may fail; its OIDC and preflight run before the uploader's flag applies.
       - name: Upload the coverage to Codecov
         if: github.ref_type != 'tag'
+        continue-on-error: true
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true

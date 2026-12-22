@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -51,7 +52,7 @@ def commit(repo: Path, header: bytes) -> str:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv('GIT_CONFIG_GLOBAL', os.devnull)
     monkeypatch.setenv('GIT_CONFIG_NOSYSTEM', '1')
-    for name in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'):
+    for name in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GITHUB_EVENT_NAME', 'PR_TITLE'):
         monkeypatch.delenv(name, raising=False)
     for variable in ('AUTHOR', 'COMMITTER'):
         monkeypatch.setenv(f'GIT_{variable}_NAME', 'x')
@@ -77,6 +78,36 @@ def test_each_header_is_accepted_or_refused(repo: Path, capsys: pytest.CaptureFi
     expected = {f'{shas[header]}: {found}' for header, found in HEADERS.items() if found}
     assert set(captured.err.splitlines()) == expected
     assert captured.out.endswith(f'{len(HEADERS) + 1} commit(s) checked, {base}..{head}\n')
+
+
+@pytest.mark.parametrize(
+    ('event', 'title', 'error'),
+    [
+        ('pull_request', None, 'PR_TITLE: missing pull request title'),
+        ('pull_request', '', 'PR_TITLE: missing pull request title'),
+        ('pull_request', 'Free prose', 'PR_TITLE: not a conventional header of at most 100 characters: Free prose'),
+        ('pull_request', 'fixup! fix: x', 'PR_TITLE: not for main (squash or reword it): fixup! fix: x'),
+        ('pull_request', 'fix: x\nbody', 'PR_TITLE: the pull request title must be a single line'),
+        ('pull_request', 'fix: x\r', 'PR_TITLE: the pull request title must be a single line'),
+        ('pull_request', 'fix(package)!: x', ''),
+        ('push', 'Free prose', ''),
+    ],
+    ids=['missing', 'empty', 'nonconventional', 'work in progress', 'multiline', 'trailing CR', 'valid', 'push'],
+)
+def test_the_script_checks_the_squash_title_on_pull_requests(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, event: str, title: str | None, error: str
+) -> None:
+    """The actual squash subject needs to pass the commit-header rules even when the commits already pass them."""
+    monkeypatch.setenv('GITHUB_EVENT_NAME', event)
+    if title is not None:
+        monkeypatch.setenv('PR_TITLE', title)
+    base = commit(repo, b'feat: base')
+    head = commit(repo, b'fix: x')
+    run = subprocess.run(
+        [sys.executable, check_commits.__file__, head, base], cwd=repo, capture_output=True, text=True, check=False
+    )
+    assert run.returncode == int(bool(error))
+    assert run.stderr.splitlines() == ([error] if error else [])
 
 
 @pytest.mark.parametrize('base', ['', '0' * 40])

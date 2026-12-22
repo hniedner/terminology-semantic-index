@@ -68,7 +68,7 @@ def test_a_release_merge_by_the_owner_names_its_tag(repo: Path, capsys: pytest.C
 def test_a_release_not_merged_by_the_owner_is_not_tagged(
     merged_by: str, reason: str, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Only the owner merges a release pull request (#284): the job's log says why it skipped."""
+    """The job's log explains why it skips release pull requests not merged by the owner."""
     sha = merge(repo, '0.5.0')
     assert release_tag.main([sha, merged_by, OWNER]) == 0
     assert capsys.readouterr() == ('', f'{sha} {reason}\n')

@@ -50,7 +50,7 @@ def commit(repo: Path, message: str, files: dict[str, str]) -> None:
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv('GIT_CONFIG_GLOBAL', os.devnull)
     monkeypatch.setenv('GIT_CONFIG_NOSYSTEM', '1')
-    for name in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE'):
+    for name in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GITHUB_EVENT_NAME', 'PR_TITLE'):
         monkeypatch.delenv(name, raising=False)
     for role in ('AUTHOR', 'COMMITTER'):
         monkeypatch.setenv(f'GIT_{role}_NAME', 'Fixture')
@@ -173,6 +173,40 @@ def test_the_script_refuses_an_undeclared_removal_of_the_exported_version(repo: 
     run = subprocess.run([sys.executable, script, 'HEAD', 'HEAD~1'], cwd=repo, capture_output=True, check=False)
     assert run.returncode == 1
     assert b'__version__' in run.stderr
+
+
+@pytest.mark.parametrize(
+    ('event', 'title', 'footer', 'error'),
+    [
+        ('pull_request', 'fix: remove the public version', True, 'the pull request title must declare'),
+        ('pull_request', 'fix(package)!: remove the public version', True, ''),
+        ('pull_request', 'fix!: remove the public version', False, 'no commit declares it'),
+        ('push', 'fix: remove the public version', True, ''),
+    ],
+    ids=['nonbreaking title', 'breaking title and footer', 'breaking title without declaration', 'push'],
+)
+def test_the_script_requires_a_breaking_squash_title_as_well_as_a_commit_declaration(
+    repo: Path, event: str, title: str, footer: bool, error: str
+) -> None:
+    """The squash commit has an empty body, so its title must declare the break even if a contributor footer does."""
+    message = 'fix: remove the public version'
+    if footer:
+        message += '\n\nBREAKING CHANGE: read distribution metadata'
+    commit(repo, message, REMOVED)
+    run = subprocess.run(
+        [sys.executable, check_api.__file__, 'HEAD', 'HEAD~1'],
+        cwd=repo,
+        env=os.environ | {'GITHUB_EVENT_NAME': event, 'PR_TITLE': title},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == int(bool(error))
+    if error:
+        assert '__version__' in run.stderr
+        assert error in run.stderr
+    else:
+        assert not run.stderr
 
 
 PRIVATE_MEMBERS = f'{PACKAGE}/_members.py'

@@ -40,7 +40,7 @@ flowchart TD
 | --- | --- | --- |
 | Package scaffold | In place | [Python metadata and uv tooling](pyproject.toml), [locked dependencies](uv.lock), and [Apache-2.0](LICENSE). |
 | Quality gates | In place | [CI](.github/workflows/ci.yml) checks lint, tests and the built wheel. [Audit](.github/workflows/audit.yml), [dependency review](.github/workflows/dependency-review.yml) and CodeQL check dependencies and code. Scorecard is advisory. |
-| Release and docs path | In place | [Tag workflow](.github/workflows/release.yml) is configured. No PyPI release or Pages deployment yet. |
+| Release and docs path | In place | [Tag decision](.github/workflows/tag.yml) and [tag-driven release](.github/workflows/release.yml) workflows. No PyPI release or Pages deployment yet. |
 | Snapshot build and exact search | Planned | [Move the index package](https://github.com/CBIIT/nci-sip-mcp/issues/1386) and preserve [the scorer and caller contract](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7928405424). |
 | Standalone NCIt source reader | Planned | [Read and verify EVS pages for one release](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7929025323). |
 
@@ -63,5 +63,5 @@ wheel in a separate environment.
 
 ## Release and security
 
-- **Release:** The [tag workflow](.github/workflows/release.yml) publishes to PyPI after approval, then deploys Pages. See [maintainer settings](CONTRIBUTING.md).
+- **Release:** The [release workflow](.github/workflows/release.yml) publishes to PyPI after approval and deploys Pages for final releases. See [maintainer settings](CONTRIBUTING.md).
 - **Security:** Report vulnerabilities privately through the [security policy](SECURITY.md), not in a public issue or PR.

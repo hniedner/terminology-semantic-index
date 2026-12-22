@@ -11,13 +11,11 @@ the ``.gitignore`` that ``uv build`` writes there) and:
 - each file's metadata states the name, version, ``Requires-Python``, ``License-Expression`` and set of
   ``Requires-Dist`` that the committed ``pyproject.toml`` declares, a requirement of an extra carrying
   ``extra == '<name>'`` as the build writes it (an extra's requirement with a marker of its own, which the build
-  writes as ``(<marker>) and extra == '<name>'``, would be a finding: none has one, #237);
+  writes as ``(<marker>) and extra == '<name>'``, would be a finding);
 - every sdist member lies under ``terminology_semantic_index-<version>/`` and is ``PKG-INFO`` or a file git tracks, so a
   build in a working checkout cannot ship an untracked file;
-- no sdist member has ``local``, ``.claude`` or ``CLAUDE.local.md`` as any part of its path, at any depth (``local``
-  and ``CLAUDE.local.md`` are untracked, so the rule above covers them too and naming them gives a message that says
-  what went wrong; ``.claude/settings.json`` is tracked, so here only this rule catches it, and the sdist ``include``
-  list in ``pyproject.toml`` keeps it out of the build);
+- no sdist member has ``local``, ``.claude`` or ``CLAUDE.local.md`` as any part of its path, at any depth, even if
+  tracked; the sdist ``include`` list in ``pyproject.toml`` keeps local tooling out of the build;
 - every sdist member but ``PKG-INFO`` is, byte for byte, the file the commit (``HEAD``) holds;
 - every wheel member lies under ``terminology_semantic_index/`` or ``terminology_semantic_index-<version>.dist-info/``;
 - the wheel's package directory holds exactly the files git tracks under ``src/terminology_semantic_index/``, each as

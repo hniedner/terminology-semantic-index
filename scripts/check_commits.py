@@ -1,4 +1,4 @@
-"""Check the header of every commit a change brings, using git, PyYAML and pre-commit.
+"""Check a change's commit headers and its squash title, using git, PyYAML and pre-commit.
 
 ``check_commits.py HEAD [BASE]`` checks each commit of ``BASE..HEAD`` in the repository of the working directory,
 merge commits aside. When BASE is empty or not a commit of the clone (a new branch or tag, the release workflow's call
@@ -15,10 +15,14 @@ first line is refused, and its skipping of comment lines stays a local convenien
 reach a stored message). A header is printed after the commit's SHA with its control characters (a carriage return
 included) replaced by ``?``, so a CI runner cannot read it as a workflow command.
 
+On GitHub's ``pull_request`` event, ``PR_TITLE`` is also required to be a single line and pass the same check. It
+becomes the squash commit's subject.
+
 Findings go to stderr, one line each, with exit status 1.
 """
 
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -55,10 +59,10 @@ def hook() -> CommitHook:
 
 
 def refused_by_the_hook(headers: dict[str, bytes]) -> set[str]:
-    """The SHAs whose header the hook refuses: pygrep with ``--negate`` prints each file that does not match."""
+    """The labels whose header the hook refuses: pygrep with ``--negate`` prints each file that does not match."""
     with tempfile.TemporaryDirectory() as scratch:
-        for sha, header in headers.items():
-            (Path(scratch) / sha).write_bytes(header + b'\n')
+        for label, header in headers.items():
+            (Path(scratch) / label).write_bytes(header + b'\n')
         h = hook()
         command = [sys.executable, '-m', 'pre_commit.languages.pygrep', *h['args'], h['entry'], *headers]
         run = subprocess.run(command, cwd=scratch, capture_output=True, check=False)
@@ -70,16 +74,28 @@ def refused_by_the_hook(headers: dict[str, bytes]) -> set[str]:
 
 def findings(headers: dict[str, bytes]) -> list[str]:
     """One line per refused header, in the order of ``headers``."""
-    wip = {sha for sha, header in headers.items() if WORK_IN_PROGRESS.match(header)}
-    refused = refused_by_the_hook({sha: header for sha, header in headers.items() if sha not in wip})
-    shown = {sha: CONTROL.sub('?', header.decode(errors='replace')) for sha, header in headers.items()}
+    wip = {label for label, header in headers.items() if WORK_IN_PROGRESS.match(header)}
+    refused = refused_by_the_hook({label: header for label, header in headers.items() if label not in wip})
+    shown = {label: CONTROL.sub('?', header.decode(errors='replace')) for label, header in headers.items()}
     return [
-        f'{sha}: not for main (squash or reword it): {shown[sha]}'
-        if sha in wip
-        else f'{sha}: not a conventional header of at most 100 characters: {shown[sha]}'
-        for sha in headers
-        if sha in wip | refused
+        f'{label}: not for main (squash or reword it): {shown[label]}'
+        if label in wip
+        else f'{label}: not a conventional header of at most 100 characters: {shown[label]}'
+        for label in headers
+        if label in wip | refused
     ]
+
+
+def title_findings() -> list[str]:
+    """A pull request title is checked as the squash subject in addition to the contributor commits."""
+    if os.environ.get('GITHUB_EVENT_NAME') != 'pull_request':
+        return []
+    title = os.environ.get('PR_TITLE')
+    if not title:
+        return ['PR_TITLE: missing pull request title']
+    if title.splitlines() != [title]:  # the commit-msg hook can accept a valid header followed by a body
+        return ['PR_TITLE: the pull request title must be a single line']
+    return findings({'PR_TITLE': title.encode()})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -97,6 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit(f'git rev-list {base}..{args.head} failed:\n{listed.stderr.decode()}')
     shas = listed.stdout.decode().split()
     found = findings({sha: git('log', '-1', '--format=%B', sha).stdout.split(b'\n', 1)[0] for sha in shas})
+    found.extend(title_findings())
     for line in found:
         print(line, file=sys.stderr)
     print(f'{len(shas)} commit(s) checked, {base}..{args.head}')
