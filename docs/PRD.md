@@ -18,6 +18,14 @@ the committed dependency lock. The documentation build must fail on warnings.
 - **Reason:** Contributors and CI use the same tool versions and detect documentation build errors before publication.
 - **Priority:** must
 
+#### PRD-P3
+
+Identified input pages must reconcile to one pinned source and version before records are exposed.
+Reject duplicate or missing keys, stalled continuation, changed totals and incomplete pages.
+
+- **Reason:** A partial or mixed release must not reach a snapshot writer.
+- **Priority:** must
+
 ## Release
 
 #### PRD-R1
