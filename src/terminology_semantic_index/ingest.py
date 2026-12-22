@@ -1,0 +1,181 @@
+"""Source records at the index ingestion boundary, before storage projection."""
+
+from collections.abc import Callable
+from collections.abc import Generator
+from collections.abc import Iterator
+from collections.abc import Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from dataclasses import field
+import json
+from reprlib import recursive_repr
+from tempfile import TemporaryFile
+from typing import TextIO
+from typing import TypedDict
+from typing import cast
+from typing import override
+
+__all__ = [
+    'DuplicateKeyError',
+    'IngestError',
+    'SourcePage',
+    'SourceRecord',
+    'SourceRelease',
+    'reconcile_pages',
+]
+
+
+@dataclass(frozen=True, slots=True)
+class SourceRelease:
+    """The versioned identity and optional release date supplied by a source.
+
+    Reconciliation compares only source and version. The date remains available
+    to consumers that write the snapshot's release metadata.
+    """
+
+    source: str
+    version: str
+    date: str | None = None
+
+    @override
+    @recursive_repr()
+    def __repr__(self) -> str:
+        return f'{type(self).__qualname__}(source={self.source!r}, version={self.version!r}, date={self.date!r})'
+
+
+@dataclass(frozen=True, slots=True)
+class SourceRecord:
+    key: str
+    fields: tuple[tuple[str, str], ...]
+    preferred_field: str | None = None
+    status: str | None = None
+    payload: dict[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class SourcePage:
+    release: SourceRelease
+    records: tuple[SourceRecord, ...]
+    total: int
+    continuation: str | None = None
+    expected_count: int | None = None
+
+
+class IngestError(ValueError):
+    """The supplied pages do not establish a complete, single-source release."""
+
+
+class DuplicateKeyError(IngestError):
+    """One key appears twice in the release."""
+
+
+def _validate_page(page: SourcePage, release: SourceRelease) -> None:
+    if (page.release.source, page.release.version) != (release.source, release.version):
+        raise IngestError('index page source or version did not match the selected release')
+    if page.expected_count is not None and len(page.records) != page.expected_count:
+        raise IngestError('index page was incomplete or exceeded its total; retry the build')
+
+
+def _append(records: tuple[SourceRecord, ...], seen: set[str], spool: TextIO) -> None:
+    for record in records:
+        if not record.key:
+            raise IngestError('index page contains a missing record key')
+        if record.key in seen:
+            raise DuplicateKeyError('index pages contain a duplicate record key')
+        seen.add(record.key)
+        _ = spool.write(json.dumps(_record_fields(record)) + '\n')
+
+
+def _check_end(page: SourcePage, size: int, cursors: set[str]) -> None:
+    cursor = page.continuation
+    if cursor is not None:
+        _require_progress(cursor, page.records, cursors)
+    if size > page.total or (cursor is None) != (size == page.total):
+        raise IngestError('index page was incomplete or exceeded its total; retry the build')
+
+
+def _require_progress(cursor: str, records: tuple[SourceRecord, ...], cursors: set[str]) -> None:
+    if not cursor or cursor in cursors or not records:
+        raise IngestError('index page continuation stalled before completion')
+
+
+def _check_total(total: int, expected: int) -> None:
+    if type(total) is not int or total < 1:
+        raise IngestError('index search page has no positive integer total')
+    if total != expected:
+        raise IngestError('index page total changed during the build; retry the build')
+
+
+def _reconcile(
+    release: SourceRelease,
+    read_page: Callable[[str | None], SourcePage],
+    spool: TextIO,
+    progress: Callable[[int, int, int], None] | None,
+) -> None:
+    seen: set[str] = set()
+    cursors: set[str] = set()
+    page = read_page(None)
+    total = page.total
+    pages = 0
+    while True:
+        _check_total(page.total, total)
+        _validate_page(page, release)
+        _append(page.records, seen, spool)
+        _check_end(page, len(seen), cursors)
+        pages += 1
+        _progress(progress, pages, len(seen), total)
+        if page.continuation is None:
+            return
+        cursors.add(page.continuation)
+        page = read_page(page.continuation)
+
+
+def _progress(callback: Callable[[int, int, int], None] | None, pages: int, size: int, total: int) -> None:
+    if callback and (pages % 10 == 0 or size == total):
+        callback(pages, size, total)
+
+
+class _RecordFields(TypedDict):
+    key: str
+    fields: Sequence[Sequence[str]]
+    preferred_field: str | None
+    status: str | None
+    payload: dict[str, object]
+
+
+def _record_fields(record: SourceRecord) -> _RecordFields:
+    return {
+        'key': record.key,
+        'fields': record.fields,
+        'preferred_field': record.preferred_field,
+        'status': record.status,
+        'payload': record.payload,
+    }
+
+
+def _record(line: str) -> SourceRecord:
+    # Only _append writes this private spool; JSON restores tuples as arrays.
+    record = cast('_RecordFields', json.loads(line))
+    return SourceRecord(
+        record['key'],
+        tuple((label, text) for label, text in record['fields']),
+        record['preferred_field'],
+        record['status'],
+        record['payload'],
+    )
+
+
+@contextmanager
+def reconcile_pages(
+    release: SourceRelease,
+    read_page: Callable[[str | None], SourcePage],
+    *,
+    progress: Callable[[int, int, int], None] | None = None,
+) -> Generator[Iterator[SourceRecord]]:
+    """Expose records only after every page reconciles, without opening an index."""
+    if not release.source.strip() or not release.version.strip():
+        raise IngestError('index source and release version must be pinned')
+    with TemporaryFile(mode='w+t', encoding='utf-8') as spool:
+        _reconcile(release, read_page, spool, progress)
+        _ = spool.seek(0)
+        yield (_record(line) for line in spool)
