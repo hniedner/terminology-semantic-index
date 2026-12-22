@@ -41,6 +41,15 @@ not load models. It includes a deterministic hashing provider for offline tests 
 - **Limits:** one release per build, at most one name and one status text per record, and no
   search filter other than the status. A record key can be any nonempty text.
 
+## Where a store can live
+
+A store must be on a local file system of the host or container, in a directory the process can
+write to: SQLite keeps write-ahead log files beside the database, also while it only serves
+searches. On AWS that is EBS, instance store or the ephemeral storage of a Fargate task. Network
+file systems such as EFS or NFS are not supported, because SQLite's write-ahead log does not work
+over them; the engine does not detect them. To move a store, build it in one place, copy a
+consistent backup to local storage, and serve it from there.
+
 ## Evaluation and calibration
 
 1. **Load judgments:** `evaluation_sets.load_set` reads a versioned set and rejects incomplete or

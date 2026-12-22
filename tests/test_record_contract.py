@@ -24,6 +24,7 @@ from terminology_semantic_index import records as records_module
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.errors import IndexBuildError
 from terminology_semantic_index.errors import IndexCapabilityError
+from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.index import LocalIndex
@@ -484,3 +485,18 @@ def test_a_sample_update_for_another_release_starts_without_the_stored_records(t
 
     assert (built.release_version, built.concept_count) == ('release/b', 1)
     assert [row[0] for row in concept_rows(store, built.build_id)] == ['K1']
+
+
+def test_a_sample_update_refuses_vectors_of_another_width_than_the_stored_ones(tmp_path: Path) -> None:
+    store = recorded(tmp_path)
+    before = store.list_builds()
+    provider = HashingEmbeddingProvider()
+    provider.dimensions = 2  # the same model name, but other vectors
+
+    with pytest.raises(
+        IndexCompatibilityError,
+        match=f'^Embedding mismatch; rebuild {FIXTURE_BUILD} with this provider before updating it$',
+    ):
+        _ = store.upsert_records([record('C9')], RELEASE, provider)
+
+    assert store.list_builds() == before

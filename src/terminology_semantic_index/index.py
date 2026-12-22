@@ -268,7 +268,9 @@ def _check_dimensions(previous: int, width: int, compatible: IndexManifest | Non
     if previous and width != previous:
         raise IndexCompatibilityError('Embedding dimensions changed during the build')
     if compatible and compatible.embedding_dimensions not in (None, width):
-        raise IndexCompatibilityError(f'Embedding mismatch; rebuild the index at {compatible.index_path}')
+        raise IndexCompatibilityError(
+            f'Embedding mismatch; rebuild {compatible.build_id} with this provider before updating it'
+        )
 
 
 class _Activation(NamedTuple):
@@ -897,7 +899,9 @@ def _require_sample_compatibility(active: IndexManifest, provider: EmbeddingProv
     if active.needs_rebuild:
         raise IndexCapabilityError('Rebuild the active build before updating its sample')
     if not active.embedding_matches(provider.name, provider.model):
-        raise IndexCompatibilityError(f'Embedding mismatch; rebuild the index at {active.index_path}')
+        raise IndexCompatibilityError(
+            f'Embedding mismatch; rebuild {active.build_id} with this provider before updating it'
+        )
 
 
 def evaluation_identity(manifest: IndexManifest) -> dict[str, object]:

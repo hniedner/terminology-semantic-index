@@ -505,7 +505,10 @@ def test_sample_updates_combine_same_release_and_refuse_a_production_base(tmp_pa
     combined = store.upsert_records(*supplied(records()[1:], DATE), provider)
     assert (combined.concept_count, combined.release_version) == (4, RELEASE)
     assert {build.build_id for build in store.list_builds()} == {original.build_id, combined.build_id}
-    with pytest.raises(IndexCompatibilityError, match='Embedding mismatch'):
+    with pytest.raises(
+        IndexCompatibilityError,
+        match=f'^Embedding mismatch; rebuild {combined.build_id} with this provider before updating it$',
+    ):
         _ = store.upsert_records(*supplied(records(), DATE), HashingEmbeddingProvider(4))
     active = activate_evaluated(store, provider)
     with pytest.raises(IndexEvaluationError, match='Sample updates cannot modify production build'):
