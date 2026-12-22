@@ -6,18 +6,17 @@
 [![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https://raw.githubusercontent.com/hniedner/terminology-semantic-index/main/pyproject.toml)](pyproject.toml)
 [![Licence: Apache-2.0](https://img.shields.io/github/license/hniedner/terminology-semantic-index)](LICENSE)
 
-This project is building a general-purpose semantic index for versioned terminology records,
-independent of the MCP server. The SQLite engine preserves the NCI Thesaurus (NCIt) record
-policy for schema-6 compatibility. The package includes page reconciliation, the engine,
-and offline evaluation with versioned calibrations. A standalone EVS reader is separate work. See the
+A general-purpose semantic index for versioned terminology records. The package includes page
+reconciliation, a SQLite engine and offline evaluation, none of which knows a particular source.
+What is specific to the NCI Thesaurus (NCIt) is in the `ncit` module: the source profile, the
+record shape and the measured calibrations. A reader for a source is separate work. See the
 [extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386).
 
-## Index flow and remaining work
+## Index flow
 
-Page reconciliation is source-independent. Building and searching snapshots still use the
-[schema-6 record policy](docs/index.md#schema-6-compatibility). The
-[generic record contract](https://github.com/hniedner/terminology-semantic-index/issues/8)
-is planned after the MCP cutover (PR 4).
+A caller passes records of one release under the [record contract](docs/index.md#record-contract)
+and opens its store with a [source profile](docs/index.md#source-profile). Existing NCIt stores
+[stay usable](docs/index.md#schema-6-compatibility).
 
 ```mermaid
 flowchart TD

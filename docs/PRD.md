@@ -46,6 +46,15 @@ Preserve the versioned engineering judgments and measured floors without downloa
 - **Reason:** A production snapshot needs reproducible evidence for its own release and embedding space.
 - **Priority:** must
 
+#### PRD-P6
+
+The engine must hold no policy of a particular source, server or command. Record shape, field
+selection, status, extra identity keys, file name and calibrations of a source belong to its
+adapter or to the caller, and the engine must not import an adapter.
+
+- **Reason:** One engine serves any terminology, and a source's rules can change without it.
+- **Priority:** must
+
 ## Release
 
 #### PRD-R1

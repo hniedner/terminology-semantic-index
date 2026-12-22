@@ -182,6 +182,24 @@ type = "forbidden"
 source_modules = ["terminology_semantic_index"]
 forbidden_modules = ["nci_sip_mcp", "mcp"]
 
+[[tool.importlinter.contracts]]
+name = "The engine does not import a source adapter"
+type = "forbidden"
+source_modules = [
+    "terminology_semantic_index.embeddings",
+    "terminology_semantic_index.errors",
+    "terminology_semantic_index.evaluation",
+    "terminology_semantic_index.evaluation_sets",
+    "terminology_semantic_index.identity",
+    "terminology_semantic_index.index",
+    "terminology_semantic_index.ingest",
+    "terminology_semantic_index.records",
+    "terminology_semantic_index.scoring",
+    "terminology_semantic_index.sources",
+    "terminology_semantic_index.storage",
+]
+forbidden_modules = ["terminology_semantic_index.ncit"]
+
 [tool.coverage.run]
 patch = ["subprocess"]
 omit = ["*/scripts/test_*.py", "*/scripts/vulture_whitelist.py"]

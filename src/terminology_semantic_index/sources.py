@@ -27,7 +27,8 @@ class SourceProfile:
 
     ``identity_paths`` name payload keys, from the top level down, that must equal the build's source or version
     wherever a record holds them; a record may omit them. ``project`` turns a stored payload into the fields and status
-    to index. Without it a store can be opened and searched, but not built, rebuilt or migrated.
+    to index. Only a store from before schema 6 needs it: to be migrated, and to rebuild its builds marked
+    ``needs_rebuild``.
     """
 
     file_name: str

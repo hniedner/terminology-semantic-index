@@ -10,7 +10,8 @@ and status to index and passes them to the engine with their `SourceRelease`. Th
 and roll back a snapshot. BM25 needs no optional dependency; vector and hybrid search use the
 `index` extra, which loads NumPy only when needed.
 `PageQuery` requires a positive limit, a nonnegative offset, and a mode of `bm25`, `vector`,
-or `hybrid`. Invalid page arguments raise `ValueError` before ranking or embedding.
+or `hybrid`. Invalid page arguments raise `ValueError` before ranking or embedding. With a
+`status`, a search ranks and counts only the records whose stored status equals it.
 
 The caller supplies an `EmbeddingProvider` for snapshot build and search. It identifies the
 embedding model and revision and returns one vector per text in input order. The package does
@@ -39,6 +40,15 @@ not load models. It includes a deterministic hashing provider for offline tests 
   whose field rows do not match its vectors raises `IndexStorageError`; it is not repaired.
 - **Limits:** one release per build, at most one name and one status text per record, and no
   search filter other than the status. A record key can be any nonempty text.
+
+## Where a store can live
+
+A store must be on a local file system of the host or container, in a directory the process can
+write to: SQLite keeps write-ahead log files beside the database, also while it only serves
+searches. On AWS that is EBS, instance store or the ephemeral storage of a Fargate task. Network
+file systems such as EFS or NFS are not supported, because SQLite's write-ahead log does not work
+over them; the engine does not detect them. To move a store, build it in one place, copy a
+consistent backup to local storage, and serve it from there.
 
 ## Evaluation and calibration
 
@@ -93,32 +103,33 @@ The standalone EVS reader remains separate. See the
 
 ## Schema-6 compatibility
 
-1. **Open:** `ncit.PROFILE` names the file `nci_si.sqlite3`. A store older than schema 6 is
-   migrated with the profile's projection; without one it is refused and its content stays
-   unchanged. A record that the projection cannot read stops the migration, and the content stays unchanged.
-   A schema-5 migration checks each field vector's width against its build before packing it.
-  If the manifest has no width, all vectors in that build must still have one nonzero width;
-  the migration leaves the manifest's width unknown. An invalid width leaves schema 5 intact.
-   A build migrated from an older schema than 5 has no field rows, so its rebuild uses the projection.
-2. **Build:** From the EVS-shaped `ncit.Concept`, the NCIt profile takes `preferred_name` as the name,
-   `evidence.synonyms[].name`, `evidence.definitions[].definition`, and `raw.conceptStatus` as
-   the status for retirement filtering. A missing status stays NULL.
-3. **Check identity:** Every concept's source and release must match its build. The NCIt profile
-   adds `raw.terminology` and `raw.version` as identity paths, for every source in its store.
-   The build validator and the stored-payload SQL apply the same rule. The stored checks read the concept payload, not just the manifest.
-   A record's payload must also hold the code of its own row. Active and candidate searches make
-   these checks before embedding the query, once per build while the process has the store open.
-   Builds are immutable, so searches do not detect a later outside edit until every handle in the
-   process is closed; activation and rebuild always check again. A search that reads a field kind
-   or ordinal the schema does not define raises `IndexStorageError`.
-4. **Report errors:** Some compatibility messages still name NCIt or refer to MCP commands
-   (`index-builds`, `index-rebuild`, `index-sample`, `index-activate`). The library does not
-   provide those commands.
+Stores written by nci-sip-mcp stay usable with `ncit.PROFILE`:
+
+1. **Open:** the profile names the file `nci_si.sqlite3`. A store older than schema 6 is migrated
+   with the profile's projection; without one it is refused. A record that the projection cannot
+   read stops the migration. In both cases the content stays unchanged.
+   A schema-5 migration checks each field vector's width against its build before packing it. If
+   the manifest has no width, all vectors in that build must still have one nonzero width; the
+   migration leaves the manifest's width unknown. An invalid width leaves schema 5 intact.
+   A build migrated from an older schema than 5 has no field rows, so its rebuild uses the
+   projection.
+2. **Build:** `ncit.Concept` is the EVS-shaped record. The profile takes `preferred_name` as the
+   name, `evidence.synonyms[].name`, `evidence.definitions[].definition`, and
+   `raw.conceptStatus` as the status. A missing status stays NULL.
+3. **Check identity:** the profile adds `raw.terminology` and `raw.version` as identity paths, for
+   every source in its store.
+
+## Stored checks
+
+Every record's source and release must match its build, and its payload must hold the key of its
+own row. The build and the stored checks apply the same rule. The stored checks read the
+payloads, not just the manifest. Active and candidate searches make them before embedding the
+query, once per build while the process has the store open. Builds are immutable, so searches do
+not detect a later outside edit until every handle in the process is closed; activation and
+rebuild always check again. A search that reads a field kind or ordinal the schema does not
+define raises `IndexStorageError`.
 
 A sample update keeps its build private until one transaction checks the active build and
 completes and activates the sample. If the active build changed, that transaction discards
 only the sample's unfinished build. Activation and rollback keep the former active build;
 cleanup deletes only inactive builds still marked `building` or `superseded`.
-
-The [generic record contract](https://github.com/hniedner/terminology-semantic-index/issues/8)
-will move retained NCIt policy out of the engine after the MCP cutover (PR 4).

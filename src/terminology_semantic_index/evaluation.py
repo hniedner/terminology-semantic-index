@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 __all__ = ['EvaluationOptions', 'EvaluationResult', 'GoldQuery', 'QueryResult', 'evaluate_build', 'evaluate_retrieval']
 
 _HIT_CUTOFF = 5
-# Preserve the donor evaluator's indexed-search bound, not the smaller MCP CLI bound.
+# Bounds the ranking work of each query; callers can set a smaller bound.
 _MAX_EVALUATION_LIMIT = 1000
 
 

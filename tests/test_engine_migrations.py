@@ -91,9 +91,7 @@ def test_schema_five_keeps_status_filter_and_rollback_target(tmp_path: Path) -> 
         (ACTIVE, 'r2', True),
         (BACKUP, 'r1', False),
     }
-    retired, total, manifest = store.search_page(
-        PageQuery('Kinase', 10, 'hybrid', retired_status='retired-test'), provider
-    )
+    retired, total, manifest = store.search_page(PageQuery('Kinase', 10, 'hybrid', status='retired-test'), provider)
     assert ([hit.record.key for hit in retired], total, manifest.build_id) == (['C1'], 1, ACTIVE)
     _ = store.activate(BACKUP)
     previous = store.search('Older', provider)[0]
@@ -170,7 +168,9 @@ def test_schema_four_keeps_recorded_width_and_requires_rebuild_for_search(tmp_pa
     }
     with closing(sqlite3.connect(path)) as db:
         assert db.execute('SELECT * FROM concept_vectors').fetchall() == []
-    with pytest.raises(IndexCapabilityError, match='Run index-rebuild'):
+    with pytest.raises(
+        IndexCapabilityError, match=r'^Rebuild this build and activate the result to enable field search$'
+    ):
         _ = store.search('café cell', HashingEmbeddingProvider(2))
 
 

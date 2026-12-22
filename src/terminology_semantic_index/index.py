@@ -1,4 +1,4 @@
-"""SQLite-backed concept cache and local retrieval index.
+"""SQLite-backed record store and local retrieval index.
 
 Builds are immutable snapshots. Activation retains the previous snapshot for rollback.
 """
@@ -114,9 +114,9 @@ _SQL_CHUNK = 500
 
 def _require_release(release: SourceRelease) -> None:
     if not release.version.strip():
-        raise IndexBuildError('Indexed concepts must include a release version')
+        raise IndexBuildError('Indexed records must include a release version')
     if not release.source.strip():
-        raise IndexBuildError('Indexed concepts must include a source')
+        raise IndexBuildError('Indexed records must include a source')
 
 
 def _embed(embedding_provider: EmbeddingProvider, texts: list[str]) -> Sequence[Sequence[float]]:
@@ -190,7 +190,7 @@ def _projected_entry(code: str, payload: str, project: Projection) -> _Entry:
 def _require_text(record: SourceRecord) -> list[tuple[str, str]]:
     fields = indexed_fields(record.fields)
     if not fields:
-        raise IndexBuildError(f'Concept {record.key} has no indexable text')
+        raise IndexBuildError(f'Record {record.key} has no indexable text')
     return fields
 
 
@@ -230,7 +230,7 @@ def _spooled(spool: TextIO) -> Generator[_Entry]:
 
 def _claim_code(code: str, seen: set[str]) -> None:
     if not code or code in seen:
-        raise IndexBuildError('Index build contains a missing or duplicate concept code')
+        raise IndexBuildError('Index build contains a missing or duplicate record key')
     seen.add(code)
 
 
@@ -268,7 +268,10 @@ def _check_dimensions(previous: int, width: int, compatible: IndexManifest | Non
     if previous and width != previous:
         raise IndexCompatibilityError('Embedding dimensions changed during the build')
     if compatible and compatible.embedding_dimensions not in (None, width):
-        raise IndexCompatibilityError(f'Embedding mismatch; rebuild {compatible.index_path} with index-rebuild')
+        raise IndexCompatibilityError(
+            f'Embedding mismatch; rebuild {compatible.build_id} with this provider '
+            'and activate the result before updating the sample'
+        )
 
 
 class _Activation(NamedTuple):
@@ -447,7 +450,7 @@ class LocalIndex:
             _ = conn.execute('BEGIN')
             manifest = self._active_manifest(conn) if build_id is None else _completed_manifest(conn, build_id)
             if manifest is None:
-                raise NoActiveIndexError('No active NCIt index is available')
+                raise NoActiveIndexError('No active index is available')
             if requested_source is not None:
                 self._identity.require_stored(conn, manifest, requested_source=requested_source)
             present = _stored_records(conn, manifest, sorted(expected_codes))
@@ -499,7 +502,7 @@ class LocalIndex:
         supplied = iter(records)
         first = next(supplied, None)
         if first is None:
-            raise IndexBuildError('No concepts were provided for indexing')
+            raise IndexBuildError('No records were provided for indexing')
         entries = (_supplied_entry(record, release, self._identity) for record in chain([first], supplied))
         return self._build_stream(entries, release, embedding_provider, _BuildPolicy(kind=build_kind))
 
@@ -574,7 +577,7 @@ class LocalIndex:
                 self._event(
                     'index_embedding_progress',
                     build_id=manifest.build_id,
-                    concepts=count,
+                    records=count,
                     batches=number,
                 )
         return count, dimensions
@@ -632,7 +635,7 @@ class LocalIndex:
             ).fetchone(),
         )
         if not row:
-            raise IndexStateError('Unknown completed build; list available builds with index-builds')
+            raise IndexStateError('Unknown completed build; list the available builds')
         manifest = _manifest(row)
         self._identity.require_stored(conn, manifest, requested_source=requested_source)
         _require_store_source(conn, manifest.terminology)
@@ -686,7 +689,7 @@ class LocalIndex:
                 ).fetchone(),
             )
             if not row:
-                raise IndexStateError('Unknown build; list available builds with index-builds')
+                raise IndexStateError('Unknown build; list the available builds')
             old = _manifest(row)
             self._identity.require_stored(conn, old, requested_source=requested_source)
             _spool(self._stored_entries(conn, old), spool)
@@ -741,7 +744,7 @@ class LocalIndex:
         _require_release(release)
         supplied = {record.key: _supplied_entry(record, release, self._identity) for record in records}
         if not supplied:
-            raise IndexBuildError('No concepts were provided for indexing')
+            raise IndexBuildError('No records were provided for indexing')
         with self._connect() as conn:
             _ = conn.execute('BEGIN')
             # The write transaction reaps abandoned builds, then checks any live builders.
@@ -759,7 +762,7 @@ class LocalIndex:
         if active and active.build_kind != 'sample':
             raise IndexEvaluationError(
                 f'Sample updates cannot modify {active.build_kind} build {active.build_id}; '
-                'recreate the sample with index-sample in a separate data directory'
+                'create the sample in a separate data directory'
             )
         return active
 
@@ -851,7 +854,7 @@ class LocalIndex:
     ) -> IndexManifest:
         manifest = self._serving_manifest(conn, requested_source)
         if manifest is None:
-            raise NoActiveIndexError('No active NCIt index is available')
+            raise NoActiveIndexError('No active index is available')
         if build_id is not None and build_id != manifest.build_id:
             raise IndexCursorError(requested_release or manifest.release_version, manifest.release_version)
         _require_searchable(manifest, provider)
@@ -887,7 +890,7 @@ class LocalIndex:
 def _require_searchable(manifest: IndexManifest, provider: EmbeddingProvider) -> None:
     if manifest.needs_rebuild:
         raise IndexCapabilityError(
-            'Run index-rebuild with this build id, then index-activate, to enable field search.',
+            'Rebuild this build and activate the result to enable field search',
         )
     if not manifest.embedding_matches(provider.name, provider.model):
         raise IndexCompatibilityError('Index embedding provider/model does not match runtime configuration')
@@ -895,9 +898,12 @@ def _require_searchable(manifest: IndexManifest, provider: EmbeddingProvider) ->
 
 def _require_sample_compatibility(active: IndexManifest, provider: EmbeddingProvider) -> None:
     if active.needs_rebuild:
-        raise IndexCapabilityError('Run index-rebuild before updating a legacy sample.')
+        raise IndexCapabilityError('Rebuild the active build and activate the result before updating the sample')
     if not active.embedding_matches(provider.name, provider.model):
-        raise IndexCompatibilityError(f'Embedding mismatch; rebuild {active.index_path} with index-rebuild')
+        raise IndexCompatibilityError(
+            f'Embedding mismatch; rebuild {active.build_id} with this provider '
+            'and activate the result before updating the sample'
+        )
 
 
 def evaluation_identity(manifest: IndexManifest) -> dict[str, object]:
@@ -984,7 +990,7 @@ def evaluation_next_step(manifest: IndexManifest) -> str:
     if manifest.unclassified_source_build:
         return (
             f'Snapshot {manifest.unclassified_source_build} is unclassified. '
-            f'Evaluate rebuild {manifest.build_id}, or recreate it with index-sample '
+            f'Evaluate rebuild {manifest.build_id}, or create it as a sample '
             'in a separate data directory.'
         )
     return f'Evaluate build {manifest.build_id} with a matching calibration before activation.'

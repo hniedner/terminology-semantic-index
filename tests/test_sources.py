@@ -347,7 +347,7 @@ def test_a_build_refuses_a_value_at_an_identity_path_that_differs(tmp_path: Path
     # A good record of the same batch comes first: nothing of the batch may be embedded.
     batch = [record('C0'), deep_record(**values)]
     with patch.object(provider, 'embed', wraps=provider.embed) as embed:
-        with pytest.raises(IndexBuildError, match='conflicting raw identity'):
+        with pytest.raises(IndexBuildError, match='another source or version at an identity path'):
             _ = store.build(batch, SUPPLIED, provider)
         embed.assert_not_called()
     assert store.list_builds() == []
@@ -428,7 +428,7 @@ def test_an_identity_path_key_is_only_ever_a_key(tmp_path: Path, key: str) -> No
     supplied = record(raw={key: SOURCE, 'a': {'b': 'another'}})
     built = store.build([supplied], SUPPLIED, HashingEmbeddingProvider())
     require_served(store, built.build_id)
-    with pytest.raises(IndexBuildError, match='conflicting raw identity'):
+    with pytest.raises(IndexBuildError, match='another source or version at an identity path'):
         _ = store.build([record(raw={key: 'another'})], SUPPLIED, HashingEmbeddingProvider())
 
     corrupt = store.build([supplied], SUPPLIED, HashingEmbeddingProvider())

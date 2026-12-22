@@ -82,4 +82,4 @@ class IndexReleaseError(RuntimeError):
 class IndexCursorError(RuntimeError):
     def __init__(self, requested: str, served: str) -> None:
         super().__init__('The active index build changed. Restart the search against the active build.')
-        self.details: dict[str, str] = {'cursorRelease': requested, 'currentRelease': served}
+        self.details: dict[str, str] = {'requested': requested, 'served': served}
