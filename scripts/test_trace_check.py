@@ -312,6 +312,14 @@ def test_the_enforced_requirements_of_the_script_are_the_default(tmp_path: Path)
     assert result.stderr == 'PRD-P1 is named by no test\nPRD-R1 is named by no test\n'
 
 
+@pytest.mark.parametrize('invocation', ['', '\nexpected_failure("failure")'])
+def test_direct_pytest_xfail_cannot_be_renamed_to_bypass_the_gate(tmp_path: Path, invocation: str) -> None:
+    source = f'from pytest import xfail as expected_failure{invocation}\n'
+    result = run(tmp_path, tests={**NAMED, 'test_a.py': source})
+    assert result.returncode == 1
+    assert result.stderr == 'test_a.py:1 pytest.xfail cannot be strict; use a strict mark\n'
+
+
 def test_an_enforce_entry_that_names_no_requirement_fails(tmp_path: Path) -> None:
     """A mistyped entry ('p', 'PRD-P99') would enforce nothing and look like a pass."""
     result = run(tmp_path, enforce=('p', 'PRD-P99', 'F'))

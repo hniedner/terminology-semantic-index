@@ -17,6 +17,7 @@ the ``.gitignore`` that ``uv build`` writes there) and:
 - no sdist member has ``local``, ``.claude`` or ``CLAUDE.local.md`` as any part of its path, at any depth, even if
   tracked; the sdist ``include`` list in ``pyproject.toml`` keeps local tooling out of the build;
 - every sdist member but ``PKG-INFO`` is, byte for byte, the file the commit (``HEAD``) holds;
+- the sdist includes ``PKG-INFO``, ``LICENSE``, ``pyproject.toml``, ``README.md`` and every tracked package source;
 - every wheel member lies under ``terminology_semantic_index/`` or ``terminology_semantic_index-<version>.dist-info/``;
 - the wheel's package directory holds exactly the files git tracks under ``src/terminology_semantic_index/``, each as
   the commit holds it;
@@ -134,8 +135,9 @@ def check_metadata(what: str, text: str, version: str) -> list[str]:
 def check_sdist(path: Path, version: str, tracked: set[str]) -> list[str]:
     prefix = f'{NAME}-{version}/'
     with tarfile.open(path) as archive:
-        findings = [f'sdist: {name.removeprefix(prefix)} {TWICE}' for name in repeated(archive.getnames())]
-        for name in dict.fromkeys(archive.getnames()):
+        names = archive.getnames()
+        findings = [f'sdist: {name.removeprefix(prefix)} {TWICE}' for name in repeated(names)]
+        for name in dict.fromkeys(names):
             inner = name.removeprefix(prefix)
             member = archive.getmember(name)  # the last copy, as a reader by name gets it
             # None: not a regular file, never read (extractfile would follow a link, or fail on one that leads nowhere)
@@ -144,7 +146,10 @@ def check_sdist(path: Path, version: str, tracked: set[str]) -> list[str]:
                 findings.append(f'sdist: {name} is outside {prefix}')
             else:
                 findings += _sdist_member(inner, content, version, tracked)
-        findings += [f'sdist: no {name}' for name in ('PKG-INFO', 'LICENSE') if prefix + name not in archive.getnames()]
+        required = {'PKG-INFO', 'LICENSE', 'pyproject.toml', 'README.md'}
+        required.update(name for name in tracked if name.startswith(f'src/{NAME}/'))
+        members = set(names)
+        findings += [f'sdist: no {name}' for name in sorted(required) if prefix + name not in members]
     return findings
 
 

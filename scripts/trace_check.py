@@ -101,9 +101,23 @@ def _requirement(lines: list[str], number: int) -> tuple[str, str] | str:
 
 def xfail_findings(name: str, text: str) -> list[str]:
     """The xfail uses of a test file that are not a strict mark naming its exception and an issue."""
-    tree = ast.parse(text)
-    calls = {id(node.func): node for node in ast.walk(tree) if isinstance(node, ast.Call)}
-    return [finding for node in ast.walk(tree) if (finding := _xfail_finding(name, node, calls))]
+    nodes = list(ast.walk(ast.parse(text)))
+    calls = {id(node.func): node for node in nodes if isinstance(node, ast.Call)}
+    aliases = [
+        f'{name}:{node.lineno} pytest.xfail cannot be strict; use a strict mark'
+        for node in nodes
+        if isinstance(node, ast.ImportFrom) and _renames_pytest_xfail(node)
+    ]
+    return [*aliases, *(finding for node in nodes if (finding := _xfail_finding(name, node, calls)))]
+
+
+def _renames_pytest_xfail(node: ast.ImportFrom) -> bool:
+    """A renamed direct xfail would hide the name that the call check sees."""
+    return (
+        node.level == 0
+        and node.module == 'pytest'
+        and any(alias.name == 'xfail' and alias.asname not in {None, 'xfail'} for alias in node.names)
+    )
 
 
 def _xfail_finding(name: str, node: ast.AST, calls: dict[int, ast.Call]) -> str | None:

@@ -36,7 +36,9 @@ PACKAGE = git('ls-files', '-z', f'src/{NAME}').decode().rstrip('\0').split('\0')
 GOOD_SDIST = {
     f'{SDIST}/PKG-INFO': METADATA,
     f'{SDIST}/LICENSE': git('show', 'HEAD:LICENSE'),
+    f'{SDIST}/README.md': git('show', 'HEAD:README.md'),
     f'{SDIST}/pyproject.toml': git('show', 'HEAD:pyproject.toml'),
+    **{f'{SDIST}/{path}': git('show', f'HEAD:{path}') for path in PACKAGE},
 }
 GOOD_WHEEL = {
     **{path.removeprefix('src/'): git('show', f'HEAD:{path}') for path in PACKAGE},
@@ -92,6 +94,14 @@ def test_an_altered_sdist_member_fails(tmp_path: Path, capsys: pytest.CaptureFix
     build(tmp_path, sdist=list({**GOOD_SDIST, f'{SDIST}/pyproject.toml': b'changed'}.items()))
     assert check_dist.main(['dist', str(tmp_path)]) == 1
     assert capsys.readouterr().err == 'sdist: pyproject.toml is not the file as committed\n'
+
+
+@pytest.mark.parametrize('member', ['pyproject.toml', 'README.md', f'src/{INIT}'])
+def test_sdist_requires_build_inputs(tmp_path: Path, member: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """A valid wheel must not hide a missing build input in its source distribution."""
+    build(tmp_path, sdist=[(name, contents) for name, contents in GOOD_SDIST.items() if name != f'{SDIST}/{member}'])
+    assert check_dist.main(['dist', str(tmp_path)]) == 1
+    assert capsys.readouterr().err == f'sdist: no {member}\n'
 
 
 def test_an_earlier_duplicate_member_still_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
