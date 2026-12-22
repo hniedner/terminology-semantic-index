@@ -15,11 +15,11 @@ before ranking or embedding. With a `status`, a search ranks and counts only the
 stored status equals it.
 
 BM25 matches only the first 64 words of a query. SQLite still scores every field that holds one of
-them, so the time grows with the store. As a measurement, not a limit: 64 words that every field
-contains took about 10 seconds on a synthetic store of NCIt's size (214,000 records, 927,000
-fields) on a laptop, and an ordinary query one or two. A service that takes queries from users
-should set its own, lower limit on their length. A running search cannot be cancelled: a timeout
-in the caller does not stop its work.
+them, so the time grows with the store and with how often the words occur in its fields. As a
+measurement, not a limit: 64 words that every field contains took about 10 seconds on a synthetic
+store of NCIt's size (214,000 records, 927,000 fields) on a laptop, and an ordinary query one or
+two. A service that takes queries from users should set its own, lower limit on their length. A
+running search cannot be cancelled: a timeout in the caller does not stop its work.
 
 The caller supplies an [`EmbeddingProvider`](#embedding-provider) for snapshot build and search.
 The package does not load models. It includes a deterministic hashing provider for offline tests
@@ -47,7 +47,8 @@ and development.
   change in what a caller indexes therefore needs a new build from the source. A stored record
   whose field rows do not match its vectors raises `IndexStorageError`; it is not repaired.
 - **Limits:** one release per build, at most one name and one status text per record, and no
-  search filter other than the status. A record key can be any nonempty text.
+  search filter other than the status. A record key can be any nonempty text without NUL
+  characters. See also the [limits on records](operations.md#limits-on-records).
 
 ## Embedding provider
 
@@ -98,12 +99,15 @@ different numbers for another batch.
 
 ## Where a store can live
 
-A store must be on a local file system of the host or container, in a directory the process can
-write to: SQLite keeps write-ahead log files beside the database, also while it only serves
-searches. On AWS that is EBS, instance store or the ephemeral storage of a Fargate task. Network
-file systems such as EFS or NFS are not supported, because SQLite's write-ahead log does not work
-over them; the engine does not detect them. To move a store, build it in one place, copy a
-consistent backup to local storage, and serve it from there.
+A store must be on a local file system of the host or container. On AWS that is EBS, instance store
+or the ephemeral storage of a Fargate task. Network file systems such as EFS or NFS are not
+supported, because SQLite's write-ahead log does not work over them; the engine does not detect
+them.
+
+The process must be able to write to the directory of a store it builds, and also of a store it only
+searches, because SQLite keeps write-ahead log files beside the database. The exception is a copy
+made for read-only storage. [Run a store safely](operations.md) describes how to make that copy, how
+to move or replace a store, and what space and SQLite version it needs.
 
 ## Evaluation and calibration
 
@@ -209,8 +213,9 @@ of another record, is refused as incomplete instead of giving fewer results or a
 A build marked `needs_rebuild` is not counted.
 
 **What the checks do not find:** values that changed while the rows stayed. A changed text, status
-or vector, or damage inside the search index, gives other results without an error. To exclude
-that, compare a hash of the whole file.
+or vector, or damage inside the search index, gives other results without an error. A lost manifest
+looks like a store without that build. To exclude both, [publish a copy](operations.md#publish-a-store)
+and compare its SHA-256 before each start.
 
 A sample update keeps its build private until one transaction checks the active build and
 completes and activates the sample. If the active build changed, that transaction discards
