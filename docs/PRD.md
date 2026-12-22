@@ -1,0 +1,30 @@
+# Product requirements
+
+## Package and development
+
+#### PRD-P1
+
+The installed `terminology-semantic-index` package must expose `terminology_semantic_index.__version__`
+with the same value as its distribution metadata and declare no runtime dependencies.
+
+- **Reason:** Callers can identify an installed release without installing development tools.
+- **Priority:** must
+
+#### PRD-P2
+
+Contributors and CI must be able to run the development checks and build the documentation using
+the committed dependency lock. The documentation build must fail on warnings.
+
+- **Reason:** Contributors and CI use the same tool versions and detect documentation build errors before publication.
+- **Priority:** must
+
+## Release
+
+#### PRD-R1
+
+A release tag must match the package version and point to a commit on `main`. Publication must
+use the wheel and source distribution that passed CI for that tag, and Pages must use the
+documentation built for the same tag.
+
+- **Reason:** Published files and documentation correspond to the source version that passed verification.
+- **Priority:** must

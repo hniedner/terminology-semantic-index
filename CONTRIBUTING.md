@@ -6,13 +6,16 @@ title as the squash commit subject.
 
 ## Maintainer settings
 
-- **Main:** Require pull requests. Protect against force-pushes and deletion. Keep these checks
-  required: `test`, `pip-audit`, `dependency-review`, `CodeQL`, and `conventional commit subject`.
-  Keep the dependency graph and CodeQL default setup for Python and Actions enabled, including
-  the code-scanning rule on `main`. Scorecard runs as an advisory check.
+- **Main:** Require pull requests. Protect against force-pushes and deletion. After the new
+  workflows land, require `gate` and `dependency-review` and keep the CodeQL code-scanning rule
+  on `main`. Keep the dependency graph and CodeQL default setup for Python and Actions enabled.
+  Scorecard and Codecov are advisory; Codecov uses OIDC, not a stored token.
 - **Release tags:** Restrict creation of `v*` tags to release operators and prevent updates and
   deletion. The [release workflow](.github/workflows/release.yml) accepts a `vX.Y.Z` tag only if
-  its version matches the package and its commit is in the history of `main`.
+  its version matches the package and its commit is in the history of `main`. Make version
+  changes in release PRs with a dated [CHANGELOG](CHANGELOG.md) entry and git-cliff's next
+  version. The [tag workflow](.github/workflows/tag.yml) handles an owner-merged release PR
+  after its exact landing CI succeeds.
 - **PyPI:** Require a reviewer for the `pypi` environment and allow deployment from `v*` tags
   only. In the [trusted publisher form](https://docs.pypi.org/trusted-publishers/adding-a-publisher/),
   enter project `terminology-semantic-index`, owner `hniedner`, repository

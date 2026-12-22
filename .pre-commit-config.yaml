@@ -1,34 +1,111 @@
+# Install with `uv run --frozen pre-commit install` (installs the pre-commit and commit-msg hooks).
+# Tools that are Python packages run through `uv run --frozen`, so uv.lock pins them.
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c  # v6.0.0
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
     hooks:
       - id: trailing-whitespace
+        stages: [pre-commit] # the manifest also lists pre-push
       - id: end-of-file-fixer
-      - id: check-toml
+        stages: [pre-commit]
+      - id: mixed-line-ending
+        args: [--fix=lf]
       - id: check-yaml
+      - id: check-toml
+      - id: check-json
       - id: check-merge-conflict
+        args: [--assume-in-merge] # otherwise it checks only during a merge
+      - id: check-case-conflict
       - id: detect-private-key
+      - id: check-added-large-files
+        args: [--enforce-all] # otherwise it checks only files being added
+        stages: [pre-commit]
+        exclude: ^uv\.lock$ # generated and grows with each dependency
+
+  # Match this pin with the Gitleaks version and checksum in CI. The hook scans staged changes only.
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1
+    hooks:
+      - id: gitleaks
+
   - repo: local
     hooks:
+      # Conventional header with optional scope and breaking marker; the maximum is 100 characters.
+      # Git hands the hook the message before stripping comments and leading empty lines. Work-in-progress
+      # headers pass here; the CI commit-range check refuses them. Pygrep prints only the message filename.
+      # Pygrep matches bytes, so scopes are ASCII. Trailing spaces or CRLF count toward the local limit.
+      - id: commit-header
+        name: commit header (conventional, at most 100 characters)
+        language: pygrep
+        entry: '\A(?:#[^\n]*\n|\n)*(?:(?=(?:[^\n\x80-\xbf][\x80-\xbf]*){1,100}$)(?:feat|fix|docs|test|ci|build|refactor|chore|style)(?:\([\w./-]+\))?!?: \S|Merge |(?:fixup|squash|amend)! )'
+        args: [--negate, --multiline]
+        stages: [commit-msg]
       - id: ruff-format
-        name: Ruff format
-        entry: pdm run ruff format --check
+        name: ruff format
+        entry: uv run --frozen ruff format
         language: system
-        types: [python]
-      - id: lint
-        name: Ruff and basedpyright
-        entry: pdm run lint
+        types_or: [python, pyi]
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --frozen ruff check
         language: system
+        types_or: [python, pyi]
+      - id: basedpyright
+        name: basedpyright
+        entry: uv run --frozen basedpyright
+        language: system
+        types_or: [python, pyi]
         pass_filenames: false
-        types: [python]
+      - id: trace-check
+        name: tests trace to the PRD
+        entry: uv run --frozen python scripts/trace_check.py
+        language: system
+        files: ^(docs/PRD\.md$|tests/|scripts/)
+        pass_filenames: false
+      - id: duplicate-code
+        name: no block repeated across modules (scripts/duplicate_check.py)
+        entry: uv run --frozen python scripts/duplicate_check.py
+        language: system
+        files: ^(src/|scripts/duplicate_check\.py$)
+        pass_filenames: false
+      - id: import-layers
+        name: the import layering holds (import-linter)
+        entry: uv run --frozen lint-imports
+        language: system
+        files: ^(src/|pyproject\.toml$)
+        pass_filenames: false
+      # Radon's grade A allows complexity from 1 to 5.
+      - id: complexity
+        name: every block of the package at grade A (xenon)
+        entry: uv run --frozen xenon --max-absolute A --max-modules A --max-average A
+        args: [src/terminology_semantic_index]
+        language: system
+        files: ^src/
+        pass_filenames: false
+      - id: dead-code
+        name: no unused code in the package (vulture)
+        entry: uv run --frozen vulture
+        args: [src/terminology_semantic_index, scripts/vulture_whitelist.py, --min-confidence=60]
+        language: system
+        files: ^(src/|scripts/vulture_whitelist\.py$)
+        pass_filenames: false
+      - id: uv-lock
+        name: uv.lock matches pyproject.toml
+        entry: uv lock --check
+        language: system
+        files: ^(pyproject\.toml|uv\.lock)$
+        pass_filenames: false
       - id: actionlint
         name: actionlint
-        entry: pdm run actionlint
+        entry: uv run --frozen actionlint
         language: system
-        files: ^\.github/workflows/.*\.yml$
+        files: ^\.github/workflows/.*\.ya?ml$
       - id: zizmor
         name: zizmor
-        entry: pdm run zizmor --offline .github/
+        entry: uv run --frozen zizmor --offline # audits without consulting GitHub
         language: system
-        pass_filenames: false
-        files: ^\.github/.*\.yml$
+        files: ^\.github/
+        types: [yaml]

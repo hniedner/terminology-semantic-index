@@ -2,21 +2,34 @@ name: Dependency review
 
 on:
   pull_request:
-    branches: [main]
 
-permissions: {}
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   dependency-review:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
+      - id: review
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: low
           fail-on-scopes: runtime, development
+          allow-licenses: >-
+            MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-2-Clause-Views, BSD-3-Clause, 0BSD, ISC, PSF-2.0, Python-2.0,
+            Python-2.0.1, MPL-2.0, Unlicense
+      - name: Fail on a dependency with no detected licence
+        env:
+          CHANGES: ${{ steps.review.outputs.invalid-license-changes }}
+        run: |
+          if [ -z "$CHANGES" ]; then echo 'No dependency changes.'; exit 0; fi
+          jq -r '.unlicensed[] | "\(.name) \(.version): no licence detected"' <<< "$CHANGES"
+          test "$(jq '.unlicensed | length' <<< "$CHANGES")" -eq 0
