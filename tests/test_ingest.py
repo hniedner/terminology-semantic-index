@@ -1,0 +1,133 @@
+from collections.abc import Callable
+from dataclasses import replace
+
+import pytest
+
+from terminology_semantic_index.ingest import DuplicateKeyError
+from terminology_semantic_index.ingest import IngestError
+from terminology_semantic_index.ingest import SourcePage
+from terminology_semantic_index.ingest import SourceRecord
+from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.ingest import reconcile_pages
+
+RELEASE = SourceRelease('another-vocabulary', 'bundle/26+rev:1')
+FIRST = SourceRecord('item/a.1', (('alias', 'First'), ('annotation', 'Details')), payload={'rank': 7})
+SECOND = SourceRecord('b:opaque', (('translation', 'Second'),), status='current')
+CURSOR = 'opaque/next+1'
+
+
+def input_pages() -> dict[str | None, SourcePage]:
+    return {None: SourcePage(RELEASE, (FIRST,), 2, CURSOR, 1), CURSOR: SourcePage(RELEASE, (SECOND,), 2, None, 1)}
+
+
+def test_complete_opaque_pages_are_exposed_in_order() -> None:
+    # PRD-P3: all pages reconcile before the caller can see the first record.
+    pages = input_pages()
+    requested: list[str | None] = []
+    updates: list[tuple[int, int, int]] = []
+
+    def read(cursor: str | None) -> SourcePage:
+        requested.append(cursor)
+        return pages[cursor]
+
+    def progress(pages_read: int, records_read: int, total: int) -> None:
+        updates.append((pages_read, records_read, total))
+
+    with reconcile_pages(RELEASE, read, progress=progress) as records:
+        assert requested == [None, CURSOR]
+        assert list(records) == [FIRST, SECOND]
+    assert updates == [(2, 2, 2)]
+
+
+def test_release_date_is_preserved_in_the_identity_record_but_does_not_gate_pages() -> None:
+    dated = replace(RELEASE, date='2026-12-01')
+    pages = input_pages()
+    assert repr(dated) == "SourceRelease(source='another-vocabulary', version='bundle/26+rev:1', date='2026-12-01')"
+    with reconcile_pages(dated, pages.__getitem__) as records:
+        assert list(records) == [FIRST, SECOND]
+
+
+def test_release_repr_keeps_the_concrete_type_name() -> None:
+    class DerivedRelease(SourceRelease):
+        pass
+
+    assert repr(DerivedRelease('source', 'version')).endswith(
+        ".DerivedRelease(source='source', version='version', date=None)"
+    )
+
+
+def test_progress_is_reported_every_tenth_page_and_at_completion() -> None:
+    total = 11
+    rows = tuple(SourceRecord(str(number), ()) for number in range(total))
+    updates: list[tuple[int, int, int]] = []
+
+    def read(cursor: str | None) -> SourcePage:
+        index = 0 if cursor is None else int(cursor)
+        next_cursor = str(index + 1) if index + 1 < total else None
+        return SourcePage(RELEASE, (rows[index],), total, next_cursor)
+
+    def progress(pages_read: int, records_read: int, expected_total: int) -> None:
+        updates.append((pages_read, records_read, expected_total))
+
+    with reconcile_pages(RELEASE, read, progress=progress) as records:
+        assert tuple(records) == rows
+    assert updates == [(10, 10, 11), (11, 11, 11)]
+
+
+@pytest.mark.parametrize('release', [replace(RELEASE, source=' \t'), replace(RELEASE, version='')])
+def test_unpinned_read_never_requests_a_page(release: SourceRelease) -> None:
+    def unexpected(_cursor: str | None) -> SourcePage:
+        pytest.fail('an unpinned request must not read any pages')
+
+    with (
+        pytest.raises(IngestError, match='source and release version must be pinned'),
+        reconcile_pages(release, unexpected),
+    ):
+        pytest.fail('an unpinned request must not expose records')
+
+
+@pytest.mark.parametrize('total', [0, -1, True, 2.0, '2'])
+def test_invalid_total_is_not_a_complete_release(total: int) -> None:
+    pages = input_pages()
+    pages[CURSOR] = replace(pages[CURSOR], total=total)
+    with pytest.raises(IngestError, match='no positive integer total'), reconcile_pages(RELEASE, pages.__getitem__):
+        pytest.fail('an invalid total must not expose records')
+
+
+@pytest.mark.parametrize(
+    ('mutate', 'error', 'message'),
+    [
+        (lambda page: replace(page, release=replace(RELEASE, source='other')), IngestError, 'source or version'),
+        (
+            lambda page: replace(page, release=replace(RELEASE, version='bundle/26+rev:2')),
+            IngestError,
+            'source or version',
+        ),
+        (lambda page: replace(page, records=(replace(SECOND, key=''),)), IngestError, 'missing record key'),
+        (lambda page: replace(page, records=(FIRST,)), DuplicateKeyError, 'duplicate record key'),
+        (lambda page: replace(page, continuation=CURSOR), IngestError, 'continuation stalled'),
+        (lambda page: replace(page, continuation='', records=(SECOND,)), IngestError, 'continuation stalled'),
+        (
+            lambda page: replace(page, continuation='next', records=(), expected_count=None),
+            IngestError,
+            'continuation stalled',
+        ),
+        (lambda page: replace(page, total=3), IngestError, 'total changed'),
+        (lambda page: replace(page, continuation='extra'), IngestError, 'incomplete'),
+        (lambda page: replace(page, records=()), IngestError, 'incomplete'),
+        (lambda page: replace(page, records=(), expected_count=None), IngestError, 'incomplete'),
+        (
+            lambda page: replace(page, records=(SECOND, replace(SECOND, key='third')), expected_count=None),
+            IngestError,
+            'exceeded',
+        ),
+    ],
+)
+def test_a_failed_final_page_exposes_no_partial_records(
+    mutate: Callable[[SourcePage], SourcePage], error: type[IngestError], message: str
+) -> None:
+    pages = input_pages()
+    pages[CURSOR] = mutate(pages[CURSOR])
+    with pytest.raises(error, match=message) as rejected, reconcile_pages(RELEASE, pages.__getitem__):
+        pytest.fail('a failed release must not expose partial records')
+    assert type(rejected.value) is error
