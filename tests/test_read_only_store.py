@@ -21,7 +21,9 @@ PROFILE = SourceProfile('store.sqlite3')
 PROVIDER = HashingEmbeddingProvider(16)
 OPERATIONS = Path(__file__).resolve().parents[1] / 'docs' / 'operations.md'
 
-pytestmark = pytest.mark.skipif(os.geteuid() == 0, reason='file permissions do not bind root')
+pytestmark = pytest.mark.skipif(
+    not hasattr(os, 'geteuid') or os.geteuid() == 0, reason='needs file permissions that bind this account'
+)
 
 
 @pytest.fixture

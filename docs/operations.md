@@ -83,7 +83,7 @@ not encrypt the store.
 
 | Need | What to plan |
 | --- | --- |
-| Disk of the build store | Four times the size of one build. The file grows to three builds (active, previous, new) and does not shrink, and during an activation the `-wal` file can take the size of one more. Measured with five builds of the same 5,000 records. |
+| Disk of the build store | More than four times the size of one build. The file grows to three builds (active, previous, new) and does not shrink, and during an activation the `-wal` file took the size of one more. This is a measurement with five builds of the same 5,000 records and no other reader, not a limit: while a search or another reader stays open, the `-wal` file keeps growing. Leave room, watch its size, and serve searches from the copy. |
 | Disk for the copy | The size of all builds in the store, usually two. |
 | Temporary space to serve | A search whose words match very many fields writes temporary files. Measured: up to 10 MB for one search that matched all 927,000 fields of a synthetic store. Searches that run at the same time add up. |
 | Temporary space to build and copy | Creating a store and the copy command need a temporary directory; 1 MB was enough to copy a store of 280 MB. `rebuild` and `reconcile_pages` write all their records to a temporary file. |
