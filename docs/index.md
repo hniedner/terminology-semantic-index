@@ -15,8 +15,36 @@ The caller supplies an `EmbeddingProvider` for snapshot build and search. It ide
 embedding model and revision and returns one vector per text in input order. The package does
 not load models. It includes a deterministic hashing provider for offline tests and development.
 
-Evaluation, calibration, and the standalone EVS reader are separate work. Follow the
-[extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386) for the release sequence.
+## Evaluation and calibration
+
+1. **Load judgments:** `load_set` reads a versioned set and rejects incomplete or malformed
+   calibration. The retained set format accepts NCIt codes (`C` followed by digits, with no
+   leading zero). `production_set()` selects the packaged `ncit-26.11e-sapbert-v1` set.
+   `ncit-26.09d-sapbert-v1` remains packaged for explicit historical evaluation. Both sets
+   come from [MCP 954ffd68](https://github.com/CBIIT/nci-sip-mcp/tree/954ffd687bb768a74010e9a64a9a916bcce1c10c/src/nci_sip_mcp/data).
+2. **Rank:** `evaluate_retrieval` ranks an active or explicitly selected completed build with
+   the caller's provider. `EvaluationOptions` selects the build, scoring modes, and cutoff.
+   It stores the ordered modes at construction, so callers can reuse the same options.
+   It records per-query rankings and Hit@1, Hit@5 and mean reciprocal
+   rank. A miss contributes zero without shrinking the denominator. The default limit is ten.
+   BM25 does not need NumPy; vector and hybrid modes need `index`.
+3. **Record evidence:** `evaluate_build` checks the candidate's provider, model, dimensions and
+   release against the set. Every expected code must be present for the report to pass, even
+   if another alternative ranks first. Vector and hybrid each have their own Hit@5 and MRR@10
+   floors. The summary score is the smaller of their MRR@10 values. BM25 is reported but not
+   gated. If the candidate disappears before the report can be written, evaluation raises.
+4. **Activate separately:** Evaluation never activates a build. A production candidate needs
+   a passing report bound to that build. Rebuilds need fresh evidence.
+
+The shipped floors are engineering regression floors, not clinical or acceptance validation.
+The [26.11e full-corpus report](https://github.com/CBIIT/nci-sip-mcp/blob/954ffd687bb768a74010e9a64a9a916bcce1c10c/docs/evaluation/ncit-26.11e-sapbert-v1.json)
+and [26.09d notes](https://github.com/CBIIT/nci-sip-mcp/blob/954ffd687bb768a74010e9a64a9a916bcce1c10c/docs/evaluation/ncit-v1-notes.md)
+record the corpus, measurement and model revision. The offline tests supply recorded
+deterministic vectors and use test-only floors. They do not download weights, measure
+SapBERT quality, or replace the measured floors.
+
+The standalone EVS reader remains separate. See the
+[extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386).
 
 ## Schema-6 compatibility
 

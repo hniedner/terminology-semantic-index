@@ -8,8 +8,8 @@
 
 This project is building a general-purpose semantic index for versioned terminology records,
 independent of the MCP server. The SQLite engine preserves the NCI Thesaurus (NCIt) record
-policy for schema-6 compatibility. The package includes page reconciliation and the engine;
-evaluation, calibration, and a standalone EVS reader are separate work. See the
+policy for schema-6 compatibility. The package includes page reconciliation, the engine,
+and offline evaluation with versioned calibrations. A standalone EVS reader is separate work. See the
 [extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386).
 
 ## Index flow and remaining work
@@ -42,7 +42,7 @@ flowchart TD
 | Quality gates | In place | [CI](.github/workflows/ci.yml) checks lint, tests and the built wheel. [Audit](.github/workflows/audit.yml), [dependency review](.github/workflows/dependency-review.yml) and CodeQL check dependencies and code. Scorecard is advisory. |
 | Release and docs path | In place | [Read-only tag report](.github/workflows/tag.yml) and [owner-tagged release](.github/workflows/release.yml) workflows. No PyPI release or Pages deployment yet. |
 | Snapshot build and exact search | In place | The [SQLite engine](docs/index.md) preserves schema-6 scores and paging. Callers supply the embedder. The `index` extra enables vector and hybrid scoring. |
-| Evaluation and calibration | Planned | [Next extraction slice](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7936381343). The engine stores evaluation evidence and requires a passing report for production activation. |
+| Evaluation and calibration | In place | [Offline evaluation](docs/index.md#evaluation-and-calibration) with caller-supplied embeddings and versioned NCIt engineering calibrations. Production activation requires a passing report. |
 | Standalone NCIt source reader | Planned | [Read and verify EVS pages for one release](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7929025323). |
 
 ## Develop
