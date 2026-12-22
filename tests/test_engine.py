@@ -633,6 +633,21 @@ def test_stored_code_that_only_equals_its_row_after_coercion_is_refused(tmp_path
         _ = store.search_build(built.build_id, 'alpha', provider, mode='bm25')
 
 
+@pytest.mark.parametrize('key', ['code', 'terminology', 'release_version'])
+def test_stored_record_that_repeats_an_identity_key_is_refused(tmp_path: Path, key: str) -> None:
+    """SQLite reads the first of two equal keys and Python the last, so a match on one says nothing about the other."""
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    built = store.build([concept('C1', 'alpha', '', '')], DATE, provider)
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute("UPDATE concepts SET payload = rtrim(payload, '}') || '}, ' || ?", (f'"{key}": "wrong"}}',))
+        [(payload,)] = db.execute('SELECT payload FROM concepts').fetchall()
+    assert json.loads(payload)[key] == 'wrong'
+
+    with pytest.raises(IndexIdentityError, match='do not match'):
+        _ = store.search_build(built.build_id, 'alpha', provider, mode='bm25')
+
+
 @pytest.mark.parametrize('ordinal', [b'\xff', b'\x03'], ids=['0xff', '0x03'])
 @pytest.mark.parametrize('mode', ['vector', 'hybrid'])
 @pytest.mark.parametrize('entry_point', ['search', 'search_build'])
