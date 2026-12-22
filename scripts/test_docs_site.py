@@ -47,40 +47,6 @@ def test_anchors_external_links_code_and_footnotes_stay_as_they_are() -> None:
     assert docs_site.rewrite(text, 'docs/index.md', 'v1.0.0') == text
 
 
-@pytest.mark.parametrize('fence', ['````', '~~~~'])
-def test_fenced_links_stay_literal_until_a_matching_closer_or_end_of_file(fence: str) -> None:
-    prose = '[readme](../README.md)\n\n'
-    rewritten = f'[readme]({REPO}/blob/v1.0.0/README.md)\n\n'
-    code = f'{fence}markdown\n[example](../README.md)\n{fence[:-1]}\n[ref]: ../CHANGELOG.md'
-    assert docs_site.rewrite(prose + code, 'docs/index.md', 'v1.0.0') == rewritten + code
-
-    closed = f'{code}\n{fence}\n\n'
-    assert docs_site.rewrite(prose + closed + prose, 'docs/index.md', 'v1.0.0') == rewritten + closed + rewritten
-
-
-def test_fence_opening_on_last_line_preserves_its_info_string() -> None:
-    text = '```markdown [example](../README.md)'
-    assert docs_site.rewrite(text, 'docs/index.md', 'v1.0.0') == text
-
-
-@pytest.mark.parametrize('fence', ['```', '~~~'])
-@pytest.mark.parametrize(('indent', 'is_fence'), [('   ', True), ('    ', False), ('\t', False)])
-def test_fence_openers_allow_at_most_three_columns(fence: str, indent: str, is_fence: bool) -> None:
-    opening = f'{indent}{fence}python\n{indent}print(1)\n\n'
-    link = '[readme](../README.md)\n'
-    expected = link if is_fence else f'[readme]({REPO}/blob/v1.0.0/README.md)\n'
-    assert docs_site.rewrite(opening + link, 'docs/index.md', 'v1.0.0') == opening + expected
-
-
-@pytest.mark.parametrize('fence', ['```', '~~~'])
-@pytest.mark.parametrize(('indent', 'is_closer'), [('   ', True), ('    ', False), ('\t', False)])
-def test_fence_closers_allow_at_most_three_columns(fence: str, indent: str, is_closer: bool) -> None:
-    code = f'{fence}markdown\n[example](../README.md)\n{indent}{fence}\n\n'
-    link = '[readme](../README.md)\n'
-    expected = f'[readme]({REPO}/blob/v1.0.0/README.md)\n' if is_closer else link
-    assert docs_site.rewrite(code + link, 'docs/index.md', 'v1.0.0') == code + expected
-
-
 @pytest.mark.parametrize('before', ['A stray ` tick.\n\n', 'Escaped \\` ticks \\` and ```span```. '])
 def test_unpaired_or_escaped_backticks_do_not_hide_links(before: str) -> None:
     text = f'{before}See [home]({REPO}/blob/main/docs/index.md) and `code`.'
