@@ -24,6 +24,7 @@ import pytest
 
 from terminology_semantic_index.embeddings import EmbeddingProvider
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+from terminology_semantic_index.errors import IndexBuildError
 from terminology_semantic_index.errors import IndexEvaluationError
 from terminology_semantic_index.errors import NoActiveIndexError
 from terminology_semantic_index.evaluation import EvaluationOptions
@@ -34,6 +35,7 @@ from terminology_semantic_index.evaluation_sets import GoldQuery
 from terminology_semantic_index.evaluation_sets import MetricFloor
 from terminology_semantic_index.evaluation_sets import load_set
 from terminology_semantic_index.index import LocalIndex
+from terminology_semantic_index.index import evaluation_identity
 from terminology_semantic_index.records import Concept
 from terminology_semantic_index.records import IndexManifest
 
@@ -98,7 +100,16 @@ def report_for(manifest: IndexManifest) -> dict[str, object]:
 def unbound_dataset() -> EvaluationSet:
     floor = MetricFloor(1, 0.95)
     return EvaluationSet(
-        'fixture-v1', (GoldQuery('alpha', ('C1',)),), floor, floor, 'hashing', 'hashing-128', 128, RELEASE, True
+        'fixture-v1',
+        (GoldQuery('alpha', ('C1',)),),
+        floor,
+        floor,
+        'hashing',
+        'hashing-128',
+        128,
+        RELEASE,
+        True,
+        embedding_revision='hashing-v1',
     )
 
 
@@ -114,7 +125,8 @@ def test_recorded_candidate_matches_donor_report_and_activation(tmp_path: Path) 
     # PRD-P5: recorded vectors reproduce the complete offline candidate evaluation and gate.
     witness = cast('_Witness', json.loads(gzip.decompress((FIXTURES / 'recorded-sample.json.gz').read_bytes())))
     records = [Concept.from_json(json.dumps(row)) for row in witness['records']]
-    judgments = replace(load_set(FIXTURES / 'test-only-v1.json'), terminology='ncit')
+    loaded = load_set(FIXTURES / 'test-only-v1.json')
+    judgments = replace(loaded, terminology='ncit', embedding_revision='hashing-v1')
     provider = RecordedProvider(witness['vectors'], name='hashing', model='hashing-128', revision='hashing-v1')
     store = LocalIndex(tmp_path)
     previous = store.upsert_concepts(records[:1], None, provider)
@@ -124,7 +136,12 @@ def test_recorded_candidate_matches_donor_report_and_activation(tmp_path: Path) 
 
     evaluated = evaluate_build(store, provider, judgments, candidate.build_id)
     actual = report_for(evaluated)
-    expected = witness['report'] | {'build_id': candidate.build_id, 'evaluated_at': actual['evaluated_at']}
+    # The one addition to the donor's report is the revision the floors were checked against.
+    expected = witness['report'] | {
+        'build_id': candidate.build_id,
+        'evaluated_at': actual['evaluated_at'],
+        'embedding_revision': 'hashing-v1',
+    }
     assert actual == expected and not evaluated.active
     assert datetime.fromisoformat(str(actual['evaluated_at'])).utcoffset() == timedelta(0)
     reopened = LocalIndex(tmp_path)
@@ -369,7 +386,10 @@ def test_each_mode_uses_its_own_floor_and_score_reports_the_weaker_mode(
     vector_floor, hybrid_floor = floors
     store = LocalIndex(tmp_path)
     provider = RecordedProvider(
-        {'query filler': [1.0, 0.0], 'target': [0.0, 1.0], 'query': [0.0, 1.0]}, name='fixture', model='orthogonal'
+        {'query filler': [1.0, 0.0], 'target': [0.0, 1.0], 'query': [0.0, 1.0]},
+        name='fixture',
+        model='orthogonal',
+        revision='orthogonal-v1',
     )
     candidate = store.build(
         [concept('C1', 'query filler'), concept('C2', 'target')], None, provider, build_kind='production'
@@ -385,6 +405,7 @@ def test_each_mode_uses_its_own_floor_and_score_reports_the_weaker_mode(
         RELEASE,
         True,
         terminology='ncit',
+        embedding_revision='orthogonal-v1',
     )
     evaluated = evaluate_build(store, provider, selected, candidate.build_id)
     report = report_for(evaluated)
@@ -471,3 +492,368 @@ def test_only_a_recognised_build_classification_can_record_a_report(
         _ = evaluate_build(store, provider, dataset(), candidate.build_id)
     [build] = store.list_builds()
     assert (build.evaluation_report is not None) is recorded
+
+
+@pytest.mark.parametrize('test_only', [True, False], ids=['test-only', 'measured'])
+@pytest.mark.parametrize(
+    ('built_with', 'measured_with', 'message'),
+    [
+        ('hashing-v1', None, 'names no embedding revision$'),
+        (None, 'hashing-v1', r'measured with embedding revision hashing-v1, but .* unknown revision; rebuild it'),
+        (None, None, 'names no embedding revision$'),
+        ('hashing-v1', 'hashing-v0', r'measured with embedding revision hashing-v0, but .* with hashing-v1\.'),
+    ],
+    ids=['set-without-revision', 'build-without-revision', 'neither-has-one', 'different-revision'],
+)
+def test_floors_measured_on_another_or_unknown_revision_record_nothing(
+    tmp_path: Path, built_with: str | None, measured_with: str | None, message: str, test_only: bool
+) -> None:
+    store = LocalIndex(tmp_path)
+    provider = ObservedProvider()
+    provider.revision = built_with
+    candidate = production(store, provider)
+    provider.texts.clear()
+    selected = replace(dataset(), embedding_revision=measured_with, test_only=test_only)
+
+    with pytest.raises(IndexEvaluationError, match=message):
+        _ = evaluate_build(store, provider, selected, candidate.build_id)
+
+    assert provider.texts == []
+    assert store.list_builds() == [candidate]
+
+
+def regressed_dataset(version: str = 'fixture-v2') -> EvaluationSet:
+    """Fails on the two-concept production build: one code is missing and the other ranks second."""
+    return replace(dataset(), version=version, queries=(GoldQuery('alpha', ('C2', 'C999')),))
+
+
+def admission(manifest: IndexManifest) -> object:
+    return manifest.to_dict().get('admission_report')
+
+
+def stored(store: LocalIndex, build_id: str) -> IndexManifest:
+    [build] = [build for build in LocalIndex(store.data_dir).list_builds() if build.build_id == build_id]
+    return build
+
+
+def evaluated_candidate(store: LocalIndex, provider: EmbeddingProvider) -> IndexManifest:
+    return evaluate_build(store, provider, dataset(), production(store, provider).build_id)
+
+
+def activate_successor(store: LocalIndex, provider: EmbeddingProvider) -> None:
+    _ = store.activate(store.build([concept('C3', 'gamma')], None, provider).build_id)
+
+
+def rewrite_payload(store: LocalIndex, build_id: str, expression: str, *values: str) -> None:
+    """Put a stored manifest into a state the public API of this version does not write."""
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute(f'UPDATE manifests SET payload={expression} WHERE build_id=?', (*values, build_id))  # noqa: S608
+
+
+def forget_admission(store: LocalIndex, build_id: str) -> None:
+    """A manifest written before admission evidence existed."""
+    rewrite_payload(store, build_id, "json_remove(payload, '$.admission_report')")
+
+
+def test_activation_keeps_the_report_the_build_was_admitted_on(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    admitted_on = report_for(candidate)
+
+    assert admission(store.activate(candidate.build_id)) == admitted_on
+    assert admission(stored(store, candidate.build_id)) == admitted_on
+
+    later = evaluate_build(store, provider, replace(dataset(), version='fixture-v2'), candidate.build_id)
+    assert report_for(later)['passed'] is True and report_for(later) != admitted_on
+    assert admission(store.activate(candidate.build_id)) == admitted_on
+    activate_successor(store, provider)
+    assert admission(store.activate(candidate.build_id)) == admitted_on
+    assert admission(stored(store, candidate.build_id)) == admitted_on
+
+
+@pytest.mark.parametrize('build_kind', ['sample', 'legacy'])
+def test_a_build_that_needs_no_evaluation_gets_no_admission_report(tmp_path: Path, build_kind: str) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = production(store, provider)
+    rewrite_payload(store, candidate.build_id, "json_set(payload, '$.build_kind', ?)", build_kind)
+    _ = evaluate_build(store, provider, dataset(), candidate.build_id)
+
+    assert admission(store.activate(candidate.build_id)) is None
+    assert admission(stored(store, candidate.build_id)) is None
+
+
+def test_a_failed_reevaluation_replaces_the_latest_report_but_not_the_admission_report(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    admitted_on = report_for(store.activate(candidate.build_id))
+
+    returned = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
+
+    latest = report_for(returned)
+    assert (latest['passed'], latest['evaluation_version']) == (False, 'fixture-v2')
+    assert (returned.evaluation_version, returned.evaluation_score) == ('fixture-v2', 0.5)
+    assert admission(returned) == admitted_on
+    assert stored(store, candidate.build_id) == returned
+
+
+def test_an_activated_build_stays_a_rollback_target_after_a_failed_reevaluation(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    admitted_on = report_for(store.activate(candidate.build_id))
+    failed = report_for(evaluate_build(store, provider, regressed_dataset(), candidate.build_id))
+
+    assert store.activate(candidate.build_id).active
+    activate_successor(store, provider)
+    rolled_back = store.activate(candidate.build_id)
+
+    assert store.verify_active(provider).build_id == candidate.build_id
+    assert (rolled_back.evaluation_report, admission(rolled_back)) == (failed, admitted_on)
+
+
+@pytest.mark.parametrize(
+    ('changes', 'expectation'),
+    [
+        pytest.param({}, nullcontext(), id='valid'),
+        *[
+            pytest.param(changes, pytest.raises(IndexEvaluationError, match='passing evaluation'), id=name)
+            for name, changes in [
+                ('failed', {'passed': False}),
+                ('passed-is-not-true', {'passed': 1}),
+                ('no-version', {'evaluation_version': None}),
+                ('empty-version', {'evaluation_version': ''}),
+                ('another-build', {'build_id': 'another'}),
+                ('another-release', {'release': 'another'}),
+                ('another-provider', {'embedding_provider': 'another'}),
+                ('another-model', {'embedding_model': 'another'}),
+                ('other-dimensions', {'embedding_dimensions': 64}),
+                ('other-concept-count', {'concept_count': 3}),
+            ]
+        ],
+    ],
+)
+def test_only_a_valid_admission_report_outlasts_a_failed_latest_report(
+    tmp_path: Path, changes: dict[str, object], expectation: AbstractContextManager[object]
+) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluate_build(store, provider, regressed_dataset(), production(store, provider).build_id)
+    evidence = evaluation_identity(candidate) | {'evaluation_version': 'admitted-v1', 'passed': True} | changes
+    rewrite_payload(store, candidate.build_id, "json_set(payload, '$.admission_report', json(?))", json.dumps(evidence))
+
+    with expectation:
+        assert store.activate(candidate.build_id).active
+
+
+def test_a_build_never_activated_is_blocked_by_a_failed_reevaluation(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    assert admission(candidate) is None
+
+    failed = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
+
+    assert admission(failed) is None
+    with pytest.raises(IndexEvaluationError, match='passing evaluation'):
+        _ = store.activate(candidate.build_id)
+
+
+def test_reevaluating_the_active_build_of_an_older_store_keeps_its_passing_report(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    admitted_on = report_for(store.activate(candidate.build_id))
+    forget_admission(store, candidate.build_id)
+
+    first = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
+    second = evaluate_build(store, provider, regressed_dataset('fixture-v3'), candidate.build_id)
+
+    assert [admission(first), admission(second)] == [admitted_on, admitted_on]
+    activate_successor(store, provider)
+    assert store.activate(candidate.build_id).active
+
+
+def test_replacing_the_active_build_of_an_older_store_keeps_its_passing_report(tmp_path: Path) -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+    store = LocalIndex(tmp_path, on_event=lambda name, details: events.append((name, details)))
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    admitted_on = report_for(store.activate(candidate.build_id))
+    forget_admission(store, candidate.build_id)
+    activate_successor(store, provider)
+
+    assert admission(stored(store, candidate.build_id)) == admitted_on
+    _ = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
+    assert len(regressions(events)) == 1
+    assert store.activate(candidate.build_id).active
+
+
+def test_activating_the_active_build_of_an_older_store_keeps_its_passing_report(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    admitted_on = report_for(store.activate(candidate.build_id))
+    forget_admission(store, candidate.build_id)
+
+    assert admission(store.activate(candidate.build_id)) == admitted_on
+    assert admission(stored(store, candidate.build_id)) == admitted_on
+
+
+@pytest.mark.parametrize('older', ['inactive', 'sample', 'legacy', 'latest-report-failed'])
+def test_an_older_store_gains_admission_evidence_only_for_an_active_passing_production_build(
+    tmp_path: Path, older: str
+) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    _ = store.activate(candidate.build_id)
+    if older == 'inactive':
+        activate_successor(store, provider)
+    forget_admission(store, candidate.build_id)
+    if older == 'latest-report-failed':
+        rewrite_payload(store, candidate.build_id, "json_set(payload, '$.evaluation_report.passed', json('false'))")
+    elif older != 'inactive':
+        rewrite_payload(store, candidate.build_id, "json_set(payload, '$.build_kind', ?)", older)
+
+    recorded = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
+
+    assert admission(recorded) is None
+    assert admission(stored(store, candidate.build_id)) is None
+
+
+def test_a_failed_write_never_loses_the_passing_report_of_an_older_store(tmp_path: Path) -> None:
+    events: list[str] = []
+    store = LocalIndex(tmp_path, on_event=lambda name, _: events.append(name))
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    admitted_on = report_for(store.activate(candidate.build_id))
+    forget_admission(store, candidate.build_id)
+    before = stored(store, candidate.build_id)
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        # The write that would keep the passing report fails; the report it replaces must then survive.
+        _ = db.execute(
+            'CREATE TRIGGER refuse_admission BEFORE UPDATE ON manifests '
+            "WHEN json_extract(NEW.payload, '$.admission_report') IS NOT NULL "
+            "BEGIN SELECT RAISE(ABORT, 'injected write failure'); END"
+        )
+    events.clear()
+
+    with pytest.raises(sqlite3.IntegrityError, match='injected write failure'):
+        _ = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
+
+    assert stored(store, candidate.build_id) == before
+    assert report_for(before) == admitted_on
+    assert events == []
+
+
+def regressions(events: list[tuple[str, dict[str, object]]]) -> list[dict[str, object]]:
+    return [details for name, details in events if name == 'index_evaluation_regressed']
+
+
+@pytest.mark.parametrize('older_store', [False, True], ids=['admitted-now', 'admitted-before'])
+def test_each_failed_report_on_an_admitted_build_is_announced(tmp_path: Path, older_store: bool) -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+    store = LocalIndex(tmp_path, on_event=lambda name, details: events.append((name, details)))
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    _ = store.activate(candidate.build_id)
+    if older_store:
+        forget_admission(store, candidate.build_id)
+
+    _ = evaluate_build(store, provider, dataset(), candidate.build_id)
+    assert regressions(events) == []
+    _ = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
+    activate_successor(store, provider)
+    _ = evaluate_build(store, provider, regressed_dataset('fixture-v3'), candidate.build_id)
+
+    assert regressions(events) == [
+        {'build_id': candidate.build_id, 'evaluation_version': version} for version in ('fixture-v2', 'fixture-v3')
+    ]
+
+
+def test_a_regression_is_announced_after_its_report_is_stored(tmp_path: Path) -> None:
+    seen: list[object] = []
+
+    def look(name: str, details: dict[str, object]) -> None:
+        if name == 'index_evaluation_regressed':
+            [build] = LocalIndex(tmp_path).list_builds()
+            seen.append((build.build_id == details['build_id'], report_for(build)['evaluation_version']))
+
+    store = LocalIndex(tmp_path, on_event=look)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    _ = store.activate(candidate.build_id)
+    _ = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
+
+    assert seen == [(True, 'fixture-v2')]
+
+
+def test_a_report_that_states_another_revision_than_the_build_is_not_recorded(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    evaluated = evaluated_candidate(store, provider)
+
+    with pytest.raises(IndexBuildError, match='Evaluation identity does not match'):
+        _ = store.record_evaluation(evaluated.build_id, report_for(evaluated) | {'embedding_revision': 'hashing-v0'})
+
+    assert store.list_builds() == [evaluated]
+
+
+@pytest.mark.parametrize('build_kind', ['production', 'sample', 'legacy'])
+def test_a_failed_report_without_admission_evidence_is_not_announced(tmp_path: Path, build_kind: str) -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+    store = LocalIndex(tmp_path, on_event=lambda name, details: events.append((name, details)))
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    if build_kind != 'production':
+        rewrite_payload(store, candidate.build_id, "json_set(payload, '$.build_kind', ?)", build_kind)
+        _ = store.activate(candidate.build_id)
+
+    _ = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
+
+    assert regressions(events) == []
+
+
+def test_reports_stored_before_revisions_were_recorded_still_admit_activation_and_rollback(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = production(store, provider)
+    # Spelled out rather than taken from evaluation_identity: this is what an older version wrote.
+    older = {
+        'build_id': candidate.build_id,
+        'release': RELEASE,
+        'embedding_provider': 'hashing',
+        'embedding_model': 'hashing-128',
+        'embedding_dimensions': 128,
+        'concept_count': 2,
+        'evaluation_version': 'fixture-v1',
+        'evaluation_score': 1.0,
+        'passed': True,
+    }
+    rewrite_payload(
+        store,
+        candidate.build_id,
+        "json_set(payload, '$.evaluation_report', json(?), '$.evaluation_version', 'fixture-v1')",
+        json.dumps(older),
+    )
+
+    assert store.activate(candidate.build_id).active
+    activate_successor(store, provider)
+    assert store.activate(candidate.build_id).active
+
+
+def test_a_rebuild_starts_without_any_evaluation_evidence(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    _ = store.activate(candidate.build_id)
+
+    rebuilt = store.rebuild(candidate.build_id, provider)
+
+    assert (rebuilt.evaluation_report, admission(rebuilt)) == (None, None)
+    assert (rebuilt.evaluation_version, rebuilt.evaluation_score) == (None, None)
+    with pytest.raises(IndexEvaluationError, match='passing evaluation'):
+        _ = store.activate(rebuilt.build_id)

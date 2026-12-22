@@ -27,7 +27,7 @@ not load models. It includes a deterministic hashing provider for offline tests 
    [MCP 954ffd68](https://github.com/CBIIT/nci-sip-mcp/tree/954ffd687bb768a74010e9a64a9a916bcce1c10c/src/nci_sip_mcp/data).
 2. **Rank:** `evaluate_retrieval` ranks an active or explicitly selected completed build with
    the caller's provider. One run scores one build, even if another is activated meanwhile;
-   if that build is removed, the run raises.
+   if that build is removed, the next query of the run raises.
    Queries must be distinct after surrounding whitespace is removed; reports keep the original
    text. `EvaluationOptions` selects the build, scoring modes, and cutoff.
    It stores the ordered modes at construction, so callers can reuse the same options.
@@ -35,13 +35,23 @@ not load models. It includes a deterministic hashing provider for offline tests 
    rank. A miss contributes zero without shrinking the denominator. The default limit is ten.
    BM25 does not need NumPy; vector and hybrid modes need `index`.
 3. **Record evidence:** `evaluate_build` checks the candidate's terminology, provider, model,
-   dimensions and release against the set, and refuses a set that names no terminology. Every
-   expected code must be present for the report to pass, even if another alternative ranks first.
-   Vector and hybrid each have their own Hit@5 and MRR@10
-   floors. The summary score is the smaller of their MRR@10 values. BM25 is reported but not
-   gated. If the candidate disappears before the report can be written, evaluation raises.
+   embedding revision, dimensions and release against the set. It refuses a set that names no
+   terminology or no embedding revision, and a build whose revision is unknown. Every expected
+   code must be present for the report to pass, even if another alternative ranks first. Vector
+   and hybrid each have their own Hit@5 and MRR@10 floors. The summary score is the smaller of
+   their MRR@10 values. BM25 is reported but not gated. If the candidate disappears before the
+   report can be written, evaluation raises.
 4. **Activate separately:** Evaluation never activates a build. A production candidate needs
-   a passing report bound to that build. Rebuilds need fresh evidence.
+   a passing report bound to that build. Rebuilds need fresh evidence. Activation keeps the
+   report it relied on in `admission_report`.
+5. **Evaluate again:** `evaluation_report` always holds the latest report, also a failed one. A
+   build that was activated before stays available for rollback on its `admission_report`, and
+   the store emits `index_evaluation_regressed`. A build that was never activated is judged on
+   its latest report. A build that was already inactive when a store from before this field was
+   first used with it has no `admission_report` until its next activation, so do not evaluate it
+   again before then.
+   A package version from before this field drops it when it records an evaluation, so do not
+   evaluate with an older version once a store is in use with this one.
 
 The shipped floors are engineering regression floors, not clinical or acceptance validation.
 The [26.11e full-corpus report](https://github.com/CBIIT/nci-sip-mcp/blob/954ffd687bb768a74010e9a64a9a916bcce1c10c/docs/evaluation/ncit-26.11e-sapbert-v1.json)
