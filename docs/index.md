@@ -13,9 +13,9 @@ and roll back a snapshot. BM25 needs no optional dependency; vector and hybrid s
 or `hybrid`. Invalid page arguments raise `ValueError` before ranking or embedding. With a
 `status`, a search ranks and counts only the records whose stored status equals it.
 
-The caller supplies an `EmbeddingProvider` for snapshot build and search. It identifies the
-embedding model and revision and returns one vector per text in input order. The package does
-not load models. It includes a deterministic hashing provider for offline tests and development.
+The caller supplies an [`EmbeddingProvider`](#embedding-provider) for snapshot build and search.
+The package does not load models. It includes a deterministic hashing provider for offline tests
+and development.
 
 ## Source profile
 
@@ -40,6 +40,48 @@ not load models. It includes a deterministic hashing provider for offline tests 
   whose field rows do not match its vectors raises `IndexStorageError`; it is not repaired.
 - **Limits:** one release per build, at most one name and one status text per record, and no
   search filter other than the status. A record key can be any nonempty text.
+
+## Embedding provider
+
+The provider is where the model, the place it is loaded from and its parameters are configured.
+The engine loads nothing and assumes no model, vendor or number of dimensions. It stores the
+provider's identity with every build and compares it:
+
+| Attribute | Must state | Must not state |
+| --- | --- | --- |
+| `name` | The kind of provider, such as `sentence-transformers` | |
+| `model` | The public name of the model | A path, address or cache it was loaded from |
+| `revision` | Everything else that changes a vector: the weights, pooling, normalisation, maximum length, precision, a text prefix added by the provider | The place it was loaded from |
+
+- **Same model from another place:** a mirror, a directory or a hub give the same identity if the
+  content is the same. A provider that reports the revision of a known copy must first compare
+  the content with a known hash of that copy. The engine cannot check this.
+- **Other parameters:** a provider whose pooling or any other parameter in the table differs must
+  report another `revision`, also when the weights are the same. Otherwise builds, searches and
+  evaluation floors mix vectors that do not belong together, without an error. A default of the
+  library that runs the model counts as a parameter: set it explicitly, or an upgrade can change
+  the vectors under the same revision.
+- **Hosted service:** report the model version as `revision` if the service publishes one that
+  never changes. Otherwise leave it `None`. Such a provider can build and serve samples. It
+  cannot pass an evaluation, so it cannot serve a production build.
+- **Batches:** a build passes all texts of 64 records in one call. A provider whose service takes
+  fewer texts splits them itself.
+- **Queries:** records and queries go through the same `embed`. A model that needs another prefix
+  for queries than for records is not supported.
+
+A search with another name, model, revision or number of dimensions than the build's is refused.
+A sample update embeds all records of the sample again, so it accepts another revision of the
+same model and stores that one. To change the model, build again or `rebuild` with the new
+provider, then evaluate and activate the result.
+
+**Another model needs its own calibration.** Write an evaluation set with judgments for the
+release, and state the provider, model, revision and dimensions together with floors measured on
+that build. Load it with `evaluation_sets.load_set` and pass it to `evaluate_build`.
+
+These values belong to the engine and cannot be configured, because the floors are measured with
+them: the hybrid weights (0.55 for BM25, 0.45 for the vector score), the top score for a query that
+equals a record's name, the first 64 words of a query that BM25 matches, and Hit@5. The number of records per embedding call (64) and the largest
+evaluation cutoff (1,000) are fixed too; they affect cost, not the order of results.
 
 ## Where a store can live
 
@@ -98,6 +140,23 @@ and [26.09d notes](https://github.com/CBIIT/nci-sip-mcp/blob/954ffd687bb768a7401
 record the corpus, measurement and model revision. The offline tests supply recorded
 deterministic vectors and use test-only floors. They do not download weights, measure
 SapBERT quality, or replace the measured floors.
+
+Both NCIt sets are bound to commit `090663c3ae57bf35ffe4d0d468a2a88d03051a4d` of
+`cambridgeltl/SapBERT-from-PubMedBERT-fulltext`. That revision stands for the weights as they were
+used in the measurement:
+
+| Parameter | Value | Source |
+| --- | --- | --- |
+| Normalisation | L2 | Set by the [provider](https://github.com/CBIIT/nci-sip-mcp/blob/241221a/src/ncit_index/embeddings.py#L70-L75) |
+| Text prefix | none | The same provider |
+| Pooling | mean over the tokens | Derived: the model has no pooling configuration at that commit, and sentence-transformers 6.3.0 then uses the mean |
+| Maximum length | 512 tokens | Derived: the same library caps it at the model's `max_position_embeddings` |
+| Precision | float32 weights and stored vectors | Derived from the weight file at that commit, and the provider |
+
+The 26.11e report records the library version but not the derived values. They come from reading
+the model files and that library version, not from the measurement. A provider that uses other
+values, for example the `[CLS]` pooling in the model card's example, must report another revision
+and needs its own floors.
 
 The standalone EVS reader remains separate. See the
 [extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386).
