@@ -53,6 +53,16 @@ def test_unpaired_or_escaped_backticks_do_not_hide_links(before: str) -> None:
     assert docs_site.rewrite(text, 'docs/index.md', 'v1.0.0') == f'{before}See [home](index.md) and `code`.'
 
 
+@pytest.mark.parametrize(
+    'before', ['```text\nx\n\n', '~~~text\nx\n\n', '- Item:\n\n    ```text\n    '], ids=['backtick', 'tilde', 'list']
+)
+def test_a_fence_that_is_never_closed_does_not_hide_links(before: str) -> None:
+    """The site's renderer shows these links as live, so leaving them relative would break them."""
+    text = f'{before}See [readme](../README.md).\n'
+    expected = f'{before}See [readme]({REPO}/blob/v1.0.0/README.md).\n'
+    assert docs_site.rewrite(text, 'docs/index.md', 'v1.0.0') == expected
+
+
 def test_an_existing_output_directory_is_refused_and_left_alone(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
