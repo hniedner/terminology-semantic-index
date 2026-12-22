@@ -47,15 +47,17 @@ with it.
 
 **Move a build store:** stop the builds, then copy and check the store with steps 2 and 3, using the
 new build directory, here `/build2`, instead of `/release/new`. The engine needs write-ahead logging
-to build and search at the same time, so switch the copy back to it, then check it again as in
-step 3:
+to build and search at the same time, so switch the copy back to it. Run both commands in the new
+directory:
 
 ```bash
-python -m sqlite3 /build2/nci_si.sqlite3 "PRAGMA journal_mode = WAL"
+cd /build2
+python -m sqlite3 nci_si.sqlite3 "PRAGMA journal_mode = WAL"
+python -m sqlite3 nci_si.sqlite3 "PRAGMA journal_mode"
 ```
 
-A wrong path in this command creates an empty database there and reports no error; the check shows
-it.
+Both must print `('wal',)`, and the directory must hold no other database: with a wrong file name,
+the commands create an empty database and report no error. Then check the store again as in step 3.
 
 ## Why this procedure
 
@@ -96,7 +98,7 @@ not encrypt the store.
 
 | Need | What to plan |
 | --- | --- |
-| Disk of the build store | More than four times the size of one build. The file grows to three builds (active, previous, new), plus one for each completed build that was not activated; the next activation removes those. It does not shrink, and during an activation the `-wal` file took the size of one more. This is a measurement with five builds of the same 5,000 records and no other reader, not a limit: while a search or another reader stays open, the `-wal` file keeps growing. Leave room, watch its size, and serve searches from the copy. |
+| Disk of the build store | More than four times the size of one build. The file grows to three builds (active, previous, new), plus one for each completed build that was not activated; the next activation removes those. It does not shrink, and during an activation the `-wal` file took the size of one more. This is a measurement with five builds of the same 5,000 records and no other reader, not a limit: while a search or another reader stays open, the `-wal` file keeps growing, in a test to many times the size of a build. Leave room, watch its size, and serve searches from the copy. |
 | Disk for the copy | The size of all builds in the store, usually two. |
 | Temporary space to serve | A search whose words match very many fields writes temporary files. Measured: up to 10 MB for one search that matched all 927,000 fields of a synthetic store. Searches that run at the same time add up. |
 | Temporary space to build and copy | Creating a store, every build and sample update, and the copy command need a temporary directory; 1 MB was enough to copy a store of 280 MB. `rebuild` and `reconcile_pages` write all their records to a temporary file. |

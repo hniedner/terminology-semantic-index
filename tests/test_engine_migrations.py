@@ -25,6 +25,7 @@ from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.index import LocalIndex
 from terminology_semantic_index.index import PageQuery
 from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.sources import SourceProfile
 from terminology_semantic_index.storage import SCHEMA_VERSION
 from terminology_semantic_index.storage import delete_build
 
@@ -144,6 +145,29 @@ def test_first_opener_uses_the_migration_a_second_opener_commits(tmp_path: Path)
     assert active is not None and active.build_id == ACTIVE
     assert store.get_active_manifest() == active
     assert second_events == ['index_migration_started', 'index_migration_finished'] and first_events == []
+
+
+def test_an_older_store_that_appears_while_opening_is_refused_without_a_projection(tmp_path: Path) -> None:
+    # An older version of the package can create the store after this one found the directory empty.
+    path = tmp_path / 'nci_si.sqlite3'
+    connect = sqlite3.connect
+
+    class InterleavedConnection(sqlite3.Connection):
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            if sql == 'BEGIN IMMEDIATE':
+                with closing(connect(path)) as older, older:
+                    _ = older.executescript((FIXTURES / 'schema5.sql').read_text(encoding='utf-8'))
+            return super().execute(sql, parameters)
+
+    with (
+        patch.object(
+            sqlite3, 'connect', lambda path, **options: connect(path, factory=InterleavedConnection, **options)
+        ),
+        pytest.raises(IndexCapabilityError, match=r'has no projection to migrate it$'),
+    ):
+        _ = LocalIndex(tmp_path, profile=SourceProfile(path.name))
+
+    assert ncit_index(tmp_path).get_active_manifest() is not None
 
 
 def test_schema_four_preserves_raw_payloads_and_status(tmp_path: Path) -> None:
