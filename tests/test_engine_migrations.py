@@ -9,6 +9,7 @@ from pathlib import Path
 import sqlite3
 import struct
 from typing import Any
+from typing import Literal
 from unittest.mock import patch
 
 import pytest
@@ -22,6 +23,7 @@ from terminology_semantic_index.index import PageQuery
 from terminology_semantic_index.records import Concept
 from terminology_semantic_index.records import IndexManifest
 from terminology_semantic_index.storage import SCHEMA_VERSION
+from terminology_semantic_index.storage import delete_build
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'engine' / 'migration'
 ACTIVE = 'a' * 32
@@ -306,6 +308,32 @@ def test_running_build_survives_cleanup_then_retry_removes_its_abandoned_rows(tm
     retry = store.build([_record('partial-0')], None, provider)
     assert _build_storage(store, build) == (None, 0, 0, 0, 0)
     assert retry.concept_count == 1 and store.verify_active(provider) == live
+
+
+@pytest.mark.parametrize(
+    ('stored_state', 'active', 'caller_state'),
+    [
+        ('complete', 1, 'superseded'),
+        ('complete', 0, 'superseded'),
+        ('complete', 0, 'building'),
+        ('building', 0, 'superseded'),
+        ('superseded', 0, 'building'),
+    ],
+)
+def test_delete_build_removes_nothing_outside_the_callers_discardable_state(
+    tmp_path: Path, stored_state: str, active: int, caller_state: Literal['building', 'superseded']
+) -> None:
+    """Direct storage contract: no public call asks to delete a build in another state."""
+    store = LocalIndex(tmp_path)
+    build = store.build([_record('kept')], None, HashingEmbeddingProvider(2)).build_id
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute('UPDATE manifests SET state = ?, active = ? WHERE build_id = ?', (stored_state, active, build))
+    before = _contents(store.db_path)
+
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        delete_build(db, build, state=caller_state)
+
+    assert _contents(store.db_path) == before
 
 
 @pytest.fixture
