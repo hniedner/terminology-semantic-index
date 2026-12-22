@@ -24,7 +24,6 @@ from terminology_semantic_index import records as records_module
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.errors import IndexBuildError
 from terminology_semantic_index.errors import IndexCapabilityError
-from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.index import LocalIndex
 from terminology_semantic_index.ingest import SourceRecord
@@ -317,9 +316,10 @@ def test_a_rebuild_of_an_unmarked_build_with_a_record_without_field_rows_is_refu
     change(store, f'DELETE FROM fields WHERE {damaged}')  # noqa: S608
     before = store.list_builds()
 
-    with pytest.raises((IndexBuildError, IndexCompatibilityError, IndexStorageError)):
+    with pytest.raises(IndexStorageError, match=r'^The stored record C\d has no field rows') as refused:
         _ = store.rebuild(FIXTURE_BUILD, HashingEmbeddingProvider())
 
+    assert refused.value.index_file == store.db_path
     assert store.list_builds() == before
 
 
@@ -353,7 +353,8 @@ def test_a_marked_build_is_not_rebuilt_without_a_projection(tmp_path: Path) -> N
     provider = HashingEmbeddingProvider()
 
     with patch.object(provider, 'embed', wraps=provider.embed) as embed:
-        with pytest.raises(IndexCapabilityError):
+        message = '^This build has no field rows, and the source profile has no projection for them$'
+        with pytest.raises(IndexCapabilityError, match=message):
             _ = store.rebuild(FIXTURE_BUILD, provider)
         embed.assert_not_called()
 
@@ -394,7 +395,34 @@ def test_a_sample_update_of_a_build_with_a_record_without_field_rows_is_refused(
     change(store, "DELETE FROM fields WHERE code = 'C2'")
     before = store.list_builds()
 
-    with pytest.raises((IndexBuildError, IndexCompatibilityError, IndexStorageError)):
+    with pytest.raises(IndexStorageError, match=r'^The stored record C2 has no field rows'):
         _ = store.upsert_records([record('C9')], RELEASE, HashingEmbeddingProvider())
 
     assert store.list_builds() == before
+
+
+@pytest.mark.parametrize(
+    ('build_kind', 'rebuilt_kind'),
+    [('sample', 'sample'), ('production', 'production'), ('legacy', 'production')],
+)
+def test_a_rebuild_keeps_the_release_and_names_an_unclassified_origin(
+    tmp_path: Path, build_kind: str, rebuilt_kind: str
+) -> None:
+    store = recorded(tmp_path)
+    change(store, "UPDATE manifests SET payload = json_set(payload, '$.build_kind', ?)", build_kind)
+    change(store, "UPDATE manifests SET payload = json_set(payload, '$.release_date', '2026-01-02')")
+
+    rebuilt = store.rebuild(FIXTURE_BUILD, HashingEmbeddingProvider())
+
+    assert SourceRelease(rebuilt.terminology, rebuilt.release_version, rebuilt.release_date) == RELEASE
+    assert rebuilt.build_kind == rebuilt_kind
+    assert rebuilt.unclassified_source_build == (FIXTURE_BUILD if build_kind == 'legacy' else None)
+
+
+def test_a_sample_update_for_another_release_starts_without_the_stored_records(tmp_path: Path) -> None:
+    store = recorded(tmp_path)
+
+    built = store.upsert_records([record('K1')], SourceRelease(SOURCE, 'release/b'), HashingEmbeddingProvider())
+
+    assert (built.release_version, built.concept_count) == ('release/b', 1)
+    assert [row[0] for row in concept_rows(store, built.build_id)] == ['K1']
