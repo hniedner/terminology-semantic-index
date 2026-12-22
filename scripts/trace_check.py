@@ -140,7 +140,8 @@ def _mark_finding(call: ast.Call, where: str) -> str | None:
     strict, reason = keywords.get('strict'), keywords.get('reason')
     if not (isinstance(strict, ast.Constant) and strict.value is True):
         return f'{where} is not strict'
-    if 'raises' not in keywords:
+    raises = keywords.get('raises')
+    if raises is None or (isinstance(raises, ast.Constant) and raises.value is None):
         return f'{where} names no expected exception (raises=)'
     if not (isinstance(reason, ast.Constant) and ISSUE.search(str(reason.value))):
         return f'{where} names no issue'

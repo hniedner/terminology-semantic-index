@@ -273,6 +273,10 @@ GOOD = 'reason="PRD-F1, issue #47", strict=True, raises=ValueError'
         ('@pytest.mark.xfail(reason="#7", strict=False, raises=ValueError)\ndef f(): ...\n', 'xfail is not strict'),
         ('@pytest.mark.xfail(reason="#7", strict=True)\ndef f(): ...\n', 'xfail names no expected exception (raises=)'),
         (
+            '@pytest.mark.xfail(reason="#7", strict=True, raises=None)\ndef f(): ...\n',
+            'xfail names no expected exception (raises=)',
+        ),
+        (
             '@pytest.mark.xfail(reason="PRD-F1", strict=True, raises=ValueError)\ndef f(): ...\n',
             'xfail names no issue',
         ),
