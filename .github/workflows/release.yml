@@ -2,9 +2,8 @@ name: Release
 
 # A run on the tag v<version> publishes that version to PyPI by trusted publishing (OIDC: no token is stored), after a
 # draft GitHub release exists, makes the release public once the upload succeeded, and then deploys the documentation
-# site built from the tag to GitHub Pages (a final release only). The run starts when the tag is pushed by hand, or by a
-# dispatch on the tag from tag.yml, which creates the tag after the owner merges a release pull request (a tag created
-# with GITHUB_TOKEN starts no `push` run). A manual run on main is a rehearsal: everything but the release jobs
+# site built from the tag to GitHub Pages (a final release only). The owner pushes the protected tag on the SHA
+# reported by tag.yml. A manual run on main is a rehearsal: everything but the release jobs
 # (`draft-release`, `publish`, `publish-release`, `site`, `pages`), and `check-tag` prints the CHANGELOG notes for the
 # version in the source. A manual run on a commit that is not in main fails in `check-tag`.
 on:

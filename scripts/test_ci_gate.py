@@ -127,12 +127,36 @@ def test_tag_job_only_runs_after_successful_main_push_to_this_repository() -> No
         'github.event.workflow_run.head_repository.full_name == github.repository && '
         "github.event.workflow_run.head_branch == 'main' && github.repository == 'hniedner/terminology-semantic-index'"
     )
-    assert job['permissions'] == {'contents': 'write', 'actions': 'write', 'pull-requests': 'read'}
-    assert job['steps'][0]['with'] == {'persist-credentials': False, 'ref': 'main', 'fetch-depth': 0}
+    assert job['permissions'] == {'contents': 'read'}
+    assert job['steps'][0]['with'] == {
+        'persist-credentials': False,
+        'ref': '${{ github.event.workflow_run.head_sha }}',
+        'fetch-depth': 0,
+    }
     assert workflow['concurrency'] == {
         'group': 'tag-${{ github.event.workflow_run.head_sha }}',
         'cancel-in-progress': False,
     }
+
+
+def test_tag_job_checks_release_before_reporting_the_owner_candidate() -> None:
+    steps = yaml.safe_load((ROOT / '.github/workflows/tag.yml').read_text())['jobs']['tag']['steps']
+    report = steps[-1]
+    assert len(steps) == 3
+    assert report['env'] == {'SHA': '${{ github.event.workflow_run.head_sha }}'}
+    assert report['run'].splitlines() == [
+        'git merge-base --is-ancestor "$SHA" origin/main',
+        'tag=$(uv run --no-project --python 3.14 python scripts/release_tag.py "$SHA")',
+        'if [ -z "$tag" ]; then',
+        '  printf \'No new release to tag at %s.\\n\' "$SHA" | tee -a "$GITHUB_STEP_SUMMARY"',
+        '  exit 0',
+        'fi',
+        'uv run --frozen --only-group release --python 3.14 python scripts/check_release.py release',
+        (
+            "printf 'Green main SHA: %s\\nOwner: create and push %s on that SHA.\\n' "
+            '"$SHA" "$tag" | tee -a "$GITHUB_STEP_SUMMARY"'
+        ),
+    ]
 
 
 def test_coverage_consumes_the_single_ci_data_file_and_keeps_the_diff_gate() -> None:

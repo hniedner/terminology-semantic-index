@@ -1,12 +1,8 @@
-"""Name the tag that a merge on main is due: standard library and git.
+"""Name the tag candidate for a green main commit: standard library and git.
 
-``release_tag.py SHA MERGED_BY OWNER`` prints ``v<version>`` when SHA is the merge of a release pull request that the
-owner merged and the tag does not exist yet, and prints nothing otherwise. Either way one line on stderr says why, for
-the tagging job's log. A release pull request sets a new ``__version__``: the version at SHA differs from the one at
-its first parent, main before the merge. MERGED_BY is the login that merged the pull request whose merge commit is SHA,
-or empty when SHA is the merge of no pull request. Whether the version is git-cliff's and has a dated CHANGELOG section
-is not checked here: the ``release-version`` job checked it on the pull request, and ``check-tag`` in release.yml
-checks it again on the tag. Run it from the top of a checkout that holds the tags.
+``release_tag.py SHA`` prints ``v<version>`` when the version at SHA differs from its first parent's version
+and the tag does not exist yet. Otherwise stdout is empty. Stderr explains the result. The workflow checks the
+candidate's version, changelog and publication state before reporting it. Only the owner can create the tag.
 """
 
 import argparse
@@ -40,34 +36,22 @@ def version_at(commit: str, *, legacy: bool = False) -> str:
     return version
 
 
-def due(sha: str, merged_by: str, owner: str) -> tuple[str | None, str]:
-    """The tag to create, if one is due, and why."""
+def due(sha: str) -> tuple[str | None, str]:
+    """The candidate and explanation for the owner, without changing any refs."""
     before, version = version_at(f'{sha}^1', legacy=True), version_at(sha)
     tag = f'v{version}'
     if version == before:
         return None, f'keeps {version}: not a release, no tag'
     if git('tag', '--list', tag).strip():
         return None, f'sets {version}, but {tag} exists already: no tag'
-    if not merged_by:
-        return (
-            None,
-            f'sets {version}, but it is not the merge of a pull request: no tag; the owner pushes {tag} by hand',
-        )
-    if merged_by != owner:
-        return (
-            None,
-            f'sets {version}, but {merged_by} merged it, not the owner {owner}: no tag; the owner pushes {tag} by hand',
-        )
-    return tag, f'sets {version} (from {before}), merged by the owner: tagging {tag}'
+    return tag, f'sets {version} (from {before}): candidate {tag} for the owner'
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description='Name the tag a merge on main is due, if any.')
+    parser = argparse.ArgumentParser(description='Name a tag candidate for a green main commit, if any.')
     parser.add_argument('sha')
-    parser.add_argument('merged_by')
-    parser.add_argument('owner')
     args = parser.parse_args(argv)
-    tag, reason = due(args.sha, args.merged_by, args.owner)
+    tag, reason = due(args.sha)
     print(f'{args.sha} {reason}', file=sys.stderr)
     if tag:
         print(tag)

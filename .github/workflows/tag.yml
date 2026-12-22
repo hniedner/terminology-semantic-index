@@ -1,15 +1,9 @@
 name: Tag
 
-# After CI passes on a push to main, tags the merge of a release pull request that the owner merged with v<version> and
-# starts release.yml on that tag. scripts/release_tag.py decides; everything
-# else about a release (git-cliff's version, the CHANGELOG section, the PyPI approval) is checked or asked by
-# release.yml as for a tag pushed by hand. A tag created with GITHUB_TOKEN starts no push workflow, hence the dispatch.
-# The owner can still push a tag by hand; the job then finds the tag and does nothing. A
-# merge whose CI fails is not tagged until a re-run of that CI passes; if the dispatch fails after the tag was created,
-# `gh workflow run release.yml --ref v<version>` starts the release.
+# After CI passes on main, check any untagged version change and report the exact SHA and tag to the owner.
+# The owner creates and pushes the protected tag; this workflow never writes a tag or dispatches a release.
 on:
-  # Runs main's copy of this file on main's latest commit, and only for a push (not a pull request, whose head branch
-  # may also be called main): no code from a pull request is checked out or run.
+  # The job also checks that the completed CI run was a push to this repository's main.
   workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [CI]
     types: [completed]
@@ -17,8 +11,7 @@ on:
 
 permissions: {}
 
-# Runs for one commit (a re-run of its CI) one at a time and never cancelled: a cancel between creating the tag and
-# dispatching would leave a tag with no run. Runs for other commits never wait or replace each other.
+# A rerun for the same SHA waits for the earlier report; different SHAs do not cancel each other.
 concurrency:
   group: tag-${{ github.event.workflow_run.head_sha }}
   cancel-in-progress: false
@@ -36,39 +29,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write # creates the tag
-      actions: write # dispatches release.yml on it
-      pull-requests: read # reads who merged the pull request
+      contents: read
     steps:
-      # main's latest commit, not the run's: release_tag.py reads both versions with `git show <sha>:...`, so the
-      # history is enough, and the script that runs is main's own
+      # Use the completed run's SHA, not a later main, for the version and changelog checks.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: main
+          ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 0 # the merge, its first parent and the tags
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
-      - name: Tag a release merge and start the release
+      - name: Check and report the tag candidate
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          OWNER: ${{ github.repository_owner }}
           SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
-          git merge-base --is-ancestor "$SHA" HEAD
-          # The pull request whose merge commit is SHA, if any, and who merged it
-          number=$(gh api "repos/$REPO/commits/$SHA/pulls" \
-            --jq "map(select(.merge_commit_sha == \"$SHA\" and .merged_at != null)) | .[0].number // empty")
-          merged_by=""
-          if [ -n "$number" ]; then
-            merged_by=$(gh api "repos/$REPO/pulls/$number" --jq '.merged_by.login // empty')
-          fi
-          tag=$(uv run --no-project --python 3.14 python scripts/release_tag.py "$SHA" "$merged_by" "$OWNER")
+          git merge-base --is-ancestor "$SHA" origin/main
+          tag=$(uv run --no-project --python 3.14 python scripts/release_tag.py "$SHA")
           if [ -z "$tag" ]; then
+            printf 'No new release to tag at %s.\n' "$SHA" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          gh api -X POST "repos/$REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$SHA" --jq .ref
-          gh workflow run release.yml --repo "$REPO" --ref "$tag"
-          echo "Created $tag on $SHA (pull request #$number) and started release.yml on it." | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run --frozen --only-group release --python 3.14 python scripts/check_release.py release
+          printf 'Green main SHA: %s\nOwner: create and push %s on that SHA.\n' "$SHA" "$tag" | tee -a "$GITHUB_STEP_SUMMARY"

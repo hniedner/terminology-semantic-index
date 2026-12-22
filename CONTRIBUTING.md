@@ -11,12 +11,15 @@ incompatibly, include `!` in the title (for example `fix(api)!: ...`); the squas
   workflows land, require `gate` and `dependency-review` and keep the CodeQL code-scanning rule
   on `main`. Keep the dependency graph and CodeQL default setup for Python and Actions enabled.
   Scorecard and Codecov are advisory; Codecov uses OIDC, not a stored token.
-- **Release tags:** Restrict creation of `v*` tags to release operators and prevent updates and
-  deletion. The [release workflow](.github/workflows/release.yml) accepts a `v` tag only if its
-  version matches the package and its commit is in the history of `main`. Make version
-  changes in release PRs with a dated [CHANGELOG](CHANGELOG.md) entry and git-cliff's next
-  version. The [tag workflow](.github/workflows/tag.yml) checks an owner-merged release PR
-  after its exact landing CI succeeds.
+- **Release tags:** The creation ruleset allows only repository admins to bypass the `v*` tag
+  creation restriction. The separate immutability ruleset has no bypass for updates, force
+  pushes, or deletion of `v*` tags. The Actions workflow receives no permission to create tags.
+- **Release steps:** Set git-cliff's next version and add a dated [CHANGELOG](CHANGELOG.md)
+  entry in the release PR. After green CI on `main`, the read-only [Tag](.github/workflows/tag.yml)
+  job checks the candidate and reports the exact SHA and `v<version>` tag, or says no release
+  is due. The owner creates and pushes the tag on that SHA, not whichever commit is latest.
+  The [release workflow](.github/workflows/release.yml) verifies tag and version agreement and
+  `main` ancestry again before publication.
 - **Rehearsal:** A manual `release.yml` run on `main` checks the planned release without
   publishing. The unpublished setup version `0.1.0` is not a release candidate and cannot pass
   rehearsal without the release version and a dated changelog entry.
