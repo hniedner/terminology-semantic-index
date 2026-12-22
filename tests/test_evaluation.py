@@ -14,6 +14,7 @@ from datetime import timedelta
 import gzip
 import json
 from pathlib import Path
+import re
 import sqlite3
 from typing import TYPE_CHECKING
 from typing import TypedDict
@@ -114,7 +115,7 @@ def unbound_dataset() -> EvaluationSet:
         'hashing-128',
         128,
         RELEASE,
-        True,
+        False,
         embedding_revision='hashing-v1',
     )
 
@@ -127,12 +128,19 @@ def production(store: LocalIndex, provider: EmbeddingProvider) -> IndexManifest:
     return store.build(*supplied([concept('C1', 'alpha'), concept('C2', 'beta')]), provider, build_kind='production')
 
 
+def build_fit_for(store: LocalIndex, provider: EmbeddingProvider, test_only: bool) -> IndexManifest:
+    """A build of a kind the set may be evaluated on: a test-only set cannot reach a production build."""
+    records = supplied([concept('C1', 'alpha'), concept('C2', 'beta')])
+    return store.build(*records, provider, build_kind='sample' if test_only else 'production')
+
+
 def test_recorded_candidate_matches_donor_report_and_activation(tmp_path: Path) -> None:
     # PRD-P5: recorded vectors reproduce the complete offline candidate evaluation and gate.
     witness = cast('_Witness', json.loads(gzip.decompress((FIXTURES / 'recorded-sample.json.gz').read_bytes())))
     records = [ncit_concept(**row) for row in witness['records']]
     loaded = load_set(FIXTURES / 'test-only-v1.json')
-    judgments = replace(loaded, terminology='ncit', embedding_revision='hashing-v1')
+    # The recorded set is test-only, which cannot approve a production build.
+    judgments = replace(loaded, terminology='ncit', embedding_revision='hashing-v1', test_only=False)
     provider = RecordedProvider(witness['vectors'], name='hashing', model='hashing-128', revision='hashing-v1')
     store = ncit_index(tmp_path)
     previous = store.upsert_records(*supplied(records[:1]), provider)
@@ -142,11 +150,13 @@ def test_recorded_candidate_matches_donor_report_and_activation(tmp_path: Path) 
 
     evaluated = evaluate_build(store, provider, judgments, candidate.build_id)
     actual = report_for(evaluated)
-    # The one addition to the donor's report is the revision the floors were checked against.
+    # Beside the new build and time, two fields differ from the donor's report: the revision the floors were checked
+    # against is added, and test_only is False because the set is evaluated here as one that may approve production.
     expected = witness['report'] | {
         'build_id': candidate.build_id,
         'evaluated_at': actual['evaluated_at'],
         'embedding_revision': 'hashing-v1',
+        'test_only': False,
     }
     assert actual == expected and not evaluated.active
     assert datetime.fromisoformat(str(actual['evaluated_at'])).utcoffset() == timedelta(0)
@@ -317,14 +327,14 @@ def test_evaluation_without_an_active_build_is_refused_before_embedding(tmp_path
     assert provider.texts == []
 
 
-@pytest.mark.parametrize('test_only', [True, False], ids=['test-only', 'measured'])
+@pytest.mark.parametrize('test_only', [True, False], ids=['test-only-sample', 'measured-production'])
 @pytest.mark.parametrize('terminology', [None, 'mondo'], ids=['unbound', 'other-terminology'])
 def test_a_set_not_bound_to_the_build_terminology_records_nothing(
     tmp_path: Path, terminology: str | None, test_only: bool
 ) -> None:
     store = ncit_index(tmp_path)
     provider = ObservedProvider()
-    candidate = production(store, provider)
+    candidate = build_fit_for(store, provider, test_only)
     provider.texts.clear()
     selected = replace(unbound_dataset(), test_only=test_only)
     if terminology is not None:
@@ -402,7 +412,7 @@ def test_each_mode_uses_its_own_floor_and_score_reports_the_weaker_mode(
         provider.model,
         2,
         RELEASE,
-        True,
+        False,
         terminology='ncit',
         embedding_revision='orthogonal-v1',
     )
@@ -472,17 +482,17 @@ def test_retention_can_remove_a_candidate_but_evaluation_cannot_resurrect_it(tmp
 
 
 @pytest.mark.parametrize(
-    ('build_kind', 'expectation', 'recorded'),
+    ('build_kind', 'test_only', 'expectation', 'recorded'),
     [
-        ('production', nullcontext(), True),
-        ('sample', nullcontext(), True),
-        ('legacy', nullcontext(), True),
-        ('unknown', pytest.raises(IndexEvaluationError, match='unknown classification'), False),
+        ('production', False, nullcontext(), True),
+        ('sample', True, nullcontext(), True),
+        ('legacy', True, nullcontext(), True),
+        ('unknown', True, pytest.raises(IndexEvaluationError, match='unknown classification'), False),
     ],
     ids=['production', 'sample', 'legacy', 'unknown'],
 )
 def test_only_a_recognised_build_classification_can_record_a_report(
-    tmp_path: Path, build_kind: str, expectation: AbstractContextManager[object], recorded: bool
+    tmp_path: Path, build_kind: str, test_only: bool, expectation: AbstractContextManager[object], recorded: bool
 ) -> None:
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
@@ -490,12 +500,36 @@ def test_only_a_recognised_build_classification_can_record_a_report(
     with closing(sqlite3.connect(store.db_path)) as db, db:
         _ = db.execute("UPDATE manifests SET payload=json_set(payload,'$.build_kind',?)", (build_kind,))
     with expectation:
-        _ = evaluate_build(store, provider, dataset(), candidate.build_id)
+        _ = evaluate_build(store, provider, replace(dataset(), test_only=test_only), candidate.build_id)
     [build] = store.list_builds()
     assert (build.evaluation_report is not None) is recorded
+    if recorded:
+        assert report_for(build)['test_only'] is test_only
 
 
-@pytest.mark.parametrize('test_only', [True, False], ids=['test-only', 'measured'])
+@pytest.mark.parametrize('admitted', [False, True], ids=['never-evaluated', 'active-with-a-report'])
+def test_a_test_only_set_cannot_approve_a_production_build(tmp_path: Path, admitted: bool) -> None:
+    store = ncit_index(tmp_path)
+    provider = ObservedProvider()
+    candidate = production(store, provider)
+    if admitted:
+        _ = evaluate_build(store, provider, dataset(), candidate.build_id)
+        _ = store.activate(candidate.build_id)
+    before = store.list_builds()
+    provider.texts.clear()
+    selected = replace(dataset(), version='engineering-v9', test_only=True)
+    message = (
+        f'Evaluation set engineering-v9 is for tests only and cannot approve production build {candidate.build_id}'
+    )
+
+    with pytest.raises(IndexEvaluationError, match=f'^{re.escape(message)}$'):
+        _ = evaluate_build(store, provider, selected, candidate.build_id)
+
+    assert provider.texts == []
+    assert store.list_builds() == before
+
+
+@pytest.mark.parametrize('test_only', [True, False], ids=['test-only-sample', 'measured-production'])
 @pytest.mark.parametrize(
     ('built_with', 'measured_with', 'message'),
     [
@@ -512,7 +546,7 @@ def test_floors_measured_on_another_or_unknown_revision_record_nothing(
     store = ncit_index(tmp_path)
     provider = ObservedProvider()
     provider.revision = built_with
-    candidate = production(store, provider)
+    candidate = build_fit_for(store, provider, test_only)
     provider.texts.clear()
     selected = replace(dataset(), embedding_revision=measured_with, test_only=test_only)
 
@@ -844,6 +878,24 @@ def test_reports_stored_before_revisions_were_recorded_still_admit_activation_an
     assert store.activate(candidate.build_id).active
     activate_successor(store, provider)
     assert store.activate(candidate.build_id).active
+
+
+def test_a_stored_test_only_report_still_admits_activation_and_rollback(tmp_path: Path) -> None:
+    # An earlier version let a test-only set approve a production build; the refusal applies to new evaluations only.
+    store = ncit_index(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    rewrite_payload(store, candidate.build_id, "json_set(payload, '$.evaluation_report.test_only', json('true'))")
+    assert report_for(stored(store, candidate.build_id))['test_only'] is True
+
+    assert store.activate(candidate.build_id).active
+    assert ncit_index(tmp_path).verify_active(provider).build_id == candidate.build_id
+    activate_successor(store, provider)
+    rolled_back = store.activate(candidate.build_id)
+
+    assert rolled_back.active
+    assert report_for(rolled_back)['test_only'] is True
+    assert cast('dict[str, object]', admission(rolled_back))['test_only'] is True
 
 
 def test_a_rebuild_starts_without_any_evaluation_evidence(tmp_path: Path) -> None:
