@@ -1,10 +1,12 @@
-.pdm-build/
-.pdm-python
 .venv/
+.venv-min/
 __pycache__/
 .coverage
 .coverage.*
+coverage.xml
+.import_linter_cache/
 .pytest_cache/
 .ruff_cache/
 dist/
 site/
+site-preview/

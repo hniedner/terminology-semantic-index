@@ -1,62 +1,182 @@
 [build-system]
-requires = ["pdm-backend==2.5.0"]
-build-backend = "pdm.backend"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [project]
 name = "terminology-semantic-index"
-version = "0.1.0"
 description = "Semantic index for terminology records"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.14"
+dynamic = ["version"]
 dependencies = []
 
 [project.urls]
+Homepage = "https://github.com/hniedner/terminology-semantic-index"
 Repository = "https://github.com/hniedner/terminology-semantic-index"
 Documentation = "https://hniedner.github.io/terminology-semantic-index/"
+Issues = "https://github.com/hniedner/terminology-semantic-index/issues"
+Changelog = "https://github.com/hniedner/terminology-semantic-index/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
-    "actionlint-py==1.7.12.25",
-    "basedpyright==1.40.1",
-    "pdm-backend==2.5.0",
-    "pip-audit==2.10.1",
-    "pre-commit==4.7.0",
-    "pytest==9.2.0",
-    "pytest-cov==7.1.0",
-    "pyyaml>=6,<7",
-    "ruff==0.16.10",
-    "zensical==0.0.68",
-    "zizmor==1.30.1",
+    "actionlint-py>=1.7.12",
+    "basedpyright>=1.29",
+    "diff-cover>=11",
+    "import-linter>=2.18",
+    "pre-commit>=4.7",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=5.0",
+    "pyyaml>=6.0",
+    "ruff>=0.8",
+    "zizmor>=1.32",
+    "xenon>=0.9.3",
+    "vulture>=2.16",
+]
+release = [
+    "git-cliff>=2.14.2",
+    "griffelib>=2.4.1",
+]
+docs = [
+    "zensical==0.1.6",
 ]
 
-[tool.pdm]
-distribution = true
+[tool.uv]
+default-groups = ["dev", "release"]
 
-[tool.pdm.scripts]
-lint = { composite = ["ruff check .", "basedpyright"] }
-test = "pytest --cov --cov-report=term-missing"
-docs-build = "zensical build --strict"
+[tool.hatch.version]
+path = "src/terminology_semantic_index/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/terminology_semantic_index"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
-
-[tool.coverage.run]
-branch = true
-source = ["terminology_semantic_index"]
-
-[tool.coverage.report]
-fail_under = 95
-precision = 2
+testpaths = ["tests", "scripts"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"
 
 [tool.ruff]
+line-length = 120
 target-version = "py314"
-line-length = 100
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.format]
+quote-style = "single"
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "ARG", "PL", "PERF", "S", "FURB", "T20", "FIX", "TD", "TC", "ANN401", "ERA"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR2004", "ARG", "E501", "PLC0415", "ANN401"]
+"scripts/trace_check.py" = ["T201"]
+"scripts/duplicate_check.py" = ["T201"]
+"scripts/check_commits.py" = ["S603", "S607", "T201"]
+"scripts/check_api.py" = ["S603", "S607", "T201"]
+"scripts/check_dist.py" = ["S603", "S607", "T201"]
+"scripts/docs_site.py" = ["S603", "S607"]
+"scripts/release_tag.py" = ["S603", "S607", "T201"]
+"scripts/test_*.py" = ["S101", "S603", "PLR2004"]
+"scripts/test_check_commits.py" = ["S607"]
+"scripts/test_check_dist.py" = ["S607"]
+"scripts/test_release_tag.py" = ["S607"]
+"scripts/test_cliff_config.py" = ["S607"]
+"scripts/check_release.py" = ["S603", "S607", "T201"]
+"scripts/test_check_release.py" = ["S607"]
+"scripts/test_check_api.py" = ["S607"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 5
+
+[tool.ruff.lint.flake8-type-checking]
+exempt-modules = ["typing", "typing_extensions", "collections.abc"]
+
+[tool.ruff.lint.isort]
+force-single-line = true
+force-sort-within-sections = true
+known-first-party = ["terminology_semantic_index"]
 
 [tool.basedpyright]
-include = ["src"]
-typeCheckingMode = "strict"
+include = ["src", "tests", "scripts"]
+pythonVersion = "3.14"
+typeCheckingMode = "standard"
+failOnWarnings = true
+reportCallInDefaultInitializer = "warning"
+reportDuplicateImport = "warning"
+reportEmptyAbstractUsage = "warning"
+reportIgnoreCommentWithoutRule = "warning"
+reportImplicitAbstractClass = "warning"
+reportImportCycles = "warning"
+reportIncompleteStub = "warning"
+reportInconsistentConstructor = "warning"
+reportInvalidAbstractMethod = "warning"
+reportInvalidCast = "warning"
+reportInvalidStubStatement = "warning"
+reportMatchNotExhaustive = "warning"
+reportMissingParameterType = "warning"
+reportMissingSuperCall = "warning"
+reportMissingTypeArgument = "warning"
+reportMissingTypeStubs = "warning"
+reportPrivateLocalImportUsage = "warning"
+reportPrivateUsage = "warning"
+reportPropertyTypeMismatch = "warning"
+reportSelfClsDefault = "warning"
+reportTypeCommentUsage = "warning"
+reportUninitializedInstanceVariable = "warning"
+reportUnknownParameterType = "warning"
+reportUnnecessaryCast = "warning"
+reportUnnecessaryComparison = "warning"
+reportUnnecessaryContains = "warning"
+reportUnnecessaryIsInstance = "warning"
+reportUnreachable = "warning"
+reportUnsafeMultipleInheritance = "warning"
+reportUntypedBaseClass = "warning"
+reportUntypedClassDecorator = "warning"
+reportUntypedFunctionDecorator = "warning"
+reportUntypedNamedTuple = "warning"
+reportUnusedClass = "warning"
+reportUnusedFunction = "warning"
+reportUnusedImport = "warning"
+reportUnusedVariable = "warning"
+
+[[tool.basedpyright.executionEnvironments]]
+root = "src"
+strictListInference = true
+strictSetInference = true
+strictDictionaryInference = true
+strictGenericNarrowing = true
+deprecateTypingAliases = true
+enableTypeIgnoreComments = false
+reportAny = "warning"
+reportConstantRedefinition = "warning"
+reportDeprecated = "warning"
+reportExplicitAny = "warning"
+reportImplicitOverride = "warning"
+reportImplicitRelativeImport = "warning"
+reportUnannotatedClassAttribute = "warning"
+reportUnknownArgumentType = "warning"
+reportUnknownLambdaType = "warning"
+reportUnknownMemberType = "warning"
+reportUnknownVariableType = "warning"
+reportUnnecessaryTypeIgnoreComment = "warning"
+reportUnusedCallResult = "warning"
+reportUnusedParameter = "warning"
+
+[tool.importlinter]
+root_package = "terminology_semantic_index"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "The standalone package does not import MCP or its SDK"
+type = "forbidden"
+source_modules = ["terminology_semantic_index"]
+forbidden_modules = ["nci_sip_mcp", "mcp"]
+
+[tool.coverage.run]
+patch = ["subprocess"]
+omit = ["*/scripts/test_*.py", "*/scripts/vulture_whitelist.py"]

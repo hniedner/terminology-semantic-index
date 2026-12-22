@@ -1,0 +1,11 @@
+# diff-cover is the coverage gate (95% of changed lines). Codecov reports only and posts no comment.
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true
+
+comment: false

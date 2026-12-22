@@ -1,53 +1,235 @@
 name: Release
 
+# A run on the tag v<version> publishes that version to PyPI by trusted publishing (OIDC: no token is stored), after a
+# draft GitHub release exists, makes the release public once the upload succeeded, and then deploys the documentation
+# site built from the tag to GitHub Pages (a final release only). The owner pushes the protected tag on the SHA
+# reported by tag.yml. A manual run on main is a rehearsal: everything but the release jobs
+# (`draft-release`, `publish`, `publish-release`, `site`, `pages`), and `check-tag` prints the CHANGELOG notes for the
+# version in the source. A manual run on a commit that is not in main fails in `check-tag`.
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 permissions: {}
 
+# One run per ref, and none is cancelled. The group must differ from the one ci.yml sets, which in a run of this
+# workflow is `Release-<sha>` (the called workflow sees the caller's `github.workflow`): with the same group the run
+# would cancel itself.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-run-${{ github.ref }}
   cancel-in-progress: false
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  ci:
-    # actionlint does not yet accept the explicit self-repository reference.
-    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+  # Fails before anything is built unless the tag is `v` plus the version in the source and the commit is on main.
+  # This workflow runs as the tagged commit holds it, so whoever can push a `v*` tag can also tag a commit whose
+  # release.yml lacks these checks: they catch a mistaken tag, not a hostile one. What stops a hostile one is the
+  # `pypi` environment (a required reviewer, deployments from `v*` tags only) and a tag ruleset on `v*`.
+  check-tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # every branch, for origin/main below
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: The tag is v<version> (a rehearsal is a manual run on main and has no tag)
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: uv run --no-project --python 3.14 python scripts/check_dist.py tag "$TAG"
+      - name: The commit is on main
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      # On a tag or with a pending release, check the version and dated CHANGELOG section. A rehearsal after a
+      # release prints git-cliff's next version. The commit list is for comparison with the hand-written notes.
+      - name: The version is git-cliff's for this commit, with a dated CHANGELOG section
+        run: |
+          uv run --frozen --only-group release --python 3.14 python scripts/check_release.py release \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      # What `draft-release` will put in the release, for the version in the source: a missing or empty CHANGELOG entry
+      # fails the rehearsal, before a tag is pushed. It prints the notes and writes no file.
+      - name: The CHANGELOG has notes for the version in the source (a rehearsal)
+        if: github.ref_type != 'tag'
+        run: |
+          uv run --no-project --python 3.14 python scripts/changelog_notes.py
 
-  publish:
+  # The whole CI workflow on this commit, `gate` included. Its `dist` job builds and uploads the two files, and its
+  # `dist-check` job checks that upload.
+  ci:
+    needs: check-tag
+    permissions:
+      contents: read
+      # Reusable workflows cannot elevate caller permissions. Only CI's coverage job requests
+      # this ceiling for Codecov OIDC, and its upload is skipped on release tags.
+      id-token: write
+    # actionlint 1.7.12 rejects the explicit self-repository reference (rhysd/actionlint#711).
+    uses: ./.github/workflows/ci.yml # zizmor: ignore[self-repository]
+
+  # Creates the GitHub release as a draft, before anything is uploaded: the notes are the version's CHANGELOG section
+  # (scripts/changelog_notes.py) and the two files are the `dist` artifact of this run, downloaded by the ID `dist`
+  # reported (ci.yml's `dist-artifact-id`), as `publish` downloads them; with no ID neither job runs, since a download
+  # without one would take every artifact of the run. It is the only job here with
+  # `contents: write` besides `publish-release`, and it runs the repository's script, which is why `publish`, the job
+  # that holds the PyPI token, is not this job: a job that writes a release must not be the one that can publish. Same
+  # condition as `publish`. If it fails, `publish` never starts, so nothing is uploaded and no release exists.
+  draft-release:
     needs: ci
-    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-24.04
+    if: >-
+      github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true' &&
+      needs.ci.outputs.dist-artifact-id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # creates the draft release and attaches the files
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Require this run's tested distribution
+        env:
+          ARTIFACT_ID: ${{ needs.ci.outputs.dist-artifact-id }}
+        run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.ci.outputs.dist-artifact-id }}
+          path: dist
+      # The repository's script runs in a step without the token, which only the next step, running `gh`, holds.
+      - name: The release notes, from the CHANGELOG
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}" # check-tag proved the tag is v plus the version in the source
+          uv run --no-project --python 3.14 python scripts/changelog_notes.py "$version" > "$RUNNER_TEMP/notes.md"
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          flags=()
+          if [[ "$version" =~ [0-9](a|b|rc)[0-9]+$ ]]; then flags+=(--prerelease); fi
+          gh release create "$TAG" --draft --verify-tag --title "terminology-semantic-index $version" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" dist/*
+
+  # Runs no code from the repository: it downloads what `dist` uploaded in this run and hands it to PyPI. It publishes
+  # only on the output ci.yml's `gate` sets after seeing every job succeed, so a break anywhere on that path means no
+  # release. The `if:` holds no status function, so the job is also skipped when `ci` did not succeed; whether a failed
+  # job inside the called workflow fails `ci` is not something GitHub's documentation states, hence the output. PyPI
+  # accepts a trusted publisher only from the top-level workflow, which is why this job is here and not in ci.yml. It
+  # needs the draft, so nothing is uploaded without one, and it has no `contents` permission: the job that publishes
+  # cannot write a release.
+  publish:
+    needs: [ci, draft-release]
+    if: >-
+      github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && needs.ci.outputs.passed == 'true' &&
+      needs.ci.outputs.dist-artifact-id != ''
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
       name: pypi
       url: https://pypi.org/project/terminology-semantic-index/
     permissions:
-      id-token: write
+      id-token: write # the OIDC token PyPI exchanges for an upload token, and that signs the attestations
     steps:
       - name: Require this run's tested distribution
         env:
           ARTIFACT_ID: ${{ needs.ci.outputs.dist-artifact-id }}
         run: '[[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.ci.outputs.dist-artifact-id }}
           path: dist
-      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
-  pages:
+  # Makes the draft public once `publish` has succeeded: as the latest release, unless the version is a pre-release.
+  # It runs no repository code and checks nothing out. If it fails, the package is on PyPI and the release stays a
+  # draft, to be made public by hand (`gh release edit <tag> --draft=false`). A failed upload leaves a draft, never a
+  # public release without a package.
+  publish-release:
     needs: publish
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # turns the draft into a public release
+    steps:
+      - name: Make the release public
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "${TAG#v}" =~ [0-9](a|b|rc)[0-9]+$ ]]; then
+            gh release edit "$TAG" --draft=false --prerelease
+          else
+            gh release edit "$TAG" --draft=false --latest
+          fi
+
+  # Builds the documentation site from the tag once the release is public, so the site never shows a version that is
+  # not on PyPI (scripts/docs_site.py; links to files the site leaves out point at the tag). A pre-release builds and
+  # deploys nothing: the site keeps the latest final release. ci.yml's `docs-site` job has built the same pages in
+  # strict mode already, so a failure here is not a broken link.
+  site:
+    needs: publish-release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      final: ${{ steps.final.outputs.final }}
+    steps:
+      - id: final
+        name: Is the version a final release
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          final=true
+          if [[ "${TAG#v}" =~ [0-9](a|b|rc)[0-9]+$ ]]; then final=false; fi
+          echo "final=$final" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.final.outputs.final == 'true'
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: steps.final.outputs.final == 'true'
+        with:
+          enable-cache: false
+      - name: Build the site
+        if: steps.final.outputs.final == 'true'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: uv run --frozen --only-group docs python scripts/docs_site.py "$RUNNER_TEMP/docs" --ref "$TAG"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: steps.final.outputs.final == 'true'
+        with:
+          path: ${{ runner.temp }}/docs/site
+          retention-days: 35
+
+  # Deploys the site job's artifact to GitHub Pages. It runs no repository code and checks nothing out: its one step
+  # hands the artifact to Pages. If it fails, the release stands and the run's failed jobs can be re-run.
+  pages:
+    needs: site
+    if: needs.site.outputs.final == 'true'
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     permissions:
-      pages: write
-      id-token: write
+      pages: write # deploys the artifact
+      id-token: write # the OIDC token Pages checks the deployment's origin with
     steps:
       - id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

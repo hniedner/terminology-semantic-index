@@ -38,28 +38,30 @@ flowchart TD
 
 | Area | State | Detail |
 | --- | --- | --- |
-| Package scaffold | In place | [Python metadata and PDM tooling](pyproject.toml), [locked dependencies](pdm.lock), and [Apache-2.0](LICENSE). |
+| Package scaffold | In place | [Python metadata and uv tooling](pyproject.toml), [locked dependencies](uv.lock), and [Apache-2.0](LICENSE). |
 | Quality gates | In place | [CI](.github/workflows/ci.yml) checks lint, tests and the built wheel. [Audit](.github/workflows/audit.yml), [dependency review](.github/workflows/dependency-review.yml) and CodeQL check dependencies and code. Scorecard is advisory. |
-| Release and docs path | In place | [Tag workflow](.github/workflows/release.yml) is configured. No PyPI release or Pages deployment yet. |
+| Release and docs path | In place | [Read-only tag report](.github/workflows/tag.yml) and [owner-tagged release](.github/workflows/release.yml) workflows. No PyPI release or Pages deployment yet. |
 | Snapshot build and exact search | Planned | [Move the index package](https://github.com/CBIIT/nci-sip-mcp/issues/1386) and preserve [the scorer and caller contract](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7928405424). |
 | Standalone NCIt source reader | Planned | [Read and verify EVS pages for one release](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7929025323). |
 
 ## Develop
 
-Use Python 3.14 and PDM. Install the locked environment and commit hooks:
+Use Python 3.14 or newer and uv. Install the locked environment and commit hooks:
 
 ```bash
-pdm install --check
-pdm run pre-commit install
-pdm run lint
-pdm run test
-pdm run docs-build
+uv sync --locked
+uv run --frozen pre-commit install
+uv run --frozen ruff check .
+uv run --frozen basedpyright
+uv run --frozen pytest
+uv run --frozen --only-group docs python scripts/docs_site.py site-preview
 ```
 
-The test command enforces 95% package coverage with branch measurement enabled. CI builds the
-wheel and sdist and smoke-tests the wheel in a separate environment.
+CI measures branch coverage and requires 95% coverage of changed lines. Codecov reports
+coverage but does not gate merges. CI also checks the built wheel and sdist and imports the
+wheel in a separate environment.
 
 ## Release and security
 
-- **Release:** The [tag workflow](.github/workflows/release.yml) publishes to PyPI after approval, then deploys Pages. See [maintainer settings](CONTRIBUTING.md).
+- **Release:** The owner tags the SHA reported by [Tag](.github/workflows/tag.yml). The [release workflow](.github/workflows/release.yml) publishes after PyPI approval and deploys Pages for final releases. See [release steps](CONTRIBUTING.md#maintainer-settings).
 - **Security:** Report vulnerabilities privately through the [security policy](SECURITY.md), not in a public issue or PR.

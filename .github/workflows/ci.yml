@@ -1,71 +1,385 @@
 name: CI
 
 on:
-  pull_request:
-    branches: [main]
   push:
     branches: [main]
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+  # release.yml runs this whole workflow on the commit it is about to publish, and publishes what `dist` uploads.
   workflow_call:
     outputs:
+      passed:
+        description: "'true' once `gate` has seen every job succeed; empty otherwise."
+        value: ${{ jobs.gate.outputs.passed }}
       dist-artifact-id:
-        description: Distribution from the tested tag in this run.
-        value: ${{ jobs.test.outputs.dist-artifact-id }}
+        description: "The ID of the artifact `dist` uploaded, which release.yml downloads by that ID."
+        value: ${{ jobs.dist.outputs.artifact-id }}
 
-permissions: {}
+env:
+  UV_PYTHON: '3.14'
 
+permissions:
+  contents: read
+
+# GitHub's `bash` shell runs with -eo pipefail, so a failing command inside a pipe fails its step.
+defaults:
+  run:
+    shell: bash
+
+# A pull request's newer push cancels its older run. A push to main gets a group of its own commit, so no later push
+# cancels or replaces its run: tag.yml tags a release merge only after that merge's own run succeeded.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+# Bound every job rather than letting a lost runner consume GitHub's six-hour limit.
 jobs:
-  test:
-    runs-on: ubuntu-24.04
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - run: uv run --frozen ruff format --check .
+      - run: uv run --frozen ruff check .
+      - run: uv run --frozen python scripts/trace_check.py
+      # The layering contracts are in pyproject.toml.
+      - run: uv run --frozen python scripts/duplicate_check.py
+      - run: uv run --frozen lint-imports
+      # Apply the same complexity and dead-code checks as the local hooks.
+      - run: uv run --frozen pre-commit run complexity --all-files
+      - run: uv run --frozen pre-commit run dead-code --all-files
+
+  types:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - run: uv run --frozen basedpyright
+
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.14', '3.15']
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      - name: The environment runs the matrix Python
+        env:
+          PY: ${{ matrix.python }}
+        run: |
+          uv run --frozen python - <<'EOF'
+          import os, sys
+          version = sys.version.split()[0]
+          print('python', version)
+          assert version.startswith(os.environ['PY'] + '.'), version
+          EOF
+      - if: matrix.python != '3.14'
+        run: uv run --frozen pytest
+      - name: Tests with branch coverage
+        if: matrix.python == '3.14'
+        run: uv run --frozen pytest --cov=terminology_semantic_index --cov=scripts --cov-branch --cov-report=
+      - if: matrix.python == '3.14'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-tests
+          path: .coverage
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  # Every pre-commit hook on every file. gitleaks' hook scans staged changes only, which here is nothing; the `secrets`
+  # job scans the history.
+  pre-commit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - run: uv run --frozen pre-commit run --all-files --show-diff-on-failure
+
+  # Check the contributor commit range and, on pull requests, the title that becomes the squash subject.
+  # A push checks before..after; if the base is absent, use the head's first parent.
+  commits:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - name: Validate commit headers and the pull request squash subject
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: uv run --frozen python scripts/check_commits.py "$HEAD_SHA" "$BASE"
+      # A contributor commit must declare a break. On a pull request, the title also needs a bang
+      # because the squash commit has a blank body and discards contributor footers.
+      - name: A break of the public API is declared
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: uv run --frozen python scripts/check_api.py "$HEAD_SHA" "$BASE"
+
+  # A version change in a pull request to main needs git-cliff's version and a dated changelog entry.
+  # Apply the condition to the step, not the job: gate must not pass a skipped job.
+  release-version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: A new version is git-cliff's, with a dated CHANGELOG section
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        # The merge ref's first parent is the base this merge was built on; the event's base.sha can be stale.
+        run: |
+          uv run --frozen --only-group release --python 3.14 python scripts/check_release.py pr "$(git rev-parse HEAD^1)"
+
+  # The documentation site builds in strict mode: a link to a missing page or heading fails it (scripts/docs_site.py).
+  # Nothing is uploaded or deployed here; release.yml builds the site again from the tag and deploys it.
+  docs-site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: The site builds with every link and anchor resolved
+        run: uv run --frozen --only-group docs python scripts/docs_site.py "$RUNNER_TEMP/docs"
+
+  # gitleaks over every commit on every branch and tag. The pre-commit hook scans only what is staged, which in CI is
+  # nothing; this job scans what a push publishes. The release binary is checked against its published SHA-256.
+  # GITLEAKS_VERSION, GITLEAKS_SHA256 and the gitleaks rev in .pre-commit-config.yaml move together.
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GITLEAKS_VERSION: '8.30.1'
+      GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install gitleaks
+        run: |
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          release="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}"
+          curl -sSfL -o "$archive" "$release/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP" gitleaks
+      - run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=--all .'
+
+  install-isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv build --wheel --out-dir "$RUNNER_TEMP/dist"
+      - name: Import the library with no other packages installed
+        working-directory: ${{ runner.temp }}
+        run: |
+          uv venv -q -p 3.14 own
+          uv pip install -q -p own --no-index dist/*.whl
+          own/bin/python -I - <<'EOF'
+          from importlib.metadata import distributions
+          from pathlib import Path
+          import terminology_semantic_index
+
+          where = Path(terminology_semantic_index.__file__)
+          assert 'site-packages' in where.parts, where
+          assert {item.metadata['Name'] for item in distributions()} == {'terminology-semantic-index'}
+          EOF
+
+  # Builds the sdist, and the wheel from that sdist, as a release does, and uploads both. A release publishes these
+  # two files (release.yml), so the job restores no cache. It checks nothing itself: the build backend and its
+  # dependencies are installed unpinned and run in this job, so `dist-check` judges the files from a job they never
+  # ran in.
+  dist:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv build --out-dir dist
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: |
+            dist/*.tar.gz
+            dist/*.whl
+          if-no-files-found: error
+          retention-days: 35 # Publication can wait up to 30 days for PyPI approval.
+
+  # Checks the two files `dist` uploaded, the same artefact a release publishes, against a fresh checkout of the same
+  # commit: scripts/check_dist.py compares their names, metadata, members and contents with what git holds, and the
+  # wheel must install into an empty environment and import from there. Nothing here builds the project, so the
+  # build backend does not run in this job.
+  dist-check:
+    needs: dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      # By the ID `dist` reported, as release.yml downloads it: an artifact uploaded later under the same name (with
+      # `overwrite`) has another ID, and the download checks the files against the digest the upload recorded.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.dist.outputs.artifact-id }}
+          path: dist
+      - run: uv run --no-project --python 3.14 python scripts/check_dist.py dist dist
+      # check_dist.py has tied the wheel's file name to the version in the source; here the installed metadata and
+      # `__version__` must both be the version in that name.
+      - name: The wheel installs into an empty environment and imports from there
+        working-directory: ${{ runner.temp }}
+        env:
+          DIST: ${{ github.workspace }}/dist
+        run: |
+          wheel=$(ls "$DIST"/*.whl)
+          uv venv -q -p 3.14 clean
+          uv pip install -q -p clean "$wheel"
+          WHEEL="$wheel" clean/bin/python - <<'EOF'
+          from importlib.metadata import version
+          import os
+          from pathlib import Path
+          import terminology_semantic_index
+          where = terminology_semantic_index.__file__
+          assert 'site-packages' in where, where  # the installed wheel, not the checkout
+          stated = version('terminology-semantic-index')
+          assert terminology_semantic_index.__version__ == stated, (terminology_semantic_index.__version__, stated)
+          wheel = Path(os.environ['WHEEL']).name
+          assert wheel == f'terminology_semantic_index-{stated}-py3-none-any.whl', (wheel, stated)
+          print(f'{wheel}: installed, imports from {where}, version {stated}')
+          EOF
+
+  # With no runtime dependencies, Python is the only supported minimum to exercise outside the lock.
+  minimum-versions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv venv -p 3.14 .venv-min
+      - run: uv pip install -p .venv-min -e . --group dev --group release
+      - run: uv pip check -p .venv-min
+      - name: Check the minimum interpreter and zero runtime dependencies
+        run: |
+          .venv-min/bin/python - <<'EOF'
+          from importlib.metadata import metadata
+          import sys
+
+          installed = metadata('terminology-semantic-index')
+          assert installed['Requires-Python'] == '>=3.14'
+          assert sys.version_info[:2] == (3, 14), sys.version
+          assert not installed.get_all('Requires-Dist')
+          EOF
+      - run: .venv-min/bin/python -m pytest
+
+  coverage:
+    needs: tests
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
-    outputs:
-      dist-artifact-id: ${{ steps.dist.outputs.artifact-id }}
+      id-token: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # The tag check needs the ancestry of main.
           persist-credentials: false
-      # actionlint does not yet accept the explicit self-repository reference.
-      - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
-      - name: Validate release tag and commit
-        if: github.ref_type == 'tag'
+          fetch-depth: 0 # diff-cover compares with the base
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-tests
+          path: .
+      - name: Report coverage and enforce coverage of the changed lines
         env:
-          TAG: ${{ github.ref_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          set -euo pipefail
-          version=$(pdm run python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$TAG" == "v$version" ]]; then
-            echo '::error::The tag must be v followed by the declared X.Y.Z package version.'
-            exit 1
+          test -s .coverage
+          uv run --frozen coverage report
+          uv run --frozen coverage xml
+          if [ -z "$BASE" ] || [ "$BASE" = 0000000000000000000000000000000000000000 ]; then
+            echo "This event names no base commit (a new branch or tag, or a manual run): comparing with HEAD~1."
+            BASE=HEAD~1
           fi
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo '::error::The tagged commit must be in the history of origin/main.'
-            exit 1
-          fi
-      - run: pdm run pre-commit run --all-files
-      - run: pdm run test
-      - run: pdm run docs-build
-      - run: pdm build --no-isolation
-      - name: Import the wheel outside the checkout
+          uv run --frozen diff-cover coverage.xml --compare-branch="$BASE" --fail-under=95
+      # Only the advisory upload may fail; its OIDC and preflight run before the uploader's flag applies.
+      - name: Upload the coverage to Codecov
+        if: github.ref_type != 'tag'
+        continue-on-error: true
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          use_oidc: true
+          files: coverage.xml
+          fail_ci_if_error: false
+
+  # The required status check on main. Runs even when a needed job failed, was cancelled or was skipped; passes only
+  # if every needed job (every matrix leg included) succeeded.
+  gate:
+    if: always()
+    needs:
+      [lint, types, tests, pre-commit, commits, release-version, docs-site, secrets, install-isolation, dist, dist-check,
+       minimum-versions, coverage]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      passed: ${{ steps.passed.outputs.passed }}
+    steps:
+      - name: Every needed job succeeded
+        env:
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          set -euo pipefail
-          python -m venv "$RUNNER_TEMP/wheel-smoke"
-          python_bin="$RUNNER_TEMP/wheel-smoke/bin/python"
-          "$python_bin" -m pip install --no-deps --no-index dist/*.whl
-          cd "$RUNNER_TEMP"
-          "$python_bin" -I -c 'from terminology_semantic_index import __version__; print(__version__)'
-      - name: Retain the tested tag distribution for publication
-        if: github.ref_type == 'tag'
-        id: dist
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: dist
-          path: dist/
-          if-no-files-found: error
-      - name: Retain the built tag documentation for deployment
-        if: github.ref_type == 'tag'
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
-        with:
-          path: site/
-          retention-days: 35 # PyPI environment approval may take up to 30 days.
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$RESULTS" | jq -e 'length > 0 and all(.[]; .result == "success")' > /dev/null
+      # Runs only when the step above succeeded. release.yml publishes only on this output.
+      - id: passed
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"

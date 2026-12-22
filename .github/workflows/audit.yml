@@ -1,32 +1,51 @@
 name: Audit
 
+# Checks every package uv.lock pins (all dependency groups) against the OSV advisory database. An advisory
+# appears without any commit here, so the daily run is the trigger that matters; a pull request runs it only when it
+# changes the lock or this file. In a public repository GitHub disables scheduled workflows after 60 days without
+# repository activity, and re-enabling is a manual step.
+#
+# Deliberately not a required check and not part of ci.yml's `gate`: it can turn red with no change in the
+# repository. The development lock is not part of the installed wheel.
+#
+# When it fails:
+# - A fixed version exists: run `uv lock --upgrade-package <name>` and submit a pull request.
+# - No fixed version exists yet: add the advisory's ID to `ignore-until-fixed` under `[tool.uv.audit]` in
+#   pyproject.toml, with a comment saying why. The audit reports it again once a fix is published.
+# - The advisory does not apply here: add its ID to `ignore` in the same table, with the reason.
+# After a fix, a manual run (workflow_dispatch) shows the result without a commit.
+#
+# `uv audit` is experimental and this job installs the latest uv, so a uv release can change or break the command.
 on:
   pull_request:
-    branches: [main]
+    paths: [uv.lock, .github/workflows/audit.yml]
   push:
     branches: [main]
   schedule:
-    - cron: '17 6 * * 1'
+    - cron: '23 5 * * *'
   workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  pip-audit:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # actionlint does not yet accept the explicit self-repository reference.
-      - uses: ./.github/actions/setup # zizmor: ignore[self-repository]
-      - name: Audit the locked dependency groups
-        run: |
-          set -euo pipefail
-          pdm export -G :all --without-hashes --no-extras -o "$RUNNER_TEMP/locked.txt"
-          # Keep dependencies for other platforms in scope; strip markers after export.
-          sed 's/;.*//' "$RUNNER_TEMP/locked.txt" > "$RUNNER_TEMP/audit.txt"
-          pdm run pip-audit -r "$RUNNER_TEMP/audit.txt" --no-deps --disable-pip --strict
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      # --locked also fails when uv.lock no longer matches pyproject.toml.
+      - run: uv audit --locked
