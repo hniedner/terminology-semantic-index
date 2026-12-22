@@ -98,7 +98,7 @@ class IndexManifest:
     unclassified_source_build: str | None = None
     # Commit, content hash or algorithm name the build was embedded with; None when unknown.
     embedding_revision: str | None = None
-    # The passing report this build was activated on; evaluation_report is always the latest one.
+    # The passing report that admits this build again; evaluation_report is always the latest one.
     admission_report: dict[str, object] | None = None
 
     @classmethod

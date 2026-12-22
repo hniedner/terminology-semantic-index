@@ -24,6 +24,7 @@ import pytest
 
 from terminology_semantic_index.embeddings import EmbeddingProvider
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+from terminology_semantic_index.errors import IndexBuildError
 from terminology_semantic_index.errors import IndexEvaluationError
 from terminology_semantic_index.errors import NoActiveIndexError
 from terminology_semantic_index.evaluation import EvaluationOptions
@@ -498,7 +499,7 @@ def test_only_a_recognised_build_classification_can_record_a_report(
     ('built_with', 'measured_with', 'message'),
     [
         ('hashing-v1', None, 'names no embedding revision$'),
-        (None, 'hashing-v1', r'measured with embedding revision hashing-v1, but .* with an unknown revision\.'),
+        (None, 'hashing-v1', r'measured with embedding revision hashing-v1, but .* unknown revision; rebuild it'),
         (None, None, 'names no embedding revision$'),
         ('hashing-v1', 'hashing-v0', r'measured with embedding revision hashing-v0, but .* with hashing-v1\.'),
     ],
@@ -756,6 +757,34 @@ def test_each_failed_report_on_an_admitted_build_is_announced(tmp_path: Path, ol
     assert regressions(events) == [
         {'build_id': candidate.build_id, 'evaluation_version': version} for version in ('fixture-v2', 'fixture-v3')
     ]
+
+
+def test_a_regression_is_announced_after_its_report_is_stored(tmp_path: Path) -> None:
+    seen: list[object] = []
+
+    def look(name: str, details: dict[str, object]) -> None:
+        if name == 'index_evaluation_regressed':
+            [build] = LocalIndex(tmp_path).list_builds()
+            seen.append((build.build_id == details['build_id'], report_for(build)['evaluation_version']))
+
+    store = LocalIndex(tmp_path, on_event=look)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    _ = store.activate(candidate.build_id)
+    _ = evaluate_build(store, provider, regressed_dataset(), candidate.build_id)
+
+    assert seen == [(True, 'fixture-v2')]
+
+
+def test_a_report_that_states_another_revision_than_the_build_is_not_recorded(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    evaluated = evaluated_candidate(store, provider)
+
+    with pytest.raises(IndexBuildError, match='Evaluation identity does not match'):
+        _ = store.record_evaluation(evaluated.build_id, report_for(evaluated) | {'embedding_revision': 'hashing-v0'})
+
+    assert store.list_builds() == [evaluated]
 
 
 @pytest.mark.parametrize('build_kind', ['production', 'sample', 'legacy'])

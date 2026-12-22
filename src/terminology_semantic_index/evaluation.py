@@ -219,10 +219,15 @@ def _require_measured_revision(dataset: EvaluationSet, manifest: IndexManifest) 
     measured, embedded = dataset.embedding_revision, manifest.embedding_revision
     if measured is None:
         raise IndexEvaluationError(f'Evaluation set {dataset.version} names no embedding revision')
+    if embedded is None:
+        raise IndexEvaluationError(
+            f'Evaluation set {dataset.version} was measured with embedding revision {measured}, but build '
+            f'{manifest.build_id} has an unknown revision; rebuild it with a provider that reports one'
+        )
     if measured != embedded:
         raise IndexEvaluationError(
             f'Evaluation set {dataset.version} was measured with embedding revision {measured}, '
-            f'but the build was embedded with {embedded or "an unknown revision"}. ' + evaluation_next_step(manifest)
+            f'but the build was embedded with {embedded}. ' + evaluation_next_step(manifest)
         )
 
 

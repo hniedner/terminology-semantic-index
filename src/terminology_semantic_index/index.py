@@ -525,9 +525,7 @@ class LocalIndex:
         with self._connect() as conn:
             _ = conn.execute('BEGIN IMMEDIATE')
             manifest = _completed_manifest(conn, build_id)
-            identity = evaluation_identity(manifest)
-            if any(report.get(key) != value for key, value in identity.items()):
-                raise IndexBuildError('Evaluation identity does not match the candidate build')
+            _require_report_identity(manifest, report)
             updated = replace(
                 # A build activated before admission reports existed has its evidence only in the report replaced here.
                 _with_admission(manifest) if manifest.active else manifest,
@@ -964,6 +962,14 @@ def evaluation_identity(manifest: IndexManifest) -> dict[str, object]:
         'embedding_dimensions': manifest.embedding_dimensions,
         'concept_count': manifest.concept_count,
     }
+
+
+def _require_report_identity(manifest: IndexManifest, report: dict[str, object]) -> None:
+    # Reports written before the revision was recorded lack its key; one that states a revision must state the build's.
+    stated = {'embedding_revision': manifest.embedding_revision} | report
+    expected = evaluation_identity(manifest) | {'embedding_revision': manifest.embedding_revision}
+    if any(stated.get(key) != value for key, value in expected.items()):
+        raise IndexBuildError('Evaluation identity does not match the candidate build')
 
 
 def _manifest(row: sqlite3.Row) -> IndexManifest:
