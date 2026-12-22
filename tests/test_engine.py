@@ -91,7 +91,8 @@ def test_reopens_reference_database_and_keeps_scores_paging_and_identity(tmp_pat
     provider = HashingEmbeddingProvider()
     store = LocalIndex(tmp_path)
     manifest = store.verify_active(provider)
-    assert manifest.to_dict() == cast('dict[str, object]', expected['identity']) | {'active': True}
+    identity = cast('dict[str, object]', expected['identity'])
+    assert manifest.to_dict() == identity | {'active': True, 'admission_report': None}
     assert pages(store, provider, manifest.build_id) == expected['initial_pages']
     with pytest.raises(IndexIdentityError) as rejected:
         _ = store.search_page(PageQuery('alpha', 2, 'bm25'), provider, pin=SearchPin('other'))
