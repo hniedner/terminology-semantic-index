@@ -47,6 +47,15 @@ def test_release_date_is_preserved_in_the_identity_record_but_does_not_gate_page
         assert list(records) == [FIRST, SECOND]
 
 
+def test_release_repr_keeps_the_concrete_type_name() -> None:
+    class DerivedRelease(SourceRelease):
+        pass
+
+    assert repr(DerivedRelease('source', 'version')).endswith(
+        ".DerivedRelease(source='source', version='version', date=None)"
+    )
+
+
 def test_progress_is_reported_every_tenth_page_and_at_completion() -> None:
     total = 11
     rows = tuple(SourceRecord(str(number), ()) for number in range(total))

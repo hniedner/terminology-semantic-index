@@ -3,10 +3,12 @@
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterator
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import field
 import json
+from reprlib import recursive_repr
 from tempfile import TemporaryFile
 from typing import TextIO
 from typing import TypedDict
@@ -36,8 +38,9 @@ class SourceRelease:
     date: str | None = None
 
     @override
+    @recursive_repr()
     def __repr__(self) -> str:
-        return f'SourceRelease(source={self.source!r}, version={self.version!r}, date={self.date!r})'
+        return f'{type(self).__qualname__}(source={self.source!r}, version={self.version!r}, date={self.date!r})'
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,7 +137,7 @@ def _progress(callback: Callable[[int, int, int], None] | None, pages: int, size
 
 class _RecordFields(TypedDict):
     key: str
-    fields: tuple[tuple[str, str], ...] | list[tuple[str, str]]
+    fields: Sequence[Sequence[str]]
     preferred_field: str | None
     status: str | None
     payload: dict[str, object]
