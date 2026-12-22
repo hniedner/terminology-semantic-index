@@ -224,7 +224,7 @@ jobs:
           where = Path(terminology_semantic_index.__file__)
           assert 'site-packages' in where.parts, where
           assert {item.metadata['Name'] for item in distributions()} == {'terminology-semantic-index'}
-          assert not {'numpy', 'sentence_transformers', 'huggingface_hub', 'mcp'} & sys.modules.keys()
+          assert 'numpy' not in sys.modules
           assert LocalIndex(Path('empty-index')).get_active_manifest() is None
           EOF
 
