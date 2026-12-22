@@ -48,7 +48,8 @@ and development.
   whose field rows do not match its vectors raises `IndexStorageError`; it is not repaired.
 - **Limits:** one release per build, at most one name and one status text per record, and no
   search filter other than the status. A record key can be any nonempty text without NUL
-  characters. See also the [limits on records](operations.md#limits-on-records).
+  characters. See also the [limits on records](operations.md#limits-on-records) and the
+  [current limits](adopting.md#current-limits) of the package.
 
 ## Embedding provider
 
@@ -89,13 +90,13 @@ provider and activate the result; a production build needs a new evaluation firs
 release, and state the terminology, provider, model, revision and dimensions together with floors
 measured on that build. Load it with `evaluation_sets.load_set` and pass it to `evaluate_build`.
 
-These values belong to the engine and cannot be configured, because the floors are measured with
-them: the hybrid weights (0.55 for BM25, 0.45 for the vector score), the top score for a query
-that equals a record's name, the first 64 words of a query that BM25 matches (parts joined by a
-hyphen or an underscore are words of their own), Hit@5 and the ten ranks that `evaluate_build`
-scores. The number of records per embedding call (64) and the largest evaluation cutoff (1,000)
-are fixed too. The engine's results do not depend on them, but a model can return slightly
-different numbers for another batch.
+These values are fixed in this release, because the packaged floors were measured with them: the
+hybrid weights (0.55 for BM25, 0.45 for the vector score), the top score for a query that equals
+a record's name, the first 64 words of a query that BM25 matches (parts joined by a hyphen or an
+underscore are words of their own), Hit@5 and the ten ranks that `evaluate_build` scores. The
+number of records per embedding call (64) and the largest evaluation cutoff (1,000) are fixed
+too. The engine's results do not depend on them, but a model can return slightly different
+numbers for another batch.
 
 ## Where a store can live
 

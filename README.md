@@ -65,4 +65,5 @@ wheel in a separate environment.
 
 - **Release:** The owner tags the SHA reported by [Tag](.github/workflows/tag.yml). The [release workflow](.github/workflows/release.yml) publishes after PyPI approval and deploys Pages for final releases. See [release steps](CONTRIBUTING.md#maintainer-settings).
 - **Operation:** [Run a store safely](docs/operations.md) describes how to copy, serve and replace a store.
+- **Adoption:** [Adopt this package](docs/adopting.md) lists what an application supplies and the current limits.
 - **Security:** Report vulnerabilities privately through the [security policy](SECURITY.md), not in a public issue or PR.
