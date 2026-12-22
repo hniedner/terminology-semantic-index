@@ -32,7 +32,11 @@ PAGES = {'docs/index.md': 'index.md'}
 # line holding a fence at least as long as its own (a backtick fence's opening line holds no other backtick), or a code
 # span: a run of backticks that no backslash escapes, closed by a run of the same length within the paragraph. A link
 # wrongly left alone fails the strict build only when it is relative (a GitHub URL passes), and a wrongly rewritten one
-# never does, so code ends where CommonMark ends it, no later.
+# never does, so what counts as code follows Zensical's renderer (pymdownx.superfences), not CommonMark: a fence that
+# is never closed is not code, and its links are live on the site. The two still differ on unusual fences. Seen with
+# Zensical 0.1.6, among others: a link in a `~~~` fence inside a block quote is rewritten although the site shows it as
+# text; a link is left alone although the site shows it as live when the closing line is longer than the opening line,
+# or, for a `~~~` fence, shorter. The tests pin this script, not the renderer.
 FENCE = r'^[ \t]*(?:(?P<fence>`{3,})[^`\n]*|(?P<tilde>~{3,})[^\n]*)\n.*?^[ \t]*(?:(?P=fence)`*|(?P=tilde)~*)[ \t]*$'
 SPAN = r'(?<![`\\])(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)'
 PATTERN = re.compile(
