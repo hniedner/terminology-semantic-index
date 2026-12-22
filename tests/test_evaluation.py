@@ -151,6 +151,22 @@ def test_default_judgments_work_at_the_index_limit_without_embedding_the_query(t
     assert len(exact) == 1 and exact[0].ranked_codes == ('C3262',)
 
 
+@pytest.mark.parametrize('iterator_input', [False, True], ids=['list', 'iterator'])
+def test_evaluation_options_keep_their_ordered_modes_across_uses(tmp_path: Path, iterator_input: bool) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    _ = store.upsert_concepts([concept('C1', 'alpha')], None, provider)
+    modes = ['BM25', 'bm25']
+    options = EvaluationOptions(iter(modes) if iterator_input else modes)
+    queries = [GoldQuery('alpha', ('C1',))]
+
+    first = evaluate_retrieval(store, provider, queries, options=options)
+    modes.append('vector')
+    second = evaluate_retrieval(store, provider, queries, options=options)
+    assert [result.mode for result in first] == ['BM25', 'bm25']
+    assert second == first
+
+
 @pytest.mark.parametrize('field', ['release', 'embedding_provider', 'embedding_model', 'embedding_dimensions'])
 def test_calibration_identity_mismatch_never_commits_a_report(tmp_path: Path, field: str) -> None:
     store = LocalIndex(tmp_path)

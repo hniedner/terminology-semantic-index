@@ -43,6 +43,7 @@ class EvaluationOptions:
             raise ValueError('Evaluation limit must be an integer of at least five for Hit@5')
         if self.limit > _MAX_EVALUATION_LIMIT:
             raise ValueError(f'Search limit must be between 1 and {_MAX_EVALUATION_LIMIT}')
+        object.__setattr__(self, 'modes', tuple(self.modes))
 
 
 _DEFAULT_OPTIONS = EvaluationOptions()

@@ -24,6 +24,7 @@ not load models. It includes a deterministic hashing provider for offline tests 
    come from [MCP 954ffd68](https://github.com/CBIIT/nci-sip-mcp/tree/954ffd687bb768a74010e9a64a9a916bcce1c10c/src/nci_sip_mcp/data).
 2. **Rank:** `evaluate_retrieval` ranks an active or explicitly selected completed build with
    the caller's provider. `EvaluationOptions` selects the build, scoring modes, and cutoff.
+   It stores the ordered modes at construction, so callers can reuse the same options.
    It records per-query rankings and Hit@1, Hit@5 and mean reciprocal
    rank. A miss contributes zero without shrinking the denominator. The default limit is ten.
    BM25 does not need NumPy; vector and hybrid modes need `index`.
