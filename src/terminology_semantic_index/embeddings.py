@@ -12,14 +12,20 @@ from typing import override
 
 
 class EmbeddingProvider(ABC):
+    """The caller's model. A build stores this identity, and searches and evaluations must match it.
+
+    ``name`` is the kind of provider and ``model`` the public name of the model, never the place it was loaded from.
+    ``revision`` stands for everything else that changes a vector: the weights and how they are used, such as pooling,
+    normalisation, maximum length, precision or a text prefix. It is None when it is not known.
+    """
+
     name: str
     model: str
-    # Commit, content hash or algorithm name of the model in use; None when unknown.
     revision: str | None = None
 
     @abstractmethod
     def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
-        """Return one vector per text, all of one length."""
+        """Return one vector per text, in order and all of one length, for however many texts are passed."""
 
 
 class HashingEmbeddingProvider(EmbeddingProvider):
