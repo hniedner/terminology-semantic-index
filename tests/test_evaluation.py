@@ -201,15 +201,25 @@ def test_invalid_evaluation_requests_raise_before_search(
         _ = evaluate_retrieval(LocalIndex(tmp_path), HashingEmbeddingProvider(), queries, options=options)
 
 
-def test_default_judgments_work_at_the_index_limit_without_embedding_the_query(tmp_path: Path) -> None:
+def test_judgments_work_at_the_index_limit_without_embedding_the_query(tmp_path: Path) -> None:
     # The supplied vectors cover the indexed fields only; the base evaluator needs no query vector for BM25.
     store = LocalIndex(tmp_path)
     provider = RecordedProvider({'Neoplasm': [1.0, 0.0]}, name='fixture', model='recorded')
     _ = store.upsert_concepts([concept('C3262', 'Neoplasm')], None, provider)
-    [result] = evaluate_retrieval(store, provider, options=EvaluationOptions(('BM25',), 1000))
-    assert (result.mode, result.limit, result.query_count) == ('BM25', 1000, 12)
-    exact = [query for query in result.per_query if query.query.lower() == 'neoplasm']
-    assert len(exact) == 1 and exact[0].ranked_codes == ('C3262',)
+    queries = [GoldQuery('neoplasm', ('C3262',))]
+    [result] = evaluate_retrieval(store, provider, queries, options=EvaluationOptions(('BM25',), 1000))
+    assert (result.mode, result.limit, result.query_count) == ('BM25', 1000, 1)
+    assert result.per_query[0].ranked_codes == ('C3262',)
+
+
+def test_evaluate_retrieval_has_no_default_judgments(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    _ = store.upsert_concepts([concept('C3262', 'Neoplasm')], None, provider)
+    untyped = cast('Callable[..., object]', evaluate_retrieval)
+
+    with pytest.raises(TypeError, match='gold_queries'):
+        _ = untyped(store, provider)
 
 
 @pytest.mark.parametrize('iterator_input', [False, True], ids=['list', 'iterator'])
@@ -293,29 +303,12 @@ def test_a_run_whose_build_is_removed_meanwhile_is_refused(tmp_path: Path) -> No
         _ = evaluate_retrieval(store, provider, queries, options=EvaluationOptions(('vector',)))
 
 
-@pytest.mark.parametrize(
-    'judgments', [[GoldQuery('alpha', ('C1',))], None], ids=['explicit-judgments', 'default-judgments']
-)
-def test_evaluation_without_an_active_build_is_refused_before_embedding(
-    tmp_path: Path, judgments: list[GoldQuery] | None
-) -> None:
+def test_evaluation_without_an_active_build_is_refused_before_embedding(tmp_path: Path) -> None:
     provider = ObservedProvider()
+    judgments = [GoldQuery('alpha', ('C1',))]
     with pytest.raises(NoActiveIndexError):
         _ = evaluate_retrieval(LocalIndex(tmp_path), provider, judgments, options=EvaluationOptions(('vector',)))
     assert provider.texts == []
-
-
-@pytest.mark.parametrize('selected', [False, True], ids=['active-build', 'selected-build'])
-def test_default_ncit_judgments_refuse_a_build_of_another_terminology(tmp_path: Path, selected: bool) -> None:
-    store = LocalIndex(tmp_path)
-    provider = HashingEmbeddingProvider()
-    build = store.build([concept('C3262', 'Neoplasm', 'mondo')], None, provider)
-    if not selected:
-        _ = store.activate(build.build_id)
-    options = EvaluationOptions(('bm25',), build_id=build.build_id if selected else None)
-
-    with pytest.raises(IndexEvaluationError, match='judges ncit, but the build holds mondo'):
-        _ = evaluate_retrieval(store, provider, options=options)
 
 
 @pytest.mark.parametrize('test_only', [True, False], ids=['test-only', 'measured'])

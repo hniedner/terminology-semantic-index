@@ -1,12 +1,10 @@
-"""Published calibration evidence and the versioned-set parser contract."""
+"""The generic versioned-set parser and value contract; the NCIt calibrations are in test_ncit.py."""
 
 from dataclasses import replace
-from hashlib import sha256
-from importlib.resources import as_file
 from importlib.resources import files
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING
+import re
 
 import pytest
 
@@ -15,78 +13,6 @@ from terminology_semantic_index.evaluation_sets import GoldQuery
 from terminology_semantic_index.evaluation_sets import MetricFloor
 from terminology_semantic_index.evaluation_sets import load_set
 from terminology_semantic_index.evaluation_sets import parse_set
-from terminology_semantic_index.evaluation_sets import production_set
-
-if TYPE_CHECKING:
-    from importlib.resources.abc import Traversable
-
-NCIT_BINDING = {'terminology': 'ncit', 'embedding_revision': '090663c3ae57bf35ffe4d0d468a2a88d03051a4d'}
-_MEASURED = f'terminology ncit and embedding revision {NCIT_BINDING["embedding_revision"]}; it accepts no other$'
-
-
-def _calibration(release: str) -> Traversable:
-    return files('terminology_semantic_index').joinpath('data', f'ncit-{release}-sapbert-v1.json')
-
-
-@pytest.fixture
-def report() -> dict[str, object]:
-    receipt = Path(__file__).with_name('fixtures') / 'evaluation' / 'ncit-26.11e-sapbert-v1-report.json'
-    return json.loads(receipt.read_text(encoding='utf-8'))
-
-
-@pytest.mark.parametrize(
-    ('release', 'pinned_sha256'),
-    [
-        ('26.09d', '9acdeb91640da19765b65a685adbcb0a0b8702b5e787dffb1c43ba0434e0a0b2'),
-        ('26.11e', 'b9f9a03efd6d6af806490d06c544ff91af575fd0d91ed98306e550e72535f113'),
-    ],
-)
-def test_packaged_calibrations_match_pinned_bytes(release: str, pinned_sha256: str) -> None:
-    # MCP 954ffd687bb768a74010e9a64a9a916bcce1c10c:src/nci_sip_mcp/data/
-    assert sha256(_calibration(release).read_bytes()).hexdigest() == pinned_sha256
-
-
-def test_production_set_matches_recorded_build(report: dict[str, object]) -> None:
-    result = production_set()
-    build = report['build']
-    assert isinstance(build, dict)
-    manifest = build['manifest']
-    assert (manifest['concept_count'], manifest['active'], manifest['build_kind']) == (213_992, False, 'production')
-    assert (result.version, result.test_only) == ('ncit-26.11e-sapbert-v1', False)
-    assert (result.release, result.embedding_provider, result.embedding_model, result.embedding_dimensions) == (
-        manifest['release_version'],
-        manifest['embedding_provider'],
-        manifest['embedding_model'],
-        manifest['embedding_dimensions'],
-    )
-    assert (result.terminology, result.embedding_revision) == (
-        manifest['terminology'],
-        manifest['embedding_revision'],
-    )
-
-
-@pytest.mark.parametrize('release', ['26.09d', '26.11e'])
-def test_a_copy_of_a_packaged_calibration_stays_bound(tmp_path: Path, release: str) -> None:
-    path = tmp_path / 'copied.json'
-    _ = path.write_bytes(_calibration(release).read_bytes())
-    result = load_set(path)
-    assert (result.terminology, result.embedding_revision) == tuple(NCIT_BINDING.values())
-
-
-@pytest.mark.parametrize('key', ['terminology', 'embedding_revision'])
-@pytest.mark.parametrize('release', ['26.09d', '26.11e'])
-def test_a_packaged_version_accepts_only_its_own_binding(release: str, key: str) -> None:
-    payload = _sample_payload(version=f'ncit-{release}-sapbert-v1')
-    bound = parse_set(payload | {key: NCIT_BINDING[key]})
-    assert (bound.terminology, bound.embedding_revision) == tuple(NCIT_BINDING.values())
-    with pytest.raises(ValueError, match=_MEASURED):
-        parse_set(payload | {key: 'other'})
-
-
-@pytest.mark.parametrize('changes', [{'terminology': 'mondo'}, {'terminology': None}, {'embedding_revision': None}])
-def test_a_packaged_calibration_cannot_be_rebound_in_code(changes: dict[str, str | None]) -> None:
-    with pytest.raises(ValueError, match=_MEASURED):
-        replace(production_set(), **changes)
 
 
 @pytest.mark.parametrize(
@@ -105,40 +31,6 @@ def test_parse_set_keeps_the_optional_binding_keys(present: dict[str, str]) -> N
         present.get('terminology'),
         present.get('embedding_revision'),
     )
-
-
-@pytest.fixture
-def measurements(report: dict[str, object]) -> dict[str, dict[str, object]]:
-    results = report['results']
-    assert isinstance(results, list)
-    return {entry['mode']: entry for entry in results}
-
-
-def test_production_judgments_match_old_calibration_and_recorded_run(
-    measurements: dict[str, dict[str, object]],
-) -> None:
-    with as_file(_calibration('26.09d')) as path:
-        historical = load_set(path)
-    recorded = measurements['vector']['per_query']
-    assert isinstance(recorded, list)
-    measured_queries = tuple(GoldQuery(row['query'], tuple(row['expected_codes']), row['category']) for row in recorded)
-    assert production_set().queries == historical.queries == measured_queries
-
-
-@pytest.mark.parametrize(('mode', 'measured_mode'), [('semantic', 'vector'), ('hybrid', 'hybrid')])
-def test_production_floors_apply_recorded_engineering_margins(
-    mode: str, measured_mode: str, measurements: dict[str, dict[str, object]]
-) -> None:
-    floor = getattr(production_set(), mode)
-    recorded = measurements[measured_mode]
-    hit_at_5 = recorded['hit_at_5']
-    mrr_at_10 = recorded['mean_reciprocal_rank']
-    query_count = 12
-    assert recorded['query_count'] == query_count
-    assert isinstance(hit_at_5, float)
-    assert isinstance(mrr_at_10, float)
-    hit_count = round(hit_at_5 * query_count)
-    assert floor == MetricFloor((hit_count - 1) / query_count, mrr_at_10 - 0.05)
 
 
 def _query(**overrides: object) -> dict[str, object]:
@@ -280,10 +172,77 @@ def test_parse_set_rejects_invalid_judgments(overrides: dict[str, object], reaso
     assert str(caught.value) == f'Evaluation {reason}'
 
 
-@pytest.mark.parametrize('invalid', [True, 123, 'C', 'C0', 'C01', 'c1', 'C\u0661', 'C1\u0663', 'C1\n', 'C1x'])
-def test_parse_set_rejects_noncanonical_ncit_codes(invalid: object) -> None:
-    with pytest.raises(ValueError, match=r'^Evaluation expected_codes must contain NCIt concept codes$'):
-        parse_set(_sample_payload(queries=[_query(expected_codes=['C3262', invalid])]))
+@pytest.mark.parametrize('code', ['MONDO:0000001', 'C01', 'c1', 'two words'])
+def test_without_a_pattern_any_nonblank_text_is_a_code(code: str) -> None:
+    result = parse_set(_sample_payload(queries=[_query(expected_codes=[code, 'C1'])]))
+    assert result.queries[0].expected_codes == (code, 'C1')
+
+
+@pytest.mark.parametrize('options', [{}, {'code_pattern': re.compile('(?s).*')}], ids=['no-pattern', 'any-pattern'])
+@pytest.mark.parametrize('invalid', ['', ' \t\n', None, 1, True])
+def test_a_code_that_is_not_nonblank_text_is_refused_whatever_the_pattern(
+    options: dict[str, re.Pattern[str]], invalid: object
+) -> None:
+    with pytest.raises(ValueError, match=r'^Evaluation expected[ _]code') as caught:
+        parse_set(_sample_payload(queries=[_query(expected_codes=['C3262', invalid])]), **options)
+    assert 'NCIt' not in str(caught.value)
+
+
+# No anchors: only a complete match refuses the codes that merely start with, or hold, a match.
+_PATTERN = re.compile(r'x:[0-9]+', re.IGNORECASE)
+
+
+def _coded_payload(last: object) -> dict[str, object]:
+    queries = [_query(expected_codes=['x:1']), _query(query='other', expected_codes=['X:22', last])]
+    return _sample_payload(queries=queries)
+
+
+def test_a_code_pattern_accepts_the_codes_it_matches_completely() -> None:
+    result = parse_set(_coded_payload('x:333'), code_pattern=_PATTERN)
+    assert [query.expected_codes for query in result.queries] == [('x:1',), ('X:22', 'x:333')]
+
+
+@pytest.mark.parametrize('invalid', ['C3262', 'x:3y', 'ax:3', 'x:3\n'])
+def test_a_code_pattern_refuses_any_code_it_does_not_match_completely(invalid: str) -> None:
+    with pytest.raises(ValueError, match=r'expected[ _]code'):
+        parse_set(_coded_payload(invalid), code_pattern=_PATTERN)
+
+
+def test_load_set_applies_the_code_pattern(tmp_path: Path) -> None:
+    path = tmp_path / 'set.json'
+    _ = path.write_text(json.dumps(_coded_payload('x:333')), encoding='utf-8')
+    assert load_set(path, code_pattern=_PATTERN).queries[1].expected_codes == ('X:22', 'x:333')
+    _ = path.write_text(json.dumps(_coded_payload('x:3y')), encoding='utf-8')
+    with pytest.raises(ValueError, match=r'expected[ _]code'):
+        load_set(path, code_pattern=_PATTERN)
+
+
+_PACKAGED = ['ncit-26.09d-sapbert-v1', 'ncit-26.11e-sapbert-v1']
+
+
+@pytest.mark.parametrize(
+    'present', [{}, {'terminology': 'mondo', 'embedding_revision': 'abc'}], ids=['absent', 'other']
+)
+@pytest.mark.parametrize('version', _PACKAGED)
+def test_the_generic_parser_takes_a_packaged_version_as_stated(version: str, present: dict[str, str]) -> None:
+    result = parse_set(_sample_payload(version=version, **present))
+    assert (result.terminology, result.embedding_revision) == (
+        present.get('terminology'),
+        present.get('embedding_revision'),
+    )
+
+
+@pytest.mark.parametrize('version', _PACKAGED)
+def test_the_generic_loader_adds_no_binding_to_a_packaged_file(version: str) -> None:
+    packaged = files('terminology_semantic_index').joinpath('data', f'{version}.json')
+    result = load_set(Path(str(packaged)))
+    assert (result.version, result.terminology, result.embedding_revision) == (version, None, None)
+
+
+@pytest.mark.parametrize('version', _PACKAGED)
+def test_a_set_built_in_code_under_a_packaged_version_keeps_its_own_binding(version: str) -> None:
+    built = replace(_SET, version=version, terminology='mondo', embedding_revision='abc')
+    assert (built.terminology, built.embedding_revision) == ('mondo', 'abc')
 
 
 @pytest.mark.parametrize('mode', ['semantic', 'hybrid'])

@@ -17,14 +17,15 @@ not load models. It includes a deterministic hashing provider for offline tests 
 
 ## Evaluation and calibration
 
-1. **Load judgments:** `load_set` reads a versioned set and rejects incomplete or malformed
-   calibration. Sets and judgments built in code follow the same rules, except that they may hold
-   codes of any terminology. The retained set format accepts NCIt codes (`C` followed by digits,
-   with no leading zero). A set may name the `terminology` and `embedding_revision` it was measured
-   with. The two packaged versions accept only their own, wherever the set comes from.
-   `production_set()` selects the packaged `ncit-26.11e-sapbert-v1` set. `ncit-26.09d-sapbert-v1`
-   remains packaged for explicit historical evaluation. Both sets come from
-   [MCP 954ffd68](https://github.com/CBIIT/nci-sip-mcp/tree/954ffd687bb768a74010e9a64a9a916bcce1c10c/src/nci_sip_mcp/data).
+1. **Load judgments:** `evaluation_sets.load_set` reads a versioned set and rejects incomplete or
+   malformed calibration. Sets and judgments built in code follow the same rules. A caller can
+   pass a `code_pattern` that every expected code must match. A set may name the `terminology`
+   and `embedding_revision` it was measured with; `evaluate_build` needs both.
+   The `ncit` module loads NCIt sets: codes are `C` followed by digits, with no leading zero, and
+   the two packaged versions accept only the terminology and revision they were measured with.
+   `ncit.production_set()` selects the packaged `ncit-26.11e-sapbert-v1` set.
+   `ncit-26.09d-sapbert-v1` remains packaged for explicit historical evaluation. Both sets come
+   from [MCP 954ffd68](https://github.com/CBIIT/nci-sip-mcp/tree/954ffd687bb768a74010e9a64a9a916bcce1c10c/src/nci_sip_mcp/data).
 2. **Rank:** `evaluate_retrieval` ranks an active or explicitly selected completed build with
    the caller's provider. One run scores one build, even if another is activated meanwhile;
    if that build is removed, the next query of the run raises.
@@ -49,8 +50,9 @@ not load models. It includes a deterministic hashing provider for offline tests 
    the store emits `index_evaluation_regressed`. A build that was never activated is judged on
    its latest report. An inactive rollback target from a store written before this field existed
    has no `admission_report` until its next activation, so do not evaluate it again before then.
-   A package version from before this field drops it when it records an evaluation, so do not
-   evaluate with an older version once a store is in use with this one.
+   A package version from before this field drops it when it records an evaluation, and
+   does not write it when it activates one, so do not evaluate or activate with an older version
+   once a store is in use with this one.
 
 The shipped floors are engineering regression floors, not clinical or acceptance validation.
 The [26.11e full-corpus report](https://github.com/CBIIT/nci-sip-mcp/blob/954ffd687bb768a74010e9a64a9a916bcce1c10c/docs/evaluation/ncit-26.11e-sapbert-v1.json)

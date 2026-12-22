@@ -3,19 +3,17 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 import json
-from pathlib import Path
-import re
+from typing import TYPE_CHECKING
 from typing import TypeGuard
 from typing import cast
 
-__all__ = ['EvaluationSet', 'GoldQuery', 'MetricFloor', 'load_set', 'parse_set', 'production_set']
+if TYPE_CHECKING:
+    from pathlib import Path
+    import re
 
-_NCIT_CODE = re.compile(r'^C[1-9][0-9]*$')
-# The terminology and SapBERT commit each packaged set was measured with. The files are byte copies without these keys,
-# so they live here; the measurement records are linked from docs/index.md.
-_NCIT_SAPBERT = {'terminology': 'ncit', 'embedding_revision': '090663c3ae57bf35ffe4d0d468a2a88d03051a4d'}
-_BINDING_KEYS = frozenset(_NCIT_SAPBERT)
-_PACKAGED_BINDINGS = {'ncit-26.09d-sapbert-v1': _NCIT_SAPBERT, 'ncit-26.11e-sapbert-v1': _NCIT_SAPBERT}
+__all__ = ['EvaluationSet', 'GoldQuery', 'MetricFloor', 'load_set', 'parse_set']
+
+_BINDING_KEYS = frozenset({'terminology', 'embedding_revision'})
 
 
 def _text(value: object, label: str) -> str:
@@ -111,8 +109,7 @@ def _require_floors(*values: object) -> None:
 class EvaluationSet:
     """Judgments and floors, with the build identity the floors were measured on.
 
-    ``evaluate_build`` refuses a set without a ``terminology`` or an ``embedding_revision``. A packaged version accepts
-    only its own binding.
+    ``evaluate_build`` refuses a set without a ``terminology`` or an ``embedding_revision``.
     """
 
     version: str
@@ -139,13 +136,6 @@ class EvaluationSet:
         _ = _test_label(self.test_only)
         _ = _optional_text(self.terminology, 'terminology')
         _ = _optional_text(self.embedding_revision, 'embedding revision')
-        stated = {'terminology': self.terminology, 'embedding_revision': self.embedding_revision}
-        measured = _PACKAGED_BINDINGS.get(self.version, stated)
-        if stated != measured:
-            raise ValueError(
-                f'Evaluation set {self.version} was measured with terminology {measured["terminology"]} and '
-                f'embedding revision {measured["embedding_revision"]}; it accepts no other'
-            )
 
 
 def _floor(value: object) -> MetricFloor:
@@ -166,37 +156,27 @@ def _required_list(value: object, label: str) -> list[object]:
     return value
 
 
-def _code(value: object) -> str:
-    if not isinstance(value, str) or not _NCIT_CODE.fullmatch(value):
-        raise ValueError('Evaluation expected_codes must contain NCIt concept codes')
-    return value
+def _code(value: object, pattern: re.Pattern[str] | None) -> str:
+    code = _text(value, 'expected code')
+    if pattern is not None and not pattern.fullmatch(code):
+        raise ValueError(f'Evaluation expected_codes must match {pattern.pattern}')
+    return code
 
 
-def _codes(value: object) -> tuple[str, ...]:
-    return tuple(_code(code) for code in _required_list(value, 'expected_codes'))
-
-
-def _query(value: object) -> GoldQuery:
+def _query(value: object, pattern: re.Pattern[str] | None) -> GoldQuery:
     row = _object(value, {'query', 'expected_codes', 'category'}, 'query')
     return GoldQuery(
         _text(row['query'], 'query'),
-        _codes(row['expected_codes']),
+        tuple(_code(code, pattern) for code in _required_list(row['expected_codes'], 'expected_codes')),
         _text(row['category'], 'category'),
     )
 
 
-def _queries(value: object) -> tuple[GoldQuery, ...]:
-    return tuple(_query(row) for row in _required_list(value, 'queries'))
+def parse_set(value: object, *, code_pattern: re.Pattern[str] | None = None) -> EvaluationSet:
+    """Reject incomplete or mistyped judgments instead of scoring a smaller denominator.
 
-
-def _binding(row: dict[str, object], version: str) -> dict[str, str]:
-    """What the set was measured with; the packaged files do not say, so their versions are looked up."""
-    stated = {key: _text(row[key], key.replace('_', ' ')) for key in sorted(_BINDING_KEYS & row.keys())}
-    return _PACKAGED_BINDINGS.get(version, {}) | stated
-
-
-def parse_set(value: object) -> EvaluationSet:
-    """Reject incomplete or mistyped judgments instead of scoring a smaller denominator."""
+    ``code_pattern`` is the source's form of a code; every expected code must match it completely.
+    """
     stated = _BINDING_KEYS & value.keys() if _is_dict(value) else ()
     row = _object(
         value,
@@ -214,10 +194,9 @@ def parse_set(value: object) -> EvaluationSet:
         'set',
     )
     thresholds = _object(row['thresholds'], {'semantic', 'hybrid'}, 'thresholds')
-    version = _text(row['version'], 'version')
     return EvaluationSet(
-        version,
-        _queries(row['queries']),
+        _text(row['version'], 'version'),
+        tuple(_query(query, code_pattern) for query in _required_list(row['queries'], 'queries')),
         _floor(thresholds['semantic']),
         _floor(thresholds['hybrid']),
         _text(row['embedding_provider'], 'embedding provider'),
@@ -225,7 +204,7 @@ def parse_set(value: object) -> EvaluationSet:
         _dimensions(row['embedding_dimensions']),
         _text(row['release'], 'release'),
         _test_label(row['test_only']),
-        **_binding(row, version),
+        **{key: _text(row[key], key.replace('_', ' ')) for key in sorted(stated)},
     )
 
 
@@ -238,12 +217,7 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def load_set(path: Path) -> EvaluationSet:
+def load_set(path: Path, *, code_pattern: re.Pattern[str] | None = None) -> EvaluationSet:
     """Load an explicitly versioned set; malformed JSON never becomes an empty evaluation."""
     raw = cast('object', json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_keys))
-    return parse_set(raw)
-
-
-def production_set() -> EvaluationSet:
-    """The shipped engineering calibration, measured on full NCIt with SapBERT."""
-    return load_set(Path(__file__).with_name('data') / 'ncit-26.11e-sapbert-v1.json')
+    return parse_set(raw, code_pattern=code_pattern)
