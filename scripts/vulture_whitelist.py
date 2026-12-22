@@ -6,7 +6,7 @@ read by Vulture, not executed. Remove an entry when its consumer moves in.
 
 # pyright: reportUndefinedVariable=false, reportUnusedExpression=false
 
-create_embedding_provider  # MCP context.py:79 constructs the configured provider.
+HashingEmbeddingProvider  # MCP container_entry.py:63 derives the default hashing model name.
 public_message  # MCP invocation.py:142 projects a storage error without its local path.
 get_active_manifest  # MCP index_adapter.py:118 reads the serving snapshot.
 verify_active  # MCP container_entry.py:89 checks readiness without embedding.

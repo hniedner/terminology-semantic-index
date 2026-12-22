@@ -18,7 +18,5 @@ def test_installed_package_reports_the_declared_version_without_runtime_dependen
     assert __version__ == installed['Version'] == declared
     assert installed['Requires-Python'] == '>=3.14'
     assert installed['License-Expression'] == 'Apache-2.0'
-    requirements = installed.get_all('Requires-Dist', [])
-    assert requirements
-    assert all(re.search(r';\s*extra\s*==\s*[\"\'](?:index|embeddings)[\"\']$', line) for line in requirements)
-    assert set(installed.get_all('Provides-Extra', [])) == {'index', 'embeddings'}
+    assert installed.get_all('Requires-Dist', []) == ["numpy<3,>=2.5; extra == 'index'"]
+    assert installed.get_all('Provides-Extra', []) == ['index']

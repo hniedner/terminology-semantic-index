@@ -324,7 +324,7 @@ jobs:
           assert installed['Requires-Python'] == '>=3.14'
           assert sys.version_info[:2] == (3, 14), sys.version
           requires = installed.get_all('Requires-Dist') or []
-          assert all(re.search(r";\s*extra\s*==\s*['\"](?:index|embeddings)['\"]$", req) for req in requires), requires
+          assert all(re.search(r";\s*extra\s*==\s*['\"]index['\"]$", req) for req in requires), requires
           EOF
       - run: .venv-min/bin/python -m pytest
 

@@ -6,7 +6,8 @@
 
 The installed `terminology-semantic-index` package must expose `terminology_semantic_index.__version__`
 with the same value as its distribution metadata and declare no base runtime dependencies.
-NumPy and model dependencies are optional; importing the engine must not load them.
+NumPy is optional and importing the engine must not load it. The caller supplies the
+embedding provider; the package does not install or load a model.
 
 - **Reason:** Callers can identify an installed release without installing development tools.
 - **Priority:** must

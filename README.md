@@ -41,7 +41,7 @@ flowchart TD
 | Package scaffold | In place | [Python metadata and uv tooling](pyproject.toml), [locked dependencies](uv.lock), and [Apache-2.0](LICENSE). |
 | Quality gates | In place | [CI](.github/workflows/ci.yml) checks lint, tests and the built wheel. [Audit](.github/workflows/audit.yml), [dependency review](.github/workflows/dependency-review.yml) and CodeQL check dependencies and code. Scorecard is advisory. |
 | Release and docs path | In place | [Read-only tag report](.github/workflows/tag.yml) and [owner-tagged release](.github/workflows/release.yml) workflows. No PyPI release or Pages deployment yet. |
-| Snapshot build and exact search | In place | [SQLite engine](src/terminology_semantic_index/index.py) with preserved schema-6 scores and paging. The `index` extra enables vector and hybrid scoring; `embeddings` enables the model provider. |
+| Snapshot build and exact search | In place | The [SQLite engine](docs/index.md) preserves schema-6 scores and paging. Callers supply the embedder. The `index` extra enables vector and hybrid scoring. |
 | Evaluation and calibration | Planned | [Next extraction slice](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7936381343). The engine stores evaluation evidence and requires a passing report for production activation. |
 | Standalone NCIt source reader | Planned | [Read and verify EVS pages for one release](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7929025323). |
 

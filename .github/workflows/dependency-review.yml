@@ -23,9 +23,10 @@ jobs:
         with:
           fail-on-severity: low
           fail-on-scopes: runtime, development
+          # NumPy's compound licence includes Zlib and CC0-1.0.
           allow-licenses: >-
             MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-2-Clause-Views, BSD-3-Clause, 0BSD, ISC, PSF-2.0, Python-2.0,
-            Python-2.0.1, MPL-2.0, Unlicense
+            Python-2.0.1, MPL-2.0, Unlicense, Zlib, CC0-1.0
       - name: Fail on a dependency with no detected licence
         env:
           CHANGES: ${{ steps.review.outputs.invalid-license-changes }}

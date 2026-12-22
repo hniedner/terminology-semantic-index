@@ -15,7 +15,6 @@ from unittest.mock import patch
 import pytest
 
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
-from terminology_semantic_index.embeddings import create_embedding_provider
 from terminology_semantic_index.errors import IndexBuildError
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
@@ -324,16 +323,6 @@ def test_activation_reports_failed_pruning_then_retries_on_no_op(tmp_path: Path)
     no_op, remaining = store.activate_and_report(candidate.build_id)
     assert no_op == active and remaining == []
     assert [name for name, _ in events].count('index_activated') == 3
-
-
-def test_default_hashing_provider_can_build_without_model_loading(tmp_path: Path) -> None:
-    provider = create_embedding_provider('hashing', 'hashing')
-    built = LocalIndex(tmp_path).build(records(), DATE, provider, RELEASE)
-    assert (built.embedding_provider, built.embedding_model, built.embedding_revision) == (
-        'hashing',
-        'hashing-128',
-        'hashing-v1',
-    )
 
 
 def test_public_storage_error_does_not_expose_the_file_path(tmp_path: Path) -> None:
