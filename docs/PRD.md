@@ -41,6 +41,7 @@ Candidate activation and rollback must retain their current build and evaluation
 
 Offline evaluation must score caller-supplied embeddings, keep every judgment in the metric
 denominator, and persist only a complete report for the chosen build and matching calibration.
+A test-only calibration must not approve a production build.
 Preserve the versioned engineering judgments and measured floors without downloading a model.
 
 - **Reason:** A production snapshot needs reproducible evidence for its own release and embedding space.
