@@ -6,7 +6,9 @@ the version under test.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from collections.abc import Mapping
+from collections.abc import Sequence
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import FrozenInstanceError
@@ -17,7 +19,9 @@ import re
 import sqlite3
 import sys
 from typing import Any
+from typing import ClassVar
 from typing import cast
+from typing import override
 from unittest.mock import patch
 
 import pytest
@@ -30,6 +34,7 @@ from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.index import LocalIndex
+from terminology_semantic_index.index import PageQuery
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.sources import Projection
@@ -141,15 +146,16 @@ def test_a_build_is_named_after_the_supplied_release(tmp_path: Path, operation: 
         'v/1',
         date,
     )
+    assert manifest.built_at.endswith('Z')
 
 
 @pytest.mark.parametrize(
     ('release', 'message'),
     [
-        (SourceRelease('', 'v1'), 'must include a source'),
-        (SourceRelease(' \t', 'v1'), 'must include a source'),
-        (SourceRelease('a-source', ''), 'must include a release version'),
-        (SourceRelease('a-source', ' \n'), 'must include a release version'),
+        (SourceRelease('', 'v1'), r'^Indexed records must include a source$'),
+        (SourceRelease(' \t', 'v1'), r'^Indexed records must include a source$'),
+        (SourceRelease('a-source', ''), r'^Indexed records must include a release version$'),
+        (SourceRelease('a-source', ' \n'), r'^Indexed records must include a release version$'),
     ],
     ids=['empty-source', 'blank-source', 'empty-version', 'blank-version'],
 )
@@ -492,8 +498,168 @@ def test_a_sample_update_for_another_release_starts_without_the_stored_records(t
     assert [row[0] for row in concept_rows(store, built.build_id)] == ['K1']
 
 
-def test_a_sample_update_refuses_vectors_of_another_width_than_the_stored_ones(tmp_path: Path) -> None:
+class WideningProvider(HashingEmbeddingProvider):
+    """The name, model and revision of the two-dimensional provider, with vectors one wider from a given call on."""
+
+    def __init__(self, wider_from: int = 1) -> None:
+        super().__init__(2)
+        self.calls = 0
+        self.wider_from = wider_from
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        self.calls += 1
+        extra = [0.0] if self.calls >= self.wider_from else []
+        return [[*vector, *extra] for vector in super().embed(texts)]
+
+
+def numbered(count: int) -> list[SourceRecord]:
+    return [record(f'K{number:04}') for number in range(count)]
+
+
+def test_a_build_whose_vector_width_changes_between_batches_is_refused(tmp_path: Path) -> None:
+    store = opened(tmp_path)
+
+    with pytest.raises(IndexCompatibilityError, match=r'^Embedding dimensions changed during the build$'):
+        _ = store.build(numbered(65), RELEASE, WideningProvider(wider_from=2))
+
+    assert store.list_builds() == []
+
+
+def test_vectors_of_one_dimension_are_indexed_and_searched(tmp_path: Path) -> None:
+    store = opened(tmp_path)
+    provider = HashingEmbeddingProvider(1)
+
+    built = store.upsert_records([record()], RELEASE, provider)
+
+    assert built.embedding_dimensions == 1
+    assert [hit.record.key for hit in store.search('alpha', provider)] == ['K1']
+
+
+def test_a_build_of_another_source_is_refused_while_one_is_running(tmp_path: Path) -> None:
+    store, other = opened(tmp_path), opened(tmp_path)
+    refused: list[str] = []
+
+    class CompetingWhileEmbedding(HashingEmbeddingProvider):
+        @override
+        def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+            with pytest.raises(IndexStateError, match='different source') as error:
+                _ = other.build([record()], SourceRelease('another-source', 'v1'), HashingEmbeddingProvider())
+            refused.append(str(error.value))
+            return super().embed(texts)
+
+    _ = store.build([record()], RELEASE, CompetingWhileEmbedding())
+
+    assert len(refused) == 1
+    assert [build.terminology for build in store.list_builds()] == [SOURCE]
+
+
+def test_an_abandoned_build_of_another_source_does_not_block_a_sample_update(tmp_path: Path) -> None:
+    store = opened(tmp_path)
+    provider = HashingEmbeddingProvider()
+
+    with (
+        patch.object(provider, 'embed', side_effect=RuntimeError('interrupted')),
+        pytest.raises(RuntimeError, match='interrupted'),
+    ):
+        _ = store.build([record()], SourceRelease('another-source', 'v1'), provider)
+    built = store.upsert_records([record()], RELEASE, provider)
+
+    assert query(store, 'SELECT build_id FROM manifests') == [(built.build_id,)]
+
+
+class TableProvider(HashingEmbeddingProvider):
+    """Two-dimensional vectors chosen by the text."""
+
+    VECTORS: ClassVar = {'first': [1.0, 0.0], 'second': [0.0, 1.0], 'void': [0.0, 0.0], 'probe': [1.0, 0.0]}
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        return [self.VECTORS[text] for text in texts]
+
+
+@pytest.mark.parametrize(
+    ('text', 'expected'),
+    [('probe', [1.0, 0.0, 0.0]), ('void', [1.0, 1.0, 1.0])],
+    ids=['zero-field-vector', 'zero-query-vector'],
+)
+def test_a_zero_vector_is_similar_to_nothing_and_the_scores_stay_numbers(
+    tmp_path: Path, text: str, expected: list[float]
+) -> None:
+    store = opened(tmp_path)
+    provider = TableProvider(2)
+    records = [
+        record(f'K{number}', fields=(('synonym', word),)) for number, word in enumerate(['first', 'second', 'void'], 1)
+    ]
+    _ = store.upsert_records(records, RELEASE, provider)
+
+    hits = store.search(text, provider, mode='vector')
+
+    assert [(hit.record.key, hit.score) for hit in hits] == list(zip(['K1', 'K2', 'K3'], expected, strict=True))
+
+
+def test_bm25_matches_a_letter_whose_upper_case_is_two_letters(tmp_path: Path) -> None:
+    store = opened(tmp_path)
+    provider = HashingEmbeddingProvider()
+    _ = store.upsert_records([record(fields=(('name', 'Weißkopf syndrome'),))], RELEASE, provider)
+
+    assert [hit.record.key for hit in store.search('weißkopf', provider, mode='bm25')] == ['K1']
+
+
+@pytest.mark.parametrize('mode', ['bm25', 'vector', 'hybrid'])
+def test_a_status_filter_keeps_other_statuses_out_of_names_and_fields(tmp_path: Path, mode: str) -> None:
+    store = opened(tmp_path)
+    provider = HashingEmbeddingProvider()
+    records = [
+        record('K1', fields=(('name', 'alpha'),), status='old'),
+        record('K2', fields=(('name', 'alpha beta'),), status='new'),
+        record('K3', fields=(('name', 'alpha gamma'),), status='old'),
+    ]
+    _ = store.upsert_records(records, RELEASE, provider)
+
+    hits, total, _ = store.search_page(PageQuery('alpha', 10, mode, status='new'), provider)
+
+    assert ([hit.record.key for hit in hits], total) == (['K2'], 1)
+
+
+def test_a_search_without_a_limit_returns_ten_hits(tmp_path: Path) -> None:
+    store = opened(tmp_path)
+    provider = HashingEmbeddingProvider()
+    build = store.upsert_records(numbered(11), RELEASE, provider).build_id
+
+    assert len(store.search('alpha', provider)) == 10
+    assert len(store.search_build(build, 'alpha', provider)[0]) == 10
+
+
+def test_every_field_of_a_store_larger_than_one_scan_batch_is_scored(tmp_path: Path) -> None:
+    # 256 records are read at a time and 2048 vectors compared at a time. Seventeen fields a record make the first
+    # 256 records hold more than twice 2048 vectors; record 257 is in the second read.
+    def many(number: int) -> SourceRecord:
+        synonyms = [f'filler {number} {place}' for place in range(16)]
+        if number in {255, 257}:
+            synonyms[-1] = 'needle'
+        fields = (('name', f'name {number}'), *(('synonym', text) for text in synonyms))
+        return record(f'K{number:04}', fields=fields)
+
+    store = opened(tmp_path)
+    provider = HashingEmbeddingProvider()
+    _ = store.upsert_records([many(number) for number in range(258)], RELEASE, provider)
+
+    hits, total, _ = store.search_page(PageQuery('needle', 2, 'hybrid'), provider)
+
+    assert total == 258
+    assert [(hit.record.key, hit.matched_on, hit.score_components) for hit in hits] == [
+        (key, 'synonym', {'bm25': 1.0, 'vector': 1.0}) for key in ('K0255', 'K0257')
+    ]
+
+
+@pytest.mark.parametrize('width_recorded', [True, False], ids=['width-in-manifest', 'width-only-in-vectors'])
+def test_a_sample_update_refuses_vectors_of_another_width_than_the_stored_ones(
+    tmp_path: Path, width_recorded: bool
+) -> None:
     store = recorded(tmp_path)
+    if not width_recorded:
+        change(store, "UPDATE manifests SET payload = json_remove(payload, '$.embedding_dimensions')")
     before = store.list_builds()
     provider = HashingEmbeddingProvider()
     provider.dimensions = 2  # the same model name, but other vectors

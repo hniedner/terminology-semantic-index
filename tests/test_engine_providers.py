@@ -35,10 +35,13 @@ def test_hashing_provider_identity_and_packed_vectors() -> None:
     [blank, alpha] = provider.embed(['', 'Alpha alpha'])
     assert vector_bytes(blank) == struct.pack('<ff', 0.0, 0.0)
     assert vector_bytes(alpha) == struct.pack('<ff', 0.0, 1.0)
+    # A repeated word counts each time: two in one bucket against one in the other.
+    [repeated] = provider.embed(['alpha alpha delta'])
+    assert vector_bytes(repeated) == struct.pack('<ff', -(5**-0.5), 2 * 5**-0.5)
 
 
 def test_hashing_provider_refuses_zero_dimensions() -> None:
-    with pytest.raises(ValueError, match='Hashing embedding dimensions must be at least 1'):
+    with pytest.raises(ValueError, match=r'^Hashing embedding dimensions must be at least 1$'):
         HashingEmbeddingProvider(0)
 
 
@@ -55,6 +58,7 @@ def test_standard_library_array_is_stored_as_a_numeric_sequence() -> None:
     assert vector_bytes(vector) == struct.pack('<fff', 0.25, -0.5, -0.0)
 
 
+@pytest.mark.filterwarnings('error')  # the refusal is the only report: NumPy must not warn as well
 @pytest.mark.parametrize(
     ('value', 'message'),
     [

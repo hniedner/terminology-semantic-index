@@ -3,11 +3,15 @@
 from dataclasses import replace
 from importlib.resources import files
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 
 import pytest
 
+from terminology_semantic_index import evaluation_sets
 from terminology_semantic_index.evaluation_sets import EvaluationSet
 from terminology_semantic_index.evaluation_sets import GoldQuery
 from terminology_semantic_index.evaluation_sets import MetricFloor
@@ -338,6 +342,34 @@ def test_direct_construction_accepts_boundary_values_and_non_ncit_codes() -> Non
     floor = MetricFloor(0, 1)
     built = replace(_SET, queries=judgments, semantic=floor, hybrid=MetricFloor(0.0, 1.0), embedding_dimensions=1)
     assert (built.queries, built.semantic, built.embedding_dimensions) == (judgments, floor, 1)
+
+
+def test_a_set_is_read_as_utf_8_whatever_the_locale(tmp_path: Path) -> None:
+    path = tmp_path / 'set.json'
+    payload = _sample_payload(queries=[_query(query='Sjögren')])
+    _ = path.write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+    # A new interpreter in the C locale with UTF-8 mode off: its default text encoding is ASCII.
+    settings = {
+        'LC_ALL': 'C',
+        'PYTHONUTF8': '0',
+        'PYTHONCOERCECLOCALE': '0',
+        'PYTHONPATH': str(Path(evaluation_sets.__file__).parents[1]),
+    }
+    script = (
+        'import pathlib, sys\n'
+        'from terminology_semantic_index.evaluation_sets import load_set\n'
+        'print(ascii(load_set(pathlib.Path(sys.argv[1])).queries[0].query))\n'
+    )
+
+    loaded = subprocess.run(  # noqa: S603
+        [sys.executable, '-c', script, str(path)],
+        env=os.environ | settings,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert (loaded.returncode, loaded.stdout.strip()) == (0, ascii('Sjögren')), loaded.stderr
 
 
 def test_a_judgment_that_no_search_would_accept_is_refused_when_it_is_made() -> None:

@@ -10,9 +10,10 @@ and status to index and passes them to the engine with their `SourceRelease`. Th
 and roll back a snapshot. BM25 needs no optional dependency; vector and hybrid search use the
 `index` extra, which loads NumPy only when needed.
 `PageQuery` requires a query of at most 10,000 characters, a positive limit, a nonnegative
-offset, and a mode of `bm25`, `vector`, or `hybrid`. Invalid page arguments raise `ValueError`
-before ranking or embedding. With a `status`, a search ranks and counts only the records whose
-stored status equals it.
+offset, and a mode of `bm25`, `vector`, or `hybrid`. `search` and `search_build` return ten hits by
+hybrid score unless told otherwise. Invalid page arguments raise `ValueError` before ranking or
+embedding. With a `status`, a search ranks and counts only the records whose stored status equals
+it.
 
 BM25 matches only the first 64 words of a query. SQLite still scores every field that holds one of
 them, so the time grows with the store and with how often the words occur in its fields. As a

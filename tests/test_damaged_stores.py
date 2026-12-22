@@ -639,6 +639,8 @@ def vectors(value: bytes) -> str:
 
 SCORING_DAMAGE = {
     'vector-length': (vectors(b'\x00\x00'), 'vector', '^Stored vector length'),
+    # Text as long as the record's field kinds, so that the counts of the build still match.
+    'kinds-as-text': ("UPDATE concept_vectors SET kinds = 'ab' WHERE code = 'C1'", 'vector', '^Stored vector length'),
     'non-finite': (vectors(struct.pack('<f', float('nan')) * 256), 'vector', '^Stored vectors contain non-finite'),
     'unknown-ordinal': (
         "UPDATE concept_vectors SET kinds = x'0909' WHERE code = 'C1'",
