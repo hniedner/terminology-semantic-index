@@ -22,20 +22,21 @@ not load models. It includes a deterministic hashing provider for offline tests 
 | --- | --- |
 | `file_name` | The database file in the caller's data directory, a plain name. |
 | `identity_paths` | Payload keys that must equal the build's source or version wherever a record holds them. An omitted key is allowed, an explicit null is not. Keys are printable ASCII without quotation marks or backslashes. A stored record that repeats a key on the way to such a value is refused. |
-| `project` | Turns a stored payload into the fields and status to index. Only stores older than schema 6 need it, to migrate them and to rebuild their builds without field rows. |
+| `project` | Turns a stored payload into the fields and status to index. Needed to migrate a store older than schema 6, and later to rebuild a build in it that is marked `needs_rebuild`, which has no field rows. |
 
 ## Record contract
 
 - **Input:** `build` and `upsert_records` take `SourceRecord` values and one `SourceRelease`.
   Fields have the kind `name`, `synonym` or `definition`, with at most one name. Blank text is
   skipped. Identical text is indexed once, under the first of these kinds.
-- **Payload:** stored as supplied. The keys `code`, `terminology` and `release_version` are
+- **Payload:** stored as supplied, and must be valid JSON: NaN and infinite numbers are refused. The keys `code`, `terminology` and `release_version` are
   reserved: the engine appends the ones that are missing and refuses other values. A record
   that states none of them is accepted into the release the caller names.
 - **Output:** a hit's `record` and `get_record_snapshot` give a `StoredRecord` with the key,
   source, release and parsed payload. `ncit.Concept` converts to and from these types.
 - **Rebuild and sample updates:** the stored fields, status and payload text are copied. A
-  change in what a caller indexes therefore needs a new build from the source.
+  change in what a caller indexes therefore needs a new build from the source. A stored record
+  whose field rows do not match its vectors raises `IndexStorageError`; it is not repaired.
 - **Limits:** one release per build, at most one name and one status text per record, and no
   search filter other than the status. A record key can be any nonempty text.
 

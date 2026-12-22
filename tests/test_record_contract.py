@@ -24,6 +24,7 @@ from terminology_semantic_index import records as records_module
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.errors import IndexBuildError
 from terminology_semantic_index.errors import IndexCapabilityError
+from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.index import LocalIndex
 from terminology_semantic_index.ingest import SourceRecord
@@ -280,6 +281,14 @@ def rewritten(store: LocalIndex) -> None:
             field,
             position,
         )
+    [(kinds, vector)] = query(store, "SELECT kinds, vector FROM concept_vectors WHERE code = 'C1'")
+    width = len(vector) // len(kinds)
+    change(
+        store,
+        "UPDATE concept_vectors SET kinds = ?, vector = ? WHERE code = 'C1'",
+        bytes([1, 1, 2, 0]),
+        vector[:width] * 4,
+    )
 
 
 REWRITTEN_FIELDS = [
@@ -305,19 +314,40 @@ def test_a_rebuild_copies_the_stored_rows_without_the_projection(tmp_path: Path,
     assert field_rows(store, build) == REWRITTEN_FIELDS + untouched
 
 
-@pytest.mark.parametrize('damaged', ["code = 'C2'", 'true'], ids=['one-record', 'every-record'])
-def test_a_rebuild_of_an_unmarked_build_with_a_record_without_field_rows_is_refused(
-    tmp_path: Path, damaged: str
+DAMAGE = {
+    'every-row-lost': "DELETE FROM fields WHERE code = 'C1'",
+    'name-lost': "DELETE FROM fields WHERE code = 'C1' AND kind = 'name'",
+    'synonym-lost': "DELETE FROM fields WHERE code = 'C1' AND kind = 'synonym'",
+    'row-of-another-key': "UPDATE fields SET code = 'C0' WHERE code = 'C1' AND kind = 'synonym'",
+    'unknown-kind': "UPDATE fields SET kind = 'other' WHERE code = 'C1' AND kind = 'synonym'",
+    'second-name': "UPDATE fields SET kind = 'name' WHERE code = 'C1' AND kind = 'synonym'",
+    'blank-text': "UPDATE fields SET text = ' ' WHERE code = 'C1' AND kind = 'synonym'",
+    'binary-text': "UPDATE fields SET text = x'ff' WHERE code = 'C1' AND kind = 'synonym'",
+    'vectors-lost': "DELETE FROM concept_vectors WHERE code = 'C1'",
+    'rows-and-vectors-lost': "DELETE FROM fields WHERE code = 'C1'; DELETE FROM concept_vectors WHERE code = 'C1'",
+}
+
+
+@pytest.mark.parametrize('operation', ['rebuild', 'upsert_records'])
+@pytest.mark.parametrize('damage', DAMAGE.values(), ids=DAMAGE)
+def test_field_rows_that_do_not_match_the_stored_vectors_are_not_copied(
+    tmp_path: Path, damage: str, operation: str
 ) -> None:
-    from terminology_semantic_index.ncit import PROFILE
-
-    _ = (tmp_path / PROFILE.file_name).write_bytes(gzip.decompress(FIXTURE.read_bytes()))
-    store = LocalIndex(tmp_path, profile=PROFILE)
-    change(store, f'DELETE FROM fields WHERE {damaged}')  # noqa: S608
+    store = recorded(tmp_path, refuse_projection)
+    for statement in damage.split(';'):
+        change(store, statement)
     before = store.list_builds()
+    provider = HashingEmbeddingProvider()
 
-    with pytest.raises(IndexStorageError, match=r'^The stored record C\d has no field rows') as refused:
-        _ = store.rebuild(FIXTURE_BUILD, HashingEmbeddingProvider())
+    with patch.object(provider, 'embed', wraps=provider.embed) as embed:
+        message = '^The field rows of record C1 do not match its stored vectors'
+        with pytest.raises(IndexStorageError, match=message) as refused:
+            _ = (
+                store.rebuild(FIXTURE_BUILD, provider)
+                if operation == 'rebuild'
+                else store.upsert_records([record('C9')], RELEASE, provider)
+            )
+        embed.assert_not_called()
 
     assert refused.value.index_file == store.db_path
     assert store.list_builds() == before
@@ -390,15 +420,33 @@ def test_a_sample_update_keeps_the_stored_rows_and_replaces_by_key(tmp_path: Pat
     ]
 
 
-def test_a_sample_update_of_a_build_with_a_record_without_field_rows_is_refused(tmp_path: Path) -> None:
+def test_a_sample_update_refuses_a_stored_record_of_another_release_before_embedding(tmp_path: Path) -> None:
     store = recorded(tmp_path)
-    change(store, "DELETE FROM fields WHERE code = 'C2'")
+    change(store, "UPDATE concepts SET payload = json_set(payload, '$.release_version', 'release/b') WHERE code = 'C2'")
     before = store.list_builds()
+    provider = HashingEmbeddingProvider()
 
-    with pytest.raises(IndexStorageError, match=r'^The stored record C2 has no field rows'):
-        _ = store.upsert_records([record('C9')], RELEASE, HashingEmbeddingProvider())
+    with patch.object(provider, 'embed', wraps=provider.embed) as embed:
+        with pytest.raises(IndexStateError):
+            _ = store.upsert_records([record('C9')], RELEASE, provider)
+        embed.assert_not_called()
 
     assert store.list_builds() == before
+
+
+@pytest.mark.parametrize('number', [float('nan'), float('inf'), float('-inf')])
+@pytest.mark.parametrize('operation', OPERATIONS)
+def test_a_payload_number_that_json_cannot_hold_is_refused_before_embedding(
+    tmp_path: Path, operation: str, number: float
+) -> None:
+    store = opened(tmp_path)
+
+    with patch.object(HashingEmbeddingProvider, 'embed') as embed:
+        with pytest.raises(ValueError, match='JSON compliant'):
+            _ = written(store, operation, [record(payload={'own': [number]})])
+        embed.assert_not_called()
+
+    assert store.list_builds() == []
 
 
 @pytest.mark.parametrize(
