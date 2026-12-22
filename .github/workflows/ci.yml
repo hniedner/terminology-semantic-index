@@ -230,12 +230,12 @@ jobs:
           from pathlib import Path
           import terminology_semantic_index
           from terminology_semantic_index.index import LocalIndex
-          from terminology_semantic_index.ncit import production_set
+          from terminology_semantic_index.ncit import PROFILE, production_set
 
           where = Path(terminology_semantic_index.__file__)
           assert 'site-packages' in where.parts, where
           assert {item.metadata['Name'] for item in distributions()} == {'terminology-semantic-index'}
-          assert LocalIndex(Path('empty-index')).get_active_manifest() is None
+          assert LocalIndex(Path('empty-index'), profile=PROFILE).get_active_manifest() is None
           assert production_set().version == 'ncit-26.11e-sapbert-v1'
           EOF
       - name: Reproduce the recorded BM25 evaluation without NumPy
@@ -252,6 +252,7 @@ jobs:
           from terminology_semantic_index.evaluation import EvaluationOptions, evaluate_retrieval
           from terminology_semantic_index.evaluation_sets import load_set
           from terminology_semantic_index.index import LocalIndex
+          from terminology_semantic_index.ncit import PROFILE
           from terminology_semantic_index.records import Concept
 
           assert find_spec('numpy') is None, 'NumPy is installed beside the base wheel'
@@ -259,7 +260,7 @@ jobs:
           recorded = json.loads(gzip.decompress((fixtures / 'recorded-sample.json.gz').read_bytes()))
           judgments = load_set(fixtures / 'test-only-v1.json')
           provider = HashingEmbeddingProvider()
-          index = LocalIndex(Path('bm25-index'))
+          index = LocalIndex(Path('bm25-index'), profile=PROFILE)
           records = [Concept.from_json(json.dumps(row)) for row in recorded['records']]
           build = index.build(records, None, provider, build_kind='production')
           options = EvaluationOptions(('bm25',), build_id=build.build_id)

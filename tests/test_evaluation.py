@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 import pytest
 
+from stores import ncit_index
 from terminology_semantic_index.embeddings import EmbeddingProvider
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.errors import IndexBuildError
@@ -128,7 +129,7 @@ def test_recorded_candidate_matches_donor_report_and_activation(tmp_path: Path) 
     loaded = load_set(FIXTURES / 'test-only-v1.json')
     judgments = replace(loaded, terminology='ncit', embedding_revision='hashing-v1')
     provider = RecordedProvider(witness['vectors'], name='hashing', model='hashing-128', revision='hashing-v1')
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     previous = store.upsert_concepts(records[:1], None, provider)
     candidate = store.build(records, None, provider, build_kind='production')
     with pytest.raises(IndexEvaluationError, match='passing evaluation'):
@@ -144,7 +145,7 @@ def test_recorded_candidate_matches_donor_report_and_activation(tmp_path: Path) 
     }
     assert actual == expected and not evaluated.active
     assert datetime.fromisoformat(str(actual['evaluated_at'])).utcoffset() == timedelta(0)
-    reopened = LocalIndex(tmp_path)
+    reopened = ncit_index(tmp_path)
     assert reopened.verify_active(provider) == previous
     assert reopened.activate(candidate.build_id).evaluation_report == actual
     assert reopened.activate(previous.build_id) == previous
@@ -152,7 +153,7 @@ def test_recorded_candidate_matches_donor_report_and_activation(tmp_path: Path) 
 
 def test_metrics_use_the_first_relevant_rank_and_count_misses(tmp_path: Path) -> None:
     # Equal ranks are ordered by code; the sixth hit is just outside Hit@5 and the requested page.
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     _ = store.upsert_concepts([concept(f'C{i}', 'alpha beta gamma') for i in range(1, 7)], None, provider)
     queries = [GoldQuery('alpha', ('C5', 'C2')), GoldQuery('beta', ('C5',)), GoldQuery('gamma', ('C6',))]
@@ -163,7 +164,7 @@ def test_metrics_use_the_first_relevant_rank_and_count_misses(tmp_path: Path) ->
 
 
 def test_padded_judgment_is_searched_stripped_and_reported_as_written(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = ObservedProvider()
     _ = store.upsert_concepts([concept('C1', 'alpha beta')], None, provider)
     provider.texts.clear()
@@ -198,12 +199,12 @@ def test_invalid_evaluation_requests_raise_before_search(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         options = EvaluationOptions(modes, cast('int', limit))
-        _ = evaluate_retrieval(LocalIndex(tmp_path), HashingEmbeddingProvider(), queries, options=options)
+        _ = evaluate_retrieval(ncit_index(tmp_path), HashingEmbeddingProvider(), queries, options=options)
 
 
 def test_judgments_work_at_the_index_limit_without_embedding_the_query(tmp_path: Path) -> None:
     # The supplied vectors cover the indexed fields only; the base evaluator needs no query vector for BM25.
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = RecordedProvider({'Neoplasm': [1.0, 0.0]}, name='fixture', model='recorded')
     _ = store.upsert_concepts([concept('C3262', 'Neoplasm')], None, provider)
     queries = [GoldQuery('neoplasm', ('C3262',))]
@@ -213,7 +214,7 @@ def test_judgments_work_at_the_index_limit_without_embedding_the_query(tmp_path:
 
 
 def test_evaluate_retrieval_has_no_default_judgments(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     _ = store.upsert_concepts([concept('C3262', 'Neoplasm')], None, provider)
     untyped = cast('Callable[..., object]', evaluate_retrieval)
@@ -224,7 +225,7 @@ def test_evaluate_retrieval_has_no_default_judgments(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize('iterator_input', [False, True], ids=['list', 'iterator'])
 def test_evaluation_options_keep_their_ordered_modes_across_uses(tmp_path: Path, iterator_input: bool) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     _ = store.upsert_concepts([concept('C1', 'alpha')], None, provider)
     modes = ['BM25', 'bm25', 'Vector', 'HYBRID']
@@ -258,7 +259,7 @@ def test_options_refuse_invalid_modes_at_construction(modes: object, message: st
 
 
 def test_repeated_judgments_are_refused_before_anything_is_embedded(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = ObservedProvider()
     _ = store.upsert_concepts([concept('C1', 'alpha'), concept('C2', 'beta')], None, provider)
     provider.texts.clear()
@@ -271,11 +272,11 @@ def test_repeated_judgments_are_refused_before_anything_is_embedded(tmp_path: Pa
 
 
 def test_one_run_scores_the_build_that_was_active_when_it_started(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = ActivatingProvider()
     _ = store.upsert_concepts([concept('C1', 'alpha'), concept('C2', 'beta')], None, provider)
     successor = store.build([concept('C3', 'alpha'), concept('C4', 'beta')], None, provider)
-    provider.pending = lambda: LocalIndex(tmp_path).activate(successor.build_id)
+    provider.pending = lambda: ncit_index(tmp_path).activate(successor.build_id)
     queries = [GoldQuery('alpha', ('C1',)), GoldQuery('beta', ('C2',))]
 
     results = evaluate_retrieval(store, provider, queries)
@@ -287,12 +288,12 @@ def test_one_run_scores_the_build_that_was_active_when_it_started(tmp_path: Path
 
 
 def test_a_run_whose_build_is_removed_meanwhile_is_refused(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = ActivatingProvider()
     _ = store.upsert_concepts([concept('C1', 'alpha')], None, provider)
 
     def replace_twice() -> None:
-        other = LocalIndex(tmp_path)  # activation keeps one predecessor, so the second removes the evaluated build
+        other = ncit_index(tmp_path)  # activation keeps one predecessor, so the second removes the evaluated build
         for code in ('C2', 'C3'):
             _ = other.activate(other.build([concept(code, 'alpha')], None, provider).build_id)
 
@@ -307,7 +308,7 @@ def test_evaluation_without_an_active_build_is_refused_before_embedding(tmp_path
     provider = ObservedProvider()
     judgments = [GoldQuery('alpha', ('C1',))]
     with pytest.raises(NoActiveIndexError):
-        _ = evaluate_retrieval(LocalIndex(tmp_path), provider, judgments, options=EvaluationOptions(('vector',)))
+        _ = evaluate_retrieval(ncit_index(tmp_path), provider, judgments, options=EvaluationOptions(('vector',)))
     assert provider.texts == []
 
 
@@ -316,7 +317,7 @@ def test_evaluation_without_an_active_build_is_refused_before_embedding(tmp_path
 def test_a_set_not_bound_to_the_build_terminology_records_nothing(
     tmp_path: Path, terminology: str | None, test_only: bool
 ) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = ObservedProvider()
     candidate = production(store, provider)
     provider.texts.clear()
@@ -333,7 +334,7 @@ def test_a_set_not_bound_to_the_build_terminology_records_nothing(
 
 
 def test_a_set_bound_to_another_terminology_evaluates_that_terminology_with_its_own_codes(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = store.build([concept('MONDO:0000001', 'alpha', 'mondo')], None, provider, build_kind='production')
     selected = replace(unbound_dataset(), queries=(GoldQuery('alpha', ('MONDO:0000001',)),), terminology='mondo')
@@ -345,7 +346,7 @@ def test_a_set_bound_to_another_terminology_evaluates_that_terminology_with_its_
 
 @pytest.mark.parametrize('field', ['release', 'embedding_provider', 'embedding_model', 'embedding_dimensions'])
 def test_calibration_identity_mismatch_never_commits_a_report(tmp_path: Path, field: str) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = production(store, provider)
     mismatches = {
@@ -377,7 +378,7 @@ def test_each_mode_uses_its_own_floor_and_score_reports_the_weaker_mode(
 ) -> None:
     vector_mrr, hybrid_mrr = expected_mrr
     vector_floor, hybrid_floor = floors
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = RecordedProvider(
         {'query filler': [1.0, 0.0], 'target': [0.0, 1.0], 'query': [0.0, 1.0]},
         name='fixture',
@@ -415,7 +416,7 @@ def test_each_mode_uses_its_own_floor_and_score_reports_the_weaker_mode(
 
 
 def test_hit_at_five_blocks_a_build_even_when_its_reciprocal_rank_passes(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = store.build([concept(f'C{i}', 'same') for i in range(1, 7)], None, provider, build_kind='production')
     selected = replace(
@@ -429,7 +430,7 @@ def test_hit_at_five_blocks_a_build_even_when_its_reciprocal_rank_passes(tmp_pat
 
 
 def test_missing_alternative_blocks_a_build_even_when_the_first_result_matches(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = production(store, provider)
     selected = replace(
@@ -445,14 +446,14 @@ def test_missing_alternative_blocks_a_build_even_when_the_first_result_matches(t
 
 
 def test_retention_can_remove_a_candidate_but_evaluation_cannot_resurrect_it(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = production(store, provider)
     successor = store.build([concept('C2', 'beta')], None, provider)
     record = store.record_evaluation
 
     def activate_before_commit(build_id: str, report: dict[str, object]) -> IndexManifest:
-        _ = LocalIndex(tmp_path).activate(successor.build_id)
+        _ = ncit_index(tmp_path).activate(successor.build_id)
         return record(build_id, report)
 
     with (
@@ -476,7 +477,7 @@ def test_retention_can_remove_a_candidate_but_evaluation_cannot_resurrect_it(tmp
 def test_only_a_recognised_build_classification_can_record_a_report(
     tmp_path: Path, build_kind: str, expectation: AbstractContextManager[object], recorded: bool
 ) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = production(store, provider)
     with closing(sqlite3.connect(store.db_path)) as db, db:
@@ -501,7 +502,7 @@ def test_only_a_recognised_build_classification_can_record_a_report(
 def test_floors_measured_on_another_or_unknown_revision_record_nothing(
     tmp_path: Path, built_with: str | None, measured_with: str | None, message: str, test_only: bool
 ) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = ObservedProvider()
     provider.revision = built_with
     candidate = production(store, provider)
@@ -525,7 +526,7 @@ def admission(manifest: IndexManifest) -> object:
 
 
 def stored(store: LocalIndex, build_id: str) -> IndexManifest:
-    [build] = [build for build in LocalIndex(store.data_dir).list_builds() if build.build_id == build_id]
+    [build] = [build for build in ncit_index(store.data_dir).list_builds() if build.build_id == build_id]
     return build
 
 
@@ -549,7 +550,7 @@ def forget_admission(store: LocalIndex, build_id: str) -> None:
 
 
 def test_activation_keeps_the_report_the_build_was_admitted_on(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     admitted_on = report_for(candidate)
@@ -567,7 +568,7 @@ def test_activation_keeps_the_report_the_build_was_admitted_on(tmp_path: Path) -
 
 @pytest.mark.parametrize('build_kind', ['sample', 'legacy'])
 def test_a_build_that_needs_no_evaluation_gets_no_admission_report(tmp_path: Path, build_kind: str) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = production(store, provider)
     rewrite_payload(store, candidate.build_id, "json_set(payload, '$.build_kind', ?)", build_kind)
@@ -578,7 +579,7 @@ def test_a_build_that_needs_no_evaluation_gets_no_admission_report(tmp_path: Pat
 
 
 def test_a_failed_reevaluation_replaces_the_latest_report_but_not_the_admission_report(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     admitted_on = report_for(store.activate(candidate.build_id))
@@ -593,7 +594,7 @@ def test_a_failed_reevaluation_replaces_the_latest_report_but_not_the_admission_
 
 
 def test_an_activated_build_stays_a_rollback_target_after_a_failed_reevaluation(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     admitted_on = report_for(store.activate(candidate.build_id))
@@ -631,7 +632,7 @@ def test_an_activated_build_stays_a_rollback_target_after_a_failed_reevaluation(
 def test_only_a_valid_admission_report_outlasts_a_failed_latest_report(
     tmp_path: Path, changes: dict[str, object], expectation: AbstractContextManager[object]
 ) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = evaluate_build(store, provider, regressed_dataset(), production(store, provider).build_id)
     evidence = evaluation_identity(candidate) | {'evaluation_version': 'admitted-v1', 'passed': True} | changes
@@ -642,7 +643,7 @@ def test_only_a_valid_admission_report_outlasts_a_failed_latest_report(
 
 
 def test_a_build_never_activated_is_blocked_by_a_failed_reevaluation(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     assert admission(candidate) is None
@@ -655,7 +656,7 @@ def test_a_build_never_activated_is_blocked_by_a_failed_reevaluation(tmp_path: P
 
 
 def test_reevaluating_the_active_build_of_an_older_store_keeps_its_passing_report(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     admitted_on = report_for(store.activate(candidate.build_id))
@@ -671,7 +672,7 @@ def test_reevaluating_the_active_build_of_an_older_store_keeps_its_passing_repor
 
 def test_replacing_the_active_build_of_an_older_store_keeps_its_passing_report(tmp_path: Path) -> None:
     events: list[tuple[str, dict[str, object]]] = []
-    store = LocalIndex(tmp_path, on_event=lambda name, details: events.append((name, details)))
+    store = ncit_index(tmp_path, on_event=lambda name, details: events.append((name, details)))
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     admitted_on = report_for(store.activate(candidate.build_id))
@@ -685,7 +686,7 @@ def test_replacing_the_active_build_of_an_older_store_keeps_its_passing_report(t
 
 
 def test_activating_the_active_build_of_an_older_store_keeps_its_passing_report(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     admitted_on = report_for(store.activate(candidate.build_id))
@@ -699,7 +700,7 @@ def test_activating_the_active_build_of_an_older_store_keeps_its_passing_report(
 def test_an_older_store_gains_admission_evidence_only_for_an_active_passing_production_build(
     tmp_path: Path, older: str
 ) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     _ = store.activate(candidate.build_id)
@@ -719,7 +720,7 @@ def test_an_older_store_gains_admission_evidence_only_for_an_active_passing_prod
 
 def test_a_failed_write_never_loses_the_passing_report_of_an_older_store(tmp_path: Path) -> None:
     events: list[str] = []
-    store = LocalIndex(tmp_path, on_event=lambda name, _: events.append(name))
+    store = ncit_index(tmp_path, on_event=lambda name, _: events.append(name))
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     admitted_on = report_for(store.activate(candidate.build_id))
@@ -749,7 +750,7 @@ def regressions(events: list[tuple[str, dict[str, object]]]) -> list[dict[str, o
 @pytest.mark.parametrize('older_store', [False, True], ids=['admitted-now', 'admitted-before'])
 def test_each_failed_report_on_an_admitted_build_is_announced(tmp_path: Path, older_store: bool) -> None:
     events: list[tuple[str, dict[str, object]]] = []
-    store = LocalIndex(tmp_path, on_event=lambda name, details: events.append((name, details)))
+    store = ncit_index(tmp_path, on_event=lambda name, details: events.append((name, details)))
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     _ = store.activate(candidate.build_id)
@@ -772,10 +773,10 @@ def test_a_regression_is_announced_after_its_report_is_stored(tmp_path: Path) ->
 
     def look(name: str, details: dict[str, object]) -> None:
         if name == 'index_evaluation_regressed':
-            [build] = LocalIndex(tmp_path).list_builds()
+            [build] = ncit_index(tmp_path).list_builds()
             seen.append((build.build_id == details['build_id'], report_for(build)['evaluation_version']))
 
-    store = LocalIndex(tmp_path, on_event=look)
+    store = ncit_index(tmp_path, on_event=look)
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     _ = store.activate(candidate.build_id)
@@ -785,7 +786,7 @@ def test_a_regression_is_announced_after_its_report_is_stored(tmp_path: Path) ->
 
 
 def test_a_report_that_states_another_revision_than_the_build_is_not_recorded(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     evaluated = evaluated_candidate(store, provider)
 
@@ -798,7 +799,7 @@ def test_a_report_that_states_another_revision_than_the_build_is_not_recorded(tm
 @pytest.mark.parametrize('build_kind', ['production', 'sample', 'legacy'])
 def test_a_failed_report_without_admission_evidence_is_not_announced(tmp_path: Path, build_kind: str) -> None:
     events: list[tuple[str, dict[str, object]]] = []
-    store = LocalIndex(tmp_path, on_event=lambda name, details: events.append((name, details)))
+    store = ncit_index(tmp_path, on_event=lambda name, details: events.append((name, details)))
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     if build_kind != 'production':
@@ -811,7 +812,7 @@ def test_a_failed_report_without_admission_evidence_is_not_announced(tmp_path: P
 
 
 def test_reports_stored_before_revisions_were_recorded_still_admit_activation_and_rollback(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = production(store, provider)
     # Spelled out rather than taken from evaluation_identity: this is what an older version wrote.
@@ -839,7 +840,7 @@ def test_reports_stored_before_revisions_were_recorded_still_admit_activation_an
 
 
 def test_a_rebuild_starts_without_any_evaluation_evidence(tmp_path: Path) -> None:
-    store = LocalIndex(tmp_path)
+    store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = evaluated_candidate(store, provider)
     _ = store.activate(candidate.build_id)

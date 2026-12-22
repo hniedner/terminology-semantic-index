@@ -1,0 +1,140 @@
+"""Whether the records of a build carry its source and release, before and after they are stored."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+import json
+from threading import Lock
+from typing import TYPE_CHECKING
+from typing import cast
+from weakref import WeakValueDictionary
+
+from .errors import IndexBuildError
+from .errors import IndexIdentityError
+from .errors import IndexStateError
+
+if TYPE_CHECKING:
+    from pathlib import Path
+    import sqlite3
+
+    from .records import IndexManifest
+    from .sources import IdentityPath
+
+__all__ = ['IdentityRule', 'ServingIdentity', 'serving_identity']
+
+_CONFLICT_MESSAGE = 'contains stored records that do not match its source and release, or their own code'
+# Older writers could stamp one source on a manifest with mixed payloads.
+# At an identity path, json_type distinguishes a JSON null from an omitted key. For the code it refuses a JSON number,
+# which SQLite would convert to text to compare it with the column. The key count refuses a repeated identity key, of
+# which SQLite reads the first and Python the last.
+_RECORD_CONFLICT = (
+    "(SELECT count(*) FROM json_each(payload) WHERE key IN ('code', 'terminology', 'release_version')) != 3 OR "
+    "json_type(payload, '$.code') IS NOT 'text' OR json_extract(payload, '$.code') IS NOT code OR "
+    "json_extract(payload, '$.terminology') IS NOT :source OR "
+    "json_extract(payload, '$.release_version') IS NOT :version"
+)
+
+
+class IdentityRule:
+    """The identity check of one source profile. SQL text holds only names from this module; paths are bound."""
+
+    def __init__(self, paths: tuple[IdentityPath, ...]) -> None:
+        self._paths: tuple[IdentityPath, ...] = paths
+        self._bound_paths: dict[str, str] = {
+            f'path{number}': '$' + ''.join(f'."{key}"' for key in keys) for number, (keys, _) in enumerate(paths)
+        }
+        optional = ''.join(
+            f' OR (json_type(payload, :path{number}) IS NOT NULL'
+            f' AND json_extract(payload, :path{number}) IS NOT :{identity})'
+            for number, (_, identity) in enumerate(paths)
+        )
+        self.conflict: str = f'CASE WHEN json_valid(payload) THEN {_RECORD_CONFLICT}{optional} ELSE 1 END'
+
+    def bindings(self, manifest: IndexManifest) -> dict[str, str]:
+        return self._bound_paths | {
+            'build_id': manifest.build_id,
+            'source': manifest.terminology,
+            'version': manifest.release_version,
+        }
+
+    def require_supplied(self, payload: Mapping[str, object], source: str, version: str) -> None:
+        if payload['terminology'] != source:
+            raise IndexBuildError('Cannot mix concept sources in one index build')
+        if payload['release_version'] != version:
+            raise IndexBuildError('Cannot mix concept release versions in one index build')
+        expected = {'source': source, 'version': version}
+        if any(_differs(payload, keys, expected[identity]) for keys, identity in self._paths):
+            raise IndexBuildError('The supplied concept has conflicting raw identity')
+
+    def require_stored(
+        self, conn: sqlite3.Connection, manifest: IndexManifest, *, requested_source: str | None = None
+    ) -> None:
+        if requested_source is not None and manifest.terminology != requested_source:
+            raise IndexIdentityError('The selected build does not contain the requested source')
+        if conn.execute(
+            f'SELECT 1 FROM concepts WHERE build_id = :build_id AND {self.conflict} LIMIT 1',  # noqa: S608
+            self.bindings(manifest),
+        ).fetchone():
+            message = f'The build {_CONFLICT_MESSAGE}'
+            if requested_source is not None:
+                raise IndexIdentityError(message)
+            raise IndexStateError(message)
+
+
+def _differs(payload: object, keys: tuple[str, ...], expected: str) -> bool:
+    """Whether the payload holds another value at the path; a path that is not there does not differ."""
+    for key in keys:
+        if not isinstance(payload, Mapping) or key not in payload:
+            return False
+        payload = cast('Mapping[str, object]', payload)[key]
+    return payload != expected
+
+
+class ServingIdentity:
+    """Verdicts for immutable builds, shared while the store has open handles."""
+
+    def __init__(self, rule: IdentityRule) -> None:
+        self.lock: Lock = Lock()
+        self._rule: IdentityRule = rule
+        self._conflicts: dict[str, bool] = {}
+
+    def require(self, conn: sqlite3.Connection, manifest: IndexManifest) -> None:
+        if manifest.build_id not in self._conflicts:
+            self._check(conn, manifest)
+        if self._conflicts[manifest.build_id]:
+            raise IndexIdentityError(
+                f'{"The active build" if manifest.active else f"Build {manifest.build_id}"} {_CONFLICT_MESSAGE}'
+            )
+
+    def _check(self, conn: sqlite3.Connection, manifest: IndexManifest) -> None:
+        conflicts, retained_ids = cast(
+            'tuple[int, str]',
+            conn.execute(
+                f'SELECT COALESCE(MAX({self._rule.conflict}), 0), '  # noqa: S608
+                "(SELECT json_group_array(build_id) FROM manifests WHERE state = 'complete') "
+                'FROM concepts WHERE build_id = :build_id',
+                self._rule.bindings(manifest),
+            ).fetchone(),
+        )
+        # A retained predecessor can be activated again; a superseded build cannot serve.
+        self._conflicts = {
+            build_id: self._conflicts[build_id]
+            for build_id in cast('list[str]', json.loads(retained_ids))
+            if build_id in self._conflicts
+        }
+        self._conflicts[manifest.build_id] = bool(conflicts)
+
+
+# A verdict holds for the paths it was reached with, so handles under another profile do not share it.
+_SERVING: WeakValueDictionary[tuple[Path, tuple[IdentityPath, ...]], ServingIdentity] = WeakValueDictionary()
+_SERVING_LOCK = Lock()
+
+
+def serving_identity(path: Path, paths: tuple[IdentityPath, ...], rule: IdentityRule) -> ServingIdentity:
+    key = (path.resolve(), paths)
+    with _SERVING_LOCK:
+        cached = _SERVING.get(key)
+        if cached is None:
+            cached = ServingIdentity(rule)
+            _SERVING[key] = cached
+        return cached

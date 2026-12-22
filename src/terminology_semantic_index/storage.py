@@ -18,14 +18,14 @@ import sqlite3
 import struct
 from typing import TYPE_CHECKING
 from typing import Literal
-from typing import NotRequired
 from typing import Protocol
-from typing import TypedDict
 from typing import cast
 from typing import runtime_checkable
 import unicodedata
 from uuid import uuid4
 
+from .errors import IndexBuildError
+from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStorageError
 from .records import IndexManifest
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
     from numpy import errstate
 
-    from .records import Concept
+    from .sources import Projection
 
 SCHEMA_VERSION = 6
 FIELD_KINDS = ('name', 'synonym', 'definition')
@@ -81,30 +81,30 @@ def name_key(text: str) -> str:
     return ' '.join(unicodedata.normalize('NFC', text).casefold().split())
 
 
-class _Synonym(TypedDict):
-    name: str
-
-
-class _Definition(TypedDict):
-    definition: str
-
-
-def _concept_texts(concept: Concept) -> list[tuple[str, str]]:
-    candidates = [('name', concept.preferred_name)]
-    synonyms: Iterable[_Synonym] = cast('Iterable[_Synonym]', concept.evidence.get('synonyms', ()))
-    candidates.extend(('synonym', item['name']) for item in synonyms)
-    definitions: Iterable[_Definition] = cast('Iterable[_Definition]', concept.evidence.get('definitions', ()))
-    candidates.extend(('definition', definition['definition']) for definition in definitions)
-    return candidates
-
-
-def concept_fields(concept: Concept) -> list[tuple[str, str]]:
-    """Embed identical text once; precedence is name, synonym, then definition."""
+def indexed_fields(fields: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Order fields as name, synonym, definition, and embed identical text once, under the first of these kinds."""
     by_text: dict[str, str] = {}
-    for kind, text in _concept_texts(concept):
-        if text.strip():
-            _ = by_text.setdefault(text, kind)
+    for kind, text in _ordered_fields(fields):
+        _ = by_text.setdefault(text, kind)
     return [(kind, text) for text, kind in by_text.items()]
+
+
+def _ordered_fields(fields: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    kept = sorted((field for field in fields if _is_indexed(*field)), key=lambda field: FIELD_KINDS.index(field[0]))
+    if len(kept) > 1 and kept[1][0] == FIELD_KINDS[0]:
+        raise IndexBuildError('A record can have only one indexed name')
+    return kept
+
+
+def _is_indexed(kind: str, text: str) -> bool:
+    if kind not in FIELD_KINDS:
+        raise IndexBuildError(f'Indexed field kinds must be one of: {", ".join(FIELD_KINDS)}')
+    return bool(text.strip())
+
+
+def field_name(fields: Sequence[tuple[str, str]]) -> str:
+    """The name among indexed fields, or no text; a name is always the first of them."""
+    return fields[0][1] if fields and fields[0][0] == FIELD_KINDS[0] else ''
 
 
 def fts_table(build_id: str) -> str:
@@ -164,18 +164,28 @@ def holds_index(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'manifests'").fetchone() is not None
 
 
-def migrate(conn: sqlite3.Connection) -> None:
+def require_migratable(conn: sqlite3.Connection, project: Projection | None) -> None:
+    if project is None and holds_index(conn):
+        raise IndexCapabilityError(
+            'This store has an older schema, and the source profile has no projection to migrate it'
+        )
+
+
+def migrate(conn: sqlite3.Connection, project: Projection | None) -> None:
     """Retain every legacy raw concept and manifest, without relabelling its vectors."""
     if not holds_index(conn):
         create_schema(conn)
         return
-    if conn.execute("SELECT 1 FROM pragma_table_info('manifests') WHERE name = 'build_id'").fetchone():
-        _migrate_field_vectors(conn)
+    if project is None:
+        require_migratable(conn, project)
         return
-    _migrate_legacy(conn)
+    if conn.execute("SELECT 1 FROM pragma_table_info('manifests') WHERE name = 'build_id'").fetchone():
+        _migrate_field_vectors(conn, project)
+        return
+    _migrate_legacy(conn, project)
 
 
-def _migrate_legacy(conn: sqlite3.Connection) -> None:
+def _migrate_legacy(conn: sqlite3.Connection, project: Projection) -> None:
     _ = conn.execute('ALTER TABLE manifests RENAME TO legacy_manifests')
     _ = conn.execute('ALTER TABLE concepts RENAME TO legacy_concepts')
     for name in ('manifests_single_active', 'vector_lsh_lookup'):
@@ -188,7 +198,7 @@ def _migrate_legacy(conn: sqlite3.Connection) -> None:
     )
     selected = _legacy_active(rows)
     for row in rows:
-        _migrate_build(conn, row, selected)
+        _migrate_build(conn, row, selected, project)
     if conn.execute(
         'SELECT 1 WHERE (SELECT COUNT(*) FROM legacy_concepts) != (SELECT COUNT(*) FROM concepts)'
     ).fetchone():
@@ -197,7 +207,7 @@ def _migrate_legacy(conn: sqlite3.Connection) -> None:
     _ = conn.execute('DROP TABLE legacy_manifests')
 
 
-def _migrate_field_vectors(conn: sqlite3.Connection) -> None:
+def _migrate_field_vectors(conn: sqlite3.Connection, project: Projection) -> None:
     """Preserve schema-5 field ids/FTS, snapshots and activation while changing vector encoding."""
     for statement in (
         'ALTER TABLE fields RENAME TO json_fields',
@@ -219,10 +229,23 @@ def _migrate_field_vectors(conn: sqlite3.Connection) -> None:
         'DROP TABLE vector_lsh',
         _FIELD_INDEX,
         'ALTER TABLE concepts ADD COLUMN status TEXT',
-        "UPDATE concepts SET status = json_extract(payload, '$.raw.conceptStatus')",
         _STATUS_INDEX,
     ):
         _ = conn.execute(statement)
+    _store_statuses(conn, project)
+
+
+def _store_statuses(conn: sqlite3.Connection, project: Projection) -> None:
+    last = -1
+    while rows := conn.execute(
+        'SELECT rowid, payload FROM concepts WHERE rowid > ? ORDER BY rowid LIMIT 1000', (last,)
+    ).fetchall():
+        statuses = [
+            (project(cast('dict[str, object]', json.loads(_text(row, 'payload')))).status, cast('int', row['rowid']))
+            for row in cast('list[sqlite3.Row]', rows)
+        ]
+        _ = conn.executemany('UPDATE concepts SET status = ? WHERE rowid = ?', statuses)
+        last = statuses[-1][1]
 
 
 def _legacy_field_width(conn: sqlite3.Connection, build: str) -> int | None:
@@ -273,7 +296,7 @@ def _legacy_active(rows: list[sqlite3.Row]) -> str | None:
     return active[-1] if active else None
 
 
-def _migrate_build(conn: sqlite3.Connection, row: sqlite3.Row, active: str | None) -> None:
+def _migrate_build(conn: sqlite3.Connection, row: sqlite3.Row, active: str | None, project: Projection) -> None:
     release = _text(row, 'release_version')
     payload = cast('dict[str, object]', json.loads(_text(row, 'payload')))
     manifest = replace(
@@ -292,27 +315,22 @@ def _migrate_build(conn: sqlite3.Connection, row: sqlite3.Row, active: str | Non
         'INSERT INTO manifests(build_id, payload, active) VALUES (?, ?, ?)',
         (manifest.build_id, json.dumps(manifest.to_dict()), int(manifest.active)),
     )
-    _migrate_legacy_concepts(conn, release, manifest.build_id)
+    _migrate_legacy_concepts(conn, release, manifest.build_id, project)
 
 
-class _LegacyConcept(TypedDict):
-    preferred_name: str
-    raw: NotRequired[dict[str, object]]
-
-
-def _migrate_legacy_concepts(conn: sqlite3.Connection, release: str, build_id: str) -> None:
+def _migrate_legacy_concepts(conn: sqlite3.Connection, release: str, build_id: str, project: Projection) -> None:
     rows = _rows(conn.execute('SELECT code, payload FROM legacy_concepts WHERE release_version = ?', (release,)))
     for item in rows:
         payload = _text(item, 'payload')
-        concept: _LegacyConcept = cast('_LegacyConcept', json.loads(payload))
+        record = project(cast('dict[str, object]', json.loads(payload)))
         _ = conn.execute(
             'INSERT INTO concepts VALUES (?, ?, ?, ?, ?)',
             (
                 build_id,
                 _text(item, 'code'),
                 payload,
-                name_key(concept['preferred_name']),
-                concept.get('raw', {}).get('conceptStatus'),
+                name_key(field_name(indexed_fields(record.fields))),
+                record.status,
             ),
         )
 

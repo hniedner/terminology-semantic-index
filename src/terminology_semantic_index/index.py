@@ -19,14 +19,12 @@ import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryFile
-from threading import Lock
 from time import monotonic
 from typing import TYPE_CHECKING
 from typing import Literal
 from typing import NamedTuple
 from typing import cast
 from uuid import uuid4
-from weakref import WeakValueDictionary
 
 from .errors import IndexBuildError
 from .errors import IndexCapabilityError
@@ -39,6 +37,9 @@ from .errors import IndexReleaseError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import NoActiveIndexError
+from .identity import IdentityRule
+from .identity import ServingIdentity
+from .identity import serving_identity
 from .ingest import SourceRelease
 from .records import Concept
 from .records import IndexManifest
@@ -50,19 +51,23 @@ from .storage import FIELD_KINDS
 from .storage import SCHEMA_VERSION
 from .storage import build_lease
 from .storage import clean_stale_builds
-from .storage import concept_fields
 from .storage import create_fts
 from .storage import delete_build
+from .storage import field_name
 from .storage import fts_table
 from .storage import holds_index
+from .storage import indexed_fields
 from .storage import migrate
 from .storage import name_key
+from .storage import require_migratable
 from .storage import vector_bytes
 
 if TYPE_CHECKING:
     from typing import TextIO
 
     from .embeddings import EmbeddingProvider
+    from .sources import Projection
+    from .sources import SourceProfile
 
 __all__ = [
     'LocalIndex',
@@ -104,7 +109,9 @@ def require_index_release(manifest: IndexManifest, requested: str | None) -> Non
 _SQL_CHUNK = 500
 
 
-def _sample_inputs(concepts: Iterable[Concept], release_date: str | None) -> tuple[SourceRelease, list[Concept]]:
+def _sample_inputs(
+    concepts: Iterable[Concept], release_date: str | None, identity: IdentityRule
+) -> tuple[SourceRelease, list[Concept]]:
     """Validate every input before keeping the last record for each code."""
 
     by_code: dict[str, Concept] = {}
@@ -112,7 +119,7 @@ def _sample_inputs(concepts: Iterable[Concept], release_date: str | None) -> tup
     for item in concepts:
         if release is None:
             release = _build_release(item, release_date)
-        _require_build_identity(item, release.source, release.version)
+        identity.require_supplied(item.to_stored(), release.source, release.version)
         by_code[item.code] = item
     if release is None:
         raise IndexBuildError('No concepts were provided for indexing')
@@ -120,7 +127,7 @@ def _sample_inputs(concepts: Iterable[Concept], release_date: str | None) -> tup
 
 
 def _build_release(first: Concept, date: str | None) -> SourceRelease:
-    """A build has one source and release; `_prepare_fields` checks the rest."""
+    """A build has one source and release; `_entries` checks the rest."""
     if not (first.release_version or '').strip():
         raise IndexBuildError('Indexed concepts must include a release version')
     if not (first.terminology or '').strip():
@@ -175,36 +182,21 @@ def _store_fields(
         )
 
 
-def _require_build_identity(concept: Concept, source: str, version: str) -> None:
-    if concept.terminology != source:
-        raise IndexBuildError('Cannot mix concept sources in one index build')
-    if concept.release_version != version:
-        raise IndexBuildError('Cannot mix concept release versions in one index build')
-    if source == 'ncit' and _raw_identity_conflicts(concept, source, version):
-        raise IndexBuildError('The supplied NCIt concept has conflicting raw identity')
+class _Entry(NamedTuple):
+    """A supplied record with what its source profile indexes of it."""
+
+    code: str
+    payload: dict[str, object]
+    fields: list[tuple[str, str]]
+    status: str | None
 
 
-def _raw_identity_conflicts(concept: Concept, source: str, version: str) -> bool:
-    return any(
-        key in concept.raw and concept.raw[key] != expected
-        for key, expected in (('terminology', source), ('version', version))
-    )
-
-
-def _prepare_fields(
-    concepts: tuple[Concept, ...],
-    manifest: IndexManifest,
-    seen: set[str],
-) -> list[tuple[str, str, str]]:
-    fields: list[tuple[str, str, str]] = []
-    for concept in concepts:
-        _require_build_identity(concept, manifest.terminology, manifest.release_version)
-        _claim_code(concept.code, seen)
-        text_fields = concept_fields(concept)
-        if not text_fields:
-            raise IndexBuildError(f'Concept {concept.code} has no indexable text')
-        fields.extend((concept.code, kind, text) for kind, text in text_fields)
-    return fields
+def _entry(code: str, payload: dict[str, object], project: Projection) -> _Entry:
+    record = project(payload)
+    fields = indexed_fields(record.fields)
+    if not fields:
+        raise IndexBuildError(f'Concept {code} has no indexable text')
+    return _Entry(code, payload, fields, record.status)
 
 
 def _claim_code(code: str, seen: set[str]) -> None:
@@ -223,116 +215,23 @@ def _require_store_source(conn: sqlite3.Connection, source: str, *, include_buil
         raise IndexStateError('The index store contains builds from a different source')
 
 
-_CONFLICT_MESSAGE = 'contains stored records that do not match its source and release, or their own code'
-# Older writers could stamp one source on a manifest with mixed payloads.
-# For raw EVS fields, json_type distinguishes a JSON null from an omitted key. For the code it refuses a JSON number,
-# which SQLite would convert to text to compare it with the column. The key count refuses a repeated identity key, of
-# which SQLite reads the first and Python the last.
-_IDENTITY_CONFLICT = (
-    'CASE WHEN json_valid(payload) THEN '
-    "(SELECT count(*) FROM json_each(payload) WHERE key IN ('code', 'terminology', 'release_version')) != 3 OR "
-    "json_type(payload, '$.code') IS NOT 'text' OR json_extract(payload, '$.code') IS NOT code OR "
-    "json_extract(payload, '$.terminology') IS NOT :source OR "
-    "json_extract(payload, '$.release_version') IS NOT :release OR "
-    "(:source = 'ncit' AND ("
-    "(json_type(payload, '$.raw.terminology') IS NOT NULL AND "
-    "json_extract(payload, '$.raw.terminology') IS NOT :source) OR "
-    "(json_type(payload, '$.raw.version') IS NOT NULL AND "
-    "json_extract(payload, '$.raw.version') IS NOT :release))) ELSE 1 END"
-)
-
-
-def _require_stored_identity(
-    conn: sqlite3.Connection, manifest: IndexManifest, *, requested_source: str | None = None
-) -> None:
-    if requested_source is not None and manifest.terminology != requested_source:
-        raise IndexIdentityError('The selected build does not contain the requested source')
-    if conn.execute(
-        f'SELECT 1 FROM concepts WHERE build_id = :build_id AND {_IDENTITY_CONFLICT} LIMIT 1',  # noqa: S608
-        _identity_bindings(manifest),
-    ).fetchone():
-        message = f'The build {_CONFLICT_MESSAGE}'
-        if requested_source is not None:
-            raise IndexIdentityError(message)
-        raise IndexStateError(message)
-
-
-def _identity_bindings(manifest: IndexManifest) -> dict[str, str]:
-    return {
-        'build_id': manifest.build_id,
-        'source': manifest.terminology,
-        'release': manifest.release_version,
-    }
-
-
-class _ServingIdentity:
-    """Verdicts for immutable builds, shared while the store has open handles."""
-
-    def __init__(self) -> None:
-        self.lock: Lock = Lock()
-        self.conflicts: dict[str, bool] = {}
-
-    def require(self, conn: sqlite3.Connection, manifest: IndexManifest) -> None:
-        if manifest.build_id not in self.conflicts:
-            self._check(conn, manifest)
-        if self.conflicts[manifest.build_id]:
-            raise IndexIdentityError(
-                f'{"The active build" if manifest.active else f"Build {manifest.build_id}"} {_CONFLICT_MESSAGE}'
-            )
-
-    def _check(self, conn: sqlite3.Connection, manifest: IndexManifest) -> None:
-        conflicts, retained_ids = cast(
-            'tuple[int, str]',
-            conn.execute(
-                f'SELECT COALESCE(MAX({_IDENTITY_CONFLICT}), 0), '  # noqa: S608
-                "(SELECT json_group_array(build_id) FROM manifests WHERE state = 'complete') "
-                'FROM concepts WHERE build_id = :build_id',
-                _identity_bindings(manifest),
-            ).fetchone(),
-        )
-        # A retained predecessor can be activated again; a superseded build cannot serve.
-        self.conflicts = {
-            build_id: self.conflicts[build_id]
-            for build_id in cast('list[str]', json.loads(retained_ids))
-            if build_id in self.conflicts
-        }
-        self.conflicts[manifest.build_id] = bool(conflicts)
-
-
-_SERVING_IDENTITIES: WeakValueDictionary[Path, _ServingIdentity] = WeakValueDictionary()
-_SERVING_IDENTITIES_LOCK = Lock()
-
-
-def _serving_identity(path: Path) -> _ServingIdentity:
-    key = path.resolve()
-    with _SERVING_IDENTITIES_LOCK:
-        cached = _SERVING_IDENTITIES.get(key)
-        if cached is None:
-            cached = _ServingIdentity()
-            _SERVING_IDENTITIES[key] = cached
-        return cached
-
-
 def _write_batch(
-    conn: sqlite3.Connection,
-    build_id: str,
-    concepts: tuple[Concept, ...],
-    fields: list[tuple[str, str, str]],
-    vectors: Sequence[Sequence[float]],
+    conn: sqlite3.Connection, build_id: str, entries: list[_Entry], vectors: Sequence[Sequence[float]]
 ) -> None:
     _ = conn.executemany(
         'INSERT INTO concepts VALUES (?, ?, ?, ?, ?)',
         [
             (
                 build_id,
-                item.code,
-                json.dumps(item.to_stored()),
-                name_key(item.preferred_name),
-                item.raw.get('conceptStatus'),
+                entry.code,
+                json.dumps(entry.payload),
+                name_key(field_name(entry.fields)),
+                entry.status,
             )
-            for item in concepts
+            for entry in entries
         ],
     )
+    fields = [(entry.code, kind, text) for entry in entries for kind, text in entry.fields]
     _store_fields(conn, build_id, fields, vectors)
 
 
@@ -384,14 +283,22 @@ _STORAGE_ERROR_CODES = frozenset(
 
 
 class LocalIndex:
-    def __init__(self, data_dir: Path, *, on_event: Callable[[str, dict[str, object]], None] | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        profile: SourceProfile,
+        on_event: Callable[[str, dict[str, object]], None] | None = None,
+    ) -> None:
+        self.profile: SourceProfile = profile
         self.on_event: Callable[[str, dict[str, object]], None] | None = on_event
         # (event, build) pairs already recorded by this process, so a probe loop stays quiet.
         self._noted: set[tuple[str, str]] = set()
         self.data_dir: Path = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.db_path: Path = self.data_dir / 'nci_si.sqlite3'
-        self._serving_identity: _ServingIdentity = _serving_identity(self.db_path)
+        self.db_path: Path = self.data_dir / profile.file_name
+        self._identity: IdentityRule = IdentityRule(profile.identity_paths)
+        self._serving_identity: ServingIdentity = serving_identity(self.db_path, profile.identity_paths, self._identity)
         self._init_db()
 
     def _event(self, name: str, **details: object) -> None:
@@ -420,6 +327,7 @@ class LocalIndex:
         with self._connect() as conn:
             if self._schema_version(conn) == SCHEMA_VERSION:
                 return
+            require_migratable(conn, self.profile.project)
             if conn.execute('PRAGMA page_count').fetchone()[0] == 0:
                 # Larger pages avoid overflow-page reads for per-concept vector BLOBs.
                 _ = conn.execute('PRAGMA page_size = 65536')
@@ -431,7 +339,7 @@ class LocalIndex:
             version = self._schema_version(conn)
             if version != SCHEMA_VERSION:
                 migration = self._announce_migration(conn, version)
-                migrate(conn)
+                migrate(conn, self.profile.project)
                 _ = conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
         # Past the commit: a start record without this one leaves the outcome unknown.
         if migration is not None:
@@ -511,7 +419,7 @@ class LocalIndex:
             if manifest is None:
                 raise NoActiveIndexError('No active NCIt index is available')
             if requested_source is not None:
-                _require_stored_identity(conn, manifest, requested_source=requested_source)
+                self._identity.require_stored(conn, manifest, requested_source=requested_source)
             present = _concept_payloads(conn, manifest.build_id, sorted(expected_codes))
             return manifest, sorted(expected_codes - present.keys())
 
@@ -591,6 +499,9 @@ class LocalIndex:
         provider: EmbeddingProvider,
         policy: _BuildPolicy,
     ) -> Generator[IndexManifest]:
+        project = self.profile.project
+        if project is None:
+            raise IndexBuildError('The source profile has no projection, so this store cannot be built or rebuilt')
         build_id = uuid4().hex
         manifest = IndexManifest(
             terminology=release.source,
@@ -608,7 +519,9 @@ class LocalIndex:
         )
         with build_lease(self.data_dir, build_id):
             self._start_build(manifest)
-            count, dimensions = self._write_batches(manifest, concepts, provider, policy.compatible)
+            count, dimensions = self._write_batches(
+                manifest, self._entries(manifest, concepts, project), provider, policy.compatible
+            )
             yield replace(manifest, concept_count=count, embedding_dimensions=dimensions)
 
     def _start_build(self, manifest: IndexManifest) -> None:
@@ -622,31 +535,39 @@ class LocalIndex:
                 (manifest.build_id, json.dumps(manifest.to_dict())),
             )
 
+    def _entries(self, manifest: IndexManifest, concepts: Iterable[Concept], project: Projection) -> Generator[_Entry]:
+        seen: set[str] = set()
+        for concept in concepts:
+            payload = concept.to_stored()
+            self._identity.require_supplied(payload, manifest.terminology, manifest.release_version)
+            _claim_code(concept.code, seen)
+            yield _entry(concept.code, payload, project)
+
     def _write_batches(
         self,
         manifest: IndexManifest,
-        concepts: Iterable[Concept],
+        entries: Iterable[_Entry],
         provider: EmbeddingProvider,
         compatible: IndexManifest | None,
     ) -> tuple[int, int]:
-        seen: set[str] = set()
-        dimensions = 0
-        for number, batch in enumerate(batched(concepts, 64, strict=False), 1):
-            fields = _prepare_fields(batch, manifest, seen)
-            vectors = _embed(provider, [text for _, _, text in fields])
+        count = dimensions = 0
+        for number, chunk in enumerate(batched(entries, 64, strict=False), 1):
+            batch = list(chunk)
+            vectors = _embed(provider, [text for entry in batch for _, text in entry.fields])
             width = len(vectors[0])
             _check_dimensions(dimensions, width, compatible)
             with self._connect() as conn:
-                _write_batch(conn, manifest.build_id, batch, fields, vectors)
+                _write_batch(conn, manifest.build_id, batch, vectors)
             dimensions = width
+            count += len(batch)
             if number % 16 == 0:
                 self._event(
                     'index_embedding_progress',
                     build_id=manifest.build_id,
-                    concepts=len(seen),
+                    concepts=count,
                     batches=number,
                 )
-        return len(seen), dimensions
+        return count, dimensions
 
     def activate(self, build_id: str) -> IndexManifest:
         """Activate a completed snapshot and return its active manifest.
@@ -703,7 +624,7 @@ class LocalIndex:
         if not row:
             raise IndexStateError('Unknown completed build; list available builds with index-builds')
         manifest = _manifest(row)
-        _require_stored_identity(conn, manifest, requested_source=requested_source)
+        self._identity.require_stored(conn, manifest, requested_source=requested_source)
         _require_store_source(conn, manifest.terminology)
         _require_evaluated(manifest)
         manifest = _keep_admission(conn, manifest)
@@ -759,7 +680,7 @@ class LocalIndex:
             if not row:
                 raise IndexStateError('Unknown build; list available builds with index-builds')
             old = _manifest(row)
-            _require_stored_identity(conn, old, requested_source=requested_source)
+            self._identity.require_stored(conn, old, requested_source=requested_source)
             # Legacy payloads may span lines; keep each spool record on one line without rewriting SQLite.
             rows = conn.execute('SELECT json(payload) FROM concepts WHERE build_id = ? ORDER BY code', (build_id,))
             for item in cast('Iterable[sqlite3.Row]', rows):
@@ -774,7 +695,7 @@ class LocalIndex:
         expected_release_version: str | None = None,
     ) -> IndexManifest:
         """Developer sample update: build the combined same-release sample, then activate."""
-        release, concepts = _sample_inputs(raw_concepts, release_date)
+        release, concepts = _sample_inputs(raw_concepts, release_date, self._identity)
         if expected_release_version is not None and release.version != expected_release_version:
             raise IndexCompatibilityError('Concept payload release did not match the selected release')
         with self._connect() as conn:
@@ -813,8 +734,8 @@ class LocalIndex:
         _ = self._remove_superseded(activation.superseded)
         return activation.manifest
 
-    @staticmethod
     def _sample_concepts(
+        self,
         conn: sqlite3.Connection,
         active: IndexManifest | None,
         concepts: list[Concept],
@@ -823,7 +744,8 @@ class LocalIndex:
     ) -> list[Concept]:
         if active is None or active.release_version != release:
             return concepts
-        _require_sample_compatibility(conn, active, provider)
+        _require_sample_compatibility(active, provider)
+        self._identity.require_stored(conn, active)
         rows = conn.execute('SELECT code, payload FROM concepts WHERE build_id = ?', (active.build_id,))
         previous = {
             cast('str', row['code']): Concept.from_json(cast('str', row['payload']))
@@ -943,12 +865,11 @@ def _require_searchable(manifest: IndexManifest, provider: EmbeddingProvider) ->
         raise IndexCompatibilityError('Index embedding provider/model does not match runtime configuration')
 
 
-def _require_sample_compatibility(conn: sqlite3.Connection, active: IndexManifest, provider: EmbeddingProvider) -> None:
+def _require_sample_compatibility(active: IndexManifest, provider: EmbeddingProvider) -> None:
     if active.needs_rebuild:
         raise IndexCapabilityError('Run index-rebuild before updating a legacy sample.')
     if not active.embedding_matches(provider.name, provider.model):
         raise IndexCompatibilityError(f'Embedding mismatch; rebuild {active.index_path} with index-rebuild')
-    _require_stored_identity(conn, active)
 
 
 def evaluation_identity(manifest: IndexManifest) -> dict[str, object]:
