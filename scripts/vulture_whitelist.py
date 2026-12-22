@@ -15,7 +15,7 @@ activate  # MCP tests/test_evaluation_gate.py:93 exercises the portable activati
 rebuild  # MCP handlers.py:440 runs the index-rebuild operator.
 upsert_concepts  # MCP handlers.py:407 builds and activates the combined sample.
 get_concept_snapshot  # MCP index_adapter.py:125 reads a concept and its snapshot together.
-search  # Public unpaged search; tests/test_engine.py exercises it outside this scan.
+search  # MCP container/smoke_assets.py:38 runs the unpaged search in the image smoke check.
 source_vocabulary  # MCP index_adapter.py:67 reads Concept.to_stored(), including this field.
 retrieved_at  # MCP index_adapter.py:67 reads Concept.to_stored(), including this field.
 built_at  # MCP index_adapter.py:41 projects the manifest timestamp.
