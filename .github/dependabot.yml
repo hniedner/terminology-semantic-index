@@ -1,0 +1,28 @@
+# Proposes updates of the pinned actions and of uv.lock once a week, one pull request each. The pull requests pass the
+# same checks and reviews as any other. `chore` does not release (cliff.toml). The wait lets a bad upload be found first.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      actions:
+        patterns: ['*']
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      python:
+        patterns: ['*']
