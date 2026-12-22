@@ -52,4 +52,4 @@ Scorecard is advisory. These findings were open on 22 December 2026:
 | Maintained | Scorecard gives 0 to every repository in its first 90 days. This one was created on 21 December 2026. |
 | Fuzzing | Not planned for the first release. |
 | CII-Best-Practices | The badge is not planned for the first release. |
-| Dependency-Update-Tool | [Dependabot](.github/dependabot.yml) proposes updates of the pinned actions and of `uv.lock` every week. The [audit workflow](.github/workflows/audit.yml) checks the locked packages for known vulnerabilities every day. |
+| Dependency-Update-Tool | [Dependabot](.github/dependabot.yml) proposes updates of the pinned actions and of the direct dependencies in `uv.lock` every week. The [audit workflow](.github/workflows/audit.yml) checks the locked packages for known vulnerabilities every day. |
