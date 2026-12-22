@@ -111,7 +111,8 @@ def _require_floors(*values: object) -> None:
 class EvaluationSet:
     """Judgments and floors, with the build identity the floors were measured on.
 
-    ``evaluate_build`` refuses a set without a ``terminology``. A packaged version accepts only its own binding.
+    ``evaluate_build`` refuses a set without a ``terminology`` or an ``embedding_revision``. A packaged version accepts
+    only its own binding.
     """
 
     version: str

@@ -210,8 +210,20 @@ def evaluate_build(
             'Evaluation calibration does not match the build provider, model, dimensions or release. '
             + evaluation_next_step(manifest)
         )
+    _require_measured_revision(dataset, manifest)
     results = evaluate_retrieval(index, provider, dataset.queries, options=EvaluationOptions(build_id=build_id))
     return index.record_evaluation(build_id, _build_report(manifest, dataset, results, missing))
+
+
+def _require_measured_revision(dataset: EvaluationSet, manifest: IndexManifest) -> None:
+    measured, embedded = dataset.embedding_revision, manifest.embedding_revision
+    if measured is None:
+        raise IndexEvaluationError(f'Evaluation set {dataset.version} names no embedding revision')
+    if measured != embedded:
+        raise IndexEvaluationError(
+            f'Evaluation set {dataset.version} was measured with embedding revision {measured}, '
+            f'but the build was embedded with {embedded or "an unknown revision"}. ' + evaluation_next_step(manifest)
+        )
 
 
 def _passes_floor(result: EvaluationResult, floor: MetricFloor) -> bool:
@@ -236,6 +248,7 @@ def _build_report(
         'evaluated_at': utc_now_iso(),
         'passed': not missing and _passes_floor(vector, dataset.semantic) and _passes_floor(hybrid, dataset.hybrid),
         'test_only': dataset.test_only,
+        'embedding_revision': dataset.embedding_revision,
         'gold_codes_not_indexed': missing,
         'thresholds': {'vector': _floor_payload(dataset.semantic), 'hybrid': _floor_payload(dataset.hybrid)},
         'results': [result.to_dict() for result in results],

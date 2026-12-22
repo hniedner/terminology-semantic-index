@@ -516,7 +516,12 @@ class LocalIndex:
             return manifest, sorted(expected_codes - present.keys())
 
     def record_evaluation(self, build_id: str, report: dict[str, object]) -> IndexManifest:
-        """Persist an evaluation only while the same immutable candidate still exists."""
+        """Persist an evaluation only while the same immutable candidate still exists.
+
+        The report replaces the latest one, also when it failed. The report an activated build was admitted on stays in
+        ``admission_report``, so a failed evaluation does not block a rollback; it is announced as
+        ``index_evaluation_regressed``.
+        """
         with self._connect() as conn:
             _ = conn.execute('BEGIN IMMEDIATE')
             manifest = _completed_manifest(conn, build_id)
@@ -524,7 +529,8 @@ class LocalIndex:
             if any(report.get(key) != value for key, value in identity.items()):
                 raise IndexBuildError('Evaluation identity does not match the candidate build')
             updated = replace(
-                manifest,
+                # A build activated before admission reports existed has its evidence only in the report replaced here.
+                _with_admission(manifest) if manifest.active else manifest,
                 evaluation_version=cast('str', report['evaluation_version']),
                 evaluation_score=cast('float', report['evaluation_score']),
                 evaluation_report=report,
@@ -533,7 +539,16 @@ class LocalIndex:
                 'UPDATE manifests SET payload = ? WHERE build_id = ?',
                 (json.dumps(updated.to_dict()), build_id),
             )
-            return updated
+        self._announce_regression(updated)
+        return updated
+
+    def _announce_regression(self, manifest: IndexManifest) -> None:
+        if _is_admitted(manifest) and not _has_passing_evaluation(manifest):
+            self._event(
+                'index_evaluation_regressed',
+                build_id=manifest.build_id,
+                evaluation_version=manifest.evaluation_version,
+            )
 
     def build(
         self,
@@ -693,6 +708,12 @@ class LocalIndex:
         _require_stored_identity(conn, manifest, requested_source=requested_source)
         _require_store_source(conn, manifest.terminology)
         _require_evaluated(manifest)
+        admitted = _with_admission(manifest)
+        if admitted is not manifest:
+            manifest = admitted
+            _ = conn.execute(
+                'UPDATE manifests SET payload = ? WHERE build_id = ?', (json.dumps(manifest.to_dict()), build_id)
+            )
         if manifest.active:
             return _Activation(manifest, False, _superseded(conn))
         previous = _active_build_id(conn)
@@ -968,17 +989,33 @@ def _require_evaluated(manifest: IndexManifest) -> None:
         return
     if manifest.build_kind != 'production':
         raise IndexEvaluationError(f'Build {manifest.build_id} has an unknown classification; rebuild and evaluate it')
-    if not _has_passing_evaluation(manifest):
+    if not (_is_admitted(manifest) or _has_passing_evaluation(manifest)):
         raise IndexEvaluationError(
             'Production activation requires a passing evaluation. ' + evaluation_next_step(manifest)
         )
 
 
 def _has_passing_evaluation(manifest: IndexManifest) -> bool:
-    report = manifest.evaluation_report or {}
-    expected = evaluation_identity(manifest) | {'evaluation_version': manifest.evaluation_version}
+    return _passes(manifest, manifest.evaluation_report or {}, manifest.evaluation_version)
+
+
+def _is_admitted(manifest: IndexManifest) -> bool:
+    # The manifest's evaluation_version follows the latest report, so the admission report answers for its own.
+    report = manifest.admission_report or {}
+    return _passes(manifest, report, report.get('evaluation_version'))
+
+
+def _passes(manifest: IndexManifest, report: dict[str, object], version: object) -> bool:
+    expected = evaluation_identity(manifest) | {'evaluation_version': version}
     identity_matches = all(report.get(key) == value for key, value in expected.items())
-    return report.get('passed') is True and bool(manifest.evaluation_version) and identity_matches
+    return report.get('passed') is True and bool(version) and identity_matches
+
+
+def _with_admission(manifest: IndexManifest) -> IndexManifest:
+    """Keep the passing report of a production build that is or becomes active, unless it already holds one."""
+    if manifest.build_kind != 'production' or _is_admitted(manifest) or not _has_passing_evaluation(manifest):
+        return manifest
+    return replace(manifest, admission_report=manifest.evaluation_report)
 
 
 def evaluation_next_step(manifest: IndexManifest) -> str:
