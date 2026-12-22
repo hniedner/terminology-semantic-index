@@ -322,6 +322,16 @@ DAMAGE = {
     'unknown-kind': "UPDATE fields SET kind = 'other' WHERE code = 'C1' AND kind = 'synonym'",
     'second-name': "UPDATE fields SET kind = 'name' WHERE code = 'C1' AND kind = 'synonym'",
     'blank-text': "UPDATE fields SET text = ' ' WHERE code = 'C1' AND kind = 'synonym'",
+    'kinds-changed': "UPDATE fields SET kind = 'definition' WHERE code = 'C1' AND kind = 'synonym'",
+    'kinds-swapped': "UPDATE fields SET position = 3 - position WHERE code = 'C1' AND position > 0",
+    'extra-row': 'INSERT INTO fields(build_id, code, kind, text, position) '
+    "SELECT build_id, code, 'synonym', 'more', 3 FROM concepts WHERE code = 'C1'",
+    'extra-blank-row': 'INSERT INTO fields(build_id, code, kind, text, position) '
+    "SELECT build_id, code, 'synonym', ' ', 3 FROM concepts WHERE code = 'C1'",
+    'extra-repeated-row': 'INSERT INTO fields(build_id, code, kind, text, position) '
+    "SELECT build_id, code, 'synonym', 'alpha twin', 3 FROM concepts WHERE code = 'C1'",
+    'extra-binary-row': 'INSERT INTO fields(build_id, code, kind, text, position) '
+    "SELECT build_id, code, 'synonym', x'ff', 3 FROM concepts WHERE code = 'C1'",
     'binary-text': "UPDATE fields SET text = x'ff' WHERE code = 'C1' AND kind = 'synonym'",
     'vectors-lost': "DELETE FROM concept_vectors WHERE code = 'C1'",
     'rows-and-vectors-lost': "DELETE FROM fields WHERE code = 'C1'; DELETE FROM concept_vectors WHERE code = 'C1'",

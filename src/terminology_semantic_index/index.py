@@ -194,15 +194,15 @@ def _require_text(record: SourceRecord) -> list[tuple[str, str]]:
     return fields
 
 
-def _vector_kinds(conn: sqlite3.Connection, build_id: str, code: str) -> list[int] | None:
-    """The field kinds a record's vectors were stored for, in order of kind, or none without vectors."""
+def _vector_kinds(conn: sqlite3.Connection, build_id: str, code: str) -> bytes | None:
+    """The field kinds a record's vectors were stored for, in position order, or none without vectors."""
     row = cast(
         'tuple[bytes] | None',
         conn.execute(
             'SELECT CAST(kinds AS BLOB) FROM concept_vectors WHERE build_id = ? AND code = ?', (build_id, code)
         ).fetchone(),
     )
-    return None if row is None else sorted(row[0])
+    return None if row is None else row[0]
 
 
 def _claimed(entries: Iterable[_Entry]) -> Generator[_Entry]:
@@ -714,18 +714,22 @@ class LocalIndex:
 
     def _stored_fields(self, conn: sqlite3.Connection, build_id: str, code: str) -> list[tuple[str, str]]:
         """The indexable fields of a stored record, refused unless they are the ones its vectors were made from."""
-        rows = conn.execute(
-            "SELECT kind, text FROM fields WHERE build_id = ? AND code = ? AND typeof(text) = 'text' ORDER BY position",
+        # Text stored as another type gets no kind, so it is refused like a kind the schema does not define.
+        cursor = conn.execute(
+            "SELECT CASE typeof(text) WHEN 'text' THEN kind END, text FROM fields "
+            'WHERE build_id = ? AND code = ? ORDER BY position',
             (build_id, code),
         )
+        rows = [cast('tuple[str, str]', tuple(row)) for row in cast('Iterable[sqlite3.Row]', cursor)]
         damaged = IndexStorageError(
             f'The field rows of record {code} do not match its stored vectors', index_file=self.db_path
         )
         try:
-            fields = indexed_fields(cast('tuple[str, str]', tuple(row)) for row in cast('Iterable[sqlite3.Row]', rows))
+            fields = indexed_fields(rows)
         except IndexBuildError as error:
             raise damaged from error
-        if _vector_kinds(conn, build_id, code) != [FIELD_KINDS.index(kind) for kind, _ in fields]:
+        kinds = bytes(FIELD_KINDS.index(kind) for kind, _ in rows)
+        if (len(fields), kinds) != (len(rows), _vector_kinds(conn, build_id, code)):
             raise damaged
         return fields
 
