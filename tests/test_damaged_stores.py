@@ -231,17 +231,33 @@ def test_a_field_that_only_its_index_still_holds_is_a_storage_error(tmp_path: Pa
     assert_names(refused.value, store.db_path)
 
 
-def test_the_active_build_is_found_when_its_index_lost_it(tmp_path: Path) -> None:
-    store, active, _ = active_and_candidate(tmp_path)
-    change(store.db_path, 'UPDATE manifests SET active = 0')
+def lose_the_active_index_entry(path: Path, active: str) -> None:
+    change(path, 'UPDATE manifests SET active = 0')
     behind_an_index(
-        store.db_path,
+        path,
         'manifests_single_active',
         f"UPDATE manifests SET active = 1 WHERE build_id = '{active}'",  # noqa: S608
     )
 
+
+def test_the_active_build_is_found_when_its_index_lost_it(tmp_path: Path) -> None:
+    store, active, _ = active_and_candidate(tmp_path)
+    lose_the_active_index_entry(store.db_path, active)
+
     assert store.verify_active(PROVIDER).build_id == active
     assert store.get_record_snapshot('C1')[1] is not None
+
+
+@pytest.mark.parametrize('operation', ['activate', 'upsert_records'])
+def test_activation_is_refused_when_the_index_lost_the_active_build(tmp_path: Path, operation: str) -> None:
+    store, active, candidate = active_and_candidate(tmp_path)
+    lose_the_active_index_entry(store.db_path, active)
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = OPERATIONS[operation](store, candidate)
+
+    assert_names(refused.value, store.db_path)
+    assert rows(store.db_path, 'SELECT build_id FROM manifests NOT INDEXED WHERE active = 1') == [(active,)]
 
 
 @pytest.mark.parametrize('operation', [*CHECKED, 'rebuild', 'upsert_records'])

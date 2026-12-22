@@ -293,7 +293,9 @@ def _superseded(conn: sqlite3.Connection) -> list[str]:
 
 
 def _active_build_id(conn: sqlite3.Connection) -> str | None:
-    row = cast('sqlite3.Row | None', conn.execute('SELECT build_id FROM manifests WHERE active = 1').fetchone())
+    row = cast(
+        'sqlite3.Row | None', conn.execute('SELECT build_id FROM manifests NOT INDEXED WHERE active = 1').fetchone()
+    )
     return cast('str', row[0]) if row else None
 
 
@@ -710,7 +712,7 @@ class LocalIndex:
         if previous is not None:
             # From before admission reports existed: once it is inactive, a failed evaluation could erase its evidence.
             predecessor = _keep_admission(conn, previous).build_id
-        _ = conn.execute('UPDATE manifests SET active = 0 WHERE active = 1')
+        _ = conn.execute('UPDATE manifests NOT INDEXED SET active = 0 WHERE active = 1')
         _ = conn.execute('UPDATE manifests SET active = 1 WHERE build_id = ?', (build_id,))
         _ = conn.execute(
             "UPDATE manifests SET state = 'superseded' WHERE state = 'complete' AND build_id NOT IN (?, ?)",
