@@ -13,8 +13,8 @@ dynamic = ["version"]
 dependencies = []
 
 [project.optional-dependencies]
-index = ["numpy>=2.5,<3"]
-embeddings = ["numpy>=2.5,<3", "sentence-transformers>=3.0.0"]
+index = ["numpy<3,>=2.5"]
+embeddings = ["numpy<3,>=2.5", "sentence-transformers>=3.0.0"]
 
 [project.urls]
 Homepage = "https://github.com/hniedner/terminology-semantic-index"
