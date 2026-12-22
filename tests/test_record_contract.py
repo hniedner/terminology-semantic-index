@@ -263,13 +263,15 @@ PRETTY_STATUS = 'stored-status'
 def rewritten(store: LocalIndex) -> None:
     """Give C1 of the fixture rows that no projection of its payload would give.
 
-    The payload is valid JSON in another form than the writer's. The field rows are inserted out of position order.
+    The payload is valid JSON in another form than the writer's. The field rows are inserted out of position order,
+    and the search text rows are replaced with them, so that the build stays complete.
     """
     [(text,)] = query(store, "SELECT payload FROM concepts WHERE code = 'C1'")
     pretty = json.dumps(json.loads(text) | {'preferred_name': 'é'}, indent=2, ensure_ascii=False)
     change(store, "UPDATE concepts SET payload = ?, status = ? WHERE code = 'C1'", pretty, PRETTY_STATUS)
     change(store, "UPDATE concepts SET status = NULL WHERE code = 'C2'")
     change(store, "DELETE FROM fields WHERE code = 'C1'")
+    change(store, f"DELETE FROM fts_{FIXTURE_BUILD} WHERE code = 'C1'")  # noqa: S608
     for kind, field, position in [
         ('definition', 'stored definition', 2),
         ('synonym', 'later synonym', 1),
@@ -284,6 +286,7 @@ def rewritten(store: LocalIndex) -> None:
             field,
             position,
         )
+        change(store, f"INSERT INTO fts_{FIXTURE_BUILD}(code, kind, text) VALUES ('C1', ?, ?)", kind, field)  # noqa: S608
     [(kinds, vector)] = query(store, "SELECT kinds, vector FROM concept_vectors WHERE code = 'C1'")
     width = len(vector) // len(kinds)
     change(

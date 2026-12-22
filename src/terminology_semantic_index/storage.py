@@ -13,7 +13,6 @@ from importlib import import_module
 from itertools import groupby
 import json
 import math
-import re
 import sqlite3
 import struct
 from typing import TYPE_CHECKING
@@ -29,6 +28,7 @@ from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStorageError
 from .records import IndexManifest
+from .records import is_build_id
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -82,9 +82,27 @@ def name_key(text: str) -> str:
     return ' '.join(unicodedata.normalize('NFC', text).casefold().split())
 
 
+_CALLER_NOTE = 'Raised by code of the caller, not by the index store'
+
+
+@contextmanager
+def caller_code() -> Generator[None]:
+    """Mark a database error of code that the caller supplied: it can use an SQLite file of its own."""
+    try:
+        yield
+    except sqlite3.Error as error:
+        error.add_note(_CALLER_NOTE)
+        raise
+
+
+def is_from_caller(error: sqlite3.Error) -> bool:
+    return _CALLER_NOTE in getattr(error, '__notes__', ())
+
+
 def projected(project: Projection, payload: dict[str, object], code: str) -> SourceRecord:
     try:
-        record = project(payload)
+        with caller_code():
+            record = project(payload)
     except Exception as error:
         error.add_note(f'The projection failed on record {code}')
         raise
@@ -121,8 +139,8 @@ def field_name(fields: Sequence[tuple[str, str]]) -> str:
 
 def fts_table(build_id: str) -> str:
     """Only internal hexadecimal ids can form SQL identifiers, never caller input."""
-    if not re.fullmatch(r'[0-9a-f]{32}', build_id):
-        raise ValueError('Invalid stored index build identifier')
+    if not is_build_id(build_id):
+        raise IndexStorageError('Invalid stored index build identifier')
     return f'fts_{build_id}'
 
 
@@ -174,6 +192,17 @@ def create_schema(conn: sqlite3.Connection) -> None:
 def holds_index(conn: sqlite3.Connection) -> bool:
     """Whether the file already held an index of any schema, as opposed to being new and empty."""
     return conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'manifests'").fetchone() is not None
+
+
+def require_own_file(conn: sqlite3.Connection) -> None:
+    """Refuse a database of something else before anything is written to it."""
+    # Every schema has a manifests table with these two columns. One statement, because another opener can create the
+    # store between two.
+    if conn.execute(
+        'SELECT 1 WHERE EXISTS (SELECT 1 FROM sqlite_master) AND '
+        "(SELECT count(*) FROM pragma_table_info('manifests') WHERE name IN ('payload', 'active')) < 2"
+    ).fetchone():
+        raise IndexStorageError('The file is a database of something else, not an index store')
 
 
 _NO_PROJECTION = 'This store has an older schema, and the source profile has no projection to migrate it'
