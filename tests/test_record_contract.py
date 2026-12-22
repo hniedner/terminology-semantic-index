@@ -13,7 +13,9 @@ from dataclasses import FrozenInstanceError
 import gzip
 import json
 from pathlib import Path
+import re
 import sqlite3
+import sys
 from typing import Any
 from typing import cast
 from unittest.mock import patch
@@ -515,3 +517,49 @@ def test_a_long_build_reports_its_progress(tmp_path: Path) -> None:
 
     progress = [details for name, details in events if name == 'index_embedding_progress']
     assert progress == [{'build_id': build, 'records': 1024, 'batches': 16}]
+
+
+def fts5_separators_that_look_like_letters() -> list[str]:
+    """Every character that Python counts as part of a word and the SQLite in use does not."""
+    word = [chr(number) for number in range(sys.maxunicode + 1) if re.fullmatch(r'\w', chr(number))]
+    with closing(sqlite3.connect(':memory:')) as db:
+        _ = db.execute("CREATE VIRTUAL TABLE pairs USING fts5(text, tokenize = 'unicode61')")
+        _ = db.execute("CREATE VIRTUAL TABLE tokens USING fts5vocab(pairs, 'instance')")
+        _ = db.executemany(
+            'INSERT INTO pairs(rowid, text) VALUES (?, ?)', ((ord(char) + 1, f'a{char}b') for char in word)
+        )
+        split = db.execute('SELECT doc FROM tokens GROUP BY doc HAVING count(*) > 1').fetchall()
+    return [chr(number - 1) for (number,) in split]
+
+
+def test_only_the_first_64_words_of_a_query_are_matched_whatever_joins_them(tmp_path: Path) -> None:
+    # FTS5 makes a phrase of any length from one quoted text, so what it splits must be split before the bound.
+    store = opened(tmp_path)
+    build = written(store, 'build', [record('K1', fields=(('name', 'alpha'), ('synonym', 'beta')))])
+    provider = HashingEmbeddingProvider()
+    fillers = [f'x{number}' for number in range(63)]
+    separators = [' ', '-', *fts5_separators_that_look_like_letters()]
+    assert '_' in separators
+
+    def found(words: list[str]) -> dict[str, list[str]]:
+        return {
+            separator: [
+                hit.record.key for hit in store.search_build(build, separator.join(words), provider, mode='bm25')[0]
+            ]
+            for separator in separators
+        }
+
+    assert found([*fillers, 'alpha']) == {separator: ['K1'] for separator in separators}
+    assert found([*fillers, 'x63', 'alpha']) == {separator: [] for separator in separators}
+
+
+def test_a_query_of_more_than_10000_characters_is_refused_before_embedding(tmp_path: Path) -> None:
+    store = opened(tmp_path)
+    provider = HashingEmbeddingProvider()
+    _ = store.upsert_records([record('K1')], RELEASE, provider)
+
+    assert [hit.record.key for hit in store.search('alpha ' + 'x' * 9994, provider)] == ['K1']
+    with patch.object(provider, 'embed', wraps=provider.embed) as embed:
+        with pytest.raises(ValueError, match=r'^A query can have at most 10000 characters$'):
+            _ = store.search('alpha ' + 'x' * 9995, provider)
+        embed.assert_not_called()

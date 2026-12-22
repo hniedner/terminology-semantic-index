@@ -9,9 +9,10 @@ Page reconciliation produces `SourceRecord` values. The caller completes them wi
 and status to index and passes them to the engine with their `SourceRelease`. The engine can build, reopen, search, activate,
 and roll back a snapshot. BM25 needs no optional dependency; vector and hybrid search use the
 `index` extra, which loads NumPy only when needed.
-`PageQuery` requires a positive limit, a nonnegative offset, and a mode of `bm25`, `vector`,
-or `hybrid`. Invalid page arguments raise `ValueError` before ranking or embedding. With a
-`status`, a search ranks and counts only the records whose stored status equals it.
+`PageQuery` requires a query of at most 10,000 characters, a positive limit, a nonnegative
+offset, and a mode of `bm25`, `vector`, or `hybrid`. Invalid page arguments raise `ValueError`
+before ranking or embedding. With a `status`, a search ranks and counts only the records whose
+stored status equals it.
 
 The caller supplies an [`EmbeddingProvider`](#embedding-provider) for snapshot build and search.
 The package does not load models. It includes a deterministic hashing provider for offline tests
@@ -82,10 +83,11 @@ measured on that build. Load it with `evaluation_sets.load_set` and pass it to `
 
 These values belong to the engine and cannot be configured, because the floors are measured with
 them: the hybrid weights (0.55 for BM25, 0.45 for the vector score), the top score for a query
-that equals a record's name, the first 64 words of a query that BM25 matches, Hit@5 and the ten
-ranks that `evaluate_build` scores. The number of records per embedding call (64) and the largest
-evaluation cutoff (1,000) are fixed too. The engine's results do not depend on them, but a model
-can return slightly different numbers for another batch.
+that equals a record's name, the first 64 words of a query that BM25 matches (parts joined by a
+hyphen or an underscore are words of their own), Hit@5 and the ten ranks that `evaluate_build`
+scores. The number of records per embedding call (64) and the largest evaluation cutoff (1,000)
+are fixed too. The engine's results do not depend on them, but a model can return slightly
+different numbers for another batch.
 
 ## Where a store can live
 

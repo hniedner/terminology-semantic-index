@@ -39,6 +39,10 @@ _BM25_INSERT = 'INSERT INTO query_bm25 SELECT rowid, -bm25({table}) FROM {table}
 # The owner-approved 64-token prefix bounds SQLite OR-expression work, not vector input.
 # Review real query workloads and SQLite expression cost before increasing this ceiling.
 MAX_LEXICAL_TOKENS = 64
+# Holds for every way two tokenizers can disagree on what one token is.
+MAX_QUERY_LENGTH = 10_000
+# The characters that Python counts as part of a word and FTS5's unicode61 as a separator.
+_WORD = re.compile(r'[^\W_\u19b0-\u19c0\u19c8\u19c9\u1cf2\u1cf3]+')
 
 
 class FieldScore(NamedTuple):
@@ -46,6 +50,11 @@ class FieldScore(NamedTuple):
     bm25: float
     vector: float
     kind: str
+
+
+def _require_bounded(query: str) -> None:
+    if len(query) > MAX_QUERY_LENGTH:
+        raise ValueError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +71,7 @@ class PageQuery:
     status: str | None = None
 
     def __post_init__(self) -> None:
+        _require_bounded(self.query)
         if self.limit < 1:
             raise ValueError('Page limit must be positive')
         if self.offset < 0:
@@ -104,7 +114,8 @@ else:
 
 def _lexical_match(query: str) -> str:
     # unicode61 folds case and diacritics; quote every token so FTS syntax is inert.
-    tokens: list[str] = re.findall(r'\w+', query.lower())
+    # A token that FTS5 splits again would be a phrase of any length, and pass the bound as one.
+    tokens: list[str] = _WORD.findall(query.lower())
     return ' OR '.join(f'"{token}"' for token in tokens[:MAX_LEXICAL_TOKENS])
 
 
