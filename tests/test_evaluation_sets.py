@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     from importlib.resources.abc import Traversable
 
 NCIT_BINDING = {'terminology': 'ncit', 'embedding_revision': '090663c3ae57bf35ffe4d0d468a2a88d03051a4d'}
+_MEASURED = f'terminology ncit and embedding revision {NCIT_BINDING["embedding_revision"]}; it accepts no other$'
 
 
 def _calibration(release: str) -> Traversable:
@@ -78,13 +79,13 @@ def test_a_packaged_version_accepts_only_its_own_binding(release: str, key: str)
     payload = _sample_payload(version=f'ncit-{release}-sapbert-v1')
     bound = parse_set(payload | {key: NCIT_BINDING[key]})
     assert (bound.terminology, bound.embedding_revision) == tuple(NCIT_BINDING.values())
-    with pytest.raises(ValueError, match='was measured with another terminology or embedding revision'):
+    with pytest.raises(ValueError, match=_MEASURED):
         parse_set(payload | {key: 'other'})
 
 
 @pytest.mark.parametrize('changes', [{'terminology': 'mondo'}, {'terminology': None}, {'embedding_revision': None}])
 def test_a_packaged_calibration_cannot_be_rebound_in_code(changes: dict[str, str | None]) -> None:
-    with pytest.raises(ValueError, match='was measured with another terminology or embedding revision'):
+    with pytest.raises(ValueError, match=_MEASURED):
         replace(production_set(), **changes)
 
 

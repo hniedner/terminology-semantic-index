@@ -140,9 +140,11 @@ class EvaluationSet:
         _ = _optional_text(self.terminology, 'terminology')
         _ = _optional_text(self.embedding_revision, 'embedding revision')
         stated = {'terminology': self.terminology, 'embedding_revision': self.embedding_revision}
-        if stated != _PACKAGED_BINDINGS.get(self.version, stated):
+        measured = _PACKAGED_BINDINGS.get(self.version, stated)
+        if stated != measured:
             raise ValueError(
-                f'Evaluation set {self.version} was measured with another terminology or embedding revision'
+                f'Evaluation set {self.version} was measured with terminology {measured["terminology"]} and '
+                f'embedding revision {measured["embedding_revision"]}; it accepts no other'
             )
 
 

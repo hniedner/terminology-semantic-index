@@ -495,12 +495,17 @@ def test_only_a_recognised_build_classification_can_record_a_report(
 
 @pytest.mark.parametrize('test_only', [True, False], ids=['test-only', 'measured'])
 @pytest.mark.parametrize(
-    ('built_with', 'measured_with'),
-    [('hashing-v1', None), (None, 'hashing-v1'), (None, None), ('hashing-v1', 'hashing-v0')],
+    ('built_with', 'measured_with', 'message'),
+    [
+        ('hashing-v1', None, 'names no embedding revision$'),
+        (None, 'hashing-v1', r'measured with embedding revision hashing-v1, but .* with an unknown revision\.'),
+        (None, None, 'names no embedding revision$'),
+        ('hashing-v1', 'hashing-v0', r'measured with embedding revision hashing-v0, but .* with hashing-v1\.'),
+    ],
     ids=['set-without-revision', 'build-without-revision', 'neither-has-one', 'different-revision'],
 )
 def test_floors_measured_on_another_or_unknown_revision_record_nothing(
-    tmp_path: Path, built_with: str | None, measured_with: str | None, test_only: bool
+    tmp_path: Path, built_with: str | None, measured_with: str | None, message: str, test_only: bool
 ) -> None:
     store = LocalIndex(tmp_path)
     provider = ObservedProvider()
@@ -509,7 +514,7 @@ def test_floors_measured_on_another_or_unknown_revision_record_nothing(
     provider.texts.clear()
     selected = replace(dataset(), embedding_revision=measured_with, test_only=test_only)
 
-    with pytest.raises(IndexEvaluationError, match='revision'):
+    with pytest.raises(IndexEvaluationError, match=message):
         _ = evaluate_build(store, provider, selected, candidate.build_id)
 
     assert provider.texts == []
@@ -668,6 +673,17 @@ def test_reevaluating_the_active_build_of_an_older_store_keeps_its_passing_repor
     assert [admission(first), admission(second)] == [admitted_on, admitted_on]
     activate_successor(store, provider)
     assert store.activate(candidate.build_id).active
+
+
+def test_activating_the_active_build_of_an_older_store_keeps_its_passing_report(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    candidate = evaluated_candidate(store, provider)
+    admitted_on = report_for(store.activate(candidate.build_id))
+    forget_admission(store, candidate.build_id)
+
+    assert admission(store.activate(candidate.build_id)) == admitted_on
+    assert admission(stored(store, candidate.build_id)) == admitted_on
 
 
 @pytest.mark.parametrize('older', ['inactive', 'sample', 'legacy', 'latest-report-failed'])
