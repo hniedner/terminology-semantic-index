@@ -1,7 +1,7 @@
 # terminology-semantic-index
 
 [![CI](https://github.com/hniedner/terminology-semantic-index/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/terminology-semantic-index/actions/workflows/ci.yml?query=branch%3Amain)
-[![CodeQL](https://github.com/hniedner/terminology-semantic-index/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/hniedner/terminology-semantic-index/actions/workflows/github-code-scanning/codeql?query=branch%3Amain)
+[![CodeQL](https://github.com/hniedner/terminology-semantic-index/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/hniedner/terminology-semantic-index/actions/workflows/codeql.yml?query=branch%3Amain)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hniedner/terminology-semantic-index/badge)](https://scorecard.dev/viewer/?uri=github.com/hniedner/terminology-semantic-index)
 [![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https://raw.githubusercontent.com/hniedner/terminology-semantic-index/main/pyproject.toml)](pyproject.toml)
 [![Licence: Apache-2.0](https://img.shields.io/github/license/hniedner/terminology-semantic-index)](LICENSE)
@@ -39,7 +39,7 @@ flowchart TD
 | Area | State | Detail |
 | --- | --- | --- |
 | Package scaffold | In place | [Python metadata and uv tooling](pyproject.toml), [locked dependencies](uv.lock), and [Apache-2.0](LICENSE). |
-| Quality gates | In place | [CI](.github/workflows/ci.yml) checks lint, tests and the built wheel. [Audit](.github/workflows/audit.yml), [dependency review](.github/workflows/dependency-review.yml) and CodeQL check dependencies and code. Scorecard is advisory. |
+| Quality gates | In place | [CI](.github/workflows/ci.yml) checks lint, tests and the built wheel. [Audit](.github/workflows/audit.yml), [dependency review](.github/workflows/dependency-review.yml) and [CodeQL](.github/workflows/codeql.yml) check dependencies and code. Scorecard is advisory. |
 | Release and docs path | In place | [Read-only tag report](.github/workflows/tag.yml) and [owner-tagged release](.github/workflows/release.yml) workflows. No PyPI release or Pages deployment yet. |
 | Snapshot build and exact search | In place | The [SQLite engine](docs/index.md) preserves schema-6 scores and paging. Callers supply the embedder. The `index` extra enables vector and hybrid scoring. |
 | Evaluation and calibration | In place | [Offline evaluation](docs/index.md#evaluation-and-calibration) with caller-supplied embeddings and versioned NCIt engineering calibrations. Production activation requires a passing report. |

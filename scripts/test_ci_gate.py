@@ -18,6 +18,62 @@ def test_gate_needs_every_other_job() -> None:
     assert set(jobs) - {'gate'} == set(jobs['gate']['needs'])
 
 
+def test_codeql_scans_pull_requests_main_and_weekly_with_job_scoped_permissions() -> None:
+    path = ROOT / '.github/workflows/codeql.yml'
+    assert path.is_file(), 'CodeQL advanced setup needs a separate codeql.yml'
+    workflow = yaml.safe_load(path.read_text())
+    checkout, init, _ = workflow['jobs']['analyze']['steps']
+    checkout_sha = checkout['uses'].removeprefix('actions/checkout@')
+    codeql_sha = init['uses'].removeprefix('github/codeql-action/init@')
+    assert re.fullmatch(r'[0-9a-f]{40}', checkout_sha)
+    assert re.fullmatch(r'[0-9a-f]{40}', codeql_sha)
+    assert workflow == {
+        'name': 'CodeQL',
+        True: {
+            'pull_request': None,
+            'push': {'branches': ['main']},
+            'schedule': [{'cron': '53 6 * * 1'}],
+        },
+        'permissions': {},
+        'jobs': {
+            'analyze': {
+                'name': 'Analyze (${{ matrix.language }})',
+                'runs-on': 'ubuntu-24.04',
+                'timeout-minutes': 15,
+                'permissions': {'contents': 'read', 'security-events': 'write'},
+                'strategy': {'fail-fast': False, 'matrix': {'language': ['actions', 'python']}},
+                'steps': [
+                    {'uses': f'actions/checkout@{checkout_sha}', 'with': {'persist-credentials': False}},
+                    {
+                        'uses': f'github/codeql-action/init@{codeql_sha}',
+                        'with': {'languages': '${{ matrix.language }}', 'build-mode': 'none'},
+                    },
+                    {'uses': f'github/codeql-action/analyze@{codeql_sha}'},
+                ],
+            },
+        },
+    }
+
+
+def test_contributing_lists_the_required_contexts_after_the_codeql_switch() -> None:
+    document = (ROOT / 'CONTRIBUTING.md').read_text()
+    section = document.partition('### Required checks\n')[2].split('\n##', 1)[0]
+    assert [line for line in section.splitlines() if line.startswith('| `')] == [
+        '| `gate` | CI |',
+        '| `dependency-review` | Dependency Review |',
+        '| `Analyze (actions)` | CodeQL (integration 15368) |',
+        '| `Analyze (python)` | CodeQL (integration 15368) |',
+    ]
+
+
+def test_codeql_badge_tracks_the_repository_workflow_on_main() -> None:
+    url = 'https://github.com/hniedner/terminology-semantic-index/actions/workflows/codeql.yml'
+    badges = (ROOT / 'README.md').read_text().splitlines()
+    assert [line for line in badges if line.startswith('[![CodeQL]')] == [
+        f'[![CodeQL]({url}/badge.svg?branch=main)]({url}?query=branch%3Amain)',
+    ]
+
+
 def test_dependency_review_allows_numpy_licenses_without_exempting_packages_or_scopes() -> None:
     workflow = yaml.safe_load((ROOT / '.github/workflows/dependency-review.yml').read_text())
     (review,) = [step for step in workflow['jobs']['dependency-review']['steps'] if step.get('id') == 'review']
