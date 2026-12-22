@@ -622,6 +622,17 @@ def test_candidate_with_a_foreign_stored_identity_is_refused_before_the_query_is
         embed.assert_not_called()
 
 
+def test_stored_code_that_only_equals_its_row_after_coercion_is_refused(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    built = store.build([concept('123', 'alpha', '', '')], DATE, provider)
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute("UPDATE concepts SET payload = json_set(payload, '$.code', 123)")
+
+    with pytest.raises(IndexIdentityError, match='do not match'):
+        _ = store.search_build(built.build_id, 'alpha', provider, mode='bm25')
+
+
 @pytest.mark.parametrize('ordinal', [b'\xff', b'\x03'], ids=['0xff', '0x03'])
 @pytest.mark.parametrize('mode', ['vector', 'hybrid'])
 @pytest.mark.parametrize('entry_point', ['search', 'search_build'])

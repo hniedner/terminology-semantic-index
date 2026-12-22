@@ -225,10 +225,11 @@ def _require_store_source(conn: sqlite3.Connection, source: str, *, include_buil
 
 _CONFLICT_MESSAGE = 'contains stored records that do not match its source and release, or their own code'
 # Older writers could stamp one source on a manifest with mixed payloads.
-# For raw EVS fields, json_type distinguishes a JSON null from an omitted key.
+# For raw EVS fields, json_type distinguishes a JSON null from an omitted key. For the code it refuses a JSON number,
+# which SQLite would convert to text to compare it with the column.
 _IDENTITY_CONFLICT = (
     'CASE WHEN json_valid(payload) THEN '
-    "json_extract(payload, '$.code') IS NOT code OR "
+    "json_type(payload, '$.code') IS NOT 'text' OR json_extract(payload, '$.code') IS NOT code OR "
     "json_extract(payload, '$.terminology') IS NOT :source OR "
     "json_extract(payload, '$.release_version') IS NOT :release OR "
     "(:source = 'ncit' AND ("
