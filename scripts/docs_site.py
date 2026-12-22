@@ -33,9 +33,10 @@ PAGES = {'docs/index.md': 'index.md'}
 # line holds no other backtick. A code span is a run of backticks that no backslash escapes, closed by a run of the same
 # length within the paragraph. A wrongly spared relative link can fail the strict build; a wrongly rewritten link
 # can escape it, so code ends where CommonMark ends it, no later.
+# A top-level fence line allows at most three leading spaces; a leading tab reaches four indentation columns.
 FENCE = (
-    r'^[ \t]*(?:(?P<fence>`{3,})[^`\n]*|(?P<tilde>~{3,})[^\n]*)'
-    r'(?:\n.*?(?:^[ \t]*(?:(?P=fence)`*|(?P=tilde)~*)[ \t]*$|\Z)|\Z)'
+    r'^ {0,3}(?:(?P<fence>`{3,})[^`\n]*|(?P<tilde>~{3,})[^\n]*)'
+    r'(?:\n.*?(?:^ {0,3}(?:(?P=fence)`*|(?P=tilde)~*)[ \t]*$|\Z)|\Z)'
 )
 SPAN = r'(?<![`\\])(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=ticks)(?!`)'
 PATTERN = re.compile(
