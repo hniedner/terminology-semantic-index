@@ -453,7 +453,7 @@ def test_index_checks_release_cursor_and_provider_before_serving(tmp_path: Path)
     assert released.value.details == {'requested': 'another-release', 'served': [RELEASE], 'source': 'index'}
     with pytest.raises(IndexCursorError) as cursor:
         _ = store.search_page(query, provider, pin=SearchPin(release=RELEASE, build_id='older-id'))
-    assert cursor.value.details == {'cursorRelease': RELEASE, 'currentRelease': RELEASE}
+    assert cursor.value.details == {'requested': RELEASE, 'served': RELEASE}
     with pytest.raises(IndexCompatibilityError, match='provider/model does not match'):
         _ = store.search_page(query, HashingEmbeddingProvider(4))
     assert store.verify_active(provider).build_id == active.build_id
@@ -792,5 +792,7 @@ def test_legacy_rebuild_requirement_is_preserved_in_reads_and_sample(tmp_path: P
         IndexCapabilityError, match=r'^Rebuild this build and activate the result to enable field search$'
     ):
         _ = store.search('alpha', provider)
-    with pytest.raises(IndexCapabilityError, match='before updating its sample'):
+    with pytest.raises(
+        IndexCapabilityError, match=r'^Rebuild the active build and activate the result before updating the sample$'
+    ):
         _ = store.upsert_records(*supplied(records(), DATE), provider)

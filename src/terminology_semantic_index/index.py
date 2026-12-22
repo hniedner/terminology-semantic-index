@@ -576,7 +576,7 @@ class LocalIndex:
                 self._event(
                     'index_embedding_progress',
                     build_id=manifest.build_id,
-                    concepts=count,
+                    records=count,
                     batches=number,
                 )
         return count, dimensions
@@ -897,7 +897,7 @@ def _require_searchable(manifest: IndexManifest, provider: EmbeddingProvider) ->
 
 def _require_sample_compatibility(active: IndexManifest, provider: EmbeddingProvider) -> None:
     if active.needs_rebuild:
-        raise IndexCapabilityError('Rebuild the active build before updating its sample')
+        raise IndexCapabilityError('Rebuild the active build and activate the result before updating the sample')
     if not active.embedding_matches(provider.name, provider.model):
         raise IndexCompatibilityError(
             f'Embedding mismatch; rebuild {active.build_id} with this provider before updating it'

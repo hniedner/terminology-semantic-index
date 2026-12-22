@@ -500,3 +500,18 @@ def test_a_sample_update_refuses_vectors_of_another_width_than_the_stored_ones(t
         _ = store.upsert_records([record('C9')], RELEASE, provider)
 
     assert store.list_builds() == before
+
+
+def test_a_long_build_reports_its_progress(tmp_path: Path) -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+    store = LocalIndex(
+        tmp_path,
+        profile=SourceProfile('store.sqlite3'),
+        on_event=lambda name, details: events.append((name, details)),
+    )
+    records = [record(f'K{number}') for number in range(64 * 16 + 1)]
+
+    build = store.build(records, RELEASE, HashingEmbeddingProvider(2)).build_id
+
+    progress = [details for name, details in events if name == 'index_embedding_progress']
+    assert progress == [{'build_id': build, 'records': 1024, 'batches': 16}]

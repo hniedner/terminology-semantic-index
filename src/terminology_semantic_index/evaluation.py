@@ -27,7 +27,7 @@ if TYPE_CHECKING:
 __all__ = ['EvaluationOptions', 'EvaluationResult', 'GoldQuery', 'QueryResult', 'evaluate_build', 'evaluate_retrieval']
 
 _HIT_CUTOFF = 5
-# A cutoff beyond this reads far more of the ranking than Hit@5 and MRR use; callers can set a smaller bound.
+# Bounds the ranking work of each query; callers can set a smaller bound.
 _MAX_EVALUATION_LIMIT = 1000
 
 
