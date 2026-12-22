@@ -418,7 +418,8 @@ class LocalIndex:
             if conn.execute('PRAGMA page_count').fetchone()[0] == 0:
                 # Larger pages avoid overflow-page reads for per-concept vector BLOBs.
                 _ = conn.execute('PRAGMA page_size = 65536')
-            _ = conn.execute('PRAGMA journal_mode = WAL')
+            # Changing journal mode returns a row; finish that statement before taking the write lock.
+            conn.execute('PRAGMA journal_mode = WAL').close()
             _ = conn.execute('BEGIN IMMEDIATE')
             # Another opener may have migrated while this one waited for the lock, so the
             # version this migration starts from is the one read under it.

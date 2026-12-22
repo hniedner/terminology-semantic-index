@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 import sqlite3
 import struct
+from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -18,6 +20,7 @@ from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.index import LocalIndex
 from terminology_semantic_index.index import PageQuery
 from terminology_semantic_index.records import Concept
+from terminology_semantic_index.records import IndexManifest
 from terminology_semantic_index.storage import SCHEMA_VERSION
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'engine' / 'migration'
@@ -29,6 +32,13 @@ def _legacy_file(directory: Path, version: int) -> Path:
     path = directory / 'nci_si.sqlite3'
     with closing(sqlite3.connect(path)) as db, db:
         _ = db.executescript((FIXTURES / f'schema{version}.sql').read_text(encoding='utf-8'))
+    return path
+
+
+def _rollback_schema_five(directory: Path) -> Path:
+    path = _legacy_file(directory, 5)
+    with closing(sqlite3.connect(path)) as db, closing(db.execute('PRAGMA journal_mode=DELETE')) as cursor:
+        assert cursor.fetchone() == ('delete',)
     return path
 
 
@@ -82,28 +92,49 @@ def test_schema_five_keeps_status_filter_and_rollback_target(tmp_path: Path) -> 
 
 
 def test_migration_reports_start_before_commit_and_finish_once_after_commit(tmp_path: Path) -> None:
-    path = _legacy_file(tmp_path, 5)
-    # Put the fixture in WAL mode before the migration's event callback opens a reader.
-    with closing(sqlite3.connect(path)) as db:
-        assert db.execute('PRAGMA journal_mode=WAL').fetchone() == ('wal',)
+    path = _rollback_schema_five(tmp_path)
     events: list[tuple[str, dict[str, object], object]] = []
 
     def observe(name: str, details: dict[str, object]) -> None:
-        with closing(sqlite3.connect(path)) as db:
+        with closing(sqlite3.connect(path, timeout=0)) as db:
             events.append((name, details, db.execute('PRAGMA user_version').fetchone()))
 
+    with patch('terminology_semantic_index.index.monotonic', side_effect=[10.0, 12.5]):
+        _ = LocalIndex(tmp_path, on_event=observe)
     _ = LocalIndex(tmp_path, on_event=observe)
-    _ = LocalIndex(tmp_path, on_event=observe)
-    started, finished = events
-    assert started == ('index_migration_started', {'from_version': 5, 'to_version': SCHEMA_VERSION}, (5,))
-    name, details, committed = finished
-    elapsed = details.pop('elapsed_seconds')
-    assert isinstance(elapsed, float) and elapsed >= 0
-    assert (name, details, committed) == (
-        'index_migration_finished',
-        {'from_version': 5, 'to_version': SCHEMA_VERSION},
-        (SCHEMA_VERSION,),
-    )
+    assert events == [
+        ('index_migration_started', {'from_version': 5, 'to_version': SCHEMA_VERSION}, (5,)),
+        (
+            'index_migration_finished',
+            {'from_version': 5, 'to_version': SCHEMA_VERSION, 'elapsed_seconds': 2.5},
+            (SCHEMA_VERSION,),
+        ),
+    ]
+
+
+def test_first_opener_uses_the_migration_a_second_opener_commits(tmp_path: Path) -> None:
+    _ = _rollback_schema_five(tmp_path)
+    connect = sqlite3.connect
+    completed: list[IndexManifest | None] = []
+    first_events: list[str] = []
+    second_events: list[str] = []
+
+    class InterleavedConnection(sqlite3.Connection):
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            if sql == 'BEGIN IMMEDIATE':
+                # Let the second opener finish after the first selects WAL but before it takes the write lock.
+                with patch.object(sqlite3, 'connect', lambda path: connect(path, timeout=0)):
+                    other = LocalIndex(tmp_path, on_event=lambda name, _: second_events.append(name))
+                    completed.append(other.get_active_manifest())
+            return super().execute(sql, parameters)
+
+    with patch.object(sqlite3, 'connect', lambda path: connect(path, timeout=0, factory=InterleavedConnection)):
+        store = LocalIndex(tmp_path, on_event=lambda name, _: first_events.append(name))
+
+    (active,) = completed
+    assert active is not None and active.build_id == ACTIVE
+    assert store.get_active_manifest() == active
+    assert second_events == ['index_migration_started', 'index_migration_finished'] and first_events == []
 
 
 def test_schema_four_preserves_raw_payloads_and_status(tmp_path: Path) -> None:
