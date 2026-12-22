@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from collections.abc import Sequence
+from contextlib import AbstractContextManager
 from contextlib import closing
+from contextlib import nullcontext
 from dataclasses import replace
 from datetime import datetime
 from datetime import timedelta
@@ -52,6 +55,18 @@ class RecordedProvider(EmbeddingProvider):
     @override
     def embed(self, texts: Iterable[str]) -> list[list[float]]:
         return [self._vectors[text] for text in texts]
+
+
+class ObservedProvider(HashingEmbeddingProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.texts: list[str] = []
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        batch = list(texts)
+        self.texts += batch
+        return super().embed(batch)
 
 
 def concept(code: str, name: str) -> Concept:
@@ -107,6 +122,20 @@ def test_metrics_use_the_first_relevant_rank_and_count_misses(tmp_path: Path) ->
     assert [query.ranked_codes for query in hit.per_query] == [('C1', 'C2', 'C3', 'C4', 'C5')] * 3
     assert [query.first_expected_rank for query in hit.per_query] == [2, 5, None]
     assert (hit.query_count, hit.hit_at_1, hit.hit_at_5, hit.mean_reciprocal_rank) == (3, 0.0, 2 / 3, 0.7 / 3)
+
+
+def test_padded_judgment_is_searched_stripped_and_reported_as_written(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = ObservedProvider()
+    _ = store.upsert_concepts([concept('C1', 'alpha beta')], None, provider)
+    provider.texts.clear()
+    judgment = GoldQuery(' \talpha  beta\n', ('C1',))
+
+    results = evaluate_retrieval(store, provider, [judgment], options=EvaluationOptions(('vector', 'hybrid')))
+
+    assert set(provider.texts) == {'alpha  beta'}
+    reported = [(row.query, row.category) for result in results for row in result.per_query]
+    assert reported == [(' \talpha  beta\n', 'furnished')] * 2
 
 
 @pytest.mark.parametrize(
@@ -251,11 +280,14 @@ def test_missing_alternative_blocks_a_build_even_when_the_first_result_matches(t
     store = LocalIndex(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = production(store, provider)
-    selected = replace(dataset(), queries=(GoldQuery('alpha', ('C1', 'C999')),))
+    selected = replace(
+        dataset(),
+        queries=(GoldQuery('alpha', ('C1', 'C999', 'C3')), GoldQuery('beta', ('C2', 'C20', 'C100'))),
+    )
     evaluated = evaluate_build(store, provider, selected, candidate.build_id)
     report = report_for(evaluated)
     assert evaluated.evaluation_score == 1.0
-    assert (report['passed'], report['gold_codes_not_indexed']) == (False, ['C999'])
+    assert (report['passed'], report['gold_codes_not_indexed']) == (False, ['C100', 'C20', 'C3', 'C999'])
     with pytest.raises(IndexEvaluationError, match='passing evaluation'):
         _ = store.activate(candidate.build_id)
 
@@ -279,12 +311,25 @@ def test_retention_can_remove_a_candidate_but_evaluation_cannot_resurrect_it(tmp
     assert store.list_builds() == [replace(successor, active=True)]
 
 
-def test_unknown_build_classification_cannot_record_a_passing_report(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ('build_kind', 'expectation', 'recorded'),
+    [
+        ('production', nullcontext(), True),
+        ('sample', nullcontext(), True),
+        ('legacy', nullcontext(), True),
+        ('unknown', pytest.raises(IndexEvaluationError, match='unknown classification'), False),
+    ],
+    ids=['production', 'sample', 'legacy', 'unknown'],
+)
+def test_only_a_recognised_build_classification_can_record_a_report(
+    tmp_path: Path, build_kind: str, expectation: AbstractContextManager[object], recorded: bool
+) -> None:
     store = LocalIndex(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = production(store, provider)
     with closing(sqlite3.connect(store.db_path)) as db, db:
-        _ = db.execute("UPDATE manifests SET payload=json_set(payload,'$.build_kind','unknown')")
-    with pytest.raises(IndexEvaluationError, match='unknown classification'):
+        _ = db.execute("UPDATE manifests SET payload=json_set(payload,'$.build_kind',?)", (build_kind,))
+    with expectation:
         _ = evaluate_build(store, provider, dataset(), candidate.build_id)
-    assert store.list_builds()[0].evaluation_report is None
+    [build] = store.list_builds()
+    assert (build.evaluation_report is not None) is recorded
