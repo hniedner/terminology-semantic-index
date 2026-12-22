@@ -272,7 +272,8 @@ class _ServingIdentity:
             self._check(conn, manifest)
         if self.conflicts[manifest.build_id]:
             raise IndexIdentityError(
-                'The active build contains stored records that do not match its source and release'
+                f'{"The active build" if manifest.active else f"Build {manifest.build_id}"} contains stored records '
+                'that do not match its source and release'
             )
 
     def _check(self, conn: sqlite3.Connection, manifest: IndexManifest) -> None:
@@ -481,6 +482,13 @@ class LocalIndex:
                 if requested_source is not None and manifest.terminology != requested_source:
                     raise IndexIdentityError('The active index does not contain the requested source')
                 self._serving_identity.require(conn, manifest)
+            return manifest
+
+    def _candidate_manifest(self, conn: sqlite3.Connection, build_id: str) -> IndexManifest:
+        # As in _serving_manifest: the lock pins the snapshot, and the verdict is kept for the build.
+        with self._serving_identity.lock:
+            manifest = _completed_manifest(conn, build_id)
+            self._serving_identity.require(conn, manifest)
             return manifest
 
     def list_builds(self) -> list[IndexManifest]:
@@ -856,7 +864,7 @@ class LocalIndex:
         with self._connect() as conn:
             _ = conn.execute('PRAGMA temp_store = FILE')
             _ = conn.execute('BEGIN')
-            manifest = _completed_manifest(conn, build_id)
+            manifest = self._candidate_manifest(conn, build_id)
             _require_searchable(manifest, provider)
             self._require_revision(manifest, provider)
             hits, _ = _ranked_page(conn, manifest, provider, page)

@@ -645,6 +645,18 @@ def test_unknown_stored_field_ordinal_is_a_storage_error(
     assert refused.value.index_file == store.db_path
 
 
+def test_unknown_stored_field_kind_is_a_storage_error_in_bm25_search(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    built = store.build([concept('C1', 'alpha', '', '')], DATE, provider)
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute("UPDATE fields SET kind = 'bogus'")
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = store.search_build(built.build_id, 'alpha', provider, mode='bm25')
+    assert refused.value.index_file == store.db_path
+
+
 @pytest.mark.parametrize(
     'interference',
     [
