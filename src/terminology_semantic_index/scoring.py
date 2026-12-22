@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 CHUNK_SIZE = 2048
 _VECTOR_BATCH_SIZE = 256
 _PRIORITY = {kind: number for number, kind in enumerate(FIELD_KINDS)}
+_ORDINALS = bytes(_PRIORITY.values())
 _WEIGHTS = {'bm25': (1.0, 0.0), 'vector': (0.0, 1.0), 'hybrid': (0.55, 0.45)}
 _BM25_INSERT = 'INSERT INTO query_bm25 SELECT rowid, -bm25({table}) FROM {table} WHERE {table} MATCH ?'
 
@@ -137,6 +138,8 @@ def _vector_row(row: tuple[str, object, object], width: int, path: str) -> tuple
     code, kinds, vector = row
     if not isinstance(kinds, bytes) or not isinstance(vector, bytes) or len(vector) != len(kinds) * width * 4:
         raise IndexStorageError('Stored vector length does not match the manifest', index_file=Path(path))
+    if kinds.translate(None, _ORDINALS):
+        raise IndexStorageError('Stored vectors contain an unknown field ordinal', index_file=Path(path))
     return code, kinds, vector
 
 
@@ -327,6 +330,11 @@ def _vector_page(
     return results, len(codes)
 
 
+def _require_kind(kind: str, path: str) -> None:
+    if kind not in _PRIORITY:
+        raise IndexStorageError('Stored fields contain an unknown field kind', index_file=Path(path))
+
+
 def _bm25_page(
     conn: sqlite3.Connection,
     manifest: IndexManifest,
@@ -335,6 +343,7 @@ def _bm25_page(
 ) -> tuple[list[tuple[str, FieldScore]], int]:
     best: dict[str, FieldScore] = {}
     for code, kind, value in _bm25_rows(conn, manifest.build_id, page.retired_status):
+        _require_kind(kind, manifest.index_path)
         score = _normal(value, lexical.limits)
         candidate = FieldScore(score, score, 0.0, kind)
         previous = best.get(code, FieldScore(float('-inf'), 0.0, 0.0, 'definition'))

@@ -223,10 +223,15 @@ def _require_store_source(conn: sqlite3.Connection, source: str, *, include_buil
         raise IndexStateError('The index store contains builds from a different source')
 
 
+_CONFLICT_MESSAGE = 'contains stored records that do not match its source and release, or their own code'
 # Older writers could stamp one source on a manifest with mixed payloads.
-# For raw EVS fields, json_type distinguishes a JSON null from an omitted key.
+# For raw EVS fields, json_type distinguishes a JSON null from an omitted key. For the code it refuses a JSON number,
+# which SQLite would convert to text to compare it with the column. The key count refuses a repeated identity key, of
+# which SQLite reads the first and Python the last.
 _IDENTITY_CONFLICT = (
     'CASE WHEN json_valid(payload) THEN '
+    "(SELECT count(*) FROM json_each(payload) WHERE key IN ('code', 'terminology', 'release_version')) != 3 OR "
+    "json_type(payload, '$.code') IS NOT 'text' OR json_extract(payload, '$.code') IS NOT code OR "
     "json_extract(payload, '$.terminology') IS NOT :source OR "
     "json_extract(payload, '$.release_version') IS NOT :release OR "
     "(:source = 'ncit' AND ("
@@ -246,7 +251,7 @@ def _require_stored_identity(
         f'SELECT 1 FROM concepts WHERE build_id = :build_id AND {_IDENTITY_CONFLICT} LIMIT 1',  # noqa: S608
         _identity_bindings(manifest),
     ).fetchone():
-        message = 'The build contains stored records that do not match its source and release'
+        message = f'The build {_CONFLICT_MESSAGE}'
         if requested_source is not None:
             raise IndexIdentityError(message)
         raise IndexStateError(message)
@@ -272,7 +277,7 @@ class _ServingIdentity:
             self._check(conn, manifest)
         if self.conflicts[manifest.build_id]:
             raise IndexIdentityError(
-                'The active build contains stored records that do not match its source and release'
+                f'{"The active build" if manifest.active else f"Build {manifest.build_id}"} {_CONFLICT_MESSAGE}'
             )
 
     def _check(self, conn: sqlite3.Connection, manifest: IndexManifest) -> None:
@@ -481,6 +486,13 @@ class LocalIndex:
                 if requested_source is not None and manifest.terminology != requested_source:
                     raise IndexIdentityError('The active index does not contain the requested source')
                 self._serving_identity.require(conn, manifest)
+            return manifest
+
+    def _candidate_manifest(self, conn: sqlite3.Connection, build_id: str) -> IndexManifest:
+        # As in _serving_manifest: the lock pins the snapshot, and the verdict is kept for the build.
+        with self._serving_identity.lock:
+            manifest = _completed_manifest(conn, build_id)
+            self._serving_identity.require(conn, manifest)
             return manifest
 
     def list_builds(self) -> list[IndexManifest]:
@@ -856,7 +868,7 @@ class LocalIndex:
         with self._connect() as conn:
             _ = conn.execute('PRAGMA temp_store = FILE')
             _ = conn.execute('BEGIN')
-            manifest = _completed_manifest(conn, build_id)
+            manifest = self._candidate_manifest(conn, build_id)
             _require_searchable(manifest, provider)
             self._require_revision(manifest, provider)
             hits, _ = _ranked_page(conn, manifest, provider, page)

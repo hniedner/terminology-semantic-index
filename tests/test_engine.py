@@ -10,6 +10,7 @@ import gzip
 import json
 from pathlib import Path
 import sqlite3
+from typing import Any
 from typing import cast
 from typing import override
 from unittest.mock import patch
@@ -475,7 +476,7 @@ def test_sample_updates_combine_same_release_and_refuse_a_production_base(tmp_pa
     assert store.verify_active(provider).build_id == active.build_id
 
 
-def test_stale_sample_discards_only_its_staged_build(tmp_path: Path) -> None:
+def test_stale_sample_discards_only_its_staged_build_and_never_lists_it(tmp_path: Path) -> None:
     store = LocalIndex(tmp_path)
     other = LocalIndex(tmp_path)
     provider = HashingEmbeddingProvider()
@@ -489,11 +490,28 @@ def test_stale_sample_discards_only_its_staged_build(tmp_path: Path) -> None:
             _ = other.activate(competing.build_id)
             yield
 
+    connect = sqlite3.connect
+    listed: set[str] = set()
+
+    class ListsBeforeEachWrite(sqlite3.Connection):
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            if sql == 'BEGIN IMMEDIATE':
+                # Another caller looks just before each write lock: a sample committed
+                # as complete ahead of the activation decision would show here.
+                with patch.object(sqlite3, 'connect', connect):
+                    listed.update(build.build_id for build in other.list_builds())
+            return super().execute(sql, parameters)
+
+    def observed_connect(path: str, **options: Any) -> sqlite3.Connection:
+        return connect(path, factory=ListsBeforeEachWrite, **options)
+
     with (
         patch('terminology_semantic_index.index.build_lease', activate_first),
+        patch.object(sqlite3, 'connect', observed_connect),
         pytest.raises(IndexStateError, match='active index changed during sample indexing'),
     ):
         _ = store.upsert_concepts(records()[1:2], DATE, provider)
+    assert listed == {original.build_id, competing.build_id}
     expected = replace(competing, active=True)
     assert other.verify_active(provider) == expected
     assert {build.build_id for build in other.list_builds()} == {original.build_id, expected.build_id}
@@ -581,6 +599,115 @@ def test_stored_identity_refusal_precedes_scoring_and_rebuild(tmp_path: Path) ->
         _ = store.rebuild(build, provider)
     with pytest.raises(IndexIdentityError, match='build contains stored records'):
         _ = store.rebuild(build, provider, requested_source=SOURCE)
+
+
+@pytest.mark.parametrize('mode', ['bm25', 'vector', 'hybrid'])
+@pytest.mark.parametrize('field', ['release_version', 'terminology', 'code'])
+def test_candidate_with_a_foreign_stored_identity_is_refused_before_the_query_is_embedded(
+    tmp_path: Path, field: str, mode: str
+) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    corrupt = store.build(records(), DATE, provider, RELEASE)
+    update_payload(store.db_path, 'concept', {field: 'wrong'})
+    # Built after the edit, so its rows are intact: it must stay searchable beside the corrupt one.
+    valid = store.build(records(), DATE, provider, RELEASE)
+    hits, searched = store.search_build(valid.build_id, 'beta', provider, mode=mode)
+    assert (hits[0].concept.code, searched) == ('C3', valid)
+
+    with patch.object(provider, 'embed', wraps=provider.embed) as embed:
+        # 'beta' does not match the corrupt C1 lexically: the whole build is refused, not only its hits.
+        with pytest.raises(IndexIdentityError, match=f'^Build {corrupt.build_id} contains stored records that do not'):
+            _ = store.search_build(corrupt.build_id, 'beta', provider, mode=mode)
+        embed.assert_not_called()
+
+
+def test_stored_code_that_only_equals_its_row_after_coercion_is_refused(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    built = store.build([concept('123', 'alpha', '', '')], DATE, provider)
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute("UPDATE concepts SET payload = json_set(payload, '$.code', 123)")
+
+    with pytest.raises(IndexIdentityError, match='do not match'):
+        _ = store.search_build(built.build_id, 'alpha', provider, mode='bm25')
+
+
+@pytest.mark.parametrize('key', ['code', 'terminology', 'release_version'])
+def test_stored_record_that_repeats_an_identity_key_is_refused(tmp_path: Path, key: str) -> None:
+    """SQLite reads the first of two equal keys and Python the last, so a match on one says nothing about the other."""
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    built = store.build([concept('C1', 'alpha', '', '')], DATE, provider)
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute("UPDATE concepts SET payload = rtrim(payload, '}') || '}, ' || ?", (f'"{key}": "wrong"}}',))
+        [(payload,)] = db.execute('SELECT payload FROM concepts').fetchall()
+    assert json.loads(payload)[key] == 'wrong'
+
+    with pytest.raises(IndexIdentityError, match='do not match'):
+        _ = store.search_build(built.build_id, 'alpha', provider, mode='bm25')
+
+
+@pytest.mark.parametrize('ordinal', [b'\xff', b'\x03'], ids=['0xff', '0x03'])
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+@pytest.mark.parametrize('entry_point', ['search', 'search_build'])
+def test_unknown_stored_field_ordinal_is_a_storage_error(
+    tmp_path: Path, entry_point: str, mode: str, ordinal: bytes
+) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    built = store.build([concept('C1', 'alpha', '', '')], DATE, provider)
+    if entry_point == 'search':
+        _ = store.activate(built.build_id)
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        assert db.execute('SELECT kinds FROM concept_vectors').fetchall() == [(b'\x00',)]
+        _ = db.execute('UPDATE concept_vectors SET kinds = ?', (ordinal,))
+
+    with pytest.raises(IndexStorageError, match=r'^Stored vectors contain an unknown field ordinal') as refused:
+        if entry_point == 'search':
+            _ = store.search('zeta', provider, mode=mode)
+        else:
+            _ = store.search_build(built.build_id, 'zeta', provider, mode=mode)
+    assert refused.value.index_file == store.db_path
+
+
+def test_unknown_stored_field_kind_is_a_storage_error_in_bm25_search(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    built = store.build([concept('C1', 'alpha', '', '')], DATE, provider)
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute("UPDATE fields SET kind = 'bogus'")
+
+    with pytest.raises(IndexStorageError, match=r'^Stored fields contain an unknown field kind') as refused:
+        _ = store.search_build(built.build_id, 'alpha', provider, mode='bm25')
+    assert refused.value.index_file == store.db_path
+
+
+@pytest.mark.parametrize(
+    'interference',
+    [
+        'DELETE FROM manifests WHERE build_id = ?',
+        "UPDATE manifests SET state = 'superseded' WHERE build_id = ?",
+    ],
+    ids=['removed', 'superseded'],
+)
+def test_build_that_is_no_longer_building_is_not_completed(tmp_path: Path, interference: str) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    embed = provider.embed
+
+    def interfere_while_embedding(texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        with closing(sqlite3.connect(store.db_path)) as db, db:
+            [(build,)] = db.execute("SELECT build_id FROM manifests WHERE state = 'building'").fetchall()
+            _ = db.execute(interference, (build,))
+        return embed(texts)
+
+    with (
+        patch.object(provider, 'embed', side_effect=interfere_while_embedding),
+        pytest.raises(IndexStateError, match='staged index build is unavailable'),
+    ):
+        _ = store.build(records(), DATE, provider)
+    assert store.list_builds() == []
 
 
 def test_activation_refuses_null_raw_ncit_version_but_allows_an_omitted_version(tmp_path: Path) -> None:
