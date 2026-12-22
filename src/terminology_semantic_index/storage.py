@@ -17,6 +17,7 @@ import re
 import sqlite3
 import struct
 from typing import TYPE_CHECKING
+from typing import Literal
 from typing import NotRequired
 from typing import Protocol
 from typing import TypedDict
@@ -325,12 +326,15 @@ def _text(row: sqlite3.Row, field: str) -> str:
     return cast('str', row[field])  # the index writes these columns as text
 
 
-def delete_build(conn: sqlite3.Connection, build_id: str) -> None:
+def delete_build(conn: sqlite3.Connection, build_id: str, *, state: Literal['building', 'superseded']) -> None:
+    """Under the store write lock, delete only a build still in the caller's discardable state."""
+    removed = conn.execute('DELETE FROM manifests WHERE build_id = ? AND state = ? AND active = 0', (build_id, state))
+    if removed.rowcount == 0:
+        return
     for statement in (
         'DELETE FROM concepts WHERE build_id = ?',
         'DELETE FROM fields WHERE build_id = ?',
         'DELETE FROM concept_vectors WHERE build_id = ?',
-        'DELETE FROM manifests WHERE build_id = ?',
     ):
         _ = conn.execute(statement, (build_id,))
     _ = conn.execute(f'DROP TABLE IF EXISTS {fts_table(build_id)}')
@@ -374,7 +378,7 @@ def clean_stale_builds(conn: sqlite3.Connection, directory: Path) -> None:
         build_id = _text(row, 'build_id')
         try:
             with build_lease(directory, build_id):
-                delete_build(conn, build_id)
+                delete_build(conn, build_id, state='building')
         except sqlite3.OperationalError as exc:
             if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY:
                 raise

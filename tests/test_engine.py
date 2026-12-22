@@ -475,31 +475,59 @@ def test_sample_updates_combine_same_release_and_refuse_a_production_base(tmp_pa
     assert store.verify_active(provider).build_id == active.build_id
 
 
-@pytest.mark.parametrize('select_candidate', [True, False], ids=['same-candidate', 'different-candidate'])
-def test_sample_update_keeps_the_snapshot_selected_by_another_handle(tmp_path: Path, select_candidate: bool) -> None:
+def test_stale_sample_discards_only_its_staged_build(tmp_path: Path) -> None:
     store = LocalIndex(tmp_path)
     other = LocalIndex(tmp_path)
     provider = HashingEmbeddingProvider()
     original = store.upsert_concepts(records()[:1], DATE, provider)
-    competing = None if select_candidate else other.build(records()[:1], DATE, provider)
+    competing = other.build(records()[:1], DATE, provider)
 
     @contextmanager
     def activate_first(directory: Path, candidate: str) -> Iterator[None]:
         with build_lease(directory, candidate):
+            # The sample has read its base but not completed its update.
+            _ = other.activate(competing.build_id)
             yield
-        # A second handle acts after the candidate commits and before the sample compares its base.
-        _ = other.activate(competing.build_id if competing else candidate)
 
-    with patch('terminology_semantic_index.index.build_lease', activate_first):
-        if competing is None:
-            expected = store.upsert_concepts(records()[1:2], DATE, provider)
-            assert expected.concept_count == 2
-        else:
-            with pytest.raises(IndexStateError, match='active index changed during sample indexing'):
-                _ = store.upsert_concepts(records()[1:2], DATE, provider)
-            expected = replace(competing, active=True)
+    with (
+        patch('terminology_semantic_index.index.build_lease', activate_first),
+        pytest.raises(IndexStateError, match='active index changed during sample indexing'),
+    ):
+        _ = store.upsert_concepts(records()[1:2], DATE, provider)
+    expected = replace(competing, active=True)
     assert other.verify_active(provider) == expected
     assert {build.build_id for build in other.list_builds()} == {original.build_id, expected.build_id}
+
+
+def test_sample_cleanup_leaves_a_concurrently_selected_predecessor_available_for_rollback(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    other = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    _ = store.upsert_concepts(records()[:1], DATE, provider)
+    transitions: list[IndexManifest] = []
+    at_lease_release: list[IndexManifest | None] = []
+
+    @contextmanager
+    def activate_twice(directory: Path, candidate: str) -> Iterator[None]:
+        with build_lease(directory, candidate):
+            yield
+        at_lease_release.append(other.get_active_manifest())
+        transitions.append(other.activate(candidate))
+        with patch('terminology_semantic_index.index.build_lease', build_lease):
+            successor = other.build(records()[2:3], DATE, provider)
+        transitions.append(other.activate(successor.build_id))
+
+    result = None
+    with patch('terminology_semantic_index.index.build_lease', activate_twice):
+        try:
+            result = store.upsert_concepts(records()[1:2], DATE, provider)
+        except IndexStateError as error:
+            # Still test rollback if the older updater reports a base conflict.
+            assert 'active index changed during sample indexing' in str(error)
+    predecessor, successor = transitions
+    assert other.verify_active(provider) == successor
+    assert other.activate(predecessor.build_id) == predecessor
+    assert at_lease_release == [predecessor] and result == predecessor
 
 
 def activate_evaluated(store: LocalIndex, provider: HashingEmbeddingProvider) -> IndexManifest:

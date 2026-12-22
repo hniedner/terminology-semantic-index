@@ -354,6 +354,15 @@ def _active_build_id(conn: sqlite3.Connection) -> str | None:
     return cast('str', row[0]) if row else None
 
 
+def _complete_build(conn: sqlite3.Connection, manifest: IndexManifest) -> None:
+    completed = conn.execute(
+        "UPDATE manifests SET state = 'complete', payload = ? WHERE build_id = ? AND state = 'building'",
+        (json.dumps(manifest.to_dict()), manifest.build_id),
+    )
+    if completed.rowcount != 1:
+        raise IndexStateError('The staged index build is unavailable; retry the build')
+
+
 # SQLite result codes of the database file itself; other codes (SQL usage, constraints) are bugs.
 _STORAGE_ERROR_CODES = frozenset(
     {
@@ -544,6 +553,18 @@ class LocalIndex:
         provider: EmbeddingProvider,
         policy: _BuildPolicy,
     ) -> IndexManifest:
+        with self._stage_build(concepts, release, provider, policy) as manifest, self._connect() as conn:
+            _complete_build(conn, manifest)
+        return manifest
+
+    @contextmanager
+    def _stage_build(
+        self,
+        concepts: Iterable[Concept],
+        release: SourceRelease,
+        provider: EmbeddingProvider,
+        policy: _BuildPolicy,
+    ) -> Generator[IndexManifest]:
         build_id = uuid4().hex
         manifest = IndexManifest(
             terminology=release.source,
@@ -562,13 +583,7 @@ class LocalIndex:
         with build_lease(self.data_dir, build_id):
             self._start_build(manifest)
             count, dimensions = self._write_batches(manifest, concepts, provider, policy.compatible)
-            completed = replace(manifest, concept_count=count, embedding_dimensions=dimensions)
-            with self._connect() as conn:
-                _ = conn.execute(
-                    "UPDATE manifests SET state = 'complete', payload = ? WHERE build_id = ?",
-                    (json.dumps(completed.to_dict()), build_id),
-                )
-            return completed
+            yield replace(manifest, concept_count=count, embedding_dimensions=dimensions)
 
     def _start_build(self, manifest: IndexManifest) -> None:
         with self._connect() as conn:
@@ -645,7 +660,7 @@ class LocalIndex:
             try:
                 with self._connect() as conn:
                     _ = conn.execute('BEGIN IMMEDIATE')
-                    delete_build(conn, build_id)
+                    delete_build(conn, build_id, state='superseded')
             except IndexStorageError:
                 remaining = superseded[position:]
                 self._event('index_build_removal_pending', build_ids=remaining)
@@ -739,8 +754,8 @@ class LocalIndex:
             active = self._sample_base(conn)
             combined = self._sample_concepts(conn, active, concepts, embedding_provider, release.version)
         compatible = active if active and active.release_version == release.version else None
-        built = self._build_stream(combined, release, embedding_provider, _BuildPolicy(compatible=compatible))
-        return self._activate_sample(built.build_id, active)
+        with self._stage_build(combined, release, embedding_provider, _BuildPolicy(compatible=compatible)) as built:
+            return self._activate_sample(built, active)
 
     def _sample_base(self, conn: sqlite3.Connection) -> IndexManifest | None:
         active = _stored_dimensions(conn, self._active_manifest(conn))
@@ -751,16 +766,16 @@ class LocalIndex:
             )
         return active
 
-    def _activate_sample(self, build_id: str, base: IndexManifest | None) -> IndexManifest:
+    def _activate_sample(self, staged: IndexManifest, base: IndexManifest | None) -> IndexManifest:
         with self._connect() as conn:
             _ = conn.execute('BEGIN IMMEDIATE')
             base_id = base.build_id if base is not None else None
-            # The same build may already have been activated by another handle; it is not a stale candidate.
-            if _active_build_id(conn) in (base_id, build_id):
-                activation = self._activate(conn, build_id)
+            # Do not publish a completed sample before deciding whether to activate or discard it.
+            if _active_build_id(conn) == base_id:
+                _complete_build(conn, staged)
+                activation = self._activate(conn, staged.build_id)
             else:
-                # Committed before the error is raised: the unreferenced snapshot is not kept.
-                delete_build(conn, build_id)
+                delete_build(conn, staged.build_id, state='building')
                 activation = None
         if activation is None:
             raise IndexStateError('The active index changed during sample indexing; retry the sample')

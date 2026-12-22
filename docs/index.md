@@ -38,5 +38,10 @@ Evaluation, calibration, and the standalone EVS reader are separate work. Follow
    (`index-builds`, `index-rebuild`, `index-sample`, `index-activate`). The library does not
    provide those commands.
 
+A sample update keeps its build private until one transaction checks the active build and
+completes and activates the sample. If the active build changed, that transaction discards
+only the sample's unfinished build. Activation and rollback keep the former active build;
+cleanup deletes only inactive builds still marked `building` or `superseded`.
+
 The [generic record contract](https://github.com/hniedner/terminology-semantic-index/issues/8)
 will move retained NCIt policy out of the engine after the MCP cutover (PR 4).
