@@ -82,9 +82,27 @@ def name_key(text: str) -> str:
     return ' '.join(unicodedata.normalize('NFC', text).casefold().split())
 
 
+_CALLER_NOTE = 'Raised by code of the caller, not by the index store'
+
+
+@contextmanager
+def caller_code() -> Generator[None]:
+    """Mark a database error of code that the caller supplied: it can use an SQLite file of its own."""
+    try:
+        yield
+    except sqlite3.Error as error:
+        error.add_note(_CALLER_NOTE)
+        raise
+
+
+def is_from_caller(error: sqlite3.Error) -> bool:
+    return _CALLER_NOTE in getattr(error, '__notes__', ())
+
+
 def projected(project: Projection, payload: dict[str, object], code: str) -> SourceRecord:
     try:
-        record = project(payload)
+        with caller_code():
+            record = project(payload)
     except Exception as error:
         error.add_note(f'The projection failed on record {code}')
         raise

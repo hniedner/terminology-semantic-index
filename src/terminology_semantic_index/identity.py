@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import json
+import sqlite3
 from threading import Lock
 from typing import TYPE_CHECKING
 from typing import cast
@@ -17,7 +18,6 @@ from .storage import fts_table
 
 if TYPE_CHECKING:
     from pathlib import Path
-    import sqlite3
 
     from .records import IndexManifest
     from .sources import IdentityPath
@@ -122,27 +122,46 @@ def _differs(payload: object, keys: tuple[str, ...], expected: str) -> bool:
     return payload != expected
 
 
+# SQLite counts rows in any index that holds them, and that index can be whole while the rows are gone. So concepts are
+# counted through the index that searches and rebuilds use, and fields by a column that only the table holds.
+_ROW_COUNTS = (
+    'SELECT (SELECT count(*) FROM concepts WHERE build_id = :build) AS concepts, '
+    '(SELECT count(*) FROM concept_vectors v CROSS JOIN concepts c INDEXED BY sqlite_autoindex_concepts_1 '
+    'ON c.build_id = v.build_id AND c.code = v.code WHERE v.build_id = :build) AS paired_concepts, '
+    '(SELECT count(*) FROM fields WHERE build_id = :build) AS fields, '
+    '(SELECT count(f.position) FROM concept_vectors v CROSS JOIN fields f '
+    'ON f.build_id = v.build_id AND f.code = v.code WHERE v.build_id = :build) AS paired_fields, '
+    'count(*) AS vectors, coalesce(sum(length(kinds)), 0) AS kinds '
+    'FROM concept_vectors WHERE build_id = :build'
+)
+
+
 def require_complete(conn: sqlite3.Connection, manifest: IndexManifest) -> None:
-    """Refuse a build that lost or gained rows since it was written."""
+    """Refuse a build that lost or gained rows since it was written, or whose rows belong to other records."""
     if manifest.needs_rebuild:  # from before field rows existed
         return
-    concepts, vectors, kinds, fields, indexed = cast(
-        'tuple[int, int, int, int, int]',
-        conn.execute(
-            'SELECT (SELECT count(*) FROM concepts WHERE build_id = :build), '  # noqa: S608
-            'count(*), coalesce(sum(length(kinds)), 0), '
-            '(SELECT count(*) FROM fields WHERE build_id = :build), '
-            f'(SELECT count(*) FROM {fts_table(manifest.build_id)}) '
-            'FROM concept_vectors WHERE build_id = :build',
-            {'build': manifest.build_id},
-        ).fetchone(),
+    concepts, paired_concepts, fields, paired_fields, vectors, kinds = cast(
+        'tuple[int, int, int, int, int, int]', conn.execute(_ROW_COUNTS, {'build': manifest.build_id}).fetchone()
     )
-    if (concepts, vectors, fields, indexed) != (manifest.concept_count, manifest.concept_count, kinds, kinds):
+    records = {concepts, paired_concepts, vectors, manifest.concept_count}
+    if len(records) > 1 or len({fields, paired_fields, kinds, _search_texts(conn, manifest)}) > 1:
         raise IndexStorageError(
-            f'Build {manifest.build_id} is incomplete: it was written with {manifest.concept_count} records and '
-            f'{kinds} vectors, and holds {concepts} records, {vectors} vector rows, {fields} fields and '
-            f'{indexed} search texts. Restore the store from a copy, or build again from the source'
+            f'Build {manifest.build_id} is incomplete: its records, vectors, fields and search texts do not match '
+            f'each other or the {manifest.concept_count} records it was written with. '
+            'Restore the store from a copy, or build again from the source'
         )
+
+
+def _search_texts(conn: sqlite3.Connection, manifest: IndexManifest) -> int:
+    try:
+        (count,) = cast(
+            'tuple[int]',
+            conn.execute(f'SELECT count(*) FROM {fts_table(manifest.build_id)}').fetchone(),  # noqa: S608
+        )
+    except sqlite3.OperationalError as error:
+        # FTS5 reports damage to its own tables with the general code, like an error in the statement.
+        raise IndexStorageError(f'The search text of build {manifest.build_id} cannot be read') from error
+    return count
 
 
 class ServingIdentity:

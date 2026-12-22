@@ -177,6 +177,109 @@ def test_an_incomplete_build_is_refused_before_anything_is_embedded_or_stored(
     assert manifests(store.db_path) == before
 
 
+def lose_from_key_index(path: Path, build: str) -> None:
+    """Leave the row of C2 in the table and in the status index, but not in the index that finds a record by its key.
+
+    A zeroed block of that index does the same. SQLite does not notice, because no page has a checksum.
+    """
+    where = f"build_id = '{build}' AND code = 'C2'"
+    [table] = rows(path, "SELECT sql FROM sqlite_schema WHERE name = 'concepts'")
+    [index] = rows(path, "SELECT * FROM sqlite_schema WHERE name = 'sqlite_autoindex_concepts_1'")
+    [row] = rows(path, f'SELECT * FROM concepts WHERE {where}')  # noqa: S608
+    change(path, f'DELETE FROM concepts WHERE {where}')  # noqa: S608
+    unkeyed = str(table[0]).replace(', PRIMARY KEY (build_id, code)', '')
+    assert unkeyed != table[0]
+    schema_change(path, "UPDATE sqlite_schema SET sql = ? WHERE name = 'concepts'", unkeyed)
+    schema_change(path, "DELETE FROM sqlite_schema WHERE name = 'sqlite_autoindex_concepts_1'")
+    change(path, 'INSERT INTO concepts VALUES (?, ?, ?, ?, ?)', *row)
+    schema_change(path, 'INSERT INTO sqlite_schema VALUES (?, ?, ?, ?, ?)', *index)
+    schema_change(path, "UPDATE sqlite_schema SET sql = ? WHERE name = 'concepts'", table[0])
+
+
+def schema_change(path: Path, sql: str, *parameters: object) -> None:
+    with closing(sqlite3.connect(path)) as db, db:
+        _ = db.execute('PRAGMA writable_schema = ON')
+        _ = db.execute(sql, parameters)
+
+
+@pytest.mark.parametrize('operation', [*CHECKED, 'rebuild', 'upsert_records', 'get_record_snapshot'])
+def test_a_record_that_its_key_no_longer_finds_makes_a_build_incomplete(tmp_path: Path, operation: str) -> None:
+    store, active, candidate = active_and_candidate(tmp_path)
+    build = active if operation in ON_ACTIVE | {'get_record_snapshot'} else candidate
+    lose_from_key_index(store.db_path, build)
+
+    with pytest.raises(IndexStorageError, match=INCOMPLETE.format(build=build)):
+        _ = OPERATIONS[operation](store, build)
+
+
+def behind_an_index(path: Path, index: str, sql: str) -> None:
+    """Change a table while SQLite does not see the index, which then no longer agrees with the table."""
+    [entry] = rows(path, f"SELECT * FROM sqlite_schema WHERE name = '{index}'")  # noqa: S608
+    schema_change(path, 'DELETE FROM sqlite_schema WHERE name = ?', index)
+    change(path, sql)
+    schema_change(path, 'INSERT INTO sqlite_schema VALUES (?, ?, ?, ?, ?)', *entry)
+
+
+@pytest.mark.parametrize('operation', [*CHECKED, 'rebuild', 'upsert_records'])
+def test_a_field_that_only_its_index_still_holds_is_a_storage_error(tmp_path: Path, operation: str) -> None:
+    store, _, candidate = active_and_candidate(tmp_path)
+    behind_an_index(store.db_path, 'fields_concept', "DELETE FROM fields WHERE code = 'C2' AND kind = 'synonym'")
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = OPERATIONS[operation](store, candidate)
+
+    assert_names(refused.value, store.db_path)
+
+
+def test_the_active_build_is_found_when_its_index_lost_it(tmp_path: Path) -> None:
+    store, active, _ = active_and_candidate(tmp_path)
+    change(store.db_path, 'UPDATE manifests SET active = 0')
+    behind_an_index(
+        store.db_path,
+        'manifests_single_active',
+        f"UPDATE manifests SET active = 1 WHERE build_id = '{active}'",  # noqa: S608
+    )
+
+    assert store.verify_active(PROVIDER).build_id == active
+    assert store.get_record_snapshot('C1')[1] is not None
+
+
+@pytest.mark.parametrize('operation', [*CHECKED, 'rebuild', 'upsert_records'])
+@pytest.mark.parametrize(
+    'damage', ['DELETE FROM fts_{build}_config', 'DROP TABLE fts_{build}_config'], ids=['no-version', 'no-table']
+)
+def test_search_text_that_sqlite_cannot_open_is_a_storage_error(tmp_path: Path, damage: str, operation: str) -> None:
+    store, active, candidate = active_and_candidate(tmp_path)
+    build = active if operation in ON_ACTIVE else candidate
+    change(store.db_path, damage.format(build=build))
+
+    with pytest.raises(IndexStorageError, match=f'^The search text of build {build} cannot be read') as refused:
+        _ = OPERATIONS[operation](store, build)
+
+    assert_names(refused.value, store.db_path)
+
+
+STRAY = {
+    'record': "UPDATE concepts SET code = 'C7', payload = json_set(payload, '$.code', 'C7') WHERE code = 'C2'",
+    'vectors': "UPDATE concept_vectors SET code = 'C7' WHERE code = 'C2'",
+    'fields': "UPDATE fields SET code = 'C7' WHERE code = 'C2'",
+}
+
+
+@pytest.mark.parametrize('operation', ['search-bm25', 'search-vector', 'search-hybrid', 'search_build'])
+@pytest.mark.parametrize('damage', STRAY.values(), ids=STRAY)
+def test_rows_of_a_record_that_the_build_does_not_hold_are_never_served(
+    tmp_path: Path, damage: str, operation: str
+) -> None:
+    store, _, candidate = active_and_candidate(tmp_path)
+    change(store.db_path, damage)
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = OPERATIONS[operation](store, candidate)
+
+    assert_names(refused.value, store.db_path)
+
+
 @pytest.mark.parametrize('operation', ['activate', 'rebuild', 'upsert_records'])
 def test_activation_and_rebuild_check_a_build_that_a_search_already_checked(tmp_path: Path, operation: str) -> None:
     store, active, _ = active_and_candidate(tmp_path)
@@ -259,6 +362,7 @@ MANIFEST_DAMAGE: dict[str, Callable[[dict[str, object]], str]] = {
     'array': lambda manifest: json.dumps([manifest]),
     'text': lambda manifest: json.dumps(json.dumps(manifest)),
     'null': lambda manifest: 'null',
+    'number': lambda manifest: '7',
     'key-lacking': without('embedding_model'),
     'wrong-type': mistyped('concept_count'),
     'nested-too-deep': lambda manifest: '[' * 100_000,
@@ -300,11 +404,48 @@ def test_every_required_manifest_key_is_checked(tmp_path: Path, damage: Callable
     assert_damaged_manifest(store, 'get_active_manifest', active)
 
 
-def test_activation_beside_an_unreadable_manifest_is_a_storage_error(tmp_path: Path) -> None:
+@pytest.mark.parametrize('operation', ['activate', 'build', 'rebuild'])
+def test_an_unreadable_manifest_beside_the_build_is_named(tmp_path: Path, operation: str) -> None:
     store, active, candidate = active_and_candidate(tmp_path)
     damage_manifest(store.db_path, active, MANIFEST_DAMAGE['not-json'])
 
-    assert_damaged_manifest(store, 'activate', candidate)
+    with pytest.raises(IndexStorageError, match=f'^A stored build manifest is damaged: {active}'):
+        _ = OPERATIONS[operation](store, candidate)
+
+
+def test_a_manifest_of_another_build_is_damaged(tmp_path: Path) -> None:
+    store, active, candidate = active_and_candidate(tmp_path)
+    damage_manifest(store.db_path, active, lambda manifest: json.dumps(manifest | {'build_id': candidate}))
+
+    assert_damaged_manifest(store, 'search-hybrid', active)
+
+
+def test_an_error_of_the_event_handler_is_not_a_storage_error(tmp_path: Path) -> None:
+    _ = active_and_candidate(tmp_path)
+    error = sqlite3.OperationalError('no such table: audit_log')
+
+    def fail(name: str, details: dict[str, object]) -> None:
+        raise error
+
+    store = LocalIndex(tmp_path, profile=SourceProfile(FILE), on_event=fail)
+    provider = HashingEmbeddingProvider()
+    provider.revision = 'another'
+    with pytest.raises(sqlite3.OperationalError) as raised:
+        _ = store.verify_active(provider)
+    assert raised.value is error
+
+
+def test_an_error_of_the_projection_is_not_a_storage_error(tmp_path: Path) -> None:
+    error = sqlite3.OperationalError('no such table: names')
+
+    def fail(payload: Mapping[str, object]) -> SourceRecord:
+        raise error
+
+    with closing(sqlite3.connect(tmp_path / FILE)) as db, db:
+        _ = db.executescript((MIGRATION / 'schema5.sql').read_text(encoding='utf-8'))
+    with pytest.raises(sqlite3.OperationalError) as raised:
+        _ = opened(tmp_path, fail)
+    assert raised.value is error
 
 
 MISSING_TABLES = [

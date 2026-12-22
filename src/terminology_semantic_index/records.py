@@ -39,8 +39,8 @@ class _StoredManifest(TypedDict):
     admission_report: NotRequired[dict[str, object] | None]
 
 
-def is_build_id(value: str) -> bool:
-    return re.fullmatch(r'[0-9a-f]{32}', value) is not None
+def is_build_id(value: object) -> bool:
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value) is not None
 
 
 _TEXT: tuple[type, ...] = (str,)
@@ -76,7 +76,7 @@ def is_manifest(payload: object) -> TypeGuard[dict[str, object]]:
         isinstance(payload, dict)
         and payload.keys() >= _REQUIRED.keys()
         and _is_typed(cast('dict[str, object]', payload))
-        and is_build_id(cast('str', payload['build_id']))
+        and is_build_id(cast('object', payload['build_id']))
     )
 
 

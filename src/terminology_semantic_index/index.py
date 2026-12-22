@@ -55,6 +55,7 @@ from .scoring import rank_page
 from .storage import FIELD_KINDS
 from .storage import SCHEMA_VERSION
 from .storage import build_lease
+from .storage import caller_code
 from .storage import clean_stale_builds
 from .storage import create_fts
 from .storage import delete_build
@@ -62,6 +63,7 @@ from .storage import field_name
 from .storage import fts_table
 from .storage import holds_index
 from .storage import indexed_fields
+from .storage import is_from_caller
 from .storage import migrate
 from .storage import name_key
 from .storage import projected
@@ -123,20 +125,9 @@ def _require_release(release: SourceRelease) -> None:
         raise IndexBuildError('Indexed records must include a source')
 
 
-_PROVIDER_NOTE = 'Raised by the embedding provider, not by the index store'
-
-
-def _provided(provider: EmbeddingProvider, texts: list[str]) -> Sequence[Sequence[float]]:
-    try:
-        return provider.embed(texts)
-    except sqlite3.Error as error:
-        # A provider can keep its vectors in a database of its own; see _storage_failure.
-        error.add_note(_PROVIDER_NOTE)
-        raise
-
-
 def _embed(embedding_provider: EmbeddingProvider, texts: list[str]) -> Sequence[Sequence[float]]:
-    vectors = _provided(embedding_provider, texts)
+    with caller_code():
+        vectors = embedding_provider.embed(texts)
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
     dimensions = len(vectors[0])
@@ -146,7 +137,8 @@ def _embed(embedding_provider: EmbeddingProvider, texts: list[str]) -> Sequence[
 
 
 def _query_vector(embedding_provider: EmbeddingProvider, manifest: IndexManifest, query: str) -> Sequence[float]:
-    query_vectors = _provided(embedding_provider, [query])
+    with caller_code():
+        query_vectors = embedding_provider.embed([query])
     if len(query_vectors) != 1:
         raise IndexCompatibilityError('Embedding provider returned an unexpected query vector count')
     query_vector = query_vectors[0]
@@ -253,7 +245,7 @@ def _claim_code(code: str, seen: set[str]) -> None:
 def _require_store_source(conn: sqlite3.Connection, source: str, *, include_building: bool = True) -> None:
     # Activation and its pruning operate across the whole store, not just the active build.
     rows = conn.execute(
-        "SELECT payload, active FROM manifests WHERE ? OR state != 'building'", (include_building,)
+        "SELECT build_id, payload, active FROM manifests WHERE ? OR state != 'building'", (include_building,)
     ).fetchall()
     if any(_manifest(row).terminology != source for row in cast('list[sqlite3.Row]', rows)):
         raise IndexStateError('The index store contains builds from a different source')
@@ -347,7 +339,7 @@ _UNDECODABLE = 'The store holds text that is not valid UTF-8'
 
 def _storage_failure(error: sqlite3.Error) -> str | None:
     """What a database error says about the store, or nothing if it is a bug or not about this store."""
-    if _PROVIDER_NOTE in getattr(error, '__notes__', ()):
+    if is_from_caller(error):
         return None
     return _failure_message(error, str(error))
 
@@ -406,7 +398,8 @@ class LocalIndex:
 
     def _event(self, name: str, **details: object) -> None:
         if self.on_event is not None:
-            self.on_event(name, details)
+            with caller_code():
+                self.on_event(name, details)
 
     @contextmanager
     def _connect(self, *, create: bool = False) -> Generator[sqlite3.Connection]:
@@ -466,9 +459,12 @@ class LocalIndex:
 
     @staticmethod
     def _active_manifest(conn: sqlite3.Connection) -> IndexManifest | None:
+        # Read the few rows themselves: a damaged index would say that no build is active.
         row = cast(
             'sqlite3.Row | None',
-            conn.execute("SELECT payload, active FROM manifests WHERE active = 1 AND state = 'complete'").fetchone(),
+            conn.execute(
+                "SELECT build_id, payload, active FROM manifests NOT INDEXED WHERE active = 1 AND state = 'complete'"
+            ).fetchone(),
         )
         return _manifest(row) if row else None
 
@@ -504,7 +500,7 @@ class LocalIndex:
     def list_builds(self) -> list[IndexManifest]:
         """Completed snapshots, including the rollback target and pending activation."""
         with self._connect() as conn:
-            rows = conn.execute("SELECT payload, active FROM manifests WHERE state = 'complete'")
+            rows = conn.execute("SELECT build_id, payload, active FROM manifests WHERE state = 'complete'")
             return [_manifest(row) for row in cast('Iterable[sqlite3.Row]', rows)]
 
     def evaluation_inputs(
@@ -696,7 +692,7 @@ class LocalIndex:
         row = cast(
             'sqlite3.Row | None',
             conn.execute(
-                "SELECT payload, active FROM manifests WHERE build_id = ? AND state = 'complete'", (build_id,)
+                "SELECT build_id, payload, active FROM manifests WHERE build_id = ? AND state = 'complete'", (build_id,)
             ).fetchone(),
         )
         if not row:
@@ -751,7 +747,8 @@ class LocalIndex:
             row = cast(
                 'sqlite3.Row | None',
                 conn.execute(
-                    "SELECT payload, active FROM manifests WHERE build_id = ? AND state = 'complete'", (build_id,)
+                    "SELECT build_id, payload, active FROM manifests WHERE build_id = ? AND state = 'complete'",
+                    (build_id,),
                 ).fetchone(),
             )
             if not row:
@@ -995,10 +992,10 @@ def _require_report_identity(manifest: IndexManifest, report: dict[str, object])
 def _manifest(row: sqlite3.Row) -> IndexManifest:
     try:
         payload = cast('object', json.loads(cast('str', row['payload'])))
-    except ValueError, RecursionError:
+    except TypeError, ValueError, RecursionError:
         payload = None  # refused below, without the stored text that the error quotes
-    if not is_manifest(payload):
-        raise IndexStorageError('A stored build manifest is damaged')
+    if not is_manifest(payload) or payload['build_id'] != row['build_id']:
+        raise IndexStorageError(f'A stored build manifest is damaged: {row["build_id"]}')
     return replace(IndexManifest.from_payload(payload), active=bool(cast('int', row['active'])))
 
 
@@ -1006,7 +1003,7 @@ def _completed_manifest(conn: sqlite3.Connection, build_id: str) -> IndexManifes
     row = cast(
         'sqlite3.Row | None',
         conn.execute(
-            "SELECT payload, active FROM manifests WHERE build_id = ? AND state = 'complete'",
+            "SELECT build_id, payload, active FROM manifests WHERE build_id = ? AND state = 'complete'",
             (build_id,),
         ).fetchone(),
     )
