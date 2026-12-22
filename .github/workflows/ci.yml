@@ -216,12 +216,16 @@ jobs:
           uv pip install -q -p own --no-index dist/*.whl
           own/bin/python -I - <<'EOF'
           from importlib.metadata import distributions
+          import sys
           from pathlib import Path
           import terminology_semantic_index
+          from terminology_semantic_index.index import LocalIndex
 
           where = Path(terminology_semantic_index.__file__)
           assert 'site-packages' in where.parts, where
           assert {item.metadata['Name'] for item in distributions()} == {'terminology-semantic-index'}
+          assert not {'numpy', 'sentence_transformers', 'huggingface_hub', 'mcp'} & sys.modules.keys()
+          assert LocalIndex(Path('empty-index')).get_active_manifest() is None
           EOF
 
   # Builds the sdist, and the wheel from that sdist, as a release does, and uploads both. A release publishes these
@@ -309,16 +313,18 @@ jobs:
       - run: uv venv -p 3.14 .venv-min
       - run: uv pip install -p .venv-min -e . --group dev --group release
       - run: uv pip check -p .venv-min
-      - name: Check the minimum interpreter and zero runtime dependencies
+      - name: Check the minimum interpreter and zero base runtime dependencies
         run: |
           .venv-min/bin/python - <<'EOF'
           from importlib.metadata import metadata
+          import re
           import sys
 
           installed = metadata('terminology-semantic-index')
           assert installed['Requires-Python'] == '>=3.14'
           assert sys.version_info[:2] == (3, 14), sys.version
-          assert not installed.get_all('Requires-Dist')
+          requires = installed.get_all('Requires-Dist') or []
+          assert all(re.search(r";\s*extra\s*==\s*['\"](?:index|embeddings)['\"]$", req) for req in requires), requires
           EOF
       - run: .venv-min/bin/python -m pytest
 

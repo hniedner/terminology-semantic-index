@@ -1,0 +1,536 @@
+"""Portable engine parity against a database written by pinned MCP source, no service calls."""
+
+from collections.abc import Iterable
+from collections.abc import Sequence
+from contextlib import closing
+from dataclasses import replace
+import gzip
+import json
+from pathlib import Path
+import sqlite3
+from typing import cast
+from typing import override
+from unittest.mock import patch
+
+import pytest
+
+from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+from terminology_semantic_index.embeddings import create_embedding_provider
+from terminology_semantic_index.errors import IndexBuildError
+from terminology_semantic_index.errors import IndexCapabilityError
+from terminology_semantic_index.errors import IndexCompatibilityError
+from terminology_semantic_index.errors import IndexCursorError
+from terminology_semantic_index.errors import IndexEvaluationError
+from terminology_semantic_index.errors import IndexIdentityError
+from terminology_semantic_index.errors import IndexModelRevisionError
+from terminology_semantic_index.errors import IndexReleaseError
+from terminology_semantic_index.errors import IndexStateError
+from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.errors import NoActiveIndexError
+from terminology_semantic_index.index import LocalIndex
+from terminology_semantic_index.index import PageQuery
+from terminology_semantic_index.index import SearchPin
+from terminology_semantic_index.index import evaluation_identity
+from terminology_semantic_index.records import Concept
+from terminology_semantic_index.records import IndexManifest
+from terminology_semantic_index.records import SearchHit
+from terminology_semantic_index.storage import FIELD_KINDS
+
+FIXTURES = Path(__file__).parent / 'fixtures' / 'engine'
+DATE = '2026-01-02'
+RELEASE = 'release/a'
+SOURCE = 'reference-source'
+
+
+def reference() -> dict[str, object]:
+    return cast('dict[str, object]', json.loads((FIXTURES / 'expected.json').read_text(encoding='utf-8')))
+
+
+def sqlite_file(directory: Path) -> Path:
+    path = directory / 'nci_si.sqlite3'
+    _ = path.write_bytes(gzip.decompress((FIXTURES / 'schema6.sqlite3.gz').read_bytes()))
+    return path
+
+
+def captured_hit(hit: SearchHit) -> list[object]:
+    return [
+        hit.concept.code,
+        hit.rank,
+        hit.matched_on,
+        hit.score.hex(),
+        [list(pair) for pair in sorted((key, score.hex()) for key, score in hit.score_components.items())],
+    ]
+
+
+def pages(store: LocalIndex, provider: HashingEmbeddingProvider, build: str) -> list[dict[str, object]]:
+    found: list[dict[str, object]] = []
+    for mode in ('bm25', 'vector', 'hybrid'):
+        for offset in (0, 2, 4):
+            hits, total, manifest = store.search_page(
+                PageQuery('alpha', 2, mode, offset), provider, pin=SearchPin(SOURCE, RELEASE, build)
+            )
+            found.append(
+                {
+                    'mode': mode,
+                    'offset': offset,
+                    'total': total,
+                    'build': manifest.build_id,
+                    'rows': [captured_hit(hit) for hit in hits],
+                }
+            )
+    return found
+
+
+def test_reopens_reference_database_and_keeps_scores_paging_and_identity(tmp_path: Path) -> None:
+    # PRD-P4: the wheel can serve the database written by the pinned source implementation.
+    _ = sqlite_file(tmp_path)
+    expected = reference()
+    provider = HashingEmbeddingProvider()
+    store = LocalIndex(tmp_path)
+    manifest = store.verify_active(provider)
+    assert manifest.to_dict() == cast('dict[str, object]', expected['identity']) | {'active': True}
+    assert pages(store, provider, manifest.build_id) == expected['initial_pages']
+    with pytest.raises(IndexIdentityError) as rejected:
+        _ = store.search_page(PageQuery('alpha', 2, 'bm25'), provider, pin=SearchPin('other'))
+    assert [type(rejected.value).__name__, str(rejected.value)] == expected['foreign_source']
+
+
+def concept(code: str, name: str, alias: str, definition: str, *, retired: bool = False) -> Concept:
+    raw: dict[str, object] = {
+        'terminology': SOURCE,
+        'version': RELEASE,
+        'conceptStatus': 'Retired_Concept' if retired else 'Active_Concept',
+    }
+    return Concept(
+        code,
+        name,
+        'Reference vocabulary',
+        SOURCE,
+        RELEASE,
+        DATE,
+        '2026-01-03T00:00:00Z',
+        'active_cache',
+        evidence={'synonyms': [{'name': alias}], 'definitions': [{'definition': definition}]},
+        raw=raw,
+    )
+
+
+def records() -> tuple[Concept, ...]:
+    return (
+        concept('C1', 'alpha', 'alpha twin', 'alpha delta'),
+        concept('C2', 'alpha', 'alpha twin', 'alpha delta'),
+        concept('C3', 'beta', 'alpha', 'beta epsilon'),
+        concept('C4', 'gamma', 'gamma twin', 'alpha epsilon', retired=True),
+    )
+
+
+def storage(store: LocalIndex, build: str) -> dict[str, object]:
+    with closing(sqlite3.connect(store.db_path)) as db:
+        schema = cast('tuple[int]', db.execute('PRAGMA user_version').fetchone())[0]
+        fields = db.execute(
+            'SELECT code, kind, text, position FROM fields WHERE build_id=? ORDER BY code,position', (build,)
+        ).fetchall()
+        vectors = db.execute(
+            'SELECT code, hex(kinds), hex(vector) FROM concept_vectors WHERE build_id=? ORDER BY code', (build,)
+        ).fetchall()
+        return {
+            'schema': schema,
+            'ordinals': list(FIELD_KINDS),
+            'fields': list(map(list, fields)),
+            'vectors': list(map(list, vectors)),
+        }
+
+
+def test_build_keeps_reference_ordinals_and_packed_vectors(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    built = store.build(records(), DATE, provider, RELEASE)
+    assert storage(store, built.build_id) == reference()['storage']
+    assert store.get_active_manifest() is None
+    assert store.activate(built.build_id).active
+    expected = [
+        entry | {'build': built.build_id} for entry in cast('list[dict[str, object]]', reference()['initial_pages'])
+    ]
+    assert pages(store, provider, built.build_id) == expected
+    active, matched = store.get_concept_snapshot('C1')
+    assert active is not None and active.build_id == built.build_id
+    assert matched is not None and matched == records()[0]
+    assert matched.source_vocabulary == 'Reference vocabulary'
+    assert matched.retrieved_at == '2026-01-03T00:00:00Z'
+    assert active.built_at == built.built_at
+
+
+def test_activation_rejects_unevaluated_candidate_and_preserves_rollback(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    previous = store.upsert_concepts(records(), DATE, provider, RELEASE)
+    candidate = store.build(records()[1:], DATE, provider, RELEASE, build_kind='production')
+    with pytest.raises(IndexEvaluationError, match='Production activation requires a passing evaluation'):
+        _ = store.activate(candidate.build_id)
+    assert store.verify_active(provider).build_id == previous.build_id
+    identity, missing = store.evaluation_inputs(candidate.build_id, {'C2', 'C99'}, requested_source=SOURCE)
+    assert identity.build_id == candidate.build_id and missing == ['C99']
+    hits, evaluated = store.search_build(candidate.build_id, 'alpha', provider, mode='bm25')
+    assert evaluated.build_id == candidate.build_id and hits[0].concept.code == 'C2'
+    report = evaluation_identity(identity) | {'evaluation_version': 'fixture', 'evaluation_score': 1.0, 'passed': True}
+    evaluated = store.record_evaluation(candidate.build_id, report)
+    assert evaluated.evaluation_report == report and evaluated.evaluation_score == 1.0
+    assert store.activate(candidate.build_id).active
+    assert store.activate(previous.build_id).build_id == previous.build_id
+    assert {build.build_id for build in store.list_builds()} == {previous.build_id, candidate.build_id}
+
+
+def test_rebuild_keeps_source_release_and_revision(tmp_path: Path) -> None:
+    _ = sqlite_file(tmp_path)
+    provider = HashingEmbeddingProvider()
+    store = LocalIndex(tmp_path)
+    before = store.verify_active(provider)
+    rebuilt = store.rebuild(before.build_id, provider, requested_source=SOURCE)
+    assert rebuilt.build_id != before.build_id and not rebuilt.active
+    assert (rebuilt.terminology, rebuilt.release_version, rebuilt.embedding_revision) == (
+        before.terminology,
+        before.release_version,
+        before.embedding_revision,
+    )
+    assert storage(store, rebuilt.build_id) == storage(store, before.build_id)
+
+
+def test_changed_embedding_revision_and_foreign_build_are_refused(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    before = store.upsert_concepts(records(), DATE, provider, RELEASE)
+
+    class OtherRevision(HashingEmbeddingProvider):
+        revision: str | None = 'fixture-other-revision'
+
+    with pytest.raises(IndexModelRevisionError, match='does not match the serving model revision'):
+        _ = store.search('alpha', OtherRevision())
+    with pytest.raises(IndexBuildError, match='different source'):
+        _ = store.build([replace(records()[0], terminology='elsewhere')], DATE, provider)
+    assert store.verify_active(provider).build_id == before.build_id
+
+
+def test_legacy_manifest_keeps_unknown_embedding_revision() -> None:
+    payload = cast('dict[str, object]', reference()['identity'])
+    _ = payload.pop('embedding_revision')
+    payload['future_field'] = 'must not be inferred'
+    restored = IndexManifest.from_payload(payload)
+    assert restored.embedding_revision is None
+    assert 'future_field' not in restored.to_dict()
+
+
+def test_invalid_build_kind_cannot_be_activated(tmp_path: Path) -> None:
+    path = sqlite_file(tmp_path)
+    update_payload(path, 'manifest', {'build_kind': 'unknown'})
+    store = LocalIndex(tmp_path)
+    build = cast('dict[str, str]', reference()['identity'])['build_id']
+    with pytest.raises(IndexEvaluationError, match='unknown classification'):
+        _ = store.activate(build)
+
+
+def test_rebuild_of_unclassified_snapshot_names_original_candidate(tmp_path: Path) -> None:
+    path = sqlite_file(tmp_path)
+    update_payload(path, 'manifest', {'build_kind': 'legacy'})
+    store = LocalIndex(tmp_path)
+    original = store.verify_active(HashingEmbeddingProvider())
+    rebuilt = store.rebuild(original.build_id, HashingEmbeddingProvider())
+    with pytest.raises(IndexEvaluationError) as rejected:
+        _ = store.activate(rebuilt.build_id)
+    assert f'Snapshot {original.build_id} is unclassified. Evaluate rebuild {rebuilt.build_id}' in str(rejected.value)
+
+
+def test_missing_runtime_revision_cannot_serve_a_pinned_model(tmp_path: Path) -> None:
+    _ = sqlite_file(tmp_path)
+    store = LocalIndex(tmp_path)
+
+    class UnknownRevision(HashingEmbeddingProvider):
+        revision: str | None = None
+
+    with pytest.raises(IndexModelRevisionError, match='the serving model revision cannot be determined'):
+        _ = store.verify_active(UnknownRevision())
+
+
+def test_future_schema_is_not_rewritten(tmp_path: Path) -> None:
+    path = sqlite_file(tmp_path)
+    with closing(sqlite3.connect(path)) as db:
+        _ = db.execute('PRAGMA user_version=7')
+    with pytest.raises(IndexCompatibilityError, match='newer than supported 6'):
+        _ = LocalIndex(tmp_path)
+    with closing(sqlite3.connect(path)) as db:
+        version = cast('tuple[int]', db.execute('PRAGMA user_version').fetchone())
+    assert version == (7,)
+
+
+def test_corrupt_field_vector_refuses_the_page_instead_of_skipping_it(tmp_path: Path) -> None:
+    path = sqlite_file(tmp_path)
+    with closing(sqlite3.connect(path)) as db, db:
+        _ = db.execute("UPDATE concept_vectors SET vector=x'0000' WHERE code='C1'")
+    with pytest.raises(IndexStorageError, match='Stored vector length does not match the manifest'):
+        _ = LocalIndex(tmp_path).search('alpha', HashingEmbeddingProvider(), mode='vector')
+
+
+def test_filtering_all_records_returns_empty_page_of_the_same_build(tmp_path: Path) -> None:
+    _ = sqlite_file(tmp_path)
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    filtered, total, manifest = store.search_page(PageQuery('alpha', 2, 'vector', retired_status='not-found'), provider)
+    assert filtered == [] and total == 0
+    assert manifest == store.verify_active(provider)
+
+
+def test_vector_search_without_numpy_stays_a_capability_error(tmp_path: Path) -> None:
+    _ = sqlite_file(tmp_path)
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    with patch('terminology_semantic_index.scoring.import_module', side_effect=ImportError('no optional module')):
+        assert store.search('alpha', provider, mode='bm25')
+        with pytest.raises(IndexCapabilityError, match='Exact indexed search needs NumPy') as refused:
+            _ = store.search('alpha', provider, mode='vector')
+    assert refused.value.details == {'capability': 'semantic/hybrid index scoring'}
+
+
+def test_activation_reports_failed_pruning_then_retries_on_no_op(tmp_path: Path) -> None:
+    events: list[tuple[str, dict[str, object]]] = []
+
+    def observe(name: str, details: dict[str, object]) -> None:
+        events.append((name, details))
+
+    store = LocalIndex(tmp_path, on_event=observe)
+    provider = HashingEmbeddingProvider()
+    first = store.upsert_concepts(records()[:1], DATE, provider)
+    second = store.upsert_concepts(records()[:2], DATE, provider)
+    candidate = store.build(records(), DATE, provider)
+    with closing(sqlite3.connect(store.db_path)) as db:
+
+        def lock_after_activation(name: str, details: dict[str, object]) -> None:
+            observe(name, details)
+            if name == 'index_activated':
+                _ = db.execute('BEGIN IMMEDIATE')
+
+        store.on_event = lock_after_activation
+        # Return a real SQLite BUSY immediately instead of waiting for its default timeout.
+        connect = sqlite3.connect
+
+        def connect_now(path: str) -> sqlite3.Connection:
+            return connect(path, timeout=0)
+
+        with patch('terminology_semantic_index.index.sqlite3.connect', side_effect=connect_now):
+            active, remaining = store.activate_and_report(candidate.build_id)
+        db.rollback()
+    assert active.build_id == candidate.build_id and remaining == [first.build_id]
+    assert events[-1] == ('index_build_removal_pending', {'build_ids': [first.build_id]})
+    assert {build.build_id for build in store.list_builds()} == {second.build_id, candidate.build_id}
+    store.on_event = observe
+    no_op, remaining = store.activate_and_report(candidate.build_id)
+    assert no_op == active and remaining == []
+    assert [name for name, _ in events].count('index_activated') == 3
+
+
+def test_default_hashing_provider_can_build_without_model_loading(tmp_path: Path) -> None:
+    provider = create_embedding_provider('hashing', 'hashing')
+    built = LocalIndex(tmp_path).build(records(), DATE, provider, RELEASE)
+    assert (built.embedding_provider, built.embedding_model, built.embedding_revision) == (
+        'hashing',
+        'hashing-128',
+        'hashing-v1',
+    )
+
+
+def test_public_storage_error_does_not_expose_the_file_path(tmp_path: Path) -> None:
+    path = tmp_path / 'nci_si.sqlite3'
+    _ = path.write_text('not a SQLite database')
+    with pytest.raises(IndexStorageError) as rejected:
+        _ = LocalIndex(tmp_path)
+    assert rejected.value.index_file == path
+    assert rejected.value.public_message == 'Index storage is unavailable.'
+    assert str(path) in str(rejected.value)
+    assert str(path) not in rejected.value.public_message
+
+
+@pytest.mark.parametrize('operation', ['build', 'upsert_concepts'])
+def test_empty_and_mismatched_release_builds_do_not_write(tmp_path: Path, operation: str) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    build = store.build if operation == 'build' else store.upsert_concepts
+    with pytest.raises(IndexBuildError, match='No concepts were provided'):
+        _ = build([], DATE, provider, RELEASE)
+    with pytest.raises(IndexCompatibilityError, match='did not match the selected release'):
+        _ = build(records(), DATE, provider, 'different-release')
+    assert store.list_builds() == []
+
+
+@pytest.mark.parametrize(
+    ('bad_records', 'message'),
+    [
+        ((replace(records()[0], release_version=''),), 'must include a release version'),
+        ((replace(records()[0], terminology=' '),), 'must include a source'),
+        ((records()[0], replace(records()[1], terminology='other')), 'Cannot mix concept sources'),
+        ((records()[0], replace(records()[1], release_version='other')), 'Cannot mix concept release versions'),
+        ((records()[0], records()[0]), 'missing or duplicate concept code'),
+        ((replace(records()[0], code=''),), 'missing or duplicate concept code'),
+        ((replace(records()[0], preferred_name='', evidence={}),), 'has no indexable text'),
+        ((replace(records()[0], terminology='ncit', raw={'terminology': 'other'}),), 'conflicting raw identity'),
+    ],
+)
+def test_invalid_build_inputs_never_complete_or_activate(
+    tmp_path: Path, bad_records: tuple[Concept, ...], message: str
+) -> None:
+    store = LocalIndex(tmp_path)
+    with pytest.raises(IndexBuildError, match=message):
+        _ = store.build(bad_records, DATE, HashingEmbeddingProvider())
+    assert store.list_builds() == [] and store.get_active_manifest() is None
+
+
+def test_index_checks_release_cursor_and_provider_before_serving(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    query = PageQuery('alpha', 2, 'bm25')
+    with pytest.raises(NoActiveIndexError, match='No active NCIt index'):
+        _ = store.search_page(query, provider)
+    assert store.get_concept_snapshot('C1') == (None, None)
+    active = store.upsert_concepts(records(), DATE, provider)
+    with pytest.raises(IndexReleaseError) as released:
+        _ = store.search_page(query, provider, pin=SearchPin(release='another-release'))
+    assert released.value.details == {'requested': 'another-release', 'served': [RELEASE], 'source': 'index'}
+    with pytest.raises(IndexCursorError) as cursor:
+        _ = store.search_page(query, provider, pin=SearchPin(release=RELEASE, build_id='older-id'))
+    assert cursor.value.details == {'cursorRelease': RELEASE, 'currentRelease': RELEASE}
+    with pytest.raises(IndexCompatibilityError, match='provider/model does not match'):
+        _ = store.search_page(query, HashingEmbeddingProvider(4))
+    assert store.verify_active(provider).build_id == active.build_id
+
+
+class _MutableProvider(HashingEmbeddingProvider):
+    vectors: Sequence[Sequence[float]] | None = None
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        return super().embed(texts) if self.vectors is None else self.vectors
+
+
+@pytest.mark.parametrize(
+    ('vectors', 'message'),
+    [
+        ((), 'unexpected vector count'),
+        (((1.0,),), 'unexpected vector count'),
+        (((), (), ()), 'inconsistent vector dimensions'),
+    ],
+)
+def test_failed_embeddings_do_not_commit_a_replacement(
+    tmp_path: Path, vectors: Sequence[Sequence[float]], message: str
+) -> None:
+    store = LocalIndex(tmp_path)
+    provider = _MutableProvider()
+    active = store.upsert_concepts(records(), DATE, provider)
+    provider.vectors = vectors
+    with pytest.raises(IndexCompatibilityError, match=message):
+        _ = store.build(records()[:1], DATE, provider)
+    assert [entry.build_id for entry in store.list_builds()] == [active.build_id]
+
+
+def test_search_refuses_invalid_query_embeddings(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = _MutableProvider()
+    active = store.upsert_concepts(records(), DATE, provider)
+    for vectors, message in [((), 'unexpected query vector count'), (((1.0,),), 'Query embedding dimensions')]:
+        provider.vectors = vectors
+        with pytest.raises(IndexCompatibilityError, match=message):
+            _ = store.search('alpha', provider, mode='hybrid')
+    assert store.verify_active(provider).build_id == active.build_id
+
+
+def test_sample_updates_combine_same_release_and_refuse_a_production_base(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    original = store.upsert_concepts(records()[:2], DATE, provider)
+    combined = store.upsert_concepts(records()[1:], DATE, provider)
+    assert (combined.concept_count, combined.release_version) == (4, RELEASE)
+    assert {build.build_id for build in store.list_builds()} == {original.build_id, combined.build_id}
+    with pytest.raises(IndexCompatibilityError, match='Embedding mismatch'):
+        _ = store.upsert_concepts(records(), DATE, HashingEmbeddingProvider(4))
+    active = activate_evaluated(store, provider)
+    with pytest.raises(IndexEvaluationError, match='Sample updates cannot modify production build'):
+        _ = store.upsert_concepts(records(), DATE, provider)
+    assert store.verify_active(provider).build_id == active.build_id
+
+
+def activate_evaluated(store: LocalIndex, provider: HashingEmbeddingProvider) -> IndexManifest:
+    candidate = store.build(records(), DATE, provider, build_kind='production')
+    identity = evaluation_identity(candidate)
+    with pytest.raises(IndexBuildError, match='Evaluation identity does not match'):
+        _ = store.record_evaluation(candidate.build_id, identity | {'release': 'another-release'})
+    _ = store.record_evaluation(
+        candidate.build_id,
+        identity | {'evaluation_version': 'fixture', 'evaluation_score': 1.0, 'passed': True},
+    )
+    return store.activate(candidate.build_id)
+
+
+def test_unknown_candidates_and_no_op_activation_do_not_change_active_state(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path)
+    with pytest.raises(NoActiveIndexError, match='No active NCIt index'):
+        _ = store.evaluation_inputs(None, set())
+    with pytest.raises(IndexEvaluationError, match='Evaluation build is unavailable'):
+        _ = store.evaluation_inputs('missing', set())
+    provider = HashingEmbeddingProvider()
+    with pytest.raises(IndexStateError, match='Unknown build'):
+        _ = store.rebuild('missing', provider)
+    with pytest.raises(IndexStateError, match='Unknown completed build'):
+        _ = store.activate('missing')
+    active = store.upsert_concepts(records(), DATE, provider)
+    assert store.activate(active.build_id) == active
+
+
+def update_payload(path: Path, table: str, changes: dict[str, object]) -> None:
+    with closing(sqlite3.connect(path)) as db, db:
+        if table == 'manifest':
+            _ = db.execute('UPDATE manifests SET payload=json_patch(payload,?)', (json.dumps(changes),))
+        else:
+            _ = db.execute(
+                'UPDATE concepts SET payload=json_patch(payload,?) WHERE code=?', (json.dumps(changes), 'C1')
+            )
+
+
+def test_stored_identity_refusal_precedes_scoring_and_rebuild(tmp_path: Path) -> None:
+    path = sqlite_file(tmp_path)
+    update_payload(path, 'concept', {'release_version': 'wrong'})
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    build = cast('dict[str, str]', reference()['identity'])['build_id']
+    with pytest.raises(IndexIdentityError, match='active build contains stored records'):
+        _ = store.search('alpha', provider)
+    with pytest.raises(IndexIdentityError, match='selected build does not contain'):
+        _ = store.rebuild(build, provider, requested_source='another-source')
+    with pytest.raises(IndexStateError, match='build contains stored records'):
+        _ = store.rebuild(build, provider)
+    with pytest.raises(IndexIdentityError, match='build contains stored records'):
+        _ = store.rebuild(build, provider, requested_source=SOURCE)
+
+
+def test_unknown_historical_model_revision_is_reported_once(tmp_path: Path) -> None:
+    path = sqlite_file(tmp_path)
+    update_payload(path, 'manifest', {'embedding_revision': None, 'embedding_dimensions': None})
+    seen: list[tuple[str, dict[str, object]]] = []
+
+    def observe(event: str, details: dict[str, object]) -> None:
+        seen.append((event, details))
+
+    store = LocalIndex(tmp_path, on_event=observe)
+    provider = HashingEmbeddingProvider()
+    unknown = store.verify_active(provider)
+    assert unknown.embedding_revision is None
+    assert store.verify_active(provider).embedding_revision is None
+    assert seen == [('index_model_revision_unknown', {'build_id': unknown.build_id, 'runtime_revision': 'hashing-v1'})]
+    sample = store.upsert_concepts(records(), DATE, provider)
+    assert sample.embedding_dimensions == 128
+
+
+def test_legacy_rebuild_requirement_is_preserved_in_reads_and_sample(tmp_path: Path) -> None:
+    path = sqlite_file(tmp_path)
+    update_payload(path, 'manifest', {'needs_rebuild': True})
+    store = LocalIndex(tmp_path)
+    provider = HashingEmbeddingProvider()
+    with pytest.raises(IndexCapabilityError, match='index-rebuild with this build id'):
+        _ = store.search('alpha', provider)
+    with pytest.raises(IndexCapabilityError, match='before updating a legacy sample'):
+        _ = store.upsert_concepts(records(), DATE, provider)

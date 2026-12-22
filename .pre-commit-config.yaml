@@ -88,7 +88,8 @@ repos:
       - id: dead-code
         name: no unused code in the package (vulture)
         entry: uv run --frozen vulture
-        args: [src/terminology_semantic_index, scripts/vulture_whitelist.py, --min-confidence=60]
+        # sqlite3.Connection's cursor implementation reads row_factory when yielding rows.
+        args: [src/terminology_semantic_index, scripts/vulture_whitelist.py, --min-confidence=60, --ignore-names=row_factory]
         language: system
         files: ^(src/|scripts/vulture_whitelist\.py$)
         pass_filenames: false

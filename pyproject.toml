@@ -12,6 +12,10 @@ requires-python = ">=3.14"
 dynamic = ["version"]
 dependencies = []
 
+[project.optional-dependencies]
+index = ["numpy>=2.5,<3"]
+embeddings = ["numpy>=2.5,<3", "sentence-transformers>=3.0.0"]
+
 [project.urls]
 Homepage = "https://github.com/hniedner/terminology-semantic-index"
 Repository = "https://github.com/hniedner/terminology-semantic-index"
@@ -25,6 +29,7 @@ dev = [
     "basedpyright>=1.29",
     "diff-cover>=11",
     "import-linter>=2.18",
+    "numpy>=2.5,<3",
     "pre-commit>=4.7",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
@@ -73,6 +78,7 @@ quote-style = "single"
 select = ["E", "W", "F", "I", "N", "UP", "RUF", "C4", "C90", "B", "A", "SIM", "ARG", "PL", "PERF", "S", "FURB", "T20", "FIX", "TD", "TC", "ANN401", "ERA"]
 
 [tool.ruff.lint.per-file-ignores]
+"scripts/vulture_whitelist.py" = ["F821", "B018"] # The donor's Vulture input is bare names, not executable code.
 "tests/**" = ["S101", "PLR2004", "ARG", "E501", "PLC0415", "ANN401"]
 "scripts/trace_check.py" = ["T201"]
 "scripts/duplicate_check.py" = ["T201"]

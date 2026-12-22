@@ -8,11 +8,11 @@
 
 This project is building a general-purpose semantic index for versioned terminology records,
 independent of the MCP server. The NCI Thesaurus (NCIt) is one configured source, not a
-requirement of the index. Today this repository contains the package scaffold and delivery
-checks, but not the index or standalone EVS reader. See the
+requirement of the index. The package now contains page reconciliation and the SQLite engine;
+evaluation, calibration, and a standalone EVS reader are separate work. See the
 [extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386).
 
-## Planned index flow
+## Index flow and remaining work
 
 The [source boundary](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7928111204)
 separates source-specific policy from building and searching snapshots. The
@@ -24,7 +24,7 @@ storage works for another source; that still needs a build, reopen, and search p
 flowchart TD
   S["Source plug-in · pinned release and record pages"] --> R["Reconcile pages · identity, counts and unique keys"]
   R --> B["Build snapshot · pinned model revision"]
-  B --> E{"Does evaluation pass?"}
+  B --> E{"Does external evaluation pass?"}
   E -->|Yes| A["Activate snapshot"]
   A --> Q["Exact search · BM25 and vector scoring"]
   Q --> P["Results · pinned release and deterministic paging"]
@@ -41,7 +41,8 @@ flowchart TD
 | Package scaffold | In place | [Python metadata and uv tooling](pyproject.toml), [locked dependencies](uv.lock), and [Apache-2.0](LICENSE). |
 | Quality gates | In place | [CI](.github/workflows/ci.yml) checks lint, tests and the built wheel. [Audit](.github/workflows/audit.yml), [dependency review](.github/workflows/dependency-review.yml) and CodeQL check dependencies and code. Scorecard is advisory. |
 | Release and docs path | In place | [Read-only tag report](.github/workflows/tag.yml) and [owner-tagged release](.github/workflows/release.yml) workflows. No PyPI release or Pages deployment yet. |
-| Snapshot build and exact search | Planned | [Move the index package](https://github.com/CBIIT/nci-sip-mcp/issues/1386) and preserve [the scorer and caller contract](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7928405424). |
+| Snapshot build and exact search | In place | [SQLite engine](src/terminology_semantic_index/index.py) with preserved schema-6 scores and paging. The `index` extra enables vector and hybrid scoring; `embeddings` enables the model provider. |
+| Evaluation and calibration | Planned | [Next extraction slice](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7936381343). The engine stores evaluation evidence and requires a passing report for production activation. |
 | Standalone NCIt source reader | Planned | [Read and verify EVS pages for one release](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7929025323). |
 
 ## Develop
