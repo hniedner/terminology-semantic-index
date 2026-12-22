@@ -617,7 +617,7 @@ def test_candidate_with_a_foreign_stored_identity_is_refused_before_the_query_is
 
     with patch.object(provider, 'embed', wraps=provider.embed) as embed:
         # 'beta' does not match the corrupt C1 lexically: the whole build is refused, not only its hits.
-        with pytest.raises(IndexIdentityError, match='stored records that do not match its source and release'):
+        with pytest.raises(IndexIdentityError, match=f'^Build {corrupt.build_id} contains stored records that do not'):
             _ = store.search_build(corrupt.build_id, 'beta', provider, mode=mode)
         embed.assert_not_called()
 
@@ -637,7 +637,7 @@ def test_unknown_stored_field_ordinal_is_a_storage_error(
         assert db.execute('SELECT kinds FROM concept_vectors').fetchall() == [(b'\x00',)]
         _ = db.execute('UPDATE concept_vectors SET kinds = ?', (ordinal,))
 
-    with pytest.raises(IndexStorageError) as refused:
+    with pytest.raises(IndexStorageError, match=r'^Stored vectors contain an unknown field ordinal') as refused:
         if entry_point == 'search':
             _ = store.search('zeta', provider, mode=mode)
         else:
@@ -652,7 +652,7 @@ def test_unknown_stored_field_kind_is_a_storage_error_in_bm25_search(tmp_path: P
     with closing(sqlite3.connect(store.db_path)) as db, db:
         _ = db.execute("UPDATE fields SET kind = 'bogus'")
 
-    with pytest.raises(IndexStorageError) as refused:
+    with pytest.raises(IndexStorageError, match=r'^Stored fields contain an unknown field kind') as refused:
         _ = store.search_build(built.build_id, 'alpha', provider, mode='bm25')
     assert refused.value.index_file == store.db_path
 
