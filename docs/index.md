@@ -46,10 +46,10 @@ and development.
 - **Rebuild and sample updates:** the stored fields, status and payload text are copied. A
   change in what a caller indexes therefore needs a new build from the source. A stored record
   whose field rows do not match its vectors raises `IndexStorageError`; it is not repaired.
-- **Limits:** one release per build, at most one name and one status text per record, and no
-  search filter other than the status. A record key can be any nonempty text without NUL
-  characters. See also the [limits on records](operations.md#limits-on-records) and the
-  [current limits](adopting.md#current-limits) of the package.
+- **Limits:** one source per store, one release per build, at most one name and one status text
+  per record, and no search filter other than the status. A record key can be any nonempty text
+  without NUL characters. See also the [limits on records](operations.md#limits-on-records) and
+  the [current limits](adopting.md#current-limits) of the package.
 
 ## Embedding provider
 

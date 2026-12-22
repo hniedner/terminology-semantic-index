@@ -16,11 +16,14 @@ must change to use it.
     - Build the revision from the version of the weights and these settings.
     - A model loaded from a copy may report the revision of the original only after every file that the
       library loads was compared with a known hash: weights, configuration, vocabulary and tokenizer.
-3. **A calibration** for this terminology, model and release, unless a packaged one fits. Let the
-   operator supply it, or a production build with another model can never be activated.
-4. **Error handling:** `IndexStorageError` means that the store cannot be used, and its `index_file`
-   names the file. Its message can hold a path; `public_message` does not.
-5. **Limits of its own** on query length and time. See [the measured worst case](index.md).
+3. **A calibration** for this terminology, model and release, unless a packaged one fits. If operators
+   can choose the model, they must also be able to supply its calibration: without one, a production
+   build cannot be activated.
+4. **Error handling:** `IndexStorageError` means that the store cannot be used, or that another
+   connection locks it at the moment. Its `index_file` names the file. Its message can hold a path;
+   `public_message` does not.
+5. **A limit of its own on the length of queries.** The [overview](index.md) gives the measured worst
+   case. A search that runs cannot be cancelled, so a timeout does not stop its work.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
    a tolerance, so that a dependency upgrade that changes vectors fails a test.
 7. **Operation:** publish and replace stores as in [Run a store safely](operations.md), with the
@@ -35,7 +38,9 @@ change the public API and the stored format.
 - **Fields:** the kinds are `name`, `synonym` and `definition`, in this order of priority, with at most
   one name.
 - **Filter:** equality with one status text per record.
-- **Releases:** one release of one source per build.
+- **Sources and releases:** one source per store, one release per build, and one active build per store.
+  The store keeps the active build and the one before it. To serve two sources or two releases at the
+  same time, use two directories.
 - **Ranking:** exact search over all vectors, with fixed hybrid weights.
 - **Embedding:** one method for records and queries, so a model that needs another prefix for queries is
   not supported.
@@ -43,19 +48,43 @@ change the public API and the stored format.
 
 ## Move `nci-sip-mcp` from its Git pin
 
-The pinned commit is `6c7c5d9`. The [changelog](https://github.com/hniedner/terminology-semantic-index/blob/main/CHANGELOG.md)
-lists every change to the interface. These need more than a new name:
+The pinned commit is `6c7c5d9`.
 
-- **Error details:** `IndexCursorError.details` has the keys `requested` and `served`. The server
-  forwards `details` unchanged, so it must map them to `cursorRelease` and `currentRelease`.
-- **Next steps:** the messages no longer name commands such as `index-rebuild`. Add the command where
-  the server reports `IndexCapabilityError`.
-- **Model from a directory:** the provider reports the path as `model` and a hash of the files as
-  `revision`. The packaged NCIt calibrations accept neither. They belong to commit
-  `090663c3ae57bf35ffe4d0d468a2a88d03051a4d` of `cambridgeltl/SapBERT-from-PubMedBERT-fulltext`, used with
-  the [parameters listed here](index.md#evaluation-and-calibration). The Hub lists SHA-256
+### Interface
+
+| At the pin | Now |
+| --- | --- |
+| `LocalIndex(data_dir, on_event=...)` | `LocalIndex(data_dir, profile=ncit.PROFILE, on_event=...)` |
+| `records.Concept`, `evaluation_sets.production_set` | `ncit.Concept`, `ncit.production_set` |
+| `build(concepts, date, provider, expected_release_version)` | `build(records, release, provider, *, build_kind)`. Convert each concept with `Concept.to_record()`; `release` is a `SourceRelease`. |
+| `upsert_concepts` | `upsert_records`, with records and a release as for `build` |
+| `get_concept_snapshot` | `get_record_snapshot`, which returns a `StoredRecord` |
+| `SearchHit.concept` | `SearchHit.record`; `Concept.from_record(hit.record)` gives the concept |
+| `PageQuery.retired_status` | `PageQuery.status`, at the same position |
+| `IndexCursorError.details`: `cursorRelease`, `currentRelease` | `requested`, `served` |
+| Event `index_embedding_progress`: `concepts` | `records` |
+
+### What needs more than a new name
+
+- **Error details:** the server forwards `details` unchanged, so it must map the new keys to the ones in
+  its responses.
+- **A new event:** `index_evaluation_regressed` says that a build which was approved before failed a
+  later evaluation. The server logs events that it does not know as information; this one is a warning.
+- **Next steps:** messages no longer name commands such as `index-rebuild`. Where a build has
+  `needs_rebuild`, the server should name its command. `IndexCapabilityError` has other causes too, such
+  as missing NumPy or an old SQLite version.
+- **More refusals:** damaged and incomplete stores, a query of more than 10,000 characters, and NUL
+  characters in a key, source or version are refused. The manifest has a new field, `admission_report`.
+- **Another model in production:** the server always evaluates with the packaged NCIt calibration, which
+  belongs to SapBERT. To use another model, the operator must be able to supply an evaluation set.
+- **A model from a directory:** the provider of the server reports the path as `model` and a hash of the
+  files as `revision`. The packaged calibrations accept neither. It should report the public name, and
+  the original revision only after the check in step 2 above. The calibrations were measured with commit
+  `090663c3ae57bf35ffe4d0d468a2a88d03051a4d` of `cambridgeltl/SapBERT-from-PubMedBERT-fulltext` and the
+  [parameters listed here](index.md#evaluation-and-calibration). The Hub lists SHA-256
   `a4696930afef9aab296196d3d2142216c44cba24f21b4f285ceca7af21025614` for its `model.safetensors`.
-- **Rebuild needed:** a store that was built while `model` was a path stops matching once the provider
-  reports the name. The same holds for a store of another model whose revision was the bare commit, if
-  the revision then also covers the settings. The measured SapBERT settings can keep the bare commit.
-- **Tests:** some approve production builds with a set marked `test_only`, which is now refused.
+- **Stores that need a rebuild:** a store whose `model` was a path, once the provider reports the public
+  name; and a store of another model whose `revision` was only the commit, once the provider adds the
+  settings to the revision. For SapBERT with the measured settings, the commit alone can stay.
+- **Tests:** some approve production builds with a set that is marked `test_only` and names no
+  terminology or model revision. All three are refused now.
