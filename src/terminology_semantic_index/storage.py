@@ -258,7 +258,7 @@ def _projected_row(project: Projection, row: sqlite3.Row) -> SourceRecord:
 
 
 def _store_statuses(conn: sqlite3.Connection, project: Projection) -> None:
-    last = -1
+    last = -(2**63)
     while rows := conn.execute(
         'SELECT rowid, code, payload FROM concepts WHERE rowid > ? ORDER BY rowid LIMIT 1000', (last,)
     ).fetchall():

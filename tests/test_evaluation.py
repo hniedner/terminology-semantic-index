@@ -15,6 +15,7 @@ import gzip
 import json
 from pathlib import Path
 import sqlite3
+from typing import TYPE_CHECKING
 from typing import TypedDict
 from typing import cast
 from typing import override
@@ -22,7 +23,9 @@ from unittest.mock import patch
 
 import pytest
 
+from stores import ncit_concept
 from stores import ncit_index
+from stores import supplied
 from terminology_semantic_index.embeddings import EmbeddingProvider
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.errors import IndexBuildError
@@ -37,8 +40,10 @@ from terminology_semantic_index.evaluation_sets import MetricFloor
 from terminology_semantic_index.evaluation_sets import load_set
 from terminology_semantic_index.index import LocalIndex
 from terminology_semantic_index.index import evaluation_identity
-from terminology_semantic_index.records import Concept
-from terminology_semantic_index.records import IndexManifest
+
+if TYPE_CHECKING:
+    from terminology_semantic_index.ncit import Concept
+    from terminology_semantic_index.records import IndexManifest
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'evaluation'
 RELEASE = '26.09d'
@@ -90,7 +95,7 @@ class ActivatingProvider(HashingEmbeddingProvider):
 
 
 def concept(code: str, name: str, terminology: str = 'ncit') -> Concept:
-    return Concept(code, name, 'NCIt', terminology, RELEASE, None, '2026-10-02T00:00:00Z', 'active_cache')
+    return ncit_concept(code, name, 'NCIt', terminology, RELEASE, None, '2026-10-02T00:00:00Z', 'active_cache')
 
 
 def report_for(manifest: IndexManifest) -> dict[str, object]:
@@ -119,19 +124,19 @@ def dataset() -> EvaluationSet:
 
 
 def production(store: LocalIndex, provider: EmbeddingProvider) -> IndexManifest:
-    return store.build([concept('C1', 'alpha'), concept('C2', 'beta')], None, provider, build_kind='production')
+    return store.build(*supplied([concept('C1', 'alpha'), concept('C2', 'beta')]), provider, build_kind='production')
 
 
 def test_recorded_candidate_matches_donor_report_and_activation(tmp_path: Path) -> None:
     # PRD-P5: recorded vectors reproduce the complete offline candidate evaluation and gate.
     witness = cast('_Witness', json.loads(gzip.decompress((FIXTURES / 'recorded-sample.json.gz').read_bytes())))
-    records = [Concept.from_json(json.dumps(row)) for row in witness['records']]
+    records = [ncit_concept(**row) for row in witness['records']]
     loaded = load_set(FIXTURES / 'test-only-v1.json')
     judgments = replace(loaded, terminology='ncit', embedding_revision='hashing-v1')
     provider = RecordedProvider(witness['vectors'], name='hashing', model='hashing-128', revision='hashing-v1')
     store = ncit_index(tmp_path)
-    previous = store.upsert_concepts(records[:1], None, provider)
-    candidate = store.build(records, None, provider, build_kind='production')
+    previous = store.upsert_records(*supplied(records[:1]), provider)
+    candidate = store.build(*supplied(records), provider, build_kind='production')
     with pytest.raises(IndexEvaluationError, match='passing evaluation'):
         _ = store.activate(candidate.build_id)
 
@@ -155,7 +160,7 @@ def test_metrics_use_the_first_relevant_rank_and_count_misses(tmp_path: Path) ->
     # Equal ranks are ordered by code; the sixth hit is just outside Hit@5 and the requested page.
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
-    _ = store.upsert_concepts([concept(f'C{i}', 'alpha beta gamma') for i in range(1, 7)], None, provider)
+    _ = store.upsert_records(*supplied([concept(f'C{i}', 'alpha beta gamma') for i in range(1, 7)]), provider)
     queries = [GoldQuery('alpha', ('C5', 'C2')), GoldQuery('beta', ('C5',)), GoldQuery('gamma', ('C6',))]
     [hit] = evaluate_retrieval(store, provider, queries, options=EvaluationOptions(('bm25',), 5))
     assert [query.ranked_codes for query in hit.per_query] == [('C1', 'C2', 'C3', 'C4', 'C5')] * 3
@@ -166,7 +171,7 @@ def test_metrics_use_the_first_relevant_rank_and_count_misses(tmp_path: Path) ->
 def test_padded_judgment_is_searched_stripped_and_reported_as_written(tmp_path: Path) -> None:
     store = ncit_index(tmp_path)
     provider = ObservedProvider()
-    _ = store.upsert_concepts([concept('C1', 'alpha beta')], None, provider)
+    _ = store.upsert_records(*supplied([concept('C1', 'alpha beta')]), provider)
     provider.texts.clear()
     judgment = GoldQuery(' \talpha  beta\n', ('C1',))
 
@@ -206,7 +211,7 @@ def test_judgments_work_at_the_index_limit_without_embedding_the_query(tmp_path:
     # The supplied vectors cover the indexed fields only; the base evaluator needs no query vector for BM25.
     store = ncit_index(tmp_path)
     provider = RecordedProvider({'Neoplasm': [1.0, 0.0]}, name='fixture', model='recorded')
-    _ = store.upsert_concepts([concept('C3262', 'Neoplasm')], None, provider)
+    _ = store.upsert_records(*supplied([concept('C3262', 'Neoplasm')]), provider)
     queries = [GoldQuery('neoplasm', ('C3262',))]
     [result] = evaluate_retrieval(store, provider, queries, options=EvaluationOptions(('BM25',), 1000))
     assert (result.mode, result.limit, result.query_count) == ('BM25', 1000, 1)
@@ -216,7 +221,7 @@ def test_judgments_work_at_the_index_limit_without_embedding_the_query(tmp_path:
 def test_evaluate_retrieval_has_no_default_judgments(tmp_path: Path) -> None:
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
-    _ = store.upsert_concepts([concept('C3262', 'Neoplasm')], None, provider)
+    _ = store.upsert_records(*supplied([concept('C3262', 'Neoplasm')]), provider)
     untyped = cast('Callable[..., object]', evaluate_retrieval)
 
     with pytest.raises(TypeError, match='gold_queries'):
@@ -227,7 +232,7 @@ def test_evaluate_retrieval_has_no_default_judgments(tmp_path: Path) -> None:
 def test_evaluation_options_keep_their_ordered_modes_across_uses(tmp_path: Path, iterator_input: bool) -> None:
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
-    _ = store.upsert_concepts([concept('C1', 'alpha')], None, provider)
+    _ = store.upsert_records(*supplied([concept('C1', 'alpha')]), provider)
     modes = ['BM25', 'bm25', 'Vector', 'HYBRID']
     options = EvaluationOptions(iter(modes) if iterator_input else modes)
     queries = [GoldQuery('alpha', ('C1',))]
@@ -261,7 +266,7 @@ def test_options_refuse_invalid_modes_at_construction(modes: object, message: st
 def test_repeated_judgments_are_refused_before_anything_is_embedded(tmp_path: Path) -> None:
     store = ncit_index(tmp_path)
     provider = ObservedProvider()
-    _ = store.upsert_concepts([concept('C1', 'alpha'), concept('C2', 'beta')], None, provider)
+    _ = store.upsert_records(*supplied([concept('C1', 'alpha'), concept('C2', 'beta')]), provider)
     provider.texts.clear()
     queries = [GoldQuery('alpha', ('C1',)), GoldQuery('beta', ('C2',)), GoldQuery(' alpha\t', ('C2',))]
 
@@ -274,8 +279,8 @@ def test_repeated_judgments_are_refused_before_anything_is_embedded(tmp_path: Pa
 def test_one_run_scores_the_build_that_was_active_when_it_started(tmp_path: Path) -> None:
     store = ncit_index(tmp_path)
     provider = ActivatingProvider()
-    _ = store.upsert_concepts([concept('C1', 'alpha'), concept('C2', 'beta')], None, provider)
-    successor = store.build([concept('C3', 'alpha'), concept('C4', 'beta')], None, provider)
+    _ = store.upsert_records(*supplied([concept('C1', 'alpha'), concept('C2', 'beta')]), provider)
+    successor = store.build(*supplied([concept('C3', 'alpha'), concept('C4', 'beta')]), provider)
     provider.pending = lambda: ncit_index(tmp_path).activate(successor.build_id)
     queries = [GoldQuery('alpha', ('C1',)), GoldQuery('beta', ('C2',))]
 
@@ -290,12 +295,12 @@ def test_one_run_scores_the_build_that_was_active_when_it_started(tmp_path: Path
 def test_a_run_whose_build_is_removed_meanwhile_is_refused(tmp_path: Path) -> None:
     store = ncit_index(tmp_path)
     provider = ActivatingProvider()
-    _ = store.upsert_concepts([concept('C1', 'alpha')], None, provider)
+    _ = store.upsert_records(*supplied([concept('C1', 'alpha')]), provider)
 
     def replace_twice() -> None:
         other = ncit_index(tmp_path)  # activation keeps one predecessor, so the second removes the evaluated build
         for code in ('C2', 'C3'):
-            _ = other.activate(other.build([concept(code, 'alpha')], None, provider).build_id)
+            _ = other.activate(other.build(*supplied([concept(code, 'alpha')]), provider).build_id)
 
     provider.pending = replace_twice
     queries = [GoldQuery('alpha', ('C1',)), GoldQuery('beta', ('C1',))]
@@ -336,7 +341,7 @@ def test_a_set_not_bound_to_the_build_terminology_records_nothing(
 def test_a_set_bound_to_another_terminology_evaluates_that_terminology_with_its_own_codes(tmp_path: Path) -> None:
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
-    candidate = store.build([concept('MONDO:0000001', 'alpha', 'mondo')], None, provider, build_kind='production')
+    candidate = store.build(*supplied([concept('MONDO:0000001', 'alpha', 'mondo')]), provider, build_kind='production')
     selected = replace(unbound_dataset(), queries=(GoldQuery('alpha', ('MONDO:0000001',)),), terminology='mondo')
 
     evaluated = evaluate_build(store, provider, selected, candidate.build_id)
@@ -386,7 +391,7 @@ def test_each_mode_uses_its_own_floor_and_score_reports_the_weaker_mode(
         revision='orthogonal-v1',
     )
     candidate = store.build(
-        [concept('C1', 'query filler'), concept('C2', 'target')], None, provider, build_kind='production'
+        *supplied([concept('C1', 'query filler'), concept('C2', 'target')]), provider, build_kind='production'
     )
     selected = EvaluationSet(
         'orthogonal-v1',
@@ -418,7 +423,9 @@ def test_each_mode_uses_its_own_floor_and_score_reports_the_weaker_mode(
 def test_hit_at_five_blocks_a_build_even_when_its_reciprocal_rank_passes(tmp_path: Path) -> None:
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
-    candidate = store.build([concept(f'C{i}', 'same') for i in range(1, 7)], None, provider, build_kind='production')
+    candidate = store.build(
+        *supplied([concept(f'C{i}', 'same') for i in range(1, 7)]), provider, build_kind='production'
+    )
     selected = replace(
         dataset(), queries=(GoldQuery('same', ('C6',)),), semantic=MetricFloor(1, 0.1), hybrid=MetricFloor(1, 0.1)
     )
@@ -449,7 +456,7 @@ def test_retention_can_remove_a_candidate_but_evaluation_cannot_resurrect_it(tmp
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     candidate = production(store, provider)
-    successor = store.build([concept('C2', 'beta')], None, provider)
+    successor = store.build(*supplied([concept('C2', 'beta')]), provider)
     record = store.record_evaluation
 
     def activate_before_commit(build_id: str, report: dict[str, object]) -> IndexManifest:
@@ -535,7 +542,7 @@ def evaluated_candidate(store: LocalIndex, provider: EmbeddingProvider) -> Index
 
 
 def activate_successor(store: LocalIndex, provider: EmbeddingProvider) -> None:
-    _ = store.activate(store.build([concept('C3', 'gamma')], None, provider).build_id)
+    _ = store.activate(store.build(*supplied([concept('C3', 'gamma')]), provider).build_id)
 
 
 def rewrite_payload(store: LocalIndex, build_id: str, expression: str, *values: str) -> None:

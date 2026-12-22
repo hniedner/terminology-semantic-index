@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -40,10 +41,11 @@ from .errors import NoActiveIndexError
 from .identity import IdentityRule
 from .identity import ServingIdentity
 from .identity import serving_identity
+from .ingest import SourceRecord
 from .ingest import SourceRelease
-from .records import Concept
 from .records import IndexManifest
 from .records import SearchHit
+from .records import StoredRecord
 from .records import utc_now_iso
 from .scoring import PageQuery
 from .scoring import rank_page
@@ -110,30 +112,11 @@ def require_index_release(manifest: IndexManifest, requested: str | None) -> Non
 _SQL_CHUNK = 500
 
 
-def _sample_inputs(
-    concepts: Iterable[Concept], release_date: str | None, identity: IdentityRule
-) -> tuple[SourceRelease, list[Concept]]:
-    """Validate every input before keeping the last record for each code."""
-
-    by_code: dict[str, Concept] = {}
-    release: SourceRelease | None = None
-    for item in concepts:
-        if release is None:
-            release = _build_release(item, release_date)
-        identity.require_supplied(item.to_stored(), release.source, release.version)
-        by_code[item.code] = item
-    if release is None:
-        raise IndexBuildError('No concepts were provided for indexing')
-    return release, list(by_code.values())
-
-
-def _build_release(first: Concept, date: str | None) -> SourceRelease:
-    """A build has one source and release; `_entries` checks the rest."""
-    if not (first.release_version or '').strip():
+def _require_release(release: SourceRelease) -> None:
+    if not release.version.strip():
         raise IndexBuildError('Indexed concepts must include a release version')
-    if not (first.terminology or '').strip():
+    if not release.source.strip():
         raise IndexBuildError('Indexed concepts must include a source')
-    return SourceRelease(first.terminology, first.release_version, date)
 
 
 def _embed(embedding_provider: EmbeddingProvider, texts: list[str]) -> Sequence[Sequence[float]]:
@@ -184,7 +167,7 @@ def _store_fields(
 
 
 class _Entry(NamedTuple):
-    """A supplied record with what its source profile indexes of it."""
+    """One record as a build writes it: the payload text and what is indexed of it."""
 
     code: str
     payload: str
@@ -192,13 +175,46 @@ class _Entry(NamedTuple):
     status: str | None
 
 
-def _entry(code: str, payload: dict[str, object], project: Projection) -> _Entry:
-    stored = json.dumps(payload)  # before the projection, which could change the payload it is given
-    record = projected(project, payload, code)
+def _supplied_entry(record: SourceRecord, release: SourceRelease, identity: IdentityRule) -> _Entry:
+    reserved = {'code': record.key, 'terminology': release.source, 'release_version': release.version}
+    payload = record.payload | {key: value for key, value in reserved.items() if key not in record.payload}
+    identity.require_supplied(payload, reserved)
+    return _Entry(record.key, json.dumps(payload), _require_text(record), record.status)
+
+
+def _projected_entry(code: str, payload: str, project: Projection) -> _Entry:
+    record = projected(project, cast('dict[str, object]', json.loads(payload)), code)
+    return _Entry(code, payload, _require_text(record), record.status)
+
+
+def _require_text(record: SourceRecord) -> list[tuple[str, str]]:
     fields = indexed_fields(record.fields)
     if not fields:
-        raise IndexBuildError(f'Concept {code} has no indexable text')
-    return _Entry(code, stored, fields, record.status)
+        raise IndexBuildError(f'Concept {record.key} has no indexable text')
+    return fields
+
+
+def _claimed(entries: Iterable[_Entry]) -> Generator[_Entry]:
+    seen: set[str] = set()
+    for entry in entries:
+        _claim_code(entry.code, seen)
+        yield entry
+
+
+def _spool(entries: Iterable[_Entry], spool: TextIO) -> None:
+    for entry in entries:
+        _ = spool.write(json.dumps(entry) + '\n')
+    _ = spool.seek(0)
+
+
+type _SpooledEntry = tuple[str, str, list[list[str]], str | None]
+
+
+def _spooled(spool: TextIO) -> Generator[_Entry]:
+    # Only _spool writes this private file; JSON restores tuples as arrays.
+    for line in spool:
+        code, payload, fields, status = cast('_SpooledEntry', json.loads(line))
+        yield _Entry(code, payload, [(kind, text) for kind, text in fields], status)
 
 
 def _claim_code(code: str, seen: set[str]) -> None:
@@ -423,7 +439,7 @@ class LocalIndex:
                 raise NoActiveIndexError('No active NCIt index is available')
             if requested_source is not None:
                 self._identity.require_stored(conn, manifest, requested_source=requested_source)
-            present = _concept_payloads(conn, manifest.build_id, sorted(expected_codes))
+            present = _stored_records(conn, manifest, sorted(expected_codes))
             return manifest, sorted(expected_codes - present.keys())
 
     def record_evaluation(self, build_id: str, report: dict[str, object]) -> IndexManifest:
@@ -461,50 +477,40 @@ class LocalIndex:
 
     def build(
         self,
-        raw_concepts: Iterable[Concept],
-        release_date: str | None,
+        records: Iterable[SourceRecord],
+        release: SourceRelease,
         embedding_provider: EmbeddingProvider,
-        expected_release_version: str | None = None,
         *,
         build_kind: Literal['sample', 'production'] = 'sample',
     ) -> IndexManifest:
         """Embed outside transactions; interrupted builds stay hidden until cleaned."""
-        concepts = iter(raw_concepts)
-        first = next(concepts, None)
+        _require_release(release)
+        supplied = iter(records)
+        first = next(supplied, None)
         if first is None:
             raise IndexBuildError('No concepts were provided for indexing')
-        release = _build_release(first, release_date)
-        if expected_release_version is not None and release.version != expected_release_version:
-            raise IndexCompatibilityError('Concept payload release did not match the selected release')
-        return self._build_stream(
-            chain([first], concepts),
-            release,
-            embedding_provider,
-            _BuildPolicy(kind=build_kind),
-        )
+        entries = (_supplied_entry(record, release, self._identity) for record in chain([first], supplied))
+        return self._build_stream(entries, release, embedding_provider, _BuildPolicy(kind=build_kind))
 
     def _build_stream(
         self,
-        concepts: Iterable[Concept],
+        entries: Iterable[_Entry],
         release: SourceRelease,
         provider: EmbeddingProvider,
         policy: _BuildPolicy,
     ) -> IndexManifest:
-        with self._stage_build(concepts, release, provider, policy) as manifest, self._connect() as conn:
+        with self._stage_build(entries, release, provider, policy) as manifest, self._connect() as conn:
             _complete_build(conn, manifest)
         return manifest
 
     @contextmanager
     def _stage_build(
         self,
-        concepts: Iterable[Concept],
+        entries: Iterable[_Entry],
         release: SourceRelease,
         provider: EmbeddingProvider,
         policy: _BuildPolicy,
     ) -> Generator[IndexManifest]:
-        project = self.profile.project
-        if project is None:
-            raise IndexBuildError('The source profile has no projection, so this store cannot be built or rebuilt')
         build_id = uuid4().hex
         manifest = IndexManifest(
             terminology=release.source,
@@ -522,9 +528,7 @@ class LocalIndex:
         )
         with build_lease(self.data_dir, build_id):
             self._start_build(manifest)
-            count, dimensions = self._write_batches(
-                manifest, self._entries(manifest, concepts, project), provider, policy.compatible
-            )
+            count, dimensions = self._write_batches(manifest, _claimed(entries), provider, policy.compatible)
             yield replace(manifest, concept_count=count, embedding_dimensions=dimensions)
 
     def _start_build(self, manifest: IndexManifest) -> None:
@@ -537,14 +541,6 @@ class LocalIndex:
                 "INSERT INTO manifests VALUES (?, ?, 0, 'building')",
                 (manifest.build_id, json.dumps(manifest.to_dict())),
             )
-
-    def _entries(self, manifest: IndexManifest, concepts: Iterable[Concept], project: Projection) -> Generator[_Entry]:
-        seen: set[str] = set()
-        for concept in concepts:
-            payload = concept.to_stored()
-            self._identity.require_supplied(payload, manifest.terminology, manifest.release_version)
-            _claim_code(concept.code, seen)
-            yield _entry(concept.code, payload, project)
 
     def _write_batches(
         self,
@@ -654,13 +650,11 @@ class LocalIndex:
     def rebuild(
         self, build_id: str, provider: EmbeddingProvider, *, requested_source: str | None = None
     ) -> IndexManifest:
-        """Offline rebuild from stored payloads; explicit activation is a separate step."""
+        """Offline rebuild from the stored records; explicit activation is a separate step."""
         with TemporaryFile(mode='w+t', encoding='utf-8') as spool:
             old = self._rebuild_inputs(build_id, spool, requested_source)
-            _ = spool.seek(0)
-            concepts = (Concept.from_json(line) for line in spool)
             return self._build_stream(
-                concepts,
+                _spooled(spool),
                 SourceRelease(old.terminology, old.release_version, old.release_date),
                 provider,
                 _BuildPolicy(
@@ -684,31 +678,57 @@ class LocalIndex:
                 raise IndexStateError('Unknown build; list available builds with index-builds')
             old = _manifest(row)
             self._identity.require_stored(conn, old, requested_source=requested_source)
-            # Legacy payloads may span lines; keep each spool record on one line without rewriting SQLite.
-            rows = conn.execute('SELECT json(payload) FROM concepts WHERE build_id = ? ORDER BY code', (build_id,))
-            for item in cast('Iterable[sqlite3.Row]', rows):
-                _ = spool.write(cast('str', item[0]) + '\n')
+            _spool(self._stored_entries(conn, old), spool)
             return old
 
-    def upsert_concepts(
-        self,
-        raw_concepts: Iterable[Concept],
-        release_date: str | None,
-        embedding_provider: EmbeddingProvider,
-        expected_release_version: str | None = None,
+    def _stored_entries(self, conn: sqlite3.Connection, manifest: IndexManifest) -> Iterator[_Entry]:
+        """The records of a build. One from before field rows existed gets its fields and status from the projection."""
+        rows = cast(
+            'Iterable[tuple[str, str, str | None]]',
+            conn.execute(
+                'SELECT code, payload, status FROM concepts WHERE build_id = ? ORDER BY code', (manifest.build_id,)
+            ),
+        )
+        if not manifest.needs_rebuild:
+            return (
+                _Entry(code, payload, self._stored_fields(conn, manifest.build_id, code), status)
+                for code, payload, status in rows
+            )
+        project = self.profile.project
+        if project is None:
+            raise IndexCapabilityError(
+                'This build has no field rows, and the source profile has no projection for them'
+            )
+        return (_projected_entry(code, payload, project) for code, payload, _ in rows)
+
+    def _stored_fields(self, conn: sqlite3.Connection, build_id: str, code: str) -> list[tuple[str, str]]:
+        rows = conn.execute(
+            'SELECT kind, text FROM fields WHERE build_id = ? AND code = ? ORDER BY position', (build_id, code)
+        )
+        fields = indexed_fields(cast('tuple[str, str]', tuple(row)) for row in cast('Iterable[sqlite3.Row]', rows))
+        if not fields:
+            raise IndexStorageError(f'The stored record {code} has no field rows', index_file=self.db_path)
+        return fields
+
+    def upsert_records(
+        self, records: Iterable[SourceRecord], release: SourceRelease, embedding_provider: EmbeddingProvider
     ) -> IndexManifest:
         """Developer sample update: build the combined same-release sample, then activate."""
-        release, concepts = _sample_inputs(raw_concepts, release_date, self._identity)
-        if expected_release_version is not None and release.version != expected_release_version:
-            raise IndexCompatibilityError('Concept payload release did not match the selected release')
+        # Validate every input before keeping the last record for each code.
+        _require_release(release)
+        supplied = {record.key: _supplied_entry(record, release, self._identity) for record in records}
+        if not supplied:
+            raise IndexBuildError('No concepts were provided for indexing')
         with self._connect() as conn:
             _ = conn.execute('BEGIN')
             # The write transaction reaps abandoned builds, then checks any live builders.
             _require_store_source(conn, release.source, include_building=False)
             active = self._sample_base(conn)
-            combined = self._sample_concepts(conn, active, concepts, embedding_provider, release.version)
-        compatible = active if active and active.release_version == release.version else None
-        with self._stage_build(combined, release, embedding_provider, _BuildPolicy(compatible=compatible)) as built:
+            compatible = active if active and active.release_version == release.version else None
+            combined = self._sample_entries(conn, compatible, embedding_provider) | supplied
+        with self._stage_build(
+            combined.values(), release, embedding_provider, _BuildPolicy(compatible=compatible)
+        ) as built:
             return self._activate_sample(built, active)
 
     def _sample_base(self, conn: sqlite3.Connection) -> IndexManifest | None:
@@ -737,40 +757,22 @@ class LocalIndex:
         _ = self._remove_superseded(activation.superseded)
         return activation.manifest
 
-    def _sample_concepts(
-        self,
-        conn: sqlite3.Connection,
-        active: IndexManifest | None,
-        concepts: list[Concept],
-        provider: EmbeddingProvider,
-        release: str,
-    ) -> list[Concept]:
-        if active is None or active.release_version != release:
-            return concepts
+    def _sample_entries(
+        self, conn: sqlite3.Connection, active: IndexManifest | None, provider: EmbeddingProvider
+    ) -> dict[str, _Entry]:
+        if active is None:
+            return {}
         _require_sample_compatibility(active, provider)
         self._identity.require_stored(conn, active)
-        rows = conn.execute('SELECT code, payload FROM concepts WHERE build_id = ?', (active.build_id,))
-        previous = {
-            cast('str', row['code']): Concept.from_json(cast('str', row['payload']))
-            for row in cast('Iterable[sqlite3.Row]', rows)
-        }
-        previous.update((concept.code, concept) for concept in concepts)
-        return list(previous.values())
+        return {entry.code: entry for entry in self._stored_entries(conn, active)}
 
-    def get_concept_snapshot(self, code: str) -> tuple[IndexManifest | None, Concept | None]:
-        """Read the cache and the release used to validate it in one snapshot."""
+    def get_record_snapshot(self, key: str) -> tuple[IndexManifest | None, StoredRecord | None]:
+        """Read a record and the release used to validate it in one snapshot."""
         with self._connect() as conn:
             _ = conn.execute('BEGIN')
             manifest = self._serving_manifest(conn)
-            row = cast(
-                'sqlite3.Row | None',
-                conn.execute(
-                    'SELECT concepts.payload FROM concepts JOIN manifests USING (build_id) '
-                    'WHERE manifests.active = 1 AND concepts.code = ?',
-                    (code,),
-                ).fetchone(),
-            )
-        return manifest, Concept.from_json(cast('str', row[0])) if row else None
+            records = _stored_records(conn, manifest, [key]) if manifest else {}
+        return manifest, records.get(key)
 
     def search(
         self,
@@ -973,10 +975,10 @@ def _ranked_page(
 ) -> tuple[list[SearchHit], int]:
     vector = _query_vector(embedding_provider, manifest, page.query) if page.mode != 'bm25' else None
     ranked, total = rank_page(conn, manifest, page, vector)
-    payloads = _concept_payloads(conn, manifest.build_id, [code for code, _ in ranked])
+    records = _stored_records(conn, manifest, [code for code, _ in ranked])
     hits = [
         SearchHit(
-            concept=payloads[code],
+            record=records[code],
             score=field.score,
             rank=page.offset + number,
             score_components={'bm25': field.bm25, 'vector': field.vector},
@@ -1001,14 +1003,16 @@ def _stored_dimensions(conn: sqlite3.Connection, manifest: IndexManifest | None)
     return manifest
 
 
-def _concept_payloads(conn: sqlite3.Connection, build: str, codes: list[str]) -> dict[str, Concept]:
-    result: dict[str, Concept] = {}
+def _stored_records(conn: sqlite3.Connection, manifest: IndexManifest, codes: list[str]) -> dict[str, StoredRecord]:
+    result: dict[str, StoredRecord] = {}
     for chunk in batched(codes, _SQL_CHUNK, strict=False):
         rows = conn.execute(
             'SELECT code, payload FROM concepts WHERE build_id = ? '  # noqa: S608
             f'AND code IN ({",".join("?" for _ in chunk)})',
-            [build, *chunk],
+            [manifest.build_id, *chunk],
         )
-        for row in cast('Iterable[sqlite3.Row]', rows):
-            result[cast('str', row['code'])] = Concept.from_json(cast('str', row['payload']))
+        for code, payload in cast('Iterable[tuple[str, str]]', rows):
+            result[code] = StoredRecord(
+                code, manifest.terminology, manifest.release_version, cast('dict[str, object]', json.loads(payload))
+            )
     return result

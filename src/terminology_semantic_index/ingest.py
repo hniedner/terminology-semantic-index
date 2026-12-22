@@ -47,7 +47,6 @@ class SourceRelease:
 class SourceRecord:
     key: str
     fields: tuple[tuple[str, str], ...]
-    preferred_field: str | None = None
     status: str | None = None
     payload: dict[str, object] = field(default_factory=dict)
 
@@ -138,7 +137,6 @@ def _progress(callback: Callable[[int, int, int], None] | None, pages: int, size
 class _RecordFields(TypedDict):
     key: str
     fields: Sequence[Sequence[str]]
-    preferred_field: str | None
     status: str | None
     payload: dict[str, object]
 
@@ -147,7 +145,6 @@ def _record_fields(record: SourceRecord) -> _RecordFields:
     return {
         'key': record.key,
         'fields': record.fields,
-        'preferred_field': record.preferred_field,
         'status': record.status,
         'payload': record.payload,
     }
@@ -159,7 +156,6 @@ def _record(line: str) -> SourceRecord:
     return SourceRecord(
         record['key'],
         tuple((label, text) for label, text in record['fields']),
-        record['preferred_field'],
         record['status'],
         record['payload'],
     )

@@ -8,23 +8,29 @@ import json
 from pathlib import Path
 import sqlite3
 import struct
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import Literal
 from unittest.mock import patch
 
 import pytest
 
+from stores import ncit_concept
 from stores import ncit_index
+from stores import supplied
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.index import LocalIndex
 from terminology_semantic_index.index import PageQuery
-from terminology_semantic_index.records import Concept
-from terminology_semantic_index.records import IndexManifest
+from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.storage import SCHEMA_VERSION
 from terminology_semantic_index.storage import delete_build
+
+if TYPE_CHECKING:
+    from terminology_semantic_index.ncit import Concept
+    from terminology_semantic_index.records import IndexManifest
 
 FIXTURES = Path(__file__).parent / 'fixtures' / 'engine' / 'migration'
 ACTIVE = 'a' * 32
@@ -74,7 +80,7 @@ def test_schema_five_build_remains_searchable(tmp_path: Path, mode: str) -> None
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider(2)
     first = store.search('Kinase', provider, mode=mode)[0]
-    assert (first.concept.code, first.matched_on) == ('C2', 'synonym')
+    assert (first.record.key, first.matched_on) == ('C2', 'synonym')
 
 
 def test_schema_five_keeps_status_filter_and_rollback_target(tmp_path: Path) -> None:
@@ -88,10 +94,10 @@ def test_schema_five_keeps_status_filter_and_rollback_target(tmp_path: Path) -> 
     retired, total, manifest = store.search_page(
         PageQuery('Kinase', 10, 'hybrid', retired_status='retired-test'), provider
     )
-    assert ([hit.concept.code for hit in retired], total, manifest.build_id) == (['C1'], 1, ACTIVE)
+    assert ([hit.record.key for hit in retired], total, manifest.build_id) == (['C1'], 1, ACTIVE)
     _ = store.activate(BACKUP)
     previous = store.search('Older', provider)[0]
-    assert (previous.concept.code, previous.concept.release_version) == ('C3', 'r1')
+    assert (previous.record.key, previous.record.release) == ('C3', 'r1')
 
 
 def test_migration_reports_start_before_commit_and_finish_once_after_commit(tmp_path: Path) -> None:
@@ -171,13 +177,14 @@ def test_schema_four_keeps_recorded_width_and_requires_rebuild_for_search(tmp_pa
 def test_rebuild_reads_each_multiline_migrated_payload_as_one_record(tmp_path: Path) -> None:
     _ = _legacy_file(tmp_path, 4)
     store = ncit_index(tmp_path)
-    active, original = store.get_concept_snapshot('C1')
+    active, original = store.get_record_snapshot('C1')
     assert active is not None and original is not None
     provider = HashingEmbeddingProvider(2)
 
     rebuilt = store.rebuild(active.build_id, provider)
     hits, found = store.search_build(rebuilt.build_id, 'café cell', provider, mode='bm25')
-    assert [hit.concept for hit in hits] == [original]
+    restore = type(_record('C1')).from_record
+    assert [restore(hit.record) for hit in hits] == [restore(original)]
     assert found == rebuilt and not found.needs_rebuild
     assert store.get_active_manifest() == active
 
@@ -263,7 +270,7 @@ def test_newer_schema_is_refused_without_mutation(tmp_path: Path) -> None:
 
 
 def _record(code: str) -> Concept:
-    return Concept(code, f'Record {code}', 'NCIt', 'ncit', 'r1', None, '2026-01-02T00:00:00Z', 'active_cache')
+    return ncit_concept(code, f'Record {code}', 'NCIt', 'ncit', 'r1', None, '2026-01-02T00:00:00Z', 'active_cache')
 
 
 def _build_storage(store: LocalIndex, build: str) -> tuple[object, ...]:
@@ -283,7 +290,7 @@ def _build_storage(store: LocalIndex, build: str) -> tuple[object, ...]:
 def test_running_build_survives_cleanup_then_retry_removes_its_abandoned_rows(tmp_path: Path) -> None:
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider(2)
-    live = store.upsert_concepts([_record('active')], None, provider)
+    live = store.upsert_records(*supplied([_record('active')]), provider)
 
     class CancelledError(RuntimeError):
         pass
@@ -296,17 +303,18 @@ def test_running_build_survives_cleanup_then_retry_removes_its_abandoned_rows(tm
         [lease] = tmp_path.glob('build-*.sqlite3')
         build = lease.stem.removeprefix('build-')
         interrupted.append(build)
-        candidate = store.build([_record('other writer')], None, provider)
+        candidate = store.build(*supplied([_record('other writer')]), provider)
         assert _build_storage(store, build) == ('building', 64, 64, 64, 1)
         assert {item.build_id for item in store.list_builds()} == {live.build_id, candidate.build_id}
         raise CancelledError('interrupted input')
 
     with pytest.raises(CancelledError, match='interrupted input'):
-        _ = store.build(cancel_after_competing_write(), None, provider)
+        records = (item.to_record() for item in cancel_after_competing_write())
+        _ = store.build(records, SourceRelease('ncit', 'r1'), provider)
     [build] = interrupted
     assert list(tmp_path.glob('build-*.sqlite3')) == []
     assert _build_storage(store, build) == ('building', 64, 64, 64, 1)
-    retry = store.build([_record('partial-0')], None, provider)
+    retry = store.build(*supplied([_record('partial-0')]), provider)
     assert _build_storage(store, build) == (None, 0, 0, 0, 0)
     assert retry.concept_count == 1 and store.verify_active(provider) == live
 
@@ -326,7 +334,7 @@ def test_delete_build_removes_nothing_outside_the_callers_discardable_state(
 ) -> None:
     """Direct storage contract: no public call asks to delete a build in another state."""
     store = ncit_index(tmp_path)
-    build = store.build([_record('kept')], None, HashingEmbeddingProvider(2)).build_id
+    build = store.build(*supplied([_record('kept')]), HashingEmbeddingProvider(2)).build_id
     with closing(sqlite3.connect(store.db_path)) as db, db:
         _ = db.execute('UPDATE manifests SET state = ?, active = ? WHERE build_id = ?', (stored_state, active, build))
     before = _contents(store.db_path)
@@ -355,8 +363,8 @@ def test_delete_build_keeps_an_active_build_of_a_migrated_store_whatever_its_sta
 def stale_build(tmp_path: Path) -> tuple[LocalIndex, str]:
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider(2)
-    _ = store.upsert_concepts([_record('active')], None, provider)
-    stale = store.build([_record('abandoned')], None, provider)
+    _ = store.upsert_records(*supplied([_record('active')]), provider)
+    stale = store.build(*supplied([_record('abandoned')]), provider)
     with closing(sqlite3.connect(store.db_path)) as db, db:
         _ = db.execute("UPDATE manifests SET state = 'building' WHERE build_id = ?", (stale.build_id,))
     return store, stale.build_id
@@ -368,7 +376,7 @@ def test_unusable_stale_lease_reports_the_file_and_leaves_existing_builds(stale_
     lease.mkdir()
     before = _contents(store.db_path)
     with pytest.raises(IndexStorageError) as refused:
-        _ = store.build([_record('replacement')], None, HashingEmbeddingProvider(2))
+        _ = store.build(*supplied([_record('replacement')]), HashingEmbeddingProvider(2))
     assert refused.value.index_file == lease
     assert _contents(store.db_path) == before
 
@@ -381,7 +389,7 @@ def test_nonbusy_sql_failure_during_stale_cleanup_propagates_and_rolls_back(
         _ = db.execute('DROP TABLE fields')
     before = _contents(store.db_path)
     with pytest.raises(sqlite3.OperationalError, match='no such table: fields') as refused:
-        _ = store.build([_record('replacement')], None, HashingEmbeddingProvider(2))
+        _ = store.build(*supplied([_record('replacement')]), HashingEmbeddingProvider(2))
     assert refused.value.sqlite_errorcode == sqlite3.SQLITE_ERROR
     assert _contents(store.db_path) == before
     assert list(store.data_dir.glob('build-*.sqlite3')) == []
@@ -393,6 +401,88 @@ def test_cleanup_refuses_invalid_persisted_build_identifier(stale_build: tuple[L
         _ = db.execute("UPDATE manifests SET build_id = 'not-hex' WHERE build_id = ?", (stale,))
     before = _contents(store.db_path)
     with pytest.raises(ValueError, match='Invalid stored index build identifier'):
-        _ = store.build([_record('replacement')], None, HashingEmbeddingProvider(2))
+        _ = store.build(*supplied([_record('replacement')]), HashingEmbeddingProvider(2))
     assert _contents(store.db_path) == before
     assert list(store.data_dir.glob('build-*.sqlite3')) == []
+
+
+def _payloads(path: Path, build: str) -> dict[str, str]:
+    with closing(sqlite3.connect(path)) as db:
+        return dict(db.execute('SELECT code, payload FROM concepts WHERE build_id = ?', (build,)).fetchall())
+
+
+def _indexed(path: Path, build: str) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+    with closing(sqlite3.connect(path)) as db:
+        return (
+            db.execute(
+                'SELECT code, kind, text, position FROM fields WHERE build_id = ? ORDER BY code, position', (build,)
+            ).fetchall(),
+            db.execute(
+                'SELECT code, name_key, status FROM concepts WHERE build_id = ? ORDER BY code', (build,)
+            ).fetchall(),
+        )
+
+
+def _concept_payloads(path: Path, build: str) -> dict[str, dict[str, object]]:
+    """Parsed payloads as the NCIt concept reads them: an omitted optional key is an empty one."""
+    return {code: {'evidence': {}, 'raw': {}} | json.loads(text) for code, text in _payloads(path, build).items()}
+
+
+_REBUILT_SCHEMA_FIVE = {
+    'r2': (
+        [
+            ('C1', 'name', 'Alpha', 0),
+            ('C2', 'name', 'Beta', 0),
+            ('C2', 'synonym', 'Kinase', 1),
+            ('C2', 'definition', 'Catalysis', 2),
+        ],
+        [('C1', 'alpha', 'retired-test'), ('C2', 'beta', None)],
+    ),
+    'r1': ([('C3', 'name', 'Older', 0)], [('C3', 'older', None)]),
+}
+_REBUILT_SCHEMA_FOUR = {
+    'r2': (
+        [('C1', 'name', '  CAFE\u0301\t cell  ', 0)],
+        [('C1', 'café cell', 'Retired_Concept')],
+    ),
+    'r1': ([('C1', 'name', 'Former record', 0)], [('C1', 'former record', None)]),
+}
+
+
+@pytest.mark.parametrize(
+    ('version', 'expected'), [(4, _REBUILT_SCHEMA_FOUR), (5, _REBUILT_SCHEMA_FIVE)], ids=['schema4', 'schema5']
+)
+def test_rebuilding_a_migrated_build_keeps_its_payloads_fields_in_kind_order_and_statuses(
+    tmp_path: Path, version: int, expected: dict[str, tuple[list[tuple[object, ...]], list[tuple[object, ...]]]]
+) -> None:
+    path = _legacy_file(tmp_path, version)
+    store = ncit_index(tmp_path)
+    builds = store.list_builds()
+    assert {build.release_version for build in builds} == set(expected)
+
+    for build in builds:
+        rebuilt = store.rebuild(build.build_id, HashingEmbeddingProvider(2))
+
+        assert _concept_payloads(path, rebuilt.build_id) == _concept_payloads(path, build.build_id)
+        assert _indexed(path, rebuilt.build_id) == expected[build.release_version]
+
+
+def test_a_rebuilt_schema_five_build_stores_the_payload_bytes_it_had(tmp_path: Path) -> None:
+    path = _legacy_file(tmp_path, 5)
+    store = ncit_index(tmp_path)
+    stored = _payloads(path, ACTIVE)
+    assert '\n' in stored['C1']  # the fixture's payloads are not in the writer's own JSON form
+
+    rebuilt = store.rebuild(ACTIVE, HashingEmbeddingProvider(2))
+
+    assert _payloads(path, rebuilt.build_id) == stored
+
+
+def test_a_record_of_a_migrated_store_that_omits_the_optional_keys_loads_as_a_concept(tmp_path: Path) -> None:
+    _ = _legacy_file(tmp_path, 5)
+    _, record = ncit_index(tmp_path).get_record_snapshot('C1')
+    assert record is not None and 'evidence' not in record.payload
+
+    restored = type(_record('C1')).from_record(record)
+
+    assert (restored.code, restored.evidence, restored.raw) == ('C1', {}, {'conceptStatus': 'retired-test'})

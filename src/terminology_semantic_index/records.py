@@ -6,27 +6,13 @@ from dataclasses import field
 from dataclasses import fields
 from datetime import UTC
 from datetime import datetime
-import json
 from typing import Literal
 from typing import NotRequired
 from typing import Self
 from typing import TypedDict
 from typing import cast
 
-__all__ = ['Concept', 'IndexManifest', 'SearchHit', 'utc_now_iso']
-
-
-class _StoredConcept(TypedDict):
-    code: str
-    preferred_name: str
-    source_vocabulary: str
-    terminology: str
-    release_version: str
-    release_date: str | None
-    retrieved_at: str
-    source: str
-    evidence: NotRequired[dict[str, object]]
-    raw: NotRequired[dict[str, object]]
+__all__ = ['IndexManifest', 'SearchHit', 'StoredRecord', 'utc_now_iso']
 
 
 class _StoredManifest(TypedDict):
@@ -56,25 +42,13 @@ def utc_now_iso() -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class Concept:
-    code: str
-    preferred_name: str
-    source_vocabulary: str
-    terminology: str
-    release_version: str
-    release_date: str | None
-    retrieved_at: str
+class StoredRecord:
+    """A record of a build, with the parsed payload its source stored."""
+
+    key: str
     source: str
-    evidence: dict[str, object] = field(default_factory=dict)
-    raw: dict[str, object] = field(default_factory=dict)
-
-    def to_stored(self) -> dict[str, object]:
-        return cast('dict[str, object]', asdict(self))
-
-    @classmethod
-    def from_json(cls, text: str) -> Self:
-        """Restore the stored record shape emitted by the index writer."""
-        return cls(**cast('_StoredConcept', json.loads(text)))
+    release: str
+    payload: dict[str, object]
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,7 +96,7 @@ class IndexManifest:
 
 @dataclass(frozen=True, slots=True)
 class SearchHit:
-    concept: Concept
+    record: StoredRecord
     score: float
     rank: int
     matched_on: str
