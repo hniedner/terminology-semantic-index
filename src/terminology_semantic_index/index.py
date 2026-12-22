@@ -40,7 +40,7 @@ from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import NoActiveIndexError
 from .ingest import SourceRelease
-from .records import Concept as NcitConcept
+from .records import Concept
 from .records import IndexManifest
 from .records import SearchHit
 from .records import utc_now_iso
@@ -104,12 +104,10 @@ def require_index_release(manifest: IndexManifest, requested: str | None) -> Non
 _SQL_CHUNK = 500
 
 
-def _sample_inputs(
-    concepts: Iterable[NcitConcept], release_date: str | None
-) -> tuple[SourceRelease, list[NcitConcept]]:
+def _sample_inputs(concepts: Iterable[Concept], release_date: str | None) -> tuple[SourceRelease, list[Concept]]:
     """Validate every input before keeping the last record for each code."""
 
-    by_code: dict[str, NcitConcept] = {}
+    by_code: dict[str, Concept] = {}
     release: SourceRelease | None = None
     for item in concepts:
         if release is None:
@@ -121,7 +119,7 @@ def _sample_inputs(
     return release, list(by_code.values())
 
 
-def _build_release(first: NcitConcept, date: str | None) -> SourceRelease:
+def _build_release(first: Concept, date: str | None) -> SourceRelease:
     """A build has one source and release; `_prepare_fields` checks the rest."""
     if not (first.release_version or '').strip():
         raise IndexBuildError('Indexed concepts must include a release version')
@@ -177,7 +175,7 @@ def _store_fields(
         )
 
 
-def _require_build_identity(concept: NcitConcept, source: str, version: str) -> None:
+def _require_build_identity(concept: Concept, source: str, version: str) -> None:
     if concept.terminology != source:
         raise IndexBuildError('Cannot mix concept sources in one index build')
     if concept.release_version != version:
@@ -186,7 +184,7 @@ def _require_build_identity(concept: NcitConcept, source: str, version: str) -> 
         raise IndexBuildError('The supplied NCIt concept has conflicting raw identity')
 
 
-def _raw_identity_conflicts(concept: NcitConcept, source: str, version: str) -> bool:
+def _raw_identity_conflicts(concept: Concept, source: str, version: str) -> bool:
     return any(
         key in concept.raw and concept.raw[key] != expected
         for key, expected in (('terminology', source), ('version', version))
@@ -194,7 +192,7 @@ def _raw_identity_conflicts(concept: NcitConcept, source: str, version: str) -> 
 
 
 def _prepare_fields(
-    concepts: tuple[NcitConcept, ...],
+    concepts: tuple[Concept, ...],
     manifest: IndexManifest,
     seen: set[str],
 ) -> list[tuple[str, str, str]]:
@@ -313,7 +311,7 @@ def _serving_identity(path: Path) -> _ServingIdentity:
 def _write_batch(
     conn: sqlite3.Connection,
     build_id: str,
-    concepts: tuple[NcitConcept, ...],
+    concepts: tuple[Concept, ...],
     fields: list[tuple[str, str, str]],
     vectors: Sequence[Sequence[float]],
 ) -> None:
@@ -518,7 +516,7 @@ class LocalIndex:
 
     def build(
         self,
-        raw_concepts: Iterable[NcitConcept],
+        raw_concepts: Iterable[Concept],
         release_date: str | None,
         embedding_provider: EmbeddingProvider,
         expected_release_version: str | None = None,
@@ -542,7 +540,7 @@ class LocalIndex:
 
     def _build_stream(
         self,
-        concepts: Iterable[NcitConcept],
+        concepts: Iterable[Concept],
         release: SourceRelease,
         provider: EmbeddingProvider,
         policy: _BuildPolicy,
@@ -587,7 +585,7 @@ class LocalIndex:
     def _write_batches(
         self,
         manifest: IndexManifest,
-        concepts: Iterable[NcitConcept],
+        concepts: Iterable[Concept],
         provider: EmbeddingProvider,
         compatible: IndexManifest | None,
     ) -> tuple[int, int]:
@@ -611,11 +609,11 @@ class LocalIndex:
         return len(seen), dimensions
 
     def activate(self, build_id: str) -> IndexManifest:
-        """Atomically activate a completed snapshot and retain only its predecessor.
+        """Activate a completed snapshot and return its active manifest.
 
-        No production code in this repository calls it (`index-activate` uses
-        `activate_and_report`); it is kept as the portable package's operator API, the one that
-        docs/index-migration.md names for activation and rollback.
+        Keep the previous active snapshot for rollback. A production snapshot needs a passing
+        evaluation tied to that build. Use `activate_and_report` to see which superseded builds
+        still need removal after activation.
         """
         return self.activate_and_report(build_id)[0]
 
@@ -694,7 +692,7 @@ class LocalIndex:
         with TemporaryFile(mode='w+t', encoding='utf-8') as spool:
             old = self._rebuild_inputs(build_id, spool, requested_source)
             _ = spool.seek(0)
-            concepts = (NcitConcept.from_json(line) for line in spool)
+            concepts = (Concept.from_json(line) for line in spool)
             return self._build_stream(
                 concepts,
                 SourceRelease(old.terminology, old.release_version, old.release_date),
@@ -727,7 +725,7 @@ class LocalIndex:
 
     def upsert_concepts(
         self,
-        raw_concepts: Iterable[NcitConcept],
+        raw_concepts: Iterable[Concept],
         release_date: str | None,
         embedding_provider: EmbeddingProvider,
         expected_release_version: str | None = None,
@@ -774,22 +772,22 @@ class LocalIndex:
     def _sample_concepts(
         conn: sqlite3.Connection,
         active: IndexManifest | None,
-        concepts: list[NcitConcept],
+        concepts: list[Concept],
         provider: EmbeddingProvider,
         release: str,
-    ) -> list[NcitConcept]:
+    ) -> list[Concept]:
         if active is None or active.release_version != release:
             return concepts
         _require_sample_compatibility(conn, active, provider)
         rows = conn.execute('SELECT code, payload FROM concepts WHERE build_id = ?', (active.build_id,))
         previous = {
-            cast('str', row['code']): NcitConcept.from_json(cast('str', row['payload']))
+            cast('str', row['code']): Concept.from_json(cast('str', row['payload']))
             for row in cast('Iterable[sqlite3.Row]', rows)
         }
         previous.update((concept.code, concept) for concept in concepts)
         return list(previous.values())
 
-    def get_concept_snapshot(self, code: str) -> tuple[IndexManifest | None, NcitConcept | None]:
+    def get_concept_snapshot(self, code: str) -> tuple[IndexManifest | None, Concept | None]:
         """Read the cache and the release used to validate it in one snapshot."""
         with self._connect() as conn:
             _ = conn.execute('BEGIN')
@@ -802,7 +800,7 @@ class LocalIndex:
                     (code,),
                 ).fetchone(),
             )
-        return manifest, NcitConcept.from_json(cast('str', row[0])) if row else None
+        return manifest, Concept.from_json(cast('str', row[0])) if row else None
 
     def search(
         self,
@@ -1000,8 +998,8 @@ def _stored_dimensions(conn: sqlite3.Connection, manifest: IndexManifest | None)
     return manifest
 
 
-def _concept_payloads(conn: sqlite3.Connection, build: str, codes: list[str]) -> dict[str, NcitConcept]:
-    result: dict[str, NcitConcept] = {}
+def _concept_payloads(conn: sqlite3.Connection, build: str, codes: list[str]) -> dict[str, Concept]:
+    result: dict[str, Concept] = {}
     for chunk in batched(codes, _SQL_CHUNK, strict=False):
         rows = conn.execute(
             'SELECT code, payload FROM concepts WHERE build_id = ? '  # noqa: S608
@@ -1009,5 +1007,5 @@ def _concept_payloads(conn: sqlite3.Connection, build: str, codes: list[str]) ->
             [build, *chunk],
         )
         for row in cast('Iterable[sqlite3.Row]', rows):
-            result[cast('str', row['code'])] = NcitConcept.from_json(cast('str', row['payload']))
+            result[cast('str', row['code'])] = Concept.from_json(cast('str', row['payload']))
     return result

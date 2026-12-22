@@ -7,23 +7,23 @@
 [![Licence: Apache-2.0](https://img.shields.io/github/license/hniedner/terminology-semantic-index)](LICENSE)
 
 This project is building a general-purpose semantic index for versioned terminology records,
-independent of the MCP server. The NCI Thesaurus (NCIt) is one configured source, not a
-requirement of the index. The package now contains page reconciliation and the SQLite engine;
+independent of the MCP server. The SQLite engine preserves the NCI Thesaurus (NCIt) record
+policy for schema-6 compatibility. The package includes page reconciliation and the engine;
 evaluation, calibration, and a standalone EVS reader are separate work. See the
 [extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386).
 
 ## Index flow and remaining work
 
-The [source boundary](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7928111204)
-separates source-specific policy from building and searching snapshots. The
-[Advisor verdict](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7928405424)
-preserves the scorer and caller contract. Reconciliation alone does not establish that
-storage works for another source; that still needs a build, reopen, and search proof.
+Page reconciliation is source-independent. Building and searching snapshots still use the
+[schema-6 record policy](docs/index.md#schema-6-compatibility). The
+[generic record contract](https://github.com/hniedner/terminology-semantic-index/issues/8)
+is planned after the MCP cutover (PR 4).
 
 ```mermaid
 flowchart TD
   S["Source plug-in · pinned release and record pages"] --> R["Reconcile pages · identity, counts and unique keys"]
-  R --> B["Build snapshot · pinned model revision"]
+  R --> C["Caller supplies schema-6 Concept records"]
+  C --> B["Build snapshot · pinned model revision"]
   B --> E{"Does external evaluation pass?"}
   E -->|Yes| A["Activate snapshot"]
   A --> Q["Exact search · BM25 and vector scoring"]

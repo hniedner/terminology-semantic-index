@@ -277,6 +277,17 @@ def test_filtering_all_records_returns_empty_page_of_the_same_build(tmp_path: Pa
     assert manifest == store.verify_active(provider)
 
 
+def test_fresh_build_filters_by_the_status_in_the_raw_record(tmp_path: Path) -> None:
+    retired = replace(concept('C1', 'alpha', '', ''), raw={'conceptStatus': 'retired-test'})
+    active = concept('C2', 'alpha', '', '')
+    provider = HashingEmbeddingProvider()
+    store = LocalIndex(tmp_path)
+    _ = store.upsert_concepts([retired, active], DATE, provider)
+
+    hits, total, _ = store.search_page(PageQuery('alpha', 10, 'vector', retired_status='retired-test'), provider)
+    assert ([hit.concept.code for hit in hits], total) == (['C1'], 1)
+
+
 def test_vector_search_without_numpy_stays_a_capability_error(tmp_path: Path) -> None:
     _ = sqlite_file(tmp_path)
     store = LocalIndex(tmp_path)
@@ -494,6 +505,20 @@ def test_stored_identity_refusal_precedes_scoring_and_rebuild(tmp_path: Path) ->
         _ = store.rebuild(build, provider)
     with pytest.raises(IndexIdentityError, match='build contains stored records'):
         _ = store.rebuild(build, provider, requested_source=SOURCE)
+
+
+def test_activation_refuses_null_raw_ncit_version_but_allows_an_omitted_version(tmp_path: Path) -> None:
+    record = replace(concept('C1', 'alpha', '', ''), terminology='ncit', raw={'terminology': 'ncit'})
+    store = LocalIndex(tmp_path)
+    build = store.build([record], DATE, HashingEmbeddingProvider())
+    assert store.activate(build.build_id).active
+
+    with closing(sqlite3.connect(store.db_path)) as db, db:
+        _ = db.execute(
+            "UPDATE concepts SET payload=json_set(payload, '$.raw.version', NULL) WHERE build_id=?", (build.build_id,)
+        )
+    with pytest.raises(IndexStateError, match='stored records that do not match its source and release'):
+        _ = store.activate(build.build_id)
 
 
 def test_unknown_historical_model_revision_is_reported_once(tmp_path: Path) -> None:

@@ -91,6 +91,17 @@ jobs:
           print('python', version)
           assert version.startswith(os.environ['PY'] + '.'), version
           EOF
+      - name: Import the engine with NumPy installed but not loaded
+        run: |
+          uv run --frozen python -I - <<'EOF'
+          from importlib.util import find_spec
+          import sys
+
+          assert find_spec('numpy') is not None, 'NumPy is missing from the test environment'
+          import terminology_semantic_index.index
+
+          assert 'numpy' not in sys.modules, 'Importing the engine loaded NumPy'
+          EOF
       - if: matrix.python != '3.14'
         run: uv run --frozen pytest
       - name: Tests with branch coverage
@@ -216,7 +227,6 @@ jobs:
           uv pip install -q -p own --no-index dist/*.whl
           own/bin/python -I - <<'EOF'
           from importlib.metadata import distributions
-          import sys
           from pathlib import Path
           import terminology_semantic_index
           from terminology_semantic_index.index import LocalIndex
@@ -224,7 +234,6 @@ jobs:
           where = Path(terminology_semantic_index.__file__)
           assert 'site-packages' in where.parts, where
           assert {item.metadata['Name'] for item in distributions()} == {'terminology-semantic-index'}
-          assert 'numpy' not in sys.modules
           assert LocalIndex(Path('empty-index')).get_active_manifest() is None
           EOF
 

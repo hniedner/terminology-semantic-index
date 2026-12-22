@@ -1,12 +1,13 @@
 # Terminology semantic index
 
 The engine builds and searches SQLite snapshots from versioned terminology records. A build
-names its source, release, and embedding model revision. NCIt (NCI Thesaurus) is one source;
-the package does not import the MCP server.
+names its source, release, and embedding model revision. The engine retains the NCI Thesaurus
+(NCIt) record policy without importing the MCP server.
 
-Page reconciliation takes identified pages before a writer receives records. The engine can
-build, reopen, search, activate, and roll back a snapshot. BM25 needs no optional dependency;
-vector and hybrid search use the `index` extra, which loads NumPy only when needed.
+Page reconciliation produces `SourceRecord` values. The caller maps those values to `Concept`
+records before passing them to the engine. The engine can build, reopen, search, activate,
+and roll back a snapshot. BM25 needs no optional dependency; vector and hybrid search use the
+`index` extra, which loads NumPy only when needed.
 
 The caller supplies an `EmbeddingProvider` for snapshot build and search. It identifies the
 embedding model and revision and returns one vector per text in input order. The package does
@@ -14,3 +15,22 @@ not load models. It includes a deterministic hashing provider for offline tests 
 
 Evaluation, calibration, and the standalone EVS reader are separate work. Follow the
 [extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386) for the release sequence.
+
+## Schema-6 compatibility
+
+1. **Open:** The engine opens `nci_si.sqlite3` in the caller's data directory.
+2. **Build:** From the EVS-shaped `Concept`, the engine indexes `preferred_name`,
+   `evidence.synonyms[].name`, and `evidence.definitions[].definition` in that order. Blank
+   text is skipped. Identical text is indexed once under the first field kind. The writer
+   copies `raw.conceptStatus` to the SQLite `status` column for retirement filtering; a
+   missing value stays NULL.
+3. **Check identity:** Every concept's source and release must match its build. For source
+   `ncit`, any present `raw.terminology` and `raw.version` must also match. The build validator
+   and stored-payload SQL both allow omitted raw identity keys and reject conflicting values,
+   including explicit nulls. The stored checks read the concept payload, not just the manifest.
+4. **Report errors:** Some compatibility messages still name NCIt or refer to MCP commands
+   (`index-builds`, `index-rebuild`, `index-sample`, `index-activate`). The library does not
+   provide those commands.
+
+The [generic record contract](https://github.com/hniedner/terminology-semantic-index/issues/8)
+will move retained NCIt policy out of the engine after the MCP cutover (PR 4).
