@@ -170,6 +170,16 @@ def evaluate_retrieval(
     return [_evaluate_mode(target, queries, mode, options.limit) for mode in options.modes]
 
 
+def _require_permitted(dataset: EvaluationSet, manifest: IndexManifest) -> None:
+    if manifest.build_kind not in {'sample', 'legacy', 'production'}:
+        raise IndexEvaluationError(f'Build {manifest.build_id} has an unknown classification; rebuild and evaluate it')
+    if dataset.test_only and manifest.build_kind == 'production':
+        raise IndexEvaluationError(
+            f'Evaluation set {dataset.version} is for tests only and cannot approve '
+            f'production build {manifest.build_id}'
+        )
+
+
 def _require_terminology(dataset: EvaluationSet, manifest: IndexManifest) -> None:
     if dataset.terminology is None:
         raise IndexEvaluationError(f'Evaluation set {dataset.version} names no terminology')
@@ -188,8 +198,7 @@ def evaluate_build(
     """Evaluate a completed candidate and commit its report without activating it."""
     codes = {code for query in dataset.queries for code in query.expected_codes}
     manifest, missing = index.evaluation_inputs(build_id, codes)
-    if manifest.build_kind not in {'sample', 'legacy', 'production'}:
-        raise IndexEvaluationError(f'Build {build_id} has an unknown classification; rebuild and evaluate it')
+    _require_permitted(dataset, manifest)
     _require_terminology(dataset, manifest)
     calibrated = (dataset.embedding_provider, dataset.embedding_model, dataset.embedding_dimensions, dataset.release)
     actual = (
