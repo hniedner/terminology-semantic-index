@@ -34,6 +34,11 @@ jobs:
             timeout 180 bash -c "until curl --silent --fail --user 'admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD' \
               'http://127.0.0.1:$port/_cluster/health?wait_for_nodes=2&timeout=5s'; do sleep 2; done"
           done
-      - run: uv run --frozen pytest -q tests/test_opensearch_cluster.py --durations=5
-      - if: failure()
-        run: for node in one two; do docker logs "$node" 2>&1 | tail -40; done
+      - run: |
+          set +e
+          T="uv run --frozen pytest -q --tb=line tests/test_opensearch_cluster.py"
+          cp docs/design.md /tmp/d
+          echo "== builder without block/add"; sed -i 's#`indices:admin/block/add\*`, ##' docs/design.md; $T -k finished 2>&1 | tail -4 | cut -c1-300; cp /tmp/d docs/design.md
+          echo "== reader without mappings/get"; sed -i 's#, `indices:admin/mappings/get` |# |#' docs/design.md; $T -k 'reader' 2>&1 | tail -4 | cut -c1-300; cp /tmp/d docs/design.md
+          echo "== reader with all rights"; sed -i 's#| Reader | `cluster:monitor/main`#| Reader | `cluster:*`, `indices:*`, `cluster:monitor/main`#; s#| `indices:data/read/search`#| `indices:*`, `indices:data/read/search`#' docs/design.md; $T -k 'reader' 2>&1 | tail -8 | cut -c1-300; cp /tmp/d docs/design.md
+          echo "== copies"; $T -k copies 2>&1 | tail -4

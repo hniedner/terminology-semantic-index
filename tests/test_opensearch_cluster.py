@@ -171,8 +171,10 @@ class Copies:
         for node in [copy['id'] for copy in self.settled()]:
 
             def ask(method: str, path: str, body: bytes | None, node: str = node) -> Answer:
-                only = path.replace(f'?preference={self.index}', f'?preference=_only_nodes:{node}')
-                return self.made.send(method, only, body)
+                if '/_search' in path or '/_mget' in path:
+                    assert f'?preference={self.index}' in path  # else both answers would come from any copy
+                    path = path.replace(f'?preference={self.index}', f'?preference=_only_nodes:{node}')
+                return self.made.send(method, path, body)
 
             store = OpenSearchStore(ask, self.prefix)
             words = (['w1'], ['w2', 'w7'], ['w3', 'w5', 'w11', 'w40'])
