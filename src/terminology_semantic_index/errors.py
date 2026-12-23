@@ -110,8 +110,8 @@ class IndexStorageError(SemanticIndexError):
 
     public_message: str = 'Index storage is unavailable.'
 
-    def __init__(self, message: str, *, location: str | None = None, code: str | None = None) -> None:
-        super().__init__(message, code=code)
+    def __init__(self, message: str, *, location: str | None = None) -> None:
+        super().__init__(message)
         # The connection that raises it names the opened file, where the code that found the damage does not know it.
         self.location: str | None = location
 
