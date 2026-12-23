@@ -69,8 +69,8 @@ WINDOW = 1000
 _FOUND = 10_000
 _READ = 500
 _CONFLICT = 409
-# How the server refuses a search with a script: by a setting for scripts, or for expensive queries.
-_NO_SCRIPT = {400, 500}
+# How the server refuses a search with a script, by a setting for scripts or for expensive queries.
+_NO_SCRIPT = 400
 
 # Each index has one primary shard, so that a word has one weight for all fields. With segment replication, a copy of
 # the shard could lag behind it after a refresh. The pipelines are named because a template of the operator could name
@@ -120,9 +120,10 @@ _BUILD: Json = {
     },
 }
 # The words come from the engine, so they are split at spaces and not changed. The longest has 255 characters, of which
-# each can count as two here; a longer one would be cut in parts.
+# each can count as two here; a longer one would be cut in parts. The empty lists are named because a template of the
+# operator could fill them.
 _ANALYSIS: Json = {
-    'analyzer': {'words': {'type': 'custom', 'tokenizer': 'words'}},
+    'analyzer': {'words': {'type': 'custom', 'tokenizer': 'words', 'filter': [], 'char_filter': []}},
     'tokenizer': {'words': {'type': 'whitespace', 'max_token_length': 1020}},
 }
 
@@ -219,7 +220,7 @@ class OpenSearchStore:
         try:
             _ = self._search(name, {'query': compared([1.0], [])})
         except RefusedRequestError as error:
-            if error.status not in _NO_SCRIPT:
+            if error.status != _NO_SCRIPT:
                 raise
             raise IndexCapabilityError(
                 f'The server refuses a search with a script ({error.status} {error.kind}). The index needs inline '
@@ -297,7 +298,7 @@ class OpenSearchStore:
 
     def _create_index(self, name: str, settings: Json, mapping: Json) -> bool:
         """Create the index with an alias for writes, or return False if there is one."""
-        body = {'settings': settings, 'mappings': mapping, 'aliases': {f'{name}-write': {'is_write_index': True}}}
+        body: Json = {'settings': settings, 'mappings': mapping, 'aliases': {f'{name}-write': {}}}
         try:
             made = self._requests.ask('PUT', f'/{name}', body)
         except RefusedRequestError as error:
@@ -359,9 +360,16 @@ class OpenSearchStore:
         try:
             self._requests.create_documents(f'{name}-write', documents)
         except RefusedRequestError as error:
-            if error.kind == BLOCKED and self._written_totals(name) is not None:
+            if error.kind == BLOCKED and self._is_finished(name):
                 raise IndexStateError('The build is finished, so it takes no more') from None
             raise
+
+    def _is_finished(self, name: str) -> bool:
+        """Also False if the server cannot say: then the failure that led here is what counts."""
+        try:
+            return self._written_totals(name) is not None
+        except IndexStorageError:
+            return False
 
     def finish(self, build_id: str) -> None:
         name = self._name(build_id)

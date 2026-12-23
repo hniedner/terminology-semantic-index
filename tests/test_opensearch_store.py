@@ -168,7 +168,14 @@ def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
 ) -> None:
     """An index template of an operator asks for more of both, and for things that would change documents and scores."""
     changing = {'default_pipeline': 'absent', 'final_pipeline': 'absent', 'search.default_pipeline': 'absent'}
-    settings = {'number_of_shards': 3, 'number_of_replicas': 2, 'similarity.default.type': 'boolean', **changing}
+    analyzer = {'type': 'custom', 'tokenizer': 'standard', 'filter': ['reverse'], 'char_filter': ['html_strip']}
+    settings = {
+        'number_of_shards': 3,
+        'number_of_replicas': 2,
+        'similarity.default.type': 'boolean',
+        'analysis.analyzer.words': analyzer,
+        **changing,
+    }
     template = {'index_patterns': [f'{prefix}-*'], 'priority': 500, 'template': {'settings': settings}}
     _ = made.ask('PUT', f'/_index_template/{prefix}', template)
     try:
@@ -220,7 +227,7 @@ def test_a_catalog_of_another_format_is_refused(made: Server, prefix: str, store
     _ = made.ask('POST', f'/{catalog}/_refresh')
     assert change_documents(made, catalog), 'the catalog document holds no format'
 
-    with pytest.raises(IndexCompatibilityError) as refused:
+    with pytest.raises(IndexCompatibilityError, match=f'{prefix}.* has format 999') as refused:
         _ = OpenSearchStore(made.send, prefix).read_catalog()
 
     assert refused.value.code == 'unsupported_format'
@@ -487,7 +494,7 @@ def test_a_refresh_with_a_failed_copy_does_not_finish_the_build(made: Server, st
     store.write(BUILD, SAMPLE)
     spoiled = spoiling(made, 'failed_shard', only='_refresh')
 
-    with pytest.raises(IndexStorageError):
+    with pytest.raises(IndexStorageError, match=r'tsi-test-.*: a copy of the shard failed'):
         store.finish(BUILD)
 
     assert spoiled
