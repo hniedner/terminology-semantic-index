@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextlib import suppress
 from dataclasses import replace
+import json
 import math
 from pathlib import Path
 import random
@@ -19,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from typing import TYPE_CHECKING
 from typing import Any
 import uuid
 
@@ -59,6 +61,9 @@ from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
+
+if TYPE_CHECKING:
+    from terminology_semantic_index.embeddings import Similarity
 
 type Operation = Callable[[PostgresStore], object]
 
@@ -243,6 +248,54 @@ def test_every_connection_is_closed(made: Server, operation: str) -> None:
 
     assert opened
     assert closed == opened
+
+
+# One plan for all values, which PostgreSQL can take for a statement that a connection repeats, and each plan as a notice.
+PLANS = {
+    'plan_cache_mode': 'force_generic_plan',
+    'session_preload_libraries': 'auto_explain',
+    'auto_explain.log_min_duration': '0',
+    'auto_explain.log_verbose': 'on',
+    'auto_explain.log_format': 'json',
+    'client_min_messages': 'log',
+}
+
+
+def parts(plan: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """The steps of a plan, without those that run once before the others."""
+    if plan.get('Parent Relationship') != 'InitPlan':
+        yield plan
+    for below in plan.get('Plans', ()):
+        yield from parts(below)
+
+
+PLANNED = {name: read for name, (read, _) in READS.items()} | {
+    'total': lambda store, build: store.total(build, ['alpha'], 'alpha', ALL)
+}
+
+
+@pytest.mark.parametrize('similarity', ['cosine', 'dot'])
+@pytest.mark.parametrize('name', PLANNED)
+def test_no_read_computes_a_value_of_its_query_again_for_each_row(
+    made: Server, name: str, similarity: Similarity
+) -> None:
+    schema = made.schema()
+    built(PostgresStore(made.connect, schema), SAMPLE, similarity=similarity)
+    notices: list[dict[bytes, bytes]] = []
+
+    def explained() -> Any:
+        connection = connect(made.address, **PLANS)
+        connection.notices = notices
+        return connection
+
+    _ = PLANNED[name](PostgresStore(explained, schema), BUILD)
+
+    messages = [notice[b'M'].decode() for notice in notices]
+    plans = [json.loads(message.partition('plan:')[2])['Plan'] for message in messages if 'plan:' in message]
+    steps = [json.dumps(step | {'Plans': ()}) for plan in plans for step in parts(plan)]
+    assert any('$1' in step for step in steps) or name in {'counts', 'scan'}, steps
+    # A function of nothing but a parameter. `unnest` is a step of its own, which makes all its rows at once.
+    assert [step for step in steps if re.search(r'\b(?!unnest)\w+\(\$\d+\)', step)] == []
 
 
 def test_an_iterator_that_is_closed_early_closes_its_connection(made: Server, store: PostgresStore) -> None:
