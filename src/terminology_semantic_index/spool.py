@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from typing import TextIO
 
     from .catalog import Manifest
+    from .store import RecordRow
     from .store import Store
 
 __all__ = ['spooled', 'stored_entries']
@@ -31,12 +32,16 @@ def stored_entries(store: Store, manifest: Manifest) -> Generator[Entry]:
     """The records of a build as they were prepared for it."""
     with closing(store.scan(manifest.build_id)) as rows:
         for row in rows:
-            if row.id.source not in manifest.profile.policies:
-                raise IndexStorageError('Stored records have an unknown source', location=store.location)
-            texts = tuple((field.kind, field.text) for field in row.fields)
-            if not all(0 <= kind < len(manifest.profile.kinds) for kind, _ in texts):
-                raise IndexStorageError('Stored fields have an unknown kind', location=store.location)
-            yield Entry(row.id, row.payload, texts, row.attributes)
+            yield _entry(store, manifest, row)
+
+
+def _entry(store: Store, manifest: Manifest, row: RecordRow) -> Entry:
+    texts = tuple((field.kind, field.text) for field in row.fields)
+    if row.id.source not in manifest.profile.policies:
+        raise IndexStorageError('Stored records have an unknown source', location=store.location)
+    if not all(0 <= kind < len(manifest.profile.kinds) for kind, _ in texts):
+        raise IndexStorageError('Stored fields have an unknown kind', location=store.location)
+    return Entry(row.id, row.payload, texts, row.attributes)
 
 
 @contextmanager
