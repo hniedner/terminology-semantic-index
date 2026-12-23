@@ -13,6 +13,7 @@ import json
 import random
 import traceback
 from typing import Literal
+from typing import cast
 
 import pytest
 
@@ -32,10 +33,12 @@ from terminology_semantic_index.catalog import discard
 from terminology_semantic_index.catalog import encode
 from terminology_semantic_index.catalog import is_admitted
 from terminology_semantic_index.catalog import record_report
+from terminology_semantic_index.catalog import removable
 from terminology_semantic_index.catalog import remove
 from terminology_semantic_index.catalog import rollback
 from terminology_semantic_index.catalog import start
 from terminology_semantic_index.errors import IndexBuildError
+from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexCursorError
 from terminology_semantic_index.errors import IndexEvaluationError
 from terminology_semantic_index.errors import IndexReleaseError
@@ -399,6 +402,17 @@ def test_a_report_is_refused_for_a_build_that_is_not_complete(situation: Callabl
         _ = record_report(situation(), A, R1, report(A))
 
 
+def test_a_change_by_the_caller_does_not_reach_a_recorded_report() -> None:
+    mine: dict[str, object] = {'build_id': A, 'passed': False, 'modes': ['bm25']}
+    catalog = record_report(judged(), A, R1, mine)
+
+    mine['passed'] = True
+    cast('list[str]', mine['modes']).append('vector')
+
+    assert catalog.builds[A].latest[R1] == {'build_id': A, 'passed': False, 'modes': ['bm25']}
+    assert not is_admitted(catalog.builds[A], R1)
+
+
 def test_a_report_that_names_another_build_is_refused() -> None:
     with refused(IndexBuildError):
         _ = record_report(never_activated(), A, R1, report(B))
@@ -554,6 +568,14 @@ def test_a_production_build_is_not_activated_by_a_sample_update() -> None:
         _ = complete_and_activate(catalog, finished(manifest(A, 'production')), expected=None)
 
 
+def test_a_sample_update_repeated_after_a_rollback_does_not_bring_the_sample_back() -> None:
+    updated = complete_and_activate(started(active(), B), finished(manifest(B)), expected=A)
+    left = rollback(updated, B, R1)
+
+    with refused(IndexStateError):
+        _ = complete_and_activate(left, finished(manifest(B)), expected=A)
+
+
 # --- rollback --------------------------------------------------------------------------------------------------------
 
 
@@ -683,6 +705,12 @@ def test_remove_drops_a_dropped_build_from_the_list_and_nothing_else(situation: 
     assert remove(after, A) == after
 
 
+def test_the_builds_to_remove_are_the_superseded_and_discarded_ones() -> None:
+    catalog = started(discard(started(activated(Catalog(), A, B, C), D), D), E)
+
+    assert set(removable(catalog)) == {A, D}
+
+
 def test_remove_leaves_the_other_dropped_builds_listed() -> None:
     catalog = discard(discard(started(started(Catalog(), A), B), A), B)
 
@@ -742,7 +770,11 @@ def test_the_cursor_error_names_the_requested_release_and_the_one_the_active_bui
     with pytest.raises(IndexCursorError) as error:
         _ = choose(catalog, Pin(build_id=A, releases={'ncit': 'asked-1999'}))
 
-    assert error.value.details == {'requested': {'ncit': 'asked-1999'}, 'served': {'ncit': 'served-2031'}}
+    assert error.value.details == {
+        'requested': {'ncit': 'asked-1999'},
+        'served': {'ncit': 'served-2031'},
+        'build_id': A,
+    }
 
 
 def releases_catalog() -> Catalog:
@@ -1042,16 +1074,45 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         (('builds', A, 'passing', R1, 'build_id'), UNKNOWN),
         (('builds', B, 'activation'), None),  # B is active after the rollback from C
         (('builds', B, 'withdrawn'), True),
+        (('builds', B, 'activation'), 0),
+        (('builds', A, 'activation'), 4),  # the number of B after the rollback
+        (('builds', A, 'passing', R1, 'passed'), False),
+        (('builds', B, 'manifest', 'counts'), None),
+        (('builds', B, 'manifest', 'embedding'), None),
+        (('builds', bid(0x20), 'state'), 'complete'),  # it was still building
+        (('builds', D, 'state'), 'building'),  # it was complete
     ],
-    ids=['kind', 'listed-under-another-id', 'latest-report', 'passing-report', 'active-unnumbered', 'active-withdrawn'],
+    ids=[
+        'kind',
+        'listed-under-another-id',
+        'latest-report',
+        'passing-report',
+        'active-unnumbered',
+        'active-withdrawn',
+        'number-zero',
+        'number-twice',
+        'passing-report-that-failed',
+        'complete-without-counts',
+        'complete-without-embedding',
+        'complete-without-both',
+        'building-with-counts',
+    ],
 )
 def test_a_document_that_contradicts_itself_is_refused(path: Place, value: object) -> None:
-    assert rich_catalog().active == B
+    assert (rich_catalog().active, rich_catalog().builds[B].activation) == (B, 4)
     assert_refused_without_quoting(changed(path, put(value)), UNKNOWN, 'SENTINEL-kind')
 
 
-@pytest.mark.parametrize('version', [0, 2, '1', True, None])
-def test_a_document_of_another_format_is_refused(version: object) -> None:
+@pytest.mark.parametrize('version', [0, 2])
+def test_a_document_of_another_format_names_both_formats(version: int) -> None:
+    with pytest.raises(IndexCompatibilityError) as refusal:
+        _ = decode(json.dumps({'format': version, 'something': 'new'}))
+
+    assert str(refusal.value) == f'The catalog has format {version}; this version of the package reads 1'
+
+
+@pytest.mark.parametrize('version', [-1, '1', True, None])
+def test_a_document_without_a_valid_format_is_refused(version: object) -> None:
     assert_refused_without_quoting(changed(('format',), put(version)))
 
 
@@ -1069,9 +1130,10 @@ def test_the_document_keeps_the_retrieval_time_and_a_count_of_zero() -> None:
 
 
 @pytest.mark.parametrize('number', [float('nan'), float('inf')])
-def test_a_report_with_a_number_that_json_does_not_know_is_not_encoded(number: float) -> None:
-    with pytest.raises(ValueError, match='JSON'):
-        _ = encode(record_report(never_activated(), A, R1, report(A, score=number)))
+def test_a_number_that_json_does_not_know_is_refused_in_a_report_and_in_a_document(number: float) -> None:
+    with refused(IndexBuildError):
+        _ = record_report(never_activated(), A, R1, report(A, score=number))
+    assert_refused_without_quoting(changed(('builds', A, 'latest', R1, 'score'), put(number)))
 
 
 # --- messages --------------------------------------------------------------------------------------------------------
@@ -1082,9 +1144,23 @@ MESSAGES: dict[str, tuple[Callable[[], object], str]] = {
         'A build needs at least one release, and only one of each source',
     ),
     'listed': (lambda: started(building(), A, 'production'), f'Build {A} is listed already'),
+    'started-finished': (
+        lambda: start(Catalog(), finished(manifest(A))),
+        'A build that starts has no counts and no identity of its embedding yet',
+    ),
     'other-sources': (
-        lambda: started(building(), B, releases={'mondo': '1'}),
-        'The collection contains builds from different sources',
+        lambda: started(building(), B, releases={'mondo': '1', 'cl': '1'}),
+        'The collection holds ncit, and a build of cl, mondo needs another',
+    ),
+    'report-not-json': (
+        lambda: record_report(never_activated(), A, R1, report(A, score={1, 2})),
+        'The evaluation report cannot be stored as JSON',
+    ),
+    'sample-over-production': (
+        lambda: complete_and_activate(
+            started(activate(judged((R1, True)), A, R1), B), finished(manifest(B)), expected=A
+        ),
+        f'A sample cannot replace production build {A}',
     ),
     'unfinished': (
         lambda: complete(building(), manifest(A)),
@@ -1173,24 +1249,40 @@ def random_step(chance: random.Random, catalog: Catalog, next_id: int) -> tuple[
         'discard': lambda: discard(catalog, target),
         'remove': lambda: remove(catalog, target),
     }
-    name = chance.choices(list(steps), weights=[5, 5, 4, 5, 2, 4, 2, 3])[0]
+    name = chance.choices(list(steps), weights=[5, 5, 4, 5, 6, 4, 2, 3])[0]
     return name, steps[name]
 
 
+def held(catalog: Catalog) -> list[Build]:
+    return [build for build_id, build in catalog.builds.items() if build_id not in removable(catalog)]
+
+
+def assert_active(before: Catalog, after: Catalog) -> None:
+    if after.active is None:
+        assert before.active is None
+        return
+    active = after.builds[after.active]
+    assert (active.state, active.withdrawn) == ('complete', False)
+    assert active.activation == max(build.activation or 0 for build in after.builds.values())
+
+
+def assert_history(before: Build, after: Build) -> None:
+    assert before.passing.keys() <= after.passing.keys()
+    if before.state in ('superseded', 'discarded'):
+        assert after.state == before.state
+
+
 def assert_invariants(before: Catalog, after: Catalog) -> None:
-    assert after.active is None or after.builds[after.active].state == 'complete'
-    assert after.active is not None or before.active is None
+    assert_active(before, after)
     numbers = [build.activation for build in after.builds.values() if build.activation is not None]
     assert len(numbers) == len(set(numbers))
-    if after.active is not None:
-        assert after.builds[after.active].activation == max(numbers)
-        assert not after.builds[after.active].withdrawn
+    for build_id in before.builds.keys() & after.builds.keys():
+        assert_history(before.builds[build_id], after.builds[build_id])
     for build_id, build in after.builds.items():
-        assert build.manifest.build_id == build_id
-        if build_id in before.builds and before.builds[build_id].state in ('superseded', 'discarded'):
-            assert build.state == before.builds[build_id].state
         if build.state == 'complete' and build.activation is not None:
             assert choose(after, Pin(build_id=build_id)) == build
+            assert build.manifest.kind == 'sample' or build.passing
+    assert len({release.source for build in held(after) for release in build.manifest.releases}) <= 1
     assert decode(encode(after)) == after
 
 
@@ -1201,6 +1293,8 @@ def test_no_order_of_steps_breaks_the_catalog() -> None:
     refusals: Counter[str] = Counter()
 
     for number in range(4000):
+        if number % 100 == 0:
+            catalog = Catalog()  # a new walk, because an active production build ends the updates of samples
         name, step = random_step(chance, catalog, number)
         before = snapshot(catalog)
         try:

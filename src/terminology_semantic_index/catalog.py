@@ -17,6 +17,7 @@ from typing import Literal
 from typing import cast
 
 from .errors import IndexBuildError
+from .errors import IndexCompatibilityError
 from .errors import IndexCursorError
 from .errors import IndexEvaluationError
 from .errors import IndexReleaseError
@@ -109,8 +110,14 @@ def _passed(report: Report | None) -> bool:
     return report is not None and report.get('passed') is True
 
 
+def removable(catalog: Catalog) -> list[str]:
+    """The builds whose rows are to be deleted."""
+    return [key for key, build in catalog.builds.items() if build.state in _REMOVABLE]
+
+
 def start(catalog: Catalog, manifest: Manifest) -> Catalog:
     """List a new build as building."""
+    _require_unfinished(manifest)
     sources = _sources(manifest)
     if not sources or len(sources) != len(manifest.releases):
         raise IndexBuildError('A build needs at least one release, and only one of each source')
@@ -124,9 +131,21 @@ def start(catalog: Catalog, manifest: Manifest) -> Catalog:
 
 
 def _require_sources(catalog: Catalog, sources: set[str]) -> None:
-    listed = [build.manifest for build in catalog.builds.values() if build.state not in _REMOVABLE]
-    if any(_sources(manifest) != sources for manifest in listed):
-        raise IndexStateError('The collection contains builds from different sources')
+    for build in catalog.builds.values():
+        held = _sources(build.manifest)
+        if build.state not in _REMOVABLE and held != sources:
+            raise IndexStateError(
+                f'The collection holds {_named(held)}, and a build of {_named(sources)} needs another'
+            )
+
+
+def _require_unfinished(manifest: Manifest) -> None:
+    if manifest.counts is not None or manifest.embedding is not None:
+        raise IndexBuildError('A build that starts has no counts and no identity of its embedding yet')
+
+
+def _named(sources: set[str]) -> str:
+    return ', '.join(sorted(sources))
 
 
 def _sources(manifest: Manifest) -> set[str]:
@@ -153,11 +172,19 @@ def _require_started(build: Build, manifest: Manifest) -> None:
 
 def record_report(catalog: Catalog, build_id: str, ranking: str, report: Report) -> Catalog:
     """Keep the latest report for a ranking, and one that passed once the build has been active."""
-    build = _complete(catalog, build_id)
+    build = find_complete(catalog, build_id)
     if report.get('build_id') != build_id:
         raise IndexBuildError('The evaluation report belongs to another build')
-    recorded = replace(build, latest={**build.latest, ranking: report})
+    recorded = replace(build, latest={**build.latest, ranking: _own(report)})
     return _with(catalog, recorded if build.activation is None else _frozen(recorded))
+
+
+def _own(report: Report) -> Report:
+    """A copy as the document holds it, so that no change by the caller reaches the catalog."""
+    try:
+        return cast('Report', json.loads(json.dumps(report, allow_nan=False)))
+    except (TypeError, ValueError, RecursionError) as error:
+        raise IndexBuildError('The evaluation report cannot be stored as JSON') from error
 
 
 def _frozen(build: Build) -> Build:
@@ -212,22 +239,33 @@ def _switched(catalog: Catalog, build: Build) -> Catalog:
 
 
 def _admitted(catalog: Catalog, build_id: str, ranking: str) -> Build:
-    build = _complete(catalog, build_id)
+    build = find_complete(catalog, build_id)
     if not is_admitted(build, ranking):
         raise IndexEvaluationError(f'Build {build_id} has not passed an evaluation with this ranking')
     return build
 
 
 def complete_and_activate(catalog: Catalog, manifest: Manifest, *, expected: str | None) -> Catalog:
-    """Publish a sample in one step, unless another build became active since ``expected`` was read."""
+    """Publish a sample in one step, unless another build became active since ``expected`` was read.
+
+    A sample never replaces a production build.
+    """
     if manifest.kind != 'sample':
         raise IndexBuildError('Only a sample is activated together with its completion')
     completed = complete(catalog, manifest)
+    build = completed.builds[manifest.build_id]
     if catalog.active == manifest.build_id:
         return completed
-    if catalog.active != expected:
+    # A number means that this step succeeded before, and that a rollback or another activation followed.
+    if catalog.active != expected or build.activation is not None:
         raise IndexStateError('The active build changed meanwhile; retry the update of the sample')
-    return _activated(completed, completed.builds[manifest.build_id], keep=1)
+    _require_no_production(catalog)
+    return _activated(completed, build, keep=1)
+
+
+def _require_no_production(catalog: Catalog) -> None:
+    if catalog.active is not None and catalog.builds[catalog.active].manifest.kind == 'production':
+        raise IndexEvaluationError(f'A sample cannot replace production build {catalog.active}')
 
 
 def rollback(catalog: Catalog, leaving: str, ranking: str) -> Catalog:
@@ -264,7 +302,7 @@ def remove(catalog: Catalog, build_id: str) -> Catalog:
 
 
 def choose(catalog: Catalog, pin: Pin) -> Build:
-    """The build that serves a read."""
+    """The build that serves a read. Whether it is admitted under a ranking is a separate question."""
     if pin.build_id is not None:
         return _pinned(catalog, pin.build_id, pin.releases)
     if pin.releases:
@@ -278,7 +316,7 @@ def _pinned(catalog: Catalog, build_id: str, releases: Mapping[str, str]) -> Bui
     # A build that a rollback withdrew still serves the pages that a caller has begun to read.
     build = catalog.builds.get(build_id)
     if build is None or build.state != 'complete' or build.activation is None:
-        raise IndexCursorError(dict(releases), _versions(catalog))
+        raise IndexCursorError(dict(releases), _versions(catalog), build_id=build_id)
     if not _holds(build, releases):
         raise IndexReleaseError(dict(releases), _versions(catalog))
     return build
@@ -307,7 +345,8 @@ def _listed(catalog: Catalog, build_id: str) -> Build:
     return build
 
 
-def _complete(catalog: Catalog, build_id: str) -> Build:
+def find_complete(catalog: Catalog, build_id: str) -> Build:
+    """A build with all its rows, also one that was never activated."""
     build = _listed(catalog, build_id)
     if build.state != 'complete':
         raise IndexStateError(f'Build {build_id} is {build.state}, not complete')
@@ -320,28 +359,38 @@ def _with(catalog: Catalog, build: Build) -> Catalog:
 
 def encode(catalog: Catalog) -> str:
     """The catalog as JSON. Equal catalogs give equal text."""
-    return json.dumps({'format': FORMAT, **asdict(catalog)}, sort_keys=True, allow_nan=False)
+    return json.dumps({'format': FORMAT, **asdict(catalog)}, sort_keys=True)
 
 
 def decode(document: str) -> Catalog:
     """Read a stored catalog. The error for a damaged one does not repeat its text."""
     try:
-        return _catalog(cast('object', json.loads(document)))
+        return _catalog(cast('object', json.loads(document, parse_constant=_no_number)))
     except (TypeError, ValueError, RecursionError):
         damaged = IndexStorageError('The stored catalog is damaged')
     raise damaged  # outside the handler, whose error quotes the text
 
 
+def _no_number(_name: str) -> object:
+    raise ValueError  # NaN and infinity are not JSON
+
+
 def _catalog(value: object) -> Catalog:
-    version, builds, active = _values(value, 'format', 'builds', 'active')
-    if _number(version) != FORMAT:
-        raise ValueError
+    version = _number(_object(value).get('format'))
+    if version != FORMAT:
+        raise IndexCompatibilityError(f'The catalog has format {version}; this version of the package reads {FORMAT}')
+    _, builds, active = _values(value, 'format', 'builds', 'active')
     catalog = Catalog(
         builds={key: _build(key, build) for key, build in _object(builds).items()}, active=_optional(_text, active)
     )
-    if catalog.active is not None and catalog.active not in _kept(catalog):
-        raise ValueError
+    _require_order(catalog)
     return catalog
+
+
+def _require_order(catalog: Catalog) -> None:
+    numbers = [build.activation for build in catalog.builds.values() if build.activation is not None]
+    if len(set(numbers)) != len(numbers) or catalog.active not in {None, *_kept(catalog)}:
+        raise ValueError
 
 
 def _build(key: str, value: object) -> Build:
@@ -351,14 +400,22 @@ def _build(key: str, value: object) -> Build:
     build = Build(
         manifest=_manifest(manifest),
         state=_choice(state, _STATES),
-        activation=_optional(_number, activation),
+        activation=_optional(_positive, activation),
         withdrawn=_flag(withdrawn),
         latest=_reports(key, latest),
         passing=_reports(key, passing),
     )
-    if build.manifest.build_id != key:
+    if build.manifest.build_id != key or not all(map(_passed, build.passing.values())):
         raise ValueError
+    _require_finished(build)
     return build
+
+
+def _require_finished(build: Build) -> None:
+    """Only a build that is or was complete has counts and an embedding; a discarded one can lack them."""
+    held = {build.manifest.counts is not None, build.manifest.embedding is not None}
+    if len(held) > 1 or (build.state != 'discarded' and held != {build.state != 'building'}):
+        raise ValueError
 
 
 def _reports(build_id: str, value: object) -> dict[str, Report]:
@@ -432,6 +489,12 @@ def _number(value: object) -> int:
     if type(value) is not int or value < 0:
         raise TypeError
     return value
+
+
+def _positive(value: object) -> int:
+    if (number := _number(value)) == 0:
+        raise ValueError
+    return number
 
 
 def _flag(value: object) -> bool:

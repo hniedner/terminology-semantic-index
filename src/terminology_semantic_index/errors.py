@@ -90,6 +90,10 @@ class IndexReleaseError(RuntimeError):
 class IndexCursorError(RuntimeError):
     """The build that a page belongs to is no longer served. Several sources are named as in IndexReleaseError."""
 
-    def __init__(self, requested: str | dict[str, str], served: str | dict[str, str]) -> None:
+    def __init__(
+        self, requested: str | dict[str, str], served: str | dict[str, str], *, build_id: str | None = None
+    ) -> None:
         super().__init__('The active index build changed. Restart the search against the active build.')
         self.details: dict[str, object] = {'requested': requested, 'served': served}
+        if build_id is not None:
+            self.details['build_id'] = build_id

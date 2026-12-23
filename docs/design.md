@@ -46,7 +46,7 @@ nobody else replaced it since it was read. Every step of a build's life is one s
 
 | Step | Change in the catalog | Refused if |
 | --- | --- | --- |
-| Start | Adds the build as `building` | The build would hold other sources than the builds in the list. A collection without builds has no sources yet |
+| Start | Adds the build as `building` | The build would hold other sources than the builds in the list, not counting `superseded` and `discarded` ones. A collection without builds has no sources yet |
 | Complete | `building` becomes `complete`, with the counts and the model | The build was discarded meanwhile, or anything else in its manifest changed |
 | Record an evaluation | Stores the report as the latest one for its ranking | The build is gone, or the report names another build |
 | Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today. | The build is not complete or not admitted |
