@@ -694,6 +694,11 @@ WRONG_DEPLOYMENTS = {
     'function-without-module': with_top('provider = ":make"'),
     'function-without-name': with_top('request = "operator.http:"'),
     'provider-with-request': with_top('provider = "operator.one:model"\nrequest = "operator.one:request"'),
+    'provider-with-connection-below': (
+        f'format = 1\nprovider = "operator.database:model"\n[store]\n{POSTGRES}\n'.replace(
+            'operator.database:connect', 'operator.database.pool:connect'
+        )
+    ),
     'provider-with-connection': f'format = 1\nprovider = "operator.database:model"\n[store]\n{POSTGRES}\n',
 }
 
@@ -720,7 +725,8 @@ def test_a_wrong_deployment_file_is_refused_and_named(site: Site, tsi: Tsi, cont
         ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnection = "x"\n', 'store.connection'),
         (with_top('provider = " "'), 'provider'),
         (with_top('evaluation = 1'), 'evaluation'),
-        (with_top('sources = [""]'), 'sources'),
+        (with_top('sources = [""]'), 'sources[0]'),
+        (with_top('sources = ["a.toml", "b\\u0000.toml"]'), 'sources[1]'),
         (with_top('ranking = 1'), 'ranking'),
         (HEAD + '[ranking]\nlexical_weight = 1.0\n', 'ranking.vector_weight'),
     ],
@@ -1105,6 +1111,22 @@ CONNECTIONS = {
     'factory': (connecting(factory=SECRET), 4, 'operator_function', 'RuntimeError'),
     'connect': (connecting(connect=SECRET), 4, 'operator_function', 'RuntimeError'),
     'connect-gives-none': (connecting(), 4, 'operator_function', ''),
+    'package-error': (
+        connecting(
+            connect=f'from terminology_semantic_index import errors; raise errors.IndexStorageError("{SENTINEL}")'
+        ),
+        3,
+        'storage',
+        'IndexStorageError',
+    ),
+    'package-error-of-another-kind': (
+        connecting(
+            connect=f'from terminology_semantic_index import errors; raise errors.IndexStateError("{SENTINEL}")'
+        ),
+        4,
+        'operator_function',
+        'IndexStateError',
+    ),
     'driver-in-module': (
         connecting(module=SECRET.replace('RuntimeError', 'OperationalError')),
         3,

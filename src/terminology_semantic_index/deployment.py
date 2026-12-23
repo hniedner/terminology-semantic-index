@@ -80,7 +80,7 @@ class Deployment:
     def load_request(self) -> Request:
         if self.request is None:
             raise ConfigurationError('request is missing, and a source without a file of records needs it')
-        name, request = self.request, cast('Request', _made(self.request))
+        name, request = self.request, cast('Request', _guarded(self.request, partial(_called, self.request))())
 
         def ask(address: str) -> bytes:
             answer = cast('object', request(address))
@@ -103,29 +103,14 @@ def _read[Content](path: pathlib.Path, read: Callable[[pathlib.Path], Content]) 
 # Functions of the operator
 
 
-def _made(name: str, *, connects: bool = False) -> object:
-    """What the function returns."""
+def _called(name: str) -> object:
+    """Imports the module of the function, and calls it."""
     module, _, function = name.partition(':')
-
-    def load() -> object:
-        return cast('Callable[[], object]', getattr(import_module(module), function))()
-
-    return _guarded(name, load, connects=connects)()
+    return cast('Callable[[], object]', getattr(import_module(module), function))()
 
 
-def _failed(name: str, error: BaseException, *, connects: bool = False) -> OperatorFunctionError:
-    reason = type(error).__name__ if connects else f'{type(error).__name__}: {error}'
-    return OperatorFunctionError(f'{name} failed with {reason}')
-
-
-def _guarded[**Given, Result](
-    name: str, function: Callable[Given, Result], *, connects: bool = False
-) -> Callable[Given, Result]:
-    """The function, whose errors say which one it is.
-
-    The text of an error is left out if the function ``connects``, because it can hold a password, and an error of the
-    driver is one of the store.
-    """
+def _guarded[**Given, Result](name: str, function: Callable[Given, Result]) -> Callable[Given, Result]:
+    """The function, whose errors say which one it is. Those of the package keep their meaning."""
 
     def call(*args: Given.args, **kwargs: Given.kwargs) -> Result:
         try:
@@ -133,9 +118,25 @@ def _guarded[**Given, Result](
         except SemanticIndexError:
             raise
         except (Exception, SystemExit) as error:
-            if connects and is_from_driver(error):
-                raise IndexStorageError(f'{name} got no connection: {type(error).__name__}') from None
-            raise _failed(name, error, connects=connects) from (None if connects else error)
+            raise OperatorFunctionError(f'{name} failed with {type(error).__name__}: {error}') from error
+
+    return call
+
+
+def _connecting[Result](name: str, function: Callable[[], Result]) -> Callable[[], Result]:
+    """As ``_guarded`` for the connection, whose errors are told by their type only: the text can hold a password.
+
+    An error of the driver, or of the store, means that the store cannot be used.
+    """
+
+    def call() -> Result:
+        try:
+            return function()
+        except (Exception, SystemExit) as error:
+            kind = type(error).__name__
+            if isinstance(error, IndexStorageError) or is_from_driver(error):
+                raise IndexStorageError(f'{name} got no connection: {kind}') from None
+            raise OperatorFunctionError(f'{name} failed with {kind}') from None
 
     return call
 
@@ -174,7 +175,7 @@ class _Provider(EmbeddingProvider):
 
 
 def _provider(name: str) -> EmbeddingProvider:
-    made = _made(name)
+    made = _guarded(name, partial(_called, name))()
     if not isinstance(made, EmbeddingProvider):
         raise OperatorFunctionError(f'{name} returned no embedding provider')
     return _Provider(name, made)
@@ -220,16 +221,19 @@ def _function(table: Mapping[str, object], key: str, name: str = '') -> str | No
 
 
 def _require_own_module(provider: str | None, others: Iterable[str | None]) -> None:
-    """Else a step that needs no model would load it with the other function."""
-    if provider and any(other and other.partition(':')[0] == provider.partition(':')[0] for other in others):
+    """Else a step that needs no model would load it with the other function, also with one of a module below."""
+    if provider is None:
+        return
+    module = provider.partition(':')[0]
+    if any(other and other.startswith((f'{module}:', f'{module}.')) for other in others):
         raise ConfigurationError('provider needs a module of its own, without another function that the file names')
 
 
 def _names(value: object) -> list[str]:
-    names = cast('list[object]', value) if isinstance(value, list) else [None]
-    if not all(isinstance(name, str) and name.strip() for name in names):
+    if not isinstance(value, list):
         raise ConfigurationError('sources must be a list of paths')
-    return cast('list[str]', names)
+    names = {f'sources[{number}]': name for number, name in enumerate(cast('list[object]', value))}
+    return [text_of(names, key) for key in names]
 
 
 def _keep(value: object) -> int:
@@ -280,8 +284,8 @@ def _none() -> None:
 
 
 def _postgres_store(connection: str, schema: str) -> Store:
-    make = cast('Callable[[], object]', _made(connection, connects=True))
-    return PostgresStore(_guarded(connection, partial(_checked_connection, make), connects=True), schema)
+    make = cast('Callable[[], object]', _connecting(connection, partial(_called, connection))())
+    return PostgresStore(_connecting(connection, partial(_checked_connection, make)), schema)
 
 
 def _checked_connection(make: Callable[[], object]) -> Connection:

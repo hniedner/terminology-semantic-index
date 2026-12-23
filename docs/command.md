@@ -47,7 +47,8 @@ vector_weight = 0.45
 - **PostgreSQL:** `kind = "postgresql"`, `schema = "..."` and `connection = "package.module:function"`, without `path`.
 - **No secrets:** the functions get their own credentials. An unknown key is refused by its name, without its value.
 - **The model stays out of an incident:** only `check`, `build`, `sample`, `rebuild` and `evaluate` import the module of the provider.
-  So it needs a module of its own, and the module of the connection must not import the model.
+  So it needs a module of its own, with no other function of the file in it or below it, and the module of the connection
+  must not import the model.
 - **The file is as trusted as code**, because it names functions that are run.
 
 ## Steps
