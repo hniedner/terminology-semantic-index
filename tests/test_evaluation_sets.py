@@ -187,6 +187,9 @@ def test_only_a_set_for_tests_may_have_a_floor_of_0(name: str) -> None:
 
     with pytest.raises(EvaluationSetError, match=rf'floors\.vector\.{name} must be above 0'):
         _ = replace(read_set(content), test_only=False)
+    below = Floor(**{'hit_at_5': 0.5, 'mrr_at_10': 0.5, name: -1.0})
+    with pytest.raises(EvaluationSetError, match=rf'floors\.vector\.{name} must be above 0'):
+        _ = replace(read_set(content), test_only=False, vector=below)
     with pytest.raises(EvaluationSetError, match=rf'floors\.vector\.{name} must be above 0'):
         _ = read_set(content.replace(b'"test_only": true', b'"test_only": false'))
 

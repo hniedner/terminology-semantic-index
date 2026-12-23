@@ -79,7 +79,7 @@ class EvaluationSet:
 
 def _require_above_0(floor: Floor, name: str) -> None:
     for part, least in (('hit_at_5', floor.hit_at_5), ('mrr_at_10', floor.mrr_at_10)):
-        if not least:
+        if least <= 0:
             raise EvaluationSetError(f'{name}.{part} must be above 0, or the set must be test_only')
 
 
