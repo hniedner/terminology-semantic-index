@@ -25,6 +25,7 @@ from opensearch_subject import Answer
 from opensearch_subject import Server
 from opensearch_subject import opensearch_subject
 from opensearch_subject import server
+from store_contract import ALIGNED
 from store_contract import ALL
 from store_contract import BUILD
 from store_contract import CHECKS
@@ -182,7 +183,8 @@ def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
         built(store, SAMPLE)
 
         index = f'{prefix}-{BUILD}'
-        assert made.ask('GET', f'/{index}/_settings')[index]['settings']['index']['number_of_shards'] == '1'
+        settled = made.ask('GET', f'/{index}/_settings')[index]['settings']['index']
+        assert (settled['number_of_shards'], settled['knn']) == ('1', 'false')  # no structure for approximate search
         assert store.counts(BUILD) == COMPLETE
         [score] = [score for _, _, score in hits(store, 'gamma')]
         assert 0 < score != 1  # what the similarity `boolean` would give
@@ -487,6 +489,33 @@ def test_a_search_with_a_partial_answer_raises(made: Server, store: OpenSearchSt
         _ = READS[name][0](store, BUILD)
 
     assert spoiled
+
+
+def test_a_write_after_finish_says_why_it_is_refused(store: OpenSearchStore) -> None:
+    built(store, SAMPLE)
+
+    with pytest.raises(IndexStateError, match=f'^Build {BUILD} is finished, so it takes no more$'):
+        store.write(BUILD, SAMPLE)
+
+
+def test_a_query_with_other_dimensions_is_refused(store: OpenSearchStore) -> None:
+    built(store, SAMPLE)
+
+    with pytest.raises(IndexCompatibilityError, match=r'^Query embedding dimensions do not match the build$'):
+        _ = store.candidates(BUILD, (), pack([1.0, 0.0]), ALL)
+
+
+def test_candidates_notice_a_record_that_lost_one_of_its_fields(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    built(store, SAMPLE)
+    index = f'{prefix}-{BUILD}'
+    _ = made.ask('PUT', f'/{index}/_settings', {'index.blocks.write': None})
+    second = {'query': {'term': {'position': 1}}}
+    assert made.ask('POST', f'/{index}/_delete_by_query?refresh=true', second)['deleted'] == 1
+
+    with pytest.raises(IndexStorageError, match=r'^A record of the build has lost a field$'):
+        _ = store.candidates(BUILD, (), pack(ALIGNED), ALL)
 
 
 def test_a_refresh_with_a_failed_copy_does_not_finish_the_build(made: Server, store: OpenSearchStore) -> None:
