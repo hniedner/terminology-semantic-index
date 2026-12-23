@@ -5,7 +5,7 @@ from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.store import FieldRow, Filter, Layout, RecordId, RecordRow
 
 ADDRESS = os.environ['TSI_TEST_POSTGRES']
-B, D, N = '0' * 31 + '1', 768, 20000
+B, D, N = '0' * 31 + '1', 768, 80000
 class Lent:
     def __init__(self, c): self.c = c
     def __getattr__(self, name): return getattr(self.c, name)
@@ -24,19 +24,30 @@ store.finish(B); print(f'built in {time.time() - begun:.0f} s', flush=True)
 q = [g.standard_normal(D).astype('<f4').tobytes() for _ in range(16)]
 w = [tuple(f'w{x}' for x in g.integers(0, 300, n)) for n in (2, 8, 30, 64) for _ in range(4)]
 ACTIVE = Filter(any_of={'status': ('b',)})
+from terminology_semantic_index import postgres_store as module
+NOW = dict(module._COMPARED)
+ONCE = {'cosine': "coalesce(-(v.embedding <#> (SELECT l2_normalize(%s::vector))), 'NaN')::real", 'dot': "coalesce(-(v.embedding <#> (SELECT %s::vector)), 'NaN')::real"}
 READS = {
-    'candidates': lambda s, i: s.candidates(B, (), q[i], Filter()),
-    'candidates filtered': lambda s, i: s.candidates(B, (), q[i], ACTIVE),
-    'hybrid 8 words': lambda s, i: s.candidates(B, w[4 + i % 4], q[i], Filter()),
-    'words 8': lambda s, i: list(s.words(B, w[4 + i % 4], Filter())),
-    'words 64 filtered': lambda s, i: list(s.words(B, w[12 + i % 4], ACTIVE)),
-    'total 64': lambda s, i: s.total(B, w[12 + i % 4], None, Filter()),
-    'exact': lambda s, i: s.exact(B, 'none', ACTIVE),
+    'candidates': lambda s, i: s.candidates(B, (), q[i % 16], Filter()),
+    'filtered': lambda s, i: s.candidates(B, (), q[i % 16], ACTIVE),
+    'hybrid': lambda s, i: s.candidates(B, w[4 + i % 4], q[i % 16], ACTIVE),
 }
-for name, read in READS.items():
-    for how, settings in {'psycopg default': {}, 'never prepared': {'prepare_threshold': None}, 'generic forced': {'prepare_threshold': 0, 'options': '-c plan_cache_mode=force_generic_plan'}}.items():
-        connect = lend(**settings); s = PostgresStore(connect, 'generic'); times = []
-        for i in range(16):
-            begun = time.perf_counter(); read(s, i); times.append((time.perf_counter() - begun) * 1000)
-        found = connect().c.execute('SELECT sum(generic_plans), sum(custom_plans) FROM pg_prepared_statements').fetchone()
-        print(f'{name:20} {how:16} first four {statistics.median(times[:4]):7.0f} ms, last four {statistics.median(times[-4:]):7.0f} ms, plans generic/custom {found}', flush=True)
+MODES = {'psycopg default': {}, 'never prepared': {'prepare_threshold': None}, 'generic forced': {'prepare_threshold': 0, 'options': '-c plan_cache_mode=force_generic_plan'}}
+kept = {}
+for workers in (0, 2):
+    for name, read in READS.items():
+        for form, compared in {'now': NOW, 'once': ONCE}.items():
+            module._COMPARED.update(compared)
+            for how, settings in MODES.items():
+                settings = {**settings, 'options': settings.get('options', '') + f' -c max_parallel_workers_per_gather={workers}'}
+                connect = lend(**settings); s = PostgresStore(connect, 'generic'); times = []
+                for i in range(14):
+                    begun = time.perf_counter(); found = read(s, i); times.append((time.perf_counter() - begun) * 1000)
+                    bits = (found.records == kept.setdefault((name, i), found).records, *(numpy.array_equal(getattr(found, a).view('V%d' % getattr(found, a).itemsize), getattr(kept[name, i], a).view('V%d' % getattr(found, a).itemsize)) for a in ('record', 'kind', 'lexical', 'similarity')))
+                    assert all(bits), (name, form, how, i, bits)
+                plans = connect().c.execute("SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE statement LIKE '%<#>%'").fetchall()
+                print(f'{workers} workers {name:10} {form:4} {how:15} first four {statistics.median(times[:4]):5.0f} ms, last six {statistics.median(times[-6:]):5.0f} ms, generic/custom {plans}', flush=True)
+c = psycopg.connect(ADDRESS, options='-c plan_cache_mode=force_generic_plan')
+for form, compared in {'now': NOW, 'once': ONCE}.items():
+    c.execute(f'PREPARE p{form} AS SELECT v.record, {compared["cosine"].replace("%s", "$1")} FROM generic.vectors_{B} v')
+    print(form, *(row[0] for row in c.execute(f"EXPLAIN (VERBOSE, COSTS OFF) EXECUTE p{form}('[{','.join(['1'] * D)}]')")), sep='\n  ')
