@@ -223,7 +223,7 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    embedded has no similarity: it adds nothing to the vector part and does not compete in vector mode. Every
    record needs at least one embedded text.
 8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
-   these are all matching fields. Without a filter, today's scores do not change for ordinary text;
+   these are all matching fields. Without a filter, today's scores do not change for ordinary text, except for the rounding of 32-bit numbers;
    rule 10 names the exceptions. With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page that ends beyond the window is refused. Each page names

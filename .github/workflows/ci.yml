@@ -399,7 +399,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv venv -p 3.12 .venv-min
-      - run: uv pip install -p .venv-min -e . --group dev --group release
+      - run: uv pip install -p .venv-min -e '.[index]' --group dev --group release
       # The lowest NumPy that the extra `index` allows.
       - run: uv pip install -p .venv-min numpy==2.5.0
       - run: uv pip check -p .venv-min
