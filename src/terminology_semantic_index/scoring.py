@@ -94,7 +94,7 @@ def _vector_row(row: tuple[str, object, object], width: int) -> tuple[str, bytes
     return code, kinds, vector
 
 
-def _cosines(blobs: bytes, query: Array[np.float32]) -> Array[np.float32]:
+def cosines(blobs: bytes, query: Array[np.float32]) -> Array[np.float32]:
     numpy = load_numpy()
     width = len(query)
     float32_le = numpy.dtype(numpy.float32).newbyteorder('<')
@@ -109,7 +109,7 @@ def _cosines(blobs: bytes, query: Array[np.float32]) -> Array[np.float32]:
     return scores
 
 
-def _query(values: Sequence[float]) -> Array[np.float32]:
+def unit_query(values: Sequence[float] | Array[np.float32]) -> Array[np.float32]:
     numpy = load_numpy()
     float32_le = numpy.dtype(numpy.float32).newbyteorder('<')
     query = numpy.asarray(values, dtype=float32_le)
@@ -151,7 +151,7 @@ def _scan(
         arguments,
     ).fetchall()
     count = count_rows[0][0]
-    cosines = numpy.empty(count, dtype=numpy.float32)
+    similarity = numpy.empty(count, dtype=numpy.float32)
     concepts = numpy.empty(count, dtype=numpy.int32)
     kinds = numpy.empty(count, dtype=numpy.int8)
     bm25 = numpy.zeros(count, dtype=numpy.float64)
@@ -159,10 +159,10 @@ def _scan(
     slots: dict[str, range] = {}
     cursor = conn.execute(f'SELECT code, kinds, vector {scanned}', arguments)
     for row_codes, encoded_kinds, vectors in _vector_batches(cursor, len(query)):
-        scores = _cosines(b''.join(vectors), query)
+        scores = cosines(b''.join(vectors), query)
         lengths = numpy.fromiter(map(len, encoded_kinds), dtype=numpy.int32)
         end = offset + int(lengths.sum())
-        cosines[offset:end] = scores
+        similarity[offset:end] = scores
         concepts[offset:end] = numpy.fromiter(map(codes.__getitem__, row_codes), dtype=numpy.int32).repeat(lengths)
         kinds[offset:end] = numpy.frombuffer(b''.join(encoded_kinds), dtype=numpy.int8)
         ends = numpy.cumsum(lengths, dtype=numpy.intp).reshape(-1) + offset
@@ -170,7 +170,7 @@ def _scan(
         offset = end
     lexical_rows = conn.execute('SELECT f.code, f.position, b.score FROM query_bm25 b JOIN fields f ON f.id = b.id')
     _scatter_bm25(lexical_rows, bm25, slots)
-    return Candidates(keys, concepts, kinds, cosines, bm25)
+    return Candidates(keys, concepts, kinds, similarity, bm25)
 
 
 def _vector_batches(cursor: sqlite3.Cursor, width: int) -> Iterator[tuple[list[str], list[bytes], list[bytes]]]:
@@ -222,4 +222,4 @@ def rank_page(
     )
     if vector is None:
         return rank_words(_bm25_rows(conn, manifest.build_id, page.status), words, page, FIELD_KINDS)
-    return rank_fields(_scan(conn, manifest, page.status, _query(vector)), words, page, FIELD_KINDS)
+    return rank_fields(_scan(conn, manifest, page.status, unit_query(vector)), words, page, FIELD_KINDS)

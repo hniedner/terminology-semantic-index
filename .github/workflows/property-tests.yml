@@ -1,0 +1,55 @@
+name: Property tests
+
+# Runs the property tests with many more inputs than CI does, and with a new seed for each run. It reports and gates
+# nothing: it can turn red with no change in the repository, because it has found an input that no run tried before.
+#
+# When it fails, the summary of the run holds the command that repeats it, and the log shows the reduced input under
+# "Failing test case". Fix the defect and keep that input as a regression test. In a public repository GitHub
+# disables scheduled workflows after 60 days without repository activity, and re-enabling is a manual step.
+on:
+  schedule:
+    - cron: '17 4 * * 3'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  random:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.15'] # The letters that Python knows depend on its version.
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: false
+      - run: uv sync --locked
+      # The id of the run is the seed, so running a failed job again repeats it.
+      - name: Property tests with random inputs
+        env:
+          SEED: ${{ github.run_id }}
+        run: |
+          command=(uv run --frozen pytest -m hypothesis --hypothesis-profile=random "--hypothesis-seed=$SEED")
+          {
+            echo "To repeat this run at commit $GITHUB_SHA:"
+            echo
+            echo "    UV_PYTHON=$UV_PYTHON ${command[*]}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          "${command[@]}"

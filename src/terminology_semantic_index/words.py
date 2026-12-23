@@ -1,0 +1,49 @@
+"""How a text and a query are split into words: once, for every store."""
+
+from __future__ import annotations
+
+import itertools
+import re
+import unicodedata
+
+__all__ = ['LONGEST_WORD', 'split_words']
+
+# In characters, so at most 1,020 bytes. PostgreSQL refuses a word of more than 2,046 bytes.
+LONGEST_WORD = 255
+
+_WORD = re.compile(r'[^\W_]+')
+
+
+def _form(letter: str) -> str:
+    """The usual form of a letter in lower case, such as the first of the two small sigmas."""
+    folded = letter.casefold()
+    return folded if len(folded) == 1 and not unicodedata.combining(letter) else letter
+
+
+def _plain(letter: str) -> str:
+    """The letter without its accent, if it is a Latin one with a single accent."""
+    parts = unicodedata.normalize('NFD', letter)
+    return parts[0] if len(parts) == 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
+
+
+# `lower` is enough for the letters from U+2000 on.
+_LETTERS = [chr(code) for code in range(0x80, 0x2000)]
+_FORMS = str.maketrans({letter: _form(letter) for letter in _LETTERS})
+# The blocks of combining accents. After composing, only accents that have no composed letter are left.
+_ACCENTS = itertools.chain(
+    range(0x300, 0x370), range(0x1AB0, 0x1B00), range(0x1DC0, 0x1E00), range(0x20D0, 0x2100), range(0xFE20, 0xFE30)
+)
+_PLAIN = str.maketrans({letter: _plain(letter) for letter in _LETTERS}) | dict.fromkeys(_ACCENTS)
+
+
+def split_words(text: str) -> tuple[str, ...]:
+    """The words of a text or of a query, in their order and with repetitions.
+
+    A word is a run of letters and digits, compared without case. Two forms of one letter, such as the two small sigmas,
+    are the same. A single accent on a Latin letter is ignored, and so is an accent that no composed letter has. Other
+    accents, and letters such as ``ø``, count. A run longer than ``LONGEST_WORD`` is left out.
+    """
+    composed = unicodedata.normalize('NFC', text.lower().translate(_FORMS))
+    # A dropped accent can have kept two parts of a letter apart.
+    words: list[str] = _WORD.findall(unicodedata.normalize('NFC', composed.translate(_PLAIN)))
+    return tuple(word for word in words if len(word) <= LONGEST_WORD)

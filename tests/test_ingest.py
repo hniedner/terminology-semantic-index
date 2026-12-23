@@ -47,7 +47,10 @@ def test_complete_opaque_pages_are_exposed_in_order() -> None:
 def test_release_date_is_preserved_in_the_identity_record_but_does_not_gate_pages() -> None:
     dated = replace(RELEASE, date='2026-12-01')
     pages = input_pages()
-    assert repr(dated) == "SourceRelease(source='another-vocabulary', version='bundle/26+rev:1', date='2026-12-01')"
+    assert (
+        repr(dated)
+        == "SourceRelease(source='another-vocabulary', version='bundle/26+rev:1', date='2026-12-01', retrieved_at=None)"
+    )
     with reconcile_pages(dated, pages.__getitem__) as records:
         assert list(records) == [FIRST, SECOND]
 
@@ -57,7 +60,7 @@ def test_release_repr_keeps_the_concrete_type_name() -> None:
         pass
 
     assert repr(DerivedRelease('source', 'version')).endswith(
-        ".DerivedRelease(source='source', version='version', date=None)"
+        ".DerivedRelease(source='source', version='version', date=None, retrieved_at=None)"
     )
 
 

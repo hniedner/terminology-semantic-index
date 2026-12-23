@@ -32,17 +32,22 @@ class SourceRelease:
     """The versioned identity and optional release date supplied by a source.
 
     Reconciliation compares only source and version. The date remains available
-    to consumers that write the snapshot's release metadata.
+    to consumers that write the snapshot's release metadata. ``retrieved_at`` is
+    the time at which reading the release began.
     """
 
     source: str
     version: str
     date: str | None = None
+    retrieved_at: str | None = None
 
     @override
     @recursive_repr()
     def __repr__(self) -> str:
-        return f'{type(self).__qualname__}(source={self.source!r}, version={self.version!r}, date={self.date!r})'
+        return (
+            f'{type(self).__qualname__}(source={self.source!r}, version={self.version!r}, date={self.date!r}, '
+            f'retrieved_at={self.retrieved_at!r})'
+        )
 
 
 @dataclass(frozen=True, slots=True)
