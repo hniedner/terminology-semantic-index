@@ -35,6 +35,13 @@ type Report = Mapping[str, object]
 
 _STATES: tuple[BuildState, ...] = ('building', 'complete', 'superseded', 'discarded')
 _KINDS: tuple[BuildKind, ...] = ('sample', 'production')
+# Whether a build in this state has its results; one that is discarded can have been building or complete.
+_FINISHED: dict[BuildState, tuple[bool, ...]] = {
+    'building': (False,),
+    'complete': (True,),
+    'superseded': (True,),
+    'discarded': (True, False),
+}
 # Builds whose rows are to be deleted.
 _REMOVABLE = ('superseded', 'discarded')
 
@@ -119,15 +126,14 @@ def removable(catalog: Catalog) -> list[str]:
 def start(catalog: Catalog, manifest: Manifest) -> Catalog:
     """List a new build as building."""
     _require_unfinished(manifest)
-    sources = _sources(manifest)
-    if not sources or len(sources) != len(manifest.releases):
+    if not _names_sources(manifest):
         raise IndexBuildError('A build needs at least one release, and only one of each source')
     known = catalog.builds.get(manifest.build_id)
     if known is not None:
         if known == Build(manifest=manifest):
             return catalog
         raise IndexStateError(f'Build {manifest.build_id} is listed already')
-    _require_sources(catalog, sources)
+    _require_sources(catalog, _sources(manifest))
     return _with(catalog, Build(manifest=manifest))
 
 
@@ -143,6 +149,10 @@ def _require_sources(catalog: Catalog, sources: set[str]) -> None:
 def _require_unfinished(manifest: Manifest) -> None:
     if manifest.counts is not None or manifest.embedding is not None:
         raise IndexBuildError('A build that starts has no counts and no identity of its embedding yet')
+
+
+def _names_sources(manifest: Manifest) -> bool:
+    return 0 < len(_sources(manifest)) == len(manifest.releases)
 
 
 def _named(sources: set[str]) -> str:
@@ -249,7 +259,7 @@ def _admitted(catalog: Catalog, build_id: str, ranking: str) -> Build:
 def complete_and_activate(catalog: Catalog, manifest: Manifest, *, expected: str | None) -> Catalog:
     """Publish a sample in one step, unless another build became active since ``expected`` was read.
 
-    A sample never replaces a production build.
+    An update of a sample never replaces a production build; only ``activate`` can do that.
     """
     if manifest.kind != 'sample':
         raise IndexBuildError('Only a sample is activated together with its completion')
@@ -359,8 +369,13 @@ def _with(catalog: Catalog, build: Build) -> Catalog:
 
 
 def encode(catalog: Catalog) -> str:
-    """The catalog as JSON. Equal catalogs give equal text."""
-    return json.dumps({'format': FORMAT, **asdict(catalog)}, sort_keys=True)
+    """The catalog as JSON. Equal catalogs give equal text, and no text is given that ``decode`` would refuse."""
+    document = json.dumps({'format': FORMAT, **asdict(catalog)}, sort_keys=True)
+    try:
+        _ = decode(document)
+    except IndexStorageError as error:
+        raise IndexBuildError('The changed catalog contradicts itself and is not stored') from error
+    return document
 
 
 def decode(document: str) -> Catalog:
@@ -411,16 +426,20 @@ def _build(key: str, value: object) -> Build:
         latest=_reports(key, latest),
         passing=_reports(key, passing),
     )
-    if build.manifest.build_id != key or not all(map(_passed, build.passing.values())):
+    if build.manifest.build_id != key or not _names_sources(build.manifest):
+        raise ValueError
+    if not all(map(_passed, build.passing.values())):
         raise ValueError
     _require_finished(build)
     return build
 
 
 def _require_finished(build: Build) -> None:
-    """Only a build that is or was complete has counts and an embedding; a discarded one can lack them."""
-    held = {build.manifest.counts is not None, build.manifest.embedding is not None}
-    if len(held) > 1 or (build.state != 'discarded' and held != {build.state != 'building'}):
+    """A build has counts and an embedding once it was complete, and a number only after that."""
+    finished = build.manifest.counts is not None
+    if finished != (build.manifest.embedding is not None) or finished not in _FINISHED[build.state]:
+        raise ValueError
+    if build.activation is not None and not finished:
         raise ValueError
 
 

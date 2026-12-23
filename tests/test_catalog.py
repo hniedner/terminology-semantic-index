@@ -1092,6 +1092,9 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         (('builds', B, 'manifest', 'embedding'), None),
         (('builds', bid(0x20), 'state'), 'complete'),  # it was still building
         (('builds', D, 'state'), 'building'),  # it was complete
+        (('builds', bid(0x20), 'activation'), 9),  # it is still building
+        (('builds', E, 'activation'), 9),  # discarded while building
+        (('builds', A, 'manifest', 'releases'), []),
         (('builds', E, 'manifest', 'counts'), {'records': 1, 'fields': 1, 'vectors': 1}),  # discarded while building
     ],
     ids=[
@@ -1110,6 +1113,9 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         'complete-without-embedding',
         'complete-without-both',
         'building-with-counts',
+        'building-with-a-number',
+        'discarded-unfinished-with-a-number',
+        'no-releases',
         'discarded-with-counts-only',
     ],
 )
@@ -1144,6 +1150,15 @@ def test_the_document_keeps_the_retrieval_time_and_a_count_of_zero() -> None:
     assert decode(encode(catalog)) == catalog
 
 
+def test_a_catalog_that_could_not_be_read_again_is_not_encoded() -> None:
+    begun = manifest(A)
+    counted_wrong = replace(finished(begun), counts=Counts(records=-1, fields=0, vectors=0))
+    catalog = complete(start(Catalog(), begun), counted_wrong)
+
+    with refused(IndexBuildError):
+        _ = encode(catalog)
+
+
 def test_a_number_too_large_for_a_float_is_refused_in_a_document() -> None:
     document = changed(('builds', A, 'latest', R1, 'score'), put(12345.5))
 
@@ -1173,6 +1188,10 @@ MESSAGES: dict[str, tuple[Callable[[], object], str]] = {
     'other-sources': (
         lambda: started(building(), B, releases={'mondo': '1', 'cl': '1'}),
         'The collection holds ncit, and a build of cl, mondo needs another',
+    ),
+    'unreadable': (
+        lambda: encode(replace(active(), active=None)),
+        'The changed catalog contradicts itself and is not stored',
     ),
     'report-not-json': (
         lambda: record_report(never_activated(), A, R1, report(A, score={1, 2})),
