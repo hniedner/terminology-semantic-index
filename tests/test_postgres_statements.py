@@ -93,7 +93,7 @@ class Pretended:
 
 def server(**answers: list[list[Any]]) -> Pretended:
     """A primary server with a finished build. An answer is named by its key, or by the text of a statement."""
-    totals = {'records': 2, 'fields': 3, 'vectors': 2, 'statistics': [3, 4]}
+    totals = {'records': 2, 'fields': 3, 'written': 3, 'vectors': 2, 'statistics': [3, 4]}
     usual: dict[str, list[list[Any]]] = {
         'pg_is_in_recovery': [[(False,)]],
         'to_regclass': [[(True,)]],

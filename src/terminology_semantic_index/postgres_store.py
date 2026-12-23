@@ -115,7 +115,8 @@ WITH held AS (
     FROM {records} r JOIN {fields} f ON f.record = r.number JOIN {vectors} v USING (record, position)
 )
 SELECT json_build_object(
-    'records', (SELECT count(*) FROM {records}), 'fields', held.fields, 'vectors', held.vectors, 'names', held.names,
+    'records', (SELECT count(*) FROM {records}), 'written', (SELECT coalesce(sum(r.fields), 0) FROM {records} r),
+    'fields', held.fields, 'vectors', held.vectors, 'names', held.names,
     'attributes', (SELECT sum(jsonb_array_length(a.value)) FROM {records} r CROSS JOIN jsonb_each(r.attributes) a),
     'searched', held.searched, 'words', held.words,
     'statistics', (SELECT json_build_array(count(*), sum(w.holders)) FROM {words} w)
@@ -355,7 +356,10 @@ class PostgresStore:
             self._require_open(build_id, state)
             for statement in _FINISH:
                 _ = run.run(statement)
-            _ = run.run(_FINISHED, json.dumps(_totals(run)), build_id)
+            totals = _totals(run)
+            if totals['written'] != totals['fields']:  # the records know how many fields they were given
+                raise IndexStorageError(f'Build {build_id} has lost rows before it was finished')
+            _ = run.run(_FINISHED, json.dumps(totals), build_id)
 
     def _require_open(self, build: str, state: str) -> None:
         if state == 'open' and build not in self._failed:
