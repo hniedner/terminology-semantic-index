@@ -198,6 +198,7 @@ class Copies:
         A server deletes the files of a copy later, and not if the cluster changes meanwhile. A copy that finds its old
         files is not new, so this is repeated until it is.
         """
+        files: dict[str, int] = {}
         for _ in range(_TRIES):
             self._have_replicas(0)
             _ = self.made.ask('GET', '/_cluster/health?wait_for_events=languid&timeout=60s')
