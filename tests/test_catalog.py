@@ -1277,6 +1277,10 @@ MESSAGES: dict[str, tuple[Callable[[], object], str]] = {
         lambda: start(Catalog(), manifest(A, releases={})),
         'A build needs at least one release, and only one of each source',
     ),
+    'other-policies': (
+        lambda: start(Catalog(), replace(manifest(A), profile=profile('mondo'))),
+        'The profile of a build needs a text policy for each source, and for no other',
+    ),
     'listed': (lambda: started(building(), A, 'production'), f'Build {A} is listed already'),
     'started-finished': (
         lambda: start(Catalog(), finished(manifest(A))),
