@@ -20,6 +20,7 @@ from .catalog import Counts
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .errors import StoreLockedError
 from .sqlite_errors import require_sqlite
 from .sqlite_errors import storage_errors
 from .sqlite_scan import NO_SLOT
@@ -167,7 +168,7 @@ class SqliteStore:
         for _ in range(_ATTEMPTS):
             if self._created(version, document):
                 return version
-        raise IndexStorageError('Another program uses the new file; try again', location=str(self.path))
+        raise StoreLockedError('Another program uses the new file; try again', location=str(self.path))
 
     def _created(self, version: str, document: str) -> bool:
         """Whether the file was free to become this collection."""

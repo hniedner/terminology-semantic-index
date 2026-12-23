@@ -15,6 +15,16 @@ Search by words needs no other package. Search by meaning needs NumPy, which the
 
 > **Not finished:** this is the state on the way to version 1.0.0. The [design](design.md) says what 1.0.0 will be.
 
+## Installation
+
+```bash
+pip install 'terminology-semantic-index[index]'
+```
+
+Leave out `[index]` if you only search by words. Python 3.12 or later is needed. Until 1.0.0 is on PyPI, install from the repository:
+`pip install 'terminology-semantic-index[index] @ git+https://github.com/hniedner/terminology-semantic-index'`. A driver for PostgreSQL, an HTTP
+client and the library that runs your model are yours to choose and to install.
+
 ## Example
 
 ```python
@@ -100,6 +110,8 @@ status = "state"
 ```
 
 ```python
+from terminology_semantic_index.sources import load_source, profile_of
+
 source = load_source(Path('colours.toml'))
 release = SourceRelease('colours', '2026-01')
 with Path('colours.jsonl').open('rb') as lines:
@@ -143,7 +155,8 @@ An operator can do all of this with the command [`tsi`](command.md).
 | `list_builds` | Every build with its state and evaluations, and whether this index may serve it |
 
 **An activation deletes every complete build that it does not keep**, also one that was never activated and one that waits for its
-evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one.
+evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one. To activate the
+build that is already active changes nothing, so a smaller `keep` works only from the next activation of another build on.
 
 A build is for `production`, unless you call it a `sample` with `kind='sample'`. A production build needs an [evaluation](#evaluation) that it passed with the ranking
 in use. A sample needs none, so it never takes the place of a production build: `activate` and `upsert_records` refuse it, and
@@ -251,7 +264,18 @@ that share a record are one group. With fewer than 10 groups `better` is always 
 unequal halves. A run searches the store for each question and keeps
 nothing until its end, so try it with a few questions first.
 
+The figures are not those of an evaluation, also with the same questions: questions that equal a name are left out, and each number is for one half of the rest.
+
 ## Search
+
+```python
+from terminology_semantic_index.catalog import Pin
+from terminology_semantic_index.store import Filter
+
+live = Filter(any_of={'status': ('active',)})
+first = index.search_page('colour of grass', limit=10, condition=live)
+second = index.search_page('colour of grass', limit=10, offset=10, condition=live, pin=Pin(build_id=first.manifest.build_id))
+```
 
 - **`search_page`** takes the query, a `limit`, an `offset`, a `mode` (`lexical`, `vector` or `hybrid`), a `condition` and a
   `pin`. The page holds the hits, the exact number of all matches, and the manifest of the build that answered.
@@ -263,6 +287,9 @@ nothing until its end, so try it with a few questions first.
   the build that it expects. If the build is gone, the search raises instead of answering from another one.
 - **`get_record_snapshot`** gives one record. **`verify_active`** checks the build that serves without computing a vector, for
   a readiness probe, and names the modes that can be served.
+- **Score:** a number from 0 to 1 that orders the hits of one query. It is not a probability, and not comparable between two queries: the
+  scores by words and by meaning, `lexical` and `vector`, are scaled in each search, so that the best text that was found has 1 and the weakest one 0; if all are
+  equally good, all have 1. Hybrid search adds the two with their weights. An exact match has 1. So do not cut a list at a fixed score.
 - **Order:** exact matches come first, then the score, then key and source. The same query on the same build gives the same
   pages.
 - **As JSON:** a page, a hit, a record, a snapshot, a readiness and a manifest have `to_dict`, and `from_dict` on their class reads it back, so
@@ -307,6 +334,27 @@ provider's identity with every build and compares it:
   instruction for queries. A change of it is a change of `revision`, so it needs a new build and
   a new calibration.
 
+**A provider** is a class with `EmbeddingProvider` as its base, which gives `similarity`, `embed_query` and the rest their defaults:
+
+```python
+from sentence_transformers import SentenceTransformer
+
+from terminology_semantic_index.embeddings import EmbeddingProvider
+
+
+class Encoder(EmbeddingProvider):
+    name = 'sentence-transformers'
+    model = 'example/medical-names'
+    revision = '4f2c81d with mean pooling, 512 tokens'
+
+    def __init__(self):
+        self.loaded = SentenceTransformer(self.model, revision='4f2c81d')
+        self.loaded.max_seq_length = 512
+
+    def embed(self, texts):
+        return self.loaded.encode(list(texts)).tolist()
+```
+
 **Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
 found by meaning. The package neither cuts nor refuses such a text. A provider that can tell overrides two things:
 
@@ -314,11 +362,11 @@ found by meaning. The package neither cuts nor refuses such a text. A provider t
 - **`longest_input`** names the limit in your words, such as `512 tokens`.
 
 ```python
-class Encoder(EmbeddingProvider):
+class Encoder(EmbeddingProvider):  # and what is above
     longest_input = '512 tokens'
 
     def shortened(self, texts):
-        return [len(self.tokenizer.encode(text)) > 512 for text in texts]
+        return [len(self.loaded.tokenizer.encode(text)) > 512 for text in texts]
 ```
 
 The manifest then says for each embedded kind how many texts were shortened: `{"limit": "512 tokens", "kinds": {"name": 0, "definition": 41}}`. Many shortened names

@@ -18,8 +18,8 @@ This page lists what an application must supply, what stays the same after versi
 3. **An evaluation set** for this terminology, model and ranking. The package has none. If operators
    can choose the model, they must also be able to supply its set: without one, a production
    build cannot be activated.
-4. **Error handling:** `IndexStorageError` means that the store cannot be used, or that another
-   connection locks it at the moment. Its `location` names the file or schema. Its message can hold a path;
+4. **Error handling:** `IndexStorageError` means that the store cannot be used. If another connection locks it at
+   the moment, it is a `StoreLockedError`, and the same call can succeed later. Its `location` names the file or schema. Its message can hold a path;
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md#search) gives measured
    times. A search that runs cannot be cancelled, so a timeout does not stop its work.

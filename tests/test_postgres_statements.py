@@ -352,3 +352,12 @@ def test_a_lock_has_a_code_of_its_own_because_it_is_worth_another_try(driver: st
         _ = PostgresStore(pretended.connect, 'terms').read_catalog()
 
     assert refused.value.code == code
+
+
+def test_a_lock_on_the_tables_of_a_build_keeps_its_code_after_the_look_whether_the_build_is_there() -> None:
+    pretended = server(**{'LOCK TABLE': [[failed('55P03', 'psycopg')]]})
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = store_on(pretended).counts(BUILD)
+
+    assert refused.value.code == 'store_locked'

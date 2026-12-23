@@ -1018,17 +1018,24 @@ def test_a_collection_is_not_created_without_its_log(
         with pytest.raises(IndexStorageError, match=r'^Another program uses the new file; try again \(') as raised:
             _ = store.replace_catalog('{}', None)
 
-    assert raised.value.location == str(store.path)
+    assert (raised.value.location, raised.value.code) == (str(store.path), 'store_locked')
     assert store.read_catalog() is None
     assert store.replace_catalog('{}', None) == store.catalog_version()
 
 
-def test_another_failure_of_a_new_file_is_a_storage_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ('result', 'code'), [(sqlite3.SQLITE_IOERR, 'storage'), (sqlite3.SQLITE_PROTOCOL, 'store_locked')]
+)
+def test_another_failure_of_a_new_file_is_a_storage_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: int, code: str
+) -> None:
     store = SqliteStore(tmp_path / 'index.sqlite3')
-    monkeypatch.setattr(sqlite3, 'connect', refusing_the_log_mode(sqlite3.SQLITE_IOERR))
+    monkeypatch.setattr(sqlite3, 'connect', refusing_the_log_mode(result))
 
-    with pytest.raises(IndexStorageError, match='refused'):
+    with pytest.raises(IndexStorageError, match='refused') as raised:
         _ = store.replace_catalog('{}', None)
+
+    assert raised.value.code == code
 
 
 # Several users of one file. No test waits: a connection that finds the file locked gives up at once.
