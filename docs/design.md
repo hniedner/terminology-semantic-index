@@ -186,8 +186,8 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
 4. A filter removes records before candidates are chosen.
 5. The total is the number of records that match the filter. In lexical mode it is the number of those that also hold
    at least one word of the query in a text that is searched by words, or have the query as their exact name. Words
-   are joined by "or", in every store: so a record matches exactly if one of its fields does. In a store without a
-   window, the total equals the records that can be paged. A blank query in lexical mode has the total 0.
+   are joined by "or", in every store: so a record matches exactly if one of its fields does. In a store whose
+   window is "all", the total equals the records that can be paged. A blank query in lexical mode has the total 0.
 6. **Similarity** is the plain cosine or dot product, larger for closer texts. A store converts what its database
    returns: OpenSearch gives `(2 - d) / 2` for a cosine distance, and pgvector a distance or a negative product. A
    zero vector has the similarity 0, as today; a store that cannot hold one keeps the field without a vector, and `counts`
@@ -203,8 +203,8 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    these are all matching fields. Without a filter, today's scores do not change. With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page beyond the window is refused.
-10. A word is a run of letters and digits, compared without case, without accents and without stemming, as
-    SQLite does today. The engine limits the length of a query. Each store sets its own analyser or text
+10. A word is a run of letters and digits, compared without case, without accents on Latin letters and
+    without stemming, as SQLite does today. Accents of other scripts, such as Greek, count. The engine limits the length of a query. Each store sets its own analyser or text
     configuration to match and limits the number of words it searches. Databases disagree about single
     characters, so the conformance suite asks the running store which characters split a word, as the SQLite tests
     do today.
@@ -345,7 +345,8 @@ records = "concepts"
 - **Validation is strict.** Unknown keys, a wrong type at a path and a missing required text are refused, and the
   error names the path and the record. A path that is absent, null or blank gives no text, because sources can contain
   such entries. `format`, `source`, `key`, `text_policy` and one `[[text]]` are required; everything else is optional. A
-  section that is present needs all its keys, except `date` and the flags. A
+  section that is present needs all its keys, except `date`, the flags and one of the two entries of
+  `[must_equal]`. A
   record without a key, or whose key does not match `key_pattern` as a whole, is refused.
 - **Reading:** records come from JSON Lines files or from pages of JSON over HTTP. An address can
   contain `{release}`, `{offset}` and `{size}`, and nothing else is replaced. Inserted values are percent-encoded.
