@@ -201,12 +201,7 @@ def _lexical(
     return lexical
 
 
-<<<<<<< HEAD
-def _products(matrix: Array[np.float32], query: Array[np.float32]) -> Array[np.float32]:
-||||||| 9e3d2cb
-=======
 def _products(matrix: np.ndarray[tuple[int, int], np.dtype[np.float32]], query: Array[np.float32]) -> Array[np.float32]:
->>>>>>> origin/main
     """The dot product of each row on its own.
 
     ``matrix @ query`` gives the last bits of a row by its place and the number of rows, so equal vectors would not tie.
