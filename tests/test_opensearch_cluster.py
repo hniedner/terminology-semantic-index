@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 import random
 import re
-import time
 from typing import Any
 from typing import override
 from urllib.parse import quote
@@ -47,6 +46,7 @@ from terminology_semantic_index.opensearch_store import OpenSearchStore
 
 VARIABLE = 'TSI_TEST_OPENSEARCH_CLUSTER'
 PASSWORD = 'Only-4-the-tests!'  # noqa: S105 - of a server that is thrown away
+_TRIES = 20
 DESIGN = Path(__file__).parent.parent / 'docs' / 'design.md'
 
 pytestmark = pytest.mark.skipif(not os.environ.get(VARIABLE), reason=f'{VARIABLE} names no cluster')
@@ -193,22 +193,24 @@ class Copies:
         return found
 
     def make_the_second_again(self) -> None:
-        """Delete a copy with its files and let the server make a new one from the other."""
-        replicas = f'/{self.index}/_settings'
-        _ = self.made.ask('PUT', replicas, {'index': {'number_of_replicas': 0}})
-        deadline = time.monotonic() + 60
-        while len(self.files()) > 1:
-            assert time.monotonic() < deadline, 'the server did not delete the files of the copy'
-        _ = self.made.ask('PUT', replicas, {'index': {'number_of_replicas': 1}})
-        _ = self.settled()
-        copies = self.made.ask('GET', f'/{self.index}/_recovery')[self.index]['shards']
-        [files] = [copy['index']['files'] for copy in copies if not copy['primary']]
-        assert files['recovered'] > 0 and files['reused'] == 0, files
+        """Give up a copy and let the server make it new from the other.
 
-    def files(self) -> list[object]:
-        """The copies on the disks of the nodes, also of one that the index does not have any more."""
-        stores = self.made.ask('GET', f'/{self.index}/_shard_stores?status=green,yellow,red')
-        return stores['indices'][self.index]['shards']['0']['stores']
+        A server deletes the files of a copy later, and not if the cluster changes meanwhile. A copy that finds its old
+        files is not new, so this is repeated until it is.
+        """
+        for _ in range(_TRIES):
+            self._have_replicas(0)
+            _ = self.made.ask('GET', '/_cluster/health?wait_for_events=languid&timeout=60s')
+            self._have_replicas(1)
+            _ = self.settled()
+            copies = self.made.ask('GET', f'/{self.index}/_recovery')[self.index]['shards']
+            [files] = [copy['index']['files'] for copy in copies if not copy['primary']]
+            if files['recovered'] > 0 and files['reused'] == 0:
+                return
+        pytest.fail(f'The copy was never made from the files of the other: {files}')
+
+    def _have_replicas(self, number: int) -> None:
+        _ = self.made.ask('PUT', f'/{self.index}/_settings', {'index': {'number_of_replicas': number}})
 
 
 def played(store: OpenSearchStore, words: list[str], vector: Sequence[float]) -> tuple[object, ...]:

@@ -451,7 +451,7 @@ jobs:
       - name: Tests, of which none may be skipped
         run: |
           uv run --frozen pytest tests/test_opensearch_cluster.py | tee result.txt
-          tail -1 result.txt | grep -E '^[= ]*[0-9]+ passed in '
+          tail -1 result.txt | grep -E '^[= ]*[0-9]+ passed(, [0-9]+ warnings?)? in '
       - if: failure()
         run: for node in one two; do docker logs "$node" 2>&1 | tail -40; done
 
