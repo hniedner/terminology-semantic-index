@@ -44,7 +44,7 @@ vector_weight = 0.45
 - **PostgreSQL:** `kind = "postgresql"`, `schema = "..."` and `connect = "package.module:function"`, without `path`.
 - **OpenSearch:** `kind = "opensearch"`, `prefix = "..."` and `send = "package.module:function"`, without `path`.
 - **No secrets:** the functions get their own credentials. An unknown key is refused by its name, without its value.
-- **The model stays out of an incident:** only `check`, `build`, `sample`, `rebuild` and `evaluate` import the module of the provider.
+- **The model stays out of an incident:** only `check`, `build`, `sample`, `rebuild`, `evaluate` and `compare` import the module of the provider.
   So it needs a module of its own, with no other function of the file in it or below it, and the module of `connect` or
   `send` must not import the model.
 - **The file is as trusted as code**, because it names functions that are run.
@@ -70,9 +70,11 @@ used as they are, like the arguments of the same name in Python.
 | `build` | `--sample`, and the records as below | The new build, which is not active |
 | `binding` | build id | The model, profile and ranking that an evaluation set for the build has to name |
 | `evaluate` | build id | The report |
+| `compare` | build id, `--questions FILE`, `--final` | Other rankings on the build, [measured with your questions](index.md#comparing-rankings) |
 | `activate` | build id, `--keep N` | The active build, and builds that are not yet removed |
 | `rollback` | build id of the build to leave | The same |
 | `discard` | build id | `null` |
+| `export` | build id, `--to FOLDER` | The folder with [the embedded texts and their vectors](index.md#vectors-for-other-programs), and the manifest |
 | `rebuild` | build id | The new build, with the same records and the model of the file |
 | `sample` | the records as below | The sample, which is active |
 
@@ -90,7 +92,7 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
 | --- | --- |
 | 0 | Success, also if superseded builds are not yet removed |
 | 1 | An unexpected error, with a traceback before the last line |
-| 2 | A wrong call, deployment file, source file or evaluation set |
+| 2 | A wrong call, deployment file, source file, evaluation set or file of questions |
 | 3 | A store that is missing, locked, damaged or of an unsupported schema, or a change that lost the race ten times |
 | 4 | A failure in a function of yours. The message names the function and its error; for `connect` only the type of the error, because its text can hold a password. The details say how the function is called |
 | 5 | A refusal by a rule: no build is active, a build is not admitted, a record does not fit, and so on |

@@ -6,6 +6,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from itertools import chain
 from typing import TYPE_CHECKING
+from typing import Literal
 from typing import cast
 
 from .arrays import load_numpy
@@ -35,10 +36,11 @@ if TYPE_CHECKING:
     from .fusion import Mode
     from .fusion import Ranked
     from .fusion import Ranking
+    from .store import Candidates
     from .store import Filter
     from .store import Store
 
-__all__ = ['Query', 'find_page', 'find_record', 'read_payload']
+__all__ = ['Query', 'Search', 'find_page', 'find_record', 'read_payload']
 
 MAX_QUERY_LENGTH = 10_000
 # The owner-approved 64-word prefix bounds the work of a word search, not the vector input.
@@ -96,7 +98,7 @@ def find_page(
 ) -> tuple[tuple[Hit, ...], int]:
     """The hits of the page and the number of all records that match."""
     _require_answerable(store, manifest, query)
-    search = _Search(store, manifest, query)
+    search = Search(store, manifest, query)
     if query.mode == 'lexical':
         ranked, total = search.by_words()
     elif provider is None:
@@ -115,12 +117,14 @@ def _require_answerable(store: Store, manifest: Manifest, query: Query) -> None:
 
 
 @dataclass(frozen=True, slots=True)
-class _Search:
+class Search:
+    """What one query asks the store."""
+
     store: Store
     manifest: Manifest
     query: Query
 
-    def _exact(self) -> Mapping[RecordId, int]:
+    def exact(self) -> Mapping[RecordId, int]:
         name = name_key(self.query.text)
         return self.store.exact(self.manifest.build_id, name, self.query.condition) if name else {}
 
@@ -129,7 +133,7 @@ class _Search:
 
     def by_words(self) -> tuple[list[Ranked], int]:
         words, build_id, condition = self._words(), self.manifest.build_id, self.query.condition
-        exact = self._exact()  # before the fields, because a store is asked nothing while it is read
+        exact = self.exact()  # before the fields, because a store is asked nothing while it is read
         if not words:
             return rank_matches((), exact, self.query.span)
         with closing(self.store.words(build_id, words, condition)) as fields:
@@ -141,14 +145,18 @@ class _Search:
     def by_vector(self, provider: EmbeddingProvider, ranking: Ranking) -> tuple[list[Ranked], int]:
         _ = load_numpy()  # before the model computes anything for a search that cannot be answered
         build_id, condition = self.manifest.build_id, self.query.condition
-        mode, words = ('hybrid', self._words()) if self.query.mode == 'hybrid' else ('vector', ())
-        fields = self.store.candidates(build_id, words, self._vector(provider), condition)
-        page = rank_candidates(fields, self._exact(), ranking, mode, self.query.span)
+        mode = 'hybrid' if self.query.mode == 'hybrid' else 'vector'
+        fields = self.candidates(mode, self.vector(provider))
+        page = rank_candidates(fields, self.exact(), ranking, mode, self.query.span)
         if self.store.window is None:
             return page, len(fields.records)
         return page, self.store.total(build_id, None, None, condition)
 
-    def _vector(self, provider: EmbeddingProvider) -> bytes:
+    def candidates(self, mode: Literal['vector', 'hybrid'], vector: bytes) -> Candidates:
+        words = self._words() if mode == 'hybrid' else ()
+        return self.store.candidates(self.manifest.build_id, words, vector, self.query.condition)
+
+    def vector(self, provider: EmbeddingProvider) -> bytes:
         vector = vector_bytes(provider.embed_query(self.query.text))
         if self.manifest.embedding is None or len(vector) != 4 * self.manifest.embedding.dimensions:
             raise IndexCompatibilityError('The vector of the query has another width than those of the build')

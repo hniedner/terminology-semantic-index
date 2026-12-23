@@ -139,6 +139,7 @@ A store implements these operations and nothing else:
 | `counts(build)` | Records, fields and vectors as a search would find them |
 | `read(build, ids)` | The stored records, without the missing ones |
 | `scan(build)` | Every record with its fields in the order of key and source, without words and vectors, for a rebuild |
+| `embedded(build)` | Every field that has a vector, with it, in the same order, for other programs |
 | `exact(build, name, filter)` | Records with a field that equals the name, and the kind of that field |
 | `words(build, words, filter)` | For lexical mode, which needs no NumPy: record, kind and lexical score of the fields that hold a word |
 | `candidates(build, words, vector, filter)` | For vector and hybrid mode, as arrays, not objects: record, kind, lexical score and similarity of every field of the candidate records |
@@ -479,12 +480,15 @@ the index is opened:
 | `rebuild` | build id | Manifest |
 | `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |
 | `evaluate` | build id, evaluation set | Report |
+| `read_vectors` | build id | Every embedded text with its vector |
+| `export_vectors` | build id, a new folder | Manifest |
+| `compare` | build id, questions, `final` | Report on other rankings; nothing is stored |
 | `activate` | build id, keep | Manifest, and the builds that are not yet removed |
 | `rollback` | build id to leave | The same |
 | `discard_build` | build id | Nothing |
 | `load_source` | A path | Source configuration with its profile |
 | `read_pages`, `read_lines` | A source configuration, and the function `fetch`, or a file with its release version and, if known, its retrieval time | Release and records |
-| `load_set` | A path | Evaluation set |
+| `load_set`, `load_questions` | A path | Evaluation set, questions |
 
 **Rollback** names the build to leave, so that a repeated call is harmless:
 
@@ -508,7 +512,7 @@ sample update keeps the earlier of the two times, or none if one is missing.
 `python -P -m terminology_semantic_index` does the same where the command is not on the path; without `-P`, Python itself adds the current directory to the import
 path. The command contains no rules: each step is one call of the public API; `build`, `sample` and `evaluate` first
 read their files or pages with it. It uses only the standard library; vector
-search and an evaluation need NumPy.
+search, an evaluation and a comparison need NumPy.
 
 | Step | Further arguments | Uses | Result |
 | --- | --- | --- | --- |
@@ -522,6 +526,8 @@ search and an evaluation need NumPy.
 | `sample` | `--records`, `--release` and `--retrieved` as for `build` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
 | `rebuild` | build id | Connection, provider | The new build with its id |
 | `evaluate` | build id | Connection, provider | The report, also if it did not pass |
+| `export` | build id, `--to FOLDER` | Connection | The folder and the manifest |
+| `compare` | build id, `--questions FILE`, `--final` | Connection, provider | The report on other rankings |
 
 ```toml
 format = 1
@@ -577,7 +583,7 @@ vector_weight = 0.45
 | --- | --- |
 | 0 | Success, also if superseded builds are not yet removed |
 | 1 | An unexpected error |
-| 2 | A wrong call, deployment file, source file or evaluation set |
+| 2 | A wrong call, deployment file, source file, evaluation set or file of questions |
 | 3 | A store that is missing, locked, damaged or of an unsupported schema, or a change that lost the race ten times |
 | 4 | A failure in a function of the operator |
 | 5 | A refusal by a rule, also of a record or page that does not fit, if no build is active, an evaluation did not pass or a mode cannot be served |
@@ -689,8 +695,8 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   - Address, credentials, TLS, signature, time limits and the repetition of a request without an answer belong to it. A
     request may be repeated soon after: a document has the same id each time and one that is there stays, and an index and the catalog
     say which call made them. A creation that arrives after the build was removed leaves an empty index that no catalog names.
-- **Rights** in the terms of OpenSearch's security plugin. Every check of the store passes with them in CI, on two nodes of 3.10.1. A trial on
-  2.19.0 and 3.10.1 showed that a step fails without any one of those on the indexes. No request holds a wildcard.
+- **Rights** in the terms of OpenSearch's security plugin. On 2.19.0 and 3.10.1 these were enough, and without any of those on the
+  indexes a step failed. No request holds a wildcard.
 
   | Role | On the cluster | On `<prefix>-*` |
   | --- | --- | --- |
@@ -718,7 +724,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 - **Search** compares every vector that passes the filter, in a script of the store with 64-bit numbers. The function of the
   plugin is faster, but on 3.10.1 it gave scores that differed by up to 2e-7 while the server warmed up, and so could move a
   record to another page. A similarity comes back with an error of about 1e-7, or that part of a dot product above 1. Records that
-  are closer to each other than that can count as equal, and are then ordered by key and source.
+  are closer to each other than that count as equal and are ordered by key and source.
 - **Window:** 1,000 records by words and 1,000 by vector. The first 1,000 records of a search can be paged.
 - **Long texts:** names and values of attributes are stored as SHA-256 beside the text, because OpenSearch indexes no value of more
   than 32,766 bytes.

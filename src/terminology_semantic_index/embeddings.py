@@ -25,13 +25,15 @@ class EmbeddingProvider(ABC):
     ``revision`` stands for everything else that changes a vector: the weights and how they are used, such as pooling,
     normalisation, maximum length, precision, or a prefix or instruction for records or queries. It is None when it is
     not known. ``similarity`` is how two vectors of the model are compared. The index changes no vector: a model that
-    needs vectors of the length 1 for ``dot`` has to give such vectors.
+    needs vectors of the length 1 for ``dot`` has to give such vectors. ``longest_input`` is what the model takes of a
+    text at most, in words such as ``512 tokens``, for the report of ``shortened``.
     """
 
     name: str
     model: str
     revision: str | None = None
     similarity: Similarity = 'cosine'
+    longest_input: str | None = None
 
     @abstractmethod
     def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
@@ -43,6 +45,13 @@ class EmbeddingProvider(ABC):
         if len(vectors) != 1:
             raise IndexCompatibilityError('Embedding provider returned an unexpected query vector count')
         return vectors[0]
+
+    def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:  # noqa: ARG002  # pyright: ignore[reportUnusedParameter] - for those who override it
+        """For each text whether the model takes only a part of it, or None if that is not known, as by default.
+
+        A build asks with exactly the texts that it embeds, in the same order, and counts the answers in its manifest.
+        """
+        return None
 
 
 class HashingEmbeddingProvider(EmbeddingProvider):

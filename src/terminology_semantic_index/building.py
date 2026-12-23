@@ -2,16 +2,22 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import asdict
 from dataclasses import dataclass
+from dataclasses import field
 from dataclasses import replace
 from itertools import batched
 from itertools import chain
+from itertools import compress
 from itertools import islice
 from typing import TYPE_CHECKING
 
 from .catalog import Counts
 from .catalog import Embedding
+from .catalog import Shortened
 from .embeddings import SIMILARITIES
+from .entries import embedded_kinds
 from .entries import embedded_texts
 from .entries import store_row
 from .errors import IndexBuildError
@@ -92,10 +98,14 @@ class _Writer:
     fields: int = 0
     vectors: int = 0
     words_left_out: int = 0
+    # The kinds of the texts that the model shortened, or None once the provider could not say it.
+    shortened: Counter[int] | None = field(default_factory=Counter[int])
 
     def add(self, batch: Sequence[Entry]) -> None:
         texts = [embedded_texts(entry, self.manifest.profile) for entry in batch]
-        vectors = _embed(self.provider, list(chain.from_iterable(texts)))
+        flat = list(chain.from_iterable(texts))
+        vectors = _embed(self.provider, flat)
+        self._count_shortened(batch, _asked(self.provider, flat))
         self._begin(embedding_of(self.provider, len(vectors[0])))
         packed = iter([vector_bytes(vector) for vector in vectors])
         rows = [self._row(entry, list(islice(packed, len(own)))) for entry, own in zip(batch, texts, strict=True)]
@@ -103,6 +113,23 @@ class _Writer:
         self.records += len(rows)
         self.fields += sum(len(row.fields) for row in rows)
         self.vectors += len(vectors)
+
+    def _count_shortened(self, batch: Iterable[Entry], answers: Sequence[bool] | None) -> None:
+        if answers is None:
+            self.shortened = None
+        if answers is not None and self.shortened is not None:
+            kinds = chain.from_iterable(embedded_kinds(entry, self.manifest.profile) for entry in batch)
+            self.shortened.update(compress(kinds, answers))
+
+    def _all_shortened(self) -> Shortened | None:
+        if self.shortened is None:
+            return None
+        kinds = {
+            kind.name: self.shortened[number]
+            for number, kind in enumerate(self.manifest.profile.kinds)
+            if kind.embedded
+        }
+        return Shortened(limit=self.provider.longest_input, kinds=kinds)
 
     def _row(self, entry: Entry, vectors: Sequence[bytes]) -> RecordRow:
         row, left_out = store_row(entry, self.manifest.profile, vectors)
@@ -123,6 +150,7 @@ class _Writer:
             counts=Counts(records=self.records, fields=self.fields, vectors=self.vectors),
             embedding=self.embedding,
             words_left_out=self.words_left_out,
+            shortened=self._all_shortened(),
         )
 
 
@@ -141,7 +169,21 @@ def write_build(
     collection.store.finish(manifest.build_id)
     finished = writer.finished()
     collection.require_rows(finished)
+    if finished.shortened is not None and any(finished.shortened.kinds.values()):
+        collection.notify('index_texts_shortened', {'build_id': manifest.build_id, **asdict(finished.shortened)})
     return finished
+
+
+def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:
+    """Which of the texts the model shortened, if the provider can say it."""
+    answers = provider.shortened(texts)
+    if answers is None:
+        return None
+    if len(answers) != len(texts):
+        raise IndexCompatibilityError(
+            'Embedding provider answered for an unexpected number of texts whether they are shortened'
+        )
+    return [bool(answer) for answer in answers]
 
 
 def _create(collection: Collection, manifest: Manifest, embedding: Embedding) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
@@ -30,6 +31,8 @@ from .catalog import record_report
 from .catalog import rollback
 from .catalog import start
 from .collection import Collection
+from .comparison import Measured
+from .comparison import compare_rankings
 from .entries import prepare
 from .errors import IndexBuildError
 from .errors import IndexCapabilityError
@@ -42,6 +45,8 @@ from .evaluation import binding
 from .evaluation import expected_records
 from .evaluation import report_of
 from .evaluation import require_same_binding
+from .exporting import embedded_texts_of
+from .exporting import write_vectors
 from .fusion import MODES
 from .fusion import Ranking
 from .ingest import utc_now
@@ -67,6 +72,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from collections.abc import Mapping
     from collections.abc import Sequence
+    from pathlib import Path
 
     from .catalog import Build
     from .catalog import BuildKind
@@ -74,6 +80,8 @@ if TYPE_CHECKING:
     from .embeddings import EmbeddingProvider
     from .entries import Entry
     from .evaluation_sets import EvaluationSet
+    from .evaluation_sets import Questions
+    from .exporting import EmbeddedText
     from .fusion import Mode
     from .ingest import SourceRecord
     from .ingest import SourceRelease
@@ -389,6 +397,26 @@ class SemanticIndex:
             raise _other_vectors(base.build_id)
         return replace(manifest, releases=_merged(base.releases, manifest.releases))
 
+    def read_vectors(self, build_id: str) -> Generator[EmbeddedText]:
+        """Every embedded text of a complete build with its vector, in the order of key and source, and then as written.
+
+        In a build for the cosine each vector has the length 1, or 0 if the model gave zeros; one for the dot product
+        is as the model gave it. Needs NumPy, but no model. The generator raises at its end if the build was removed or
+        has lost a vector meanwhile, so wait for the end before you rely on what it gave.
+        """
+        _ = load_numpy()
+        build = find_complete(self._collection.read(), build_id)
+        self._collection.require_rows(build.manifest)
+        yield from embedded_texts_of(self.store, build.manifest)
+        self._require_kept(build_id)
+
+    def export_vectors(self, build_id: str, folder: Path) -> Manifest:
+        """Write what ``read_vectors`` gives into a new folder, which appears only when it is complete."""
+        manifest = deepcopy(find_complete(self._collection.read(), build_id).manifest)
+        with closing(self.read_vectors(build_id)) as texts:
+            write_vectors(folder, manifest, texts)
+        return manifest
+
     def evaluation_binding(self, build_id: str) -> dict[str, object]:
         """What a set has to name to be valid for this build with the ranking of this index.
 
@@ -412,13 +440,34 @@ class SemanticIndex:
         build, ranking = find_complete(self._collection.read(), build_id), self._identity
         self._require_model_of(build.manifest)
         require_same_binding(judged, build.manifest, ranking)
-        held = self._read(build, lambda: self.store.read(build_id, expected_records(judged)))
+        held = self._read(build, lambda: self.store.read(build_id, expected_records(judged.judgments)))
         report = report_of(judged, build.manifest, ranking, held, partial(self._answered, build_id))
-        if self._identity != ranking:
-            raise IndexStateError('The ranking changed during the evaluation; repeat it')
+        self._require_same_ranking(ranking)
         if judged.test_only and build.manifest.kind == 'production':
             return report
         return self._recorded(build_id, ranking, report, judged.version)
+
+    def _require_same_ranking(self, ranking: str) -> None:
+        if self._identity != ranking:
+            raise IndexStateError('The ranking changed during the evaluation; repeat it')
+
+    def compare(self, build_id: str, questions: Questions, *, final: bool = False) -> dict[str, object]:
+        """Measure other weights, each score alone and reciprocal rank fusion on a complete build. Stores nothing.
+
+        Half of the questions choose the best ranking. The other half is not ranked unless ``final`` is true, and then
+        says whether the chosen one is better than that of this index, with an interval. Look at it once: after that no
+        questions are left that are new. ``comparison.difference`` compares the reports of two builds.
+
+        ``IndexEvaluationError`` with the code ``too_few_questions`` if a half that is needed has none.
+        """
+        provider = self._require_provider()
+        _ = load_numpy()
+        build, ranking = find_complete(self._collection.read(), build_id), self._identity
+        self._require_model_of(build.manifest)
+        measured = Measured(self.store, build.manifest, self.ranking, provider)
+        report = self._read(build, lambda: compare_rankings(measured, questions, final=final))
+        self._require_same_ranking(ranking)
+        return report
 
     def _answered(self, build_id: str, mode: Mode, query: str) -> list[RecordId]:
         page = self.search_build(build_id, query, limit=DEPTH, mode=mode)

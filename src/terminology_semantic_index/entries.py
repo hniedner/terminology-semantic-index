@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from .profile import Profile
     from .profile import TextKind
 
-__all__ = ['Entry', 'embedded_texts', 'prepare', 'store_row']
+__all__ = ['Entry', 'embedded_kinds', 'embedded_texts', 'prepare', 'store_row']
 
 # A key in a message: whole, or without its middle, because a wrong one can be a whole document.
 _shown = Repr(maxstring=200).repr
@@ -152,6 +152,11 @@ def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, ...
 def embedded_texts(entry: Entry, profile: Profile) -> list[str]:
     """The texts of the entry that need a vector, in their order."""
     return [text for number, text in entry.texts if profile.kinds[number].embedded]
+
+
+def embedded_kinds(entry: Entry, profile: Profile) -> list[int]:
+    """The positions of the kinds of ``embedded_texts``."""
+    return [number for number, _ in entry.texts if profile.kinds[number].embedded]
 
 
 def store_row(entry: Entry, profile: Profile, vectors: Sequence[bytes]) -> tuple[RecordRow, int]:
