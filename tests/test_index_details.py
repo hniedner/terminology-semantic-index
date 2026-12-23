@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import replace
 import sys
+from typing import TYPE_CHECKING
 from typing import cast
 from typing import override
 
@@ -45,9 +46,14 @@ from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
+from terminology_semantic_index.sqlite_store import SqliteStore
+from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.words import LONGEST_WORD
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 OTHER = 'other-source'
 BOTH = replace(PROFILE, policies={SOURCE: TextPolicy(name='p'), OTHER: TextPolicy(name='p')})
@@ -355,7 +361,7 @@ def test_a_build_that_is_completed_while_the_list_is_made_is_not_called_abandone
         @override
         def is_abandoned(self, build_id: str) -> bool | None:
             edit(database, lambda _: finished)
-            return True
+            return build_id in finished.builds
 
     (status,) = SemanticIndex(Completing(database)).list_builds()
 
@@ -425,9 +431,56 @@ def test_a_complete_build_that_the_store_no_longer_has_is_damage(step: str) -> N
 
 def test_a_sample_of_an_unknown_revision_is_not_embedded_for_an_update_with_a_known_one() -> None:
     database, model = Database('m'), Model()
-    _ = opened(MemoryStore(database), Model(revision=None)).upsert_records(records(), [RELEASE], PROFILE)
+    sample = opened(MemoryStore(database), Model(revision=None)).upsert_records(records(), [RELEASE], PROFILE)
 
-    with pytest.raises(IndexCompatibilityError, match='rebuild'):
+    with pytest.raises(IndexCompatibilityError, match=f'^Sample {sample.build_id} has vectors of another model'):
         _ = opened(MemoryStore(database), model).upsert_records([record('C9', 'delta')], [RELEASE], PROFILE)
 
     assert model.calls == 0
+
+
+def test_a_sample_is_not_extended_with_vectors_of_another_width() -> None:
+    database = Database('m')
+    sample = opened(MemoryStore(database), Model(8, model='m')).upsert_records(records(), [RELEASE], PROFILE)
+
+    with pytest.raises(IndexCompatibilityError, match=f'^Sample {sample.build_id} has vectors of another model'):
+        _ = opened(MemoryStore(database), Model(16, model='m')).upsert_records(records(), [RELEASE], PROFILE)
+
+    assert set(read(MemoryStore(database)).builds) == {sample.build_id}
+
+
+def test_a_query_vector_of_another_width_is_refused() -> None:
+    database = Database('m')
+    _ = served(opened(MemoryStore(database), Model(8, model='m')))
+
+    with pytest.raises(IndexCompatibilityError, match='another width'):
+        _ = opened(MemoryStore(database), Model(16, model='m')).search_page('alpha')
+
+
+def test_the_store_prepares_the_attributes_of_the_profile() -> None:
+    database = Database('m')
+    build_id = built(opened(MemoryStore(database))).build_id
+
+    assert database.builds[build_id].layout.attributes == ('status',)
+
+
+@pytest.mark.parametrize('key', ['\ud800', 'C1\0'])
+def test_a_key_that_no_store_can_hold_belongs_to_no_record(tmp_path: Path, key: str) -> None:
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    _ = served(index)
+
+    assert index.get_record_snapshot(key).record is None
+
+
+def test_a_build_that_someone_removes_while_it_is_activated_is_gone_and_not_damaged() -> None:
+    database = Database('m')
+    build_id = built(opened(MemoryStore(database))).build_id
+
+    class Late(MemoryStore):
+        @override
+        def counts(self, build_id: str) -> catalog.Counts:
+            SemanticIndex(MemoryStore(database)).discard_build(build_id)
+            return super().counts(build_id)
+
+    with pytest.raises(BuildGoneError):
+        _ = SemanticIndex(Late(database)).activate(build_id)

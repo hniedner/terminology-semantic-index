@@ -297,7 +297,6 @@ class SemanticIndex:
         A build that fails or is interrupted is discarded. After an interrupt in the very last moment the list can hold
         it as complete; the next activation removes it, like every other build that is not activated.
         """
-        _ = self._require_provider()
         manifest = _new_manifest(releases, profile, kind)
         entries = _nonempty(prepare(record, manifest.profile) for record in records)
         _, after = self._build(manifest, entries, complete)
@@ -306,7 +305,7 @@ class SemanticIndex:
     def _build(
         self, manifest: Manifest, entries: Iterable[Entry], publish: Callable[[Catalog, Manifest], Catalog]
     ) -> tuple[Catalog, Catalog]:
-        """The catalog before and after ``publish``, the last step."""
+        """Write the entries, and give the catalog before and after ``publish``, the last step."""
         provider, collection = self._require_provider(), self._collection
         with self.store.lease(manifest.build_id):
             collection.tidy()
