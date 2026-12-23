@@ -689,8 +689,8 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   - Address, credentials, TLS, signature, time limits and the repetition of a request without an answer belong to it. A
     request may be repeated soon after: a document has the same id each time and one that is there stays, and an index and the catalog
     say which call made them. A creation that arrives after the build was removed leaves an empty index that no catalog names.
-- **Rights** in the terms of OpenSearch's security plugin. Every check of the store passes with them in CI, on two nodes of 3.10.1. A trial on
-  2.19.0 and 3.10.1 showed that a step fails without any one of those on the indexes. No request holds a wildcard.
+- **Rights** in the terms of OpenSearch's security plugin. On 2.19.0 and 3.10.1 these were enough, and without any of those on the
+  indexes a step failed. No request holds a wildcard.
 
   | Role | On the cluster | On `<prefix>-*` |
   | --- | --- | --- |
@@ -718,7 +718,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 - **Search** compares every vector that passes the filter, in a script of the store with 64-bit numbers. The function of the
   plugin is faster, but on 3.10.1 it gave scores that differed by up to 2e-7 while the server warmed up, and so could move a
   record to another page. A similarity comes back with an error of about 1e-7, or that part of a dot product above 1. Records that
-  are closer to each other than that can count as equal, and are then ordered by key and source.
+  are closer to each other than that count as equal and are ordered by key and source.
 - **Window:** 1,000 records by words and 1,000 by vector. The first 1,000 records of a search can be paged.
 - **Long texts:** names and values of attributes are stored as SHA-256 beside the text, because OpenSearch indexes no value of more
   than 32,766 bytes.

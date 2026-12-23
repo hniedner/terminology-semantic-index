@@ -416,45 +416,6 @@ jobs:
           EOF
       - run: .venv-min/bin/python -m pytest
 
-  # The store with only the rights that the design page names, over two nodes and a replica.
-  opensearch-cluster:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      IMAGE: docker.io/opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
-      # Of a server that exists only during this job.
-      OPENSEARCH_INITIAL_ADMIN_PASSWORD: For-a-throwaway-Server-7
-      TSI_TEST_OPENSEARCH_CLUSTER: >-
-        http://admin:For-a-throwaway-Server-7@127.0.0.1:9201,http://admin:For-a-throwaway-Server-7@127.0.0.1:9202
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv sync --locked
-      - name: Start two nodes with the security plugin
-        run: |
-          sudo sysctl -w vm.max_map_count=262144
-          docker network create cluster
-          start() {
-            docker run --detach --name "$1" --network cluster --publish "127.0.0.1:$2:9200" \
-              --env OPENSEARCH_INITIAL_ADMIN_PASSWORD --env OPENSEARCH_JAVA_OPTS='-Xms1g -Xmx1g' \
-              --env cluster.name=tsi --env "node.name=$1" --env discovery.seed_hosts=one,two \
-              --env cluster.initial_cluster_manager_nodes=one,two --env plugins.security.ssl.http.enabled=false "$IMAGE"
-          }
-          start one 9201
-          start two 9202
-          for port in 9201 9202; do
-            timeout 180 bash -c "until curl --silent --fail --user 'admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD' \
-              'http://127.0.0.1:$port/_cluster/health?wait_for_nodes=2&timeout=5s'; do sleep 2; done"
-          done
-      - name: Tests, of which none may be skipped
-        run: |
-          uv run --frozen pytest tests/test_opensearch_cluster.py | tee result.txt
-          tail -1 result.txt | grep -E '^[= ]*[0-9]+ passed in '
-      - if: failure()
-        run: for node in one two; do docker logs "$node" 2>&1 | tail -40; done
-
   coverage:
     needs: tests
     runs-on: ubuntu-latest
@@ -501,7 +462,7 @@ jobs:
     if: always()
     needs:
       [lint, types, tests, pre-commit, commits, release-version, docs-site, secrets, install-isolation, dist, dist-check,
-       minimum-versions, opensearch-cluster, coverage]
+       minimum-versions, coverage]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:

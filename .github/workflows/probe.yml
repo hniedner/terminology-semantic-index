@@ -4,37 +4,60 @@ on:
     branches: [probe/opensearch]
 permissions:
   contents: read
+  actions: read
+env:
+  PYTHONPATH: measure
+  VECTORS_RUN: '51432893487'
+  TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
+  TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
 jobs:
-  cluster:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      IMAGE: docker.io/opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
-      OPENSEARCH_INITIAL_ADMIN_PASSWORD: For-a-throwaway-Server-7
-      TSI_TEST_OPENSEARCH_CLUSTER: http://admin:For-a-throwaway-Server-7@127.0.0.1:9201,http://admin:For-a-throwaway-Server-7@127.0.0.1:9202
+  wait:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
+        run: |
+          until [ "$(gh run view "$VECTORS_RUN" --json status -q .status)" = completed ]; do sleep 60; done
+          test "$(gh run view "$VECTORS_RUN" --json conclusion -q .conclusion)" = success
+  store:
+    needs: wait
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [sqlite, postgres, opensearch]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv sync --locked
-      - name: Start two nodes with the security plugin
+        with: { persist-credentials: false }
+      - name: Machine, vectors and server
+        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}', STORE: '${{ matrix.store }}' }
         run: |
-          sudo sysctl -w vm.max_map_count=262144
-          docker network create cluster
-          start() {
-            docker run --detach --name "$1" --network cluster --publish "127.0.0.1:$2:9200" \
-              --env OPENSEARCH_INITIAL_ADMIN_PASSWORD --env OPENSEARCH_JAVA_OPTS='-Xms1g -Xmx1g' \
-              --env cluster.name=tsi --env "node.name=$1" --env discovery.seed_hosts=one,two \
-              --env cluster.initial_cluster_manager_nodes=one,two --env plugins.security.ssl.http.enabled=false "$IMAGE"
-          }
-          start one 9201
-          start two 9202
-          for port in 9201 9202; do
-            timeout 180 bash -c "until curl --silent --fail --user 'admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD' \
-              'http://127.0.0.1:$port/_cluster/health?wait_for_nodes=2&timeout=5s'; do sleep 2; done"
-          done
-      - name: Ties in the order of each copy
+          lscpu | grep -E 'Model name|^CPU\(s\)'; free -g; df -h /
+          gh run download "$VECTORS_RUN" -n material -D material
+          gh run download "$VECTORS_RUN" -p 'vectors-*' -D parts; mkdir vectors; mv parts/*/* vectors/
+          pip install -q uv; uv sync --locked -q
+          if [ "$STORE" = postgres ]; then
+            docker run -d --name server -p 5432:5432 -e POSTGRES_USER=tsi -e POSTGRES_PASSWORD=only-for-the-tests -e POSTGRES_DB=tsi --shm-size 1g docker.io/pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837 -c shared_buffers=4GB -c maintenance_work_mem=1GB
+            timeout 90 bash -c 'until docker exec server pg_isready -h 127.0.0.1 -U tsi; do sleep 2; done'
+          fi
+          if [ "$STORE" = opensearch ]; then
+            sudo sysctl -w vm.max_map_count=262144
+            docker run -d --name server -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms4g -Xmx4g' docker.io/opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
+            timeout 120 bash -c 'until curl -sf localhost:9200/_cluster/health; do sleep 2; done'
+          fi
+      - name: Measure
+        env: { STORE: '${{ matrix.store }}' }
         run: |
-          sed -i "s/'sort': \[{'_score': 'desc'}, 'record'\]})/'sort': [{'_score': 'desc'}, '_doc', 'record']})/; s/hit\['sort'\])\[1\]/hit['sort'])[2]/" src/terminology_semantic_index/opensearch_store.py; git diff | grep '^[-+]'
-          uv run --frozen pytest -q --tb=line tests/test_opensearch_cluster.py -k copies 2>&1 | tail -4 | cut -c1-300 || true
+          measure() { uv run --frozen python measure/store.py material vectors "$STORE" "$@"; }
+          measure check; measure build; df -h / | tail -1; free -g | sed -n 2p
+          for mode in lexical vector hybrid; do measure memory $mode; done
+          for mode in lexical vector hybrid; do measure time $mode 20; done
+          measure evaluate
+          for mode in hybrid vector lexical; do timeout 5400 uv run --frozen python measure/store.py material vectors "$STORE" rank $mode ${{ matrix.store == 'postgres' && 40 || 200 }}; done
+          mv facts.jsonl ranked/$STORE.jsonl
+      - if: always()
+        run: docker logs server 2>&1 | tail -20 || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'ranked-${{ matrix.store }}', path: ranked, retention-days: 14 }
