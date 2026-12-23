@@ -11,6 +11,7 @@ from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
+from functools import partial
 import json
 from typing import Literal
 from typing import cast
@@ -582,22 +583,25 @@ def read_manifest(value: object) -> Manifest:
         'words_left_out',
         'shortened',
     )
+    read = read_profile(profile)
     return Manifest(
         build_id=read_text(build_id),
         kind=read_choice(kind, _KINDS),
         releases=tuple(_release(release) for release in read_list(releases)),
         started_at=read_text(started_at),
-        profile=read_profile(profile),
+        profile=read,
         embedding=read_optional(_embedding, embedding),
         counts=read_optional(_counts, counts),
         words_left_out=read_optional(read_number, words_left_out),
-        shortened=read_optional(_shortened, shortened),
+        shortened=read_optional(partial(_shortened, read), shortened),
     )
 
 
-def _shortened(value: object) -> Shortened:
+def _shortened(profile: Profile, value: object) -> Shortened:
     limit, kinds = read_values(value, 'limit', 'kinds')
     counted = {name: read_number(count) for name, count in read_object(kinds).items()}
+    if counted.keys() != {kind.name for kind in profile.kinds if kind.embedded}:
+        raise ValueError
     return Shortened(limit=read_optional(read_text, limit), kinds=counted)
 
 

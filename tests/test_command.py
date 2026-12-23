@@ -337,6 +337,25 @@ def test_the_binding_and_the_admission_are_those_of_the_ranking_of_the_file(site
     assert status['admitted'] is False
 
 
+def test_a_build_asks_the_provider_of_the_operator_which_texts_it_shortened(site: Site, tsi: Tsi) -> None:
+    method = """
+    longest_input = '4 characters'
+
+    def shortened(self, texts):
+        return [len(text) > 4 for text in texts]
+"""
+    _ = site.records(COLOURS)
+
+    run = tsi('build', site.deployment(provider=site.function('limited', provider_with(method))), '--sample', *FILE)
+
+    manifest = run.succeeded()
+    counted = {'limit': '4 characters', 'kinds': {'name': 1}}  # green; red and blue are not longer than 4
+    assert manifest['shortened'] == counted
+    assert [event['details'] for event in run.events if event['event'] == 'index_texts_shortened'] == [
+        {'build_id': manifest['build_id'], **counted}
+    ]
+
+
 # Check and evaluate: a result that is not good enough
 
 
@@ -968,6 +987,10 @@ EMBED_LATER = """
         raise RuntimeError('the service is gone')
         yield
 """
+SHORTENED_RAISES = """
+    def shortened(self, texts):
+        raise RuntimeError('the service is gone')
+"""
 REVISION_RAISES = """
     @property
     def revision(self):
@@ -1000,6 +1023,7 @@ FAILING_FUNCTIONS = {
         'SystemExit',
     ),
     'revision-raises': ('provider', provider_with(REVISION_RAISES), 'the service is gone'),
+    'shortened-raises': ('provider', provider_with(SHORTENED_RAISES), 'the service is gone'),
     'provider-without-identity': ('provider', NO_IDENTITY, 'AttributeError'),
     'fetch-is-no-function': ('fetch', 'make = 1\n', 'takes an address and returns bytes'),
     'fetch-gives-text': ('fetch', 'def make(address):\n    return "{}"\n', 'takes an address and returns bytes'),

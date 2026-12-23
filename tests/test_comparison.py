@@ -30,6 +30,7 @@ from index_subject import PROFILE
 from index_subject import SOURCE
 from index_subject import VERSION
 from index_subject import Events
+from index_subject import Limited
 from index_subject import Model
 from index_subject import built
 from index_subject import opened
@@ -748,7 +749,7 @@ def test_the_report_names_the_file_and_what_the_build_is_and_changes_nothing() -
     assert (database.catalog, index.list_builds(), list(events)) == (catalog, builds, [])
     assert report.keys() == {
         'build_id', 'set', 'releases', 'model', 'profile', 'ranking', 'window', 'missing', 'skipped', 'exact',
-        'questions', 'rankings', 'chosen', 'final', 'answers',
+        'questions', 'rankings', 'chosen', 'final', 'answers', 'shortened',
     }  # fmt: skip
     assert report['build_id'] == build_id
     assert report['set'] == {'version': 'questions-1', 'digest': judged.digest}
@@ -756,6 +757,21 @@ def test_the_report_names_the_file_and_what_the_build_is_and_changes_nothing() -
     assert {key: report[key] for key in ('model', 'profile', 'ranking')} == index.evaluation_binding(build_id)
     assert (report['window'], report['skipped'], report['exact']) == (None, 0, 0)
     assert report['missing'] == {'count': 0, 'records': []}
+
+
+@pytest.mark.parametrize(
+    ('longest', 'told'),
+    [(8, {'limit': '8 characters', 'kinds': {'name': 6, 'synonym': 0, 'definition': 0}}), (None, None)],
+    ids=['counted', 'cannot-say'],
+)
+def test_the_report_says_which_texts_of_the_build_were_shortened(longest: int | None, told: object) -> None:
+    builder, build_id = small(Limited(longest, '8 characters'))
+    # The model that compares has another limit: the report is about the build.
+    index = SemanticIndex(builder.store, Limited(1000, '1000 characters'))
+
+    report: Any = index.compare(build_id, questions_of([named(key) for key in SMALL]))
+
+    assert report['shortened'] == told
 
 
 # Refusals

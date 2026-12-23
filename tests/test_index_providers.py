@@ -6,6 +6,7 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Sequence
 from contextlib import closing
+from dataclasses import replace
 import sqlite3
 from typing import TYPE_CHECKING
 from typing import Any
@@ -16,8 +17,11 @@ from typing import override
 import numpy as np
 import pytest
 
+from index_subject import KINDS
 from index_subject import PROFILE
 from index_subject import RELEASE
+from index_subject import Events
+from index_subject import Limited
 from index_subject import Model
 from index_subject import built
 from index_subject import opened
@@ -26,14 +30,19 @@ from index_subject import records
 from index_subject import served
 from memory_store import Database
 from memory_store import MemoryStore
+from terminology_semantic_index import catalog
+from terminology_semantic_index.embeddings import EmbeddingProvider
+from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCompatibilityError
+from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.sqlite_store import SqliteStore
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from terminology_semantic_index.engine import SemanticIndex
     from terminology_semantic_index.fusion import Mode
+    from terminology_semantic_index.ingest import SourceRecord
 
 
 class Instructed(Model):
@@ -263,3 +272,192 @@ def test_a_build_whose_vector_width_changes_between_batches_is_refused_and_leave
         _ = built(index, [record(f'K{number}', 'alpha') for number in range(65)])
 
     assert (index.list_builds(), database.builds) == ((), {})
+
+
+# Texts that the model shortens
+
+CODED = replace(PROFILE, kinds=(*KINDS, TextKind(name='code', embedded=False)))
+LONG = 'far longer than twelve characters'
+
+
+def seventy() -> list[SourceRecord]:
+    """More records than one batch; no record has a definition, and every one has a long text that is not embedded."""
+    return [
+        replace(
+            record(f'K{number}', 'short'),
+            fields=(
+                ('name', LONG if number == 69 else 'short'),
+                ('synonym', LONG if number in {0, 1, 65} else 'brief'),
+                ('code', LONG),
+            ),
+        )
+        for number in range(70)
+    ]
+
+
+ANSWER_SHAPES: dict[str, tuple[str | None, Callable[[Sequence[bool]], Any]]] = {
+    'list': ('12 characters', list),
+    'tuple-without-a-stated-limit': (None, tuple),
+    'numpy': ('12 characters', np.array),
+}
+
+
+class Answered(Limited):
+    """The same answers in another shape."""
+
+    def __init__(self, limit: str | None, shape: Callable[[Sequence[bool]], Any]) -> None:
+        super().__init__(12, limit)
+        self.shape: Callable[[Sequence[bool]], Any] = shape
+
+    @override
+    def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+        answers = super().shortened(texts)
+        assert answers is not None
+        return cast('Sequence[bool]', self.shape(answers))
+
+
+@pytest.mark.parametrize(('limit', 'shape'), ANSWER_SHAPES.values(), ids=ANSWER_SHAPES)
+def test_a_build_counts_by_kind_the_embedded_texts_that_the_model_shortened(
+    limit: str | None, shape: Callable[[Sequence[bool]], Any]
+) -> None:
+    database = Database('m')
+    model = Answered(limit, shape)
+    events = Events()
+    index = opened(MemoryStore(database), model, on_event=events)
+
+    manifest = built(index, seventy(), profile=CODED)
+
+    kinds = {'name': 1, 'synonym': 3, 'definition': 0}
+    assert manifest.shortened == catalog.Shortened(limit=limit, kinds=kinds)
+    assert (len(model.asked), model.asked) == (140, model.embedded)
+    (stored,) = SemanticIndex(MemoryStore(database)).list_builds()
+    assert stored.manifest.shortened == manifest.shortened
+    assert events.named('index_texts_shortened') == [{'build_id': manifest.build_id, 'limit': limit, 'kinds': kinds}]
+
+
+ANEW: dict[str, tuple[Callable[[SemanticIndex, str], catalog.Manifest], int]] = {
+    'rebuild': (lambda index, build: index.rebuild(build), 3),
+    # The new record has a long name; the four records that are kept are embedded again and counted too.
+    'upsert_records': (lambda index, build: index.upsert_records([record('C5', 'omicron')], [RELEASE], PROFILE), 4),
+}
+
+
+@pytest.mark.parametrize(('make', 'names'), ANEW.values(), ids=ANEW)
+def test_a_new_build_from_an_old_one_counts_every_text_that_it_embeds(
+    make: Callable[[SemanticIndex, str], catalog.Manifest], names: int
+) -> None:
+    database = Database('m')
+    old = served(opened(MemoryStore(database), Limited(100, '100 characters')))
+    events = Events()
+    index = opened(MemoryStore(database), Limited(4, '4 characters'), on_event=events)
+
+    manifest = make(index, old.build_id)
+
+    kinds = {'name': names, 'synonym': 4, 'definition': 4}
+    assert manifest.shortened == catalog.Shortened(limit='4 characters', kinds=kinds)
+    assert events.named('index_texts_shortened') == [
+        {'build_id': manifest.build_id, 'limit': '4 characters', 'kinds': kinds}
+    ]
+
+
+def test_a_build_with_no_shortened_text_says_so_with_zeros_and_reports_no_event() -> None:
+    events = Events()
+    index = opened(MemoryStore(Database('m')), Limited(100, '100 characters'), on_event=events)
+
+    manifest = built(index)
+
+    zeros = {'name': 0, 'synonym': 0, 'definition': 0}
+    assert manifest.shortened == catalog.Shortened(limit='100 characters', kinds=zeros)
+    assert events.named('index_texts_shortened') == []
+
+
+class Bare(EmbeddingProvider):
+    """A provider that was written before there was a question about shortened texts."""
+
+    name: str = 'bare'
+    model: str = 'bare-1'
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        return HashingEmbeddingProvider().embed(texts)
+
+
+class Unsure(Limited):
+    """It cannot say for one of its batches, and shortens texts in the others."""
+
+    def __init__(self, unsure_at: int) -> None:
+        super().__init__(4, '4 characters')
+        self.unsure_at: int = unsure_at
+        self.questions: int = 0
+
+    @override
+    def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+        self.questions += 1
+        answers = super().shortened(texts)
+        return None if self.questions == self.unsure_at else answers
+
+
+@pytest.mark.parametrize(
+    'provider', [Bare, lambda: Unsure(1), lambda: Unsure(2)], ids=['default', 'first-batch', 'last-batch']
+)
+def test_a_build_of_which_the_model_cannot_say_has_no_count_and_reports_no_event(
+    provider: Callable[[], EmbeddingProvider],
+) -> None:
+    events = Events()
+    index = SemanticIndex(MemoryStore(Database('m')), provider(), on_event=events)
+
+    manifest = built(index, seventy(), profile=CODED)
+
+    assert manifest.shortened is None
+    assert events.named('index_texts_shortened') == []
+
+
+class Miscounting(Limited):
+    """From when ``extra`` is set, it gives that many answers more than it was asked about."""
+
+    extra: int = 0
+
+    @override
+    def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+        return [False] * (len(texts) + self.extra)
+
+
+class Refusing(Limited):
+    error: BaseException | None = None
+
+    @override
+    def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+        if self.error is not None:
+            raise self.error
+        return super().shortened(texts)
+
+
+@pytest.mark.parametrize('operation', ['build', 'rebuild', 'upsert_records'])
+@pytest.mark.parametrize('extra', [-1, 1], ids=['one-answer-less', 'one-answer-more'])
+def test_another_number_of_answers_than_texts_is_refused_and_leaves_no_build(operation: str, extra: int) -> None:
+    model = Miscounting(100)
+    index = opened(MemoryStore(Database('m')), model)
+    before = served(index).build_id
+    model.extra = extra
+
+    with pytest.raises(IndexCompatibilityError):
+        _ = ASKED[operation](index, before)
+
+    assert [(status.manifest.build_id, status.active) for status in index.list_builds()] == [(before, True)]
+
+
+@pytest.mark.parametrize('error', [RuntimeError, KeyboardInterrupt])
+@pytest.mark.parametrize('operation', ['build', 'rebuild', 'upsert_records'])
+def test_what_stops_the_question_about_shortened_texts_reaches_the_caller_and_leaves_no_build(
+    operation: str, error: type[BaseException]
+) -> None:
+    model = Refusing(100)
+    index = opened(MemoryStore(Database('m')), model)
+    before = served(index).build_id
+    model.error = error('the tokenizer failed')
+
+    with pytest.raises(error) as raised:
+        _ = ASKED[operation](index, before)
+
+    assert raised.value is model.error
+    assert [status.manifest.build_id for status in index.list_builds()] == [before]
