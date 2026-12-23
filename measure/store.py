@@ -19,7 +19,7 @@ import time
 sys.path[:0] = ['tests', 'examples/ncit']
 import build as example
 from collect_release import RELEASE
-from material import Prepared, check, page_file, say
+from material import Prepared, check, page, say
 
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.evaluation_sets import load_set
@@ -87,7 +87,7 @@ before = peak()
 
 if step == 'build':
     source = load_source(example.SOURCE)
-    with source.read_pages(RELEASE, lambda address: page_file(folder, address).read_bytes()) as records:
+    with source.read_pages(RELEASE, lambda address: page(folder, address, os.environ.get('WITHOUT', ''))) as records:
         start = time.perf_counter()
         manifest = index.build(records, [RELEASE], profile_of([source]))
     built = time.perf_counter() - start

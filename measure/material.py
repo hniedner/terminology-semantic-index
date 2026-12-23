@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -11,8 +12,9 @@ import numpy as np
 from terminology_semantic_index.embeddings import EmbeddingProvider
 
 WIDTH, PARTS = 768, 20
-MODEL = 'cambridgeltl/SapBERT-from-PubMedBERT-fulltext'
-REVISION = '090663c3ae57bf35ffe4d0d468a2a88d03051a4d'
+# Another model is measured by setting both. Its vectors must have the same width.
+MODEL = os.environ.get('MODEL') or 'cambridgeltl/SapBERT-from-PubMedBERT-fulltext'
+REVISION = os.environ.get('REVISION') or '090663c3ae57bf35ffe4d0d468a2a88d03051a4d'
 
 
 def read_texts(folder: Path) -> list[str]:
@@ -21,6 +23,19 @@ def read_texts(folder: Path) -> list[str]:
 
 def page_file(folder: Path, address: str) -> Path:
     return folder / 'pages' / (hashlib.sha256(address.encode()).hexdigest() + '.json')
+
+
+def page(folder: Path, address: str, without: str = '') -> bytes:
+    """An answer of the API, without the synonyms and definitions of one origin."""
+    content = page_file(folder, address).read_bytes()
+    if not without:
+        return content
+    answer = json.loads(content)
+    for concept in answer['concepts']:
+        for part in ('synonyms', 'definitions'):
+            if part in concept:
+                concept[part] = [one for one in concept[part] if one.get('source') != without]
+    return json.dumps(answer).encode()
 
 
 def key(text: str) -> int:
