@@ -32,8 +32,10 @@ The API is synchronous in 1.0.0. An asynchronous caller runs a call in a thread.
   evaluation reports and the number of its last activation, and names the active build.
 - **Record:** a source and a key. A record has several **fields**; each is one text of one kind.
 - **Admitted:** a production build that passed an evaluation with the ranking in use. The catalog keeps one passing
-  report for each ranking, so handles with an old and a new ranking can serve the same build for a while. Sample
-  builds need no admission.
+  report for each ranking, so handles with an old and a new ranking can serve the same build for a while. For each
+  ranking the rules of today hold: the report that a build was activated on stays, and a later failed one is stored
+  and announced without blocking a rollback. A build that was never activated is judged on its latest report. The
+  reports go when the build is removed. Sample builds need no admission.
 
 The first build creates the collection. Opening a collection creates nothing, and a read from one that does not
 exist raises `IndexStorageError`.
@@ -43,9 +45,9 @@ nobody else replaced it since it was read. Every step of a build's life is one s
 
 | Step | Change in the catalog | Refused if |
 | --- | --- | --- |
-| Start | Adds the build as `building` | The build would hold other sources than the collection |
+| Start | Adds the build as `building` | The build would hold other sources than the builds in the list |
 | Complete | `building` becomes `complete`, with the counts | The build was discarded meanwhile |
-| Record an evaluation | Stores the report | The build is gone, or the report names another build |
+| Record an evaluation | Stores the report as the latest one for its ranking | The build is gone, or the report names another build |
 | Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today | The build is not complete or not admitted |
 | Discard | A build that is `building`, or complete and not kept, becomes `discarded` | The build is active or kept for rollback |
 | Remove | Drops a `superseded` or `discarded` build from the list | Its rows are not deleted yet |
@@ -66,7 +68,7 @@ So a store needs no transaction over several documents, and the lifecycle rules 
    new build. With PostgreSQL this holds for connections to the primary server.
 3. **One read uses one build, and a removed build raises.** Rows are deleted only after the catalog says
    `superseded` or `discarded`. A read takes its build from the catalog, reads the rows, and then checks the catalog again: if
-   the build is no longer kept, the read raises instead of returning a part. This replaces the single
+   the build is no longer `complete`, the read raises instead of returning a part. This replaces the single
    read transaction that SQLite has today. A search of the active build is safe from one activation, because the
    predecessor stays.
 4. **Only one of two competing changes wins.** The other one is checked again or raises.
@@ -85,9 +87,9 @@ does not settle; the conformance suite must show it on a running service.
 | --- | --- | --- | --- |
 | Replace the catalog on a condition | One row in a write transaction | One row, `UPDATE ... WHERE version = %s`; the first one with `ON CONFLICT DO NOTHING` | One document with [`if_seq_no` and `if_primary_term`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); the first one with `op_type=create` |
 | Read the latest catalog | New transaction | New transaction on the primary server | [Get by id](https://docs.opensearch.org/latest/api-reference/document-apis/get-documents/), which does not wait for a refresh. Test: from every node |
-| Make rows visible and final | Commit | Commit | [Refresh](https://docs.opensearch.org/latest/api-reference/index-apis/refresh/), then count. With [segment replication](https://docs.opensearch.org/latest/tuning-your-cluster/availability-and-recovery/segment-replication/index/) replicas can lag, so 1.0.0 supports document replication only. Then merge each index into one segment. Test |
+| Make rows visible and final | Commit | Commit | [Refresh](https://docs.opensearch.org/latest/api-reference/index-apis/refresh/). With [segment replication](https://docs.opensearch.org/latest/tuning-your-cluster/availability-and-recovery/segment-replication/index/) replicas can lag, so 1.0.0 supports document replication only. Order: merge into one segment, refresh, count. Test |
 | Remove a build | Delete in one transaction | Drop the tables of the build | Delete the indexes of the build |
-| Refuse a write to a removed build | No row for the build | No table | Write through an alias of the build with [`require_alias`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); without it, OpenSearch creates a missing index |
+| Refuse a write to a removed build | The full-text table of the build is gone | The tables of the build are gone | Write through an alias of the build with [`require_alias`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); without it, OpenSearch creates a missing index |
 | Stable pages | Unique order | [Unique `ORDER BY`](https://www.postgresql.org/docs/current/queries-limit.html) | One primary shard for each build and the build id as `preference`. Test: same scores from every copy, also with an approximate index |
 
 - An OpenSearch alias switch is [atomic](https://docs.opensearch.org/latest/api-reference/alias/aliases-api/),
@@ -103,12 +105,17 @@ does not settle; the conformance suite must show it on a running service.
 - **SQLite** can tell whether the builder still runs, by the lock file it uses today. The next build then
   removes what a dead builder left, as today. This is an optional ability of a store. The builder holds the lock
   around all other steps: lock, Start, `create`, `write`, `finish`, `counts`, Complete, unlock. So a build is never
-  listed without its lock, and no rows exist that the catalog does not name.
+  listed without its lock.
 - **PostgreSQL and OpenSearch** answer "unknown", because the builder can run on another host. Nothing is
   removed on a guess. Every start of a build reports the builds that are still marked `building`, with their
   age, as an event. An operator removes one with `discard_build`.
 - If a build is discarded that still runs, its next write or its completion raises. The loss is one build,
-  never a wrong result.
+  never a wrong result. After `create` the engine reads the catalog again and stops if the build is no longer
+  `building`. A builder that stops for any reason calls `remove` for its own build, also if the catalog no
+  longer lists it. One gap remains: a process that is killed between `create` and that check, after a discard,
+  leaves empty tables or an empty index that the catalog does not name.
+- **Interrupted removal:** every start of a build and every activation also removes the builds that are
+  `superseded` or `discarded`. A failure there is reported as an event and does not undo the step, as today.
 
 ## The store interface
 
@@ -116,7 +123,7 @@ A store implements these operations and nothing else:
 
 | Operation | Contract |
 | --- | --- |
-| `catalog_version`, `read_catalog`, `replace_catalog` | As above; a lost race raises `CatalogConflict` |
+| `catalog_version`, `read_catalog`, `replace_catalog` | As above; a lost race raises `CatalogConflict`. Reading a missing collection gives nothing, and replacing "nothing" creates it |
 | `create(build, layout)` | Prepares a build for its text kinds, attributes, vector width and similarity |
 | `write(build, rows)` | Adds records with their fields and vectors; raises if the build is gone |
 | `finish(build)` | Makes everything visible and creates search structures |
@@ -127,7 +134,7 @@ A store implements these operations and nothing else:
 | `scan(build)` | Every record with its fields, for a rebuild |
 | `exact(build, name, filter)` | Records with a field that equals the name, and the kind of that field |
 | `candidates(build, query, filter)` | Arrays, not objects: record, kind, lexical score and similarity of each candidate field |
-| `total(build, query, filter)` | The exact number of records that match; without a query, of those that match the filter |
+| `total(build, words, name, filter)` | The exact number of records after rule 5 below; without words and name, of those that match the filter |
 | `remove(build)` | Deletes the rows; may be repeated |
 
 It also states its `ranking` identity and its `window`: the number of records that can be paged. A window of
@@ -174,18 +181,22 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    that comes first in the profile wins.
 3. Records with equal scores are ordered by exact match, key and source.
 4. A filter removes records before candidates are chosen.
-5. The total is the number of records that match the filter, or in lexical mode the words and the filter.
+5. The total is the number of records that match the filter. In lexical mode it is the number of those that also hold
+   at least one word of the query or have it as their exact name. Words are joined by "or", in every store: so a
+   record matches exactly if one of its fields does, and the total equals the records that can be paged.
 6. **Similarity** is the plain cosine or dot product, larger for closer texts. A store converts what its database
    returns: OpenSearch gives `(2 - d) / 2` for a cosine distance, and pgvector a distance or a negative product. A
-   zero vector has the similarity 0, as today; a store that cannot hold one keeps the field without a vector.
-7. Every candidate has both scores. A remote store therefore asks for the best fields by words and the best by
+   zero vector has the similarity 0, as today; a store that cannot hold one keeps the field without a vector, and `counts`
+   reports such fields separately. For a zero query vector the engine sets every similarity to 0 and does not ask the
+   store.
+7. In hybrid mode every candidate has both scores. A remote store therefore asks for the best fields by words and the best by
    vector, and then for the missing score of each. A missing lexical score means that the field holds no word
    of the query or that its kind is not searched by words, never that it was not computed. A kind that is not
    embedded has no similarity: it adds nothing to the vector part and does not compete in vector mode. Every
    record needs at least one embedded text.
 8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
    these are all matching fields. Without a filter, today's scores do not change. With a filter, lexical scores
-   change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
+   and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page beyond the window is refused.
 10. A word is a run of letters and digits, compared without case, without accents and without stemming, as
     SQLite does today. The engine limits the length of a query. Each store sets its own analyser or text
@@ -232,7 +243,8 @@ what the caller declares. The manifest stores the name and the kinds; a search u
 the stored kinds, so a changed profile affects only new builds.
 
 **Repeated text:** blank text is dropped. Text that a record repeats is stored once, under the first of its kinds,
-as today. If a later kind has other flags than the first, it keeps its own copy, so that no exact match is lost.
+as today. A later kind keeps its own copy only if it has a use (embedded, words or exact) that no stored copy of
+the text has, so that no exact match is lost.
 
 ### Attributes
 
@@ -248,7 +260,7 @@ All conditions must hold.
 - A record is identified by source and key. A lookup by key alone raises if the build has several sources.
 - A pin can name the release of each source. The build that serves must hold all of them.
 - An evaluation set names its sources. If there are several, each expected record is a source and a key.
-- All sources of a build have the same kinds, flags and attribute names. The name and digest of the text policy
+- All sources of a build have the same kinds in the same order, the same flags and the same attribute names. The name and digest of the text policy
   are stored for each source.
 - A set of sources cannot contain the same source twice. Two releases of one source are two builds.
 
@@ -326,10 +338,12 @@ records = "concepts"
   characters except brackets and must match exactly; there are no quotes and no escapes. A record key with any
   other character, such as a dot, cannot be named, and such a path is refused.
 - **Validation is strict.** Unknown keys, a wrong type at a path and a missing required text are refused, and the
-  error names the path and the record. A path that is absent, null or blank gives no text, because EVS returns such
-  entries.
+  error names the path and the record. A path that is absent, null or blank gives no text, because sources can contain
+  such entries. `format`, `source`, `key`, `text_policy` and one `[[text]]` are required; everything else is optional. A
+  record without a key, or whose key does not match `key_pattern` as a whole, is refused.
 - **Reading:** records come from JSON Lines files or from pages of JSON over HTTP. An address can
-  contain `{release}`, `{offset}` and `{size}`, and nothing else is replaced. The
+  contain `{release}`, `{offset}` and `{size}`, and nothing else is replaced. Inserted values are percent-encoded.
+  The version path must give exactly one text and the total a positive whole number. The
   existing page reconciliation checks the pages. Other formats are the caller's code.
 - **Requests:** the caller passes a function that takes an address and returns the bytes. So licence keys, proxies,
   trusted certificates, time limits and retries stay with the caller; the example script shows such a function with
