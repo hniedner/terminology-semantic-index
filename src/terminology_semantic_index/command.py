@@ -120,8 +120,14 @@ def _fail(exit_code: int, code: str, message: str, details: Mapping[str, object]
     return exit_code
 
 
+def _type_name(value: object) -> str:
+    return type(value).__name__
+
+
 def _say(event: str, details: Mapping[str, object], **more: object) -> None:
-    print(json.dumps({'event': event, **more, 'details': details}), file=sys.stderr, flush=True)  # noqa: T201
+    # An error out of a function of the operator can hold anything in its details.
+    line = json.dumps({'event': event, **more, 'details': details}, default=_type_name)
+    print(line, file=sys.stderr, flush=True)  # noqa: T201
 
 
 def _show(error: BaseException) -> None:

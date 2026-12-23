@@ -362,11 +362,11 @@ found by meaning. The package neither cuts nor refuses such a text. A provider t
 - **`longest_input`** names the limit in your words, such as `512 tokens`.
 
 ```python
-class Encoder(EmbeddingProvider):
+class Encoder(EmbeddingProvider):  # and what is above
     longest_input = '512 tokens'
 
     def shortened(self, texts):
-        return [len(self.tokenizer.encode(text)) > 512 for text in texts]
+        return [len(self.loaded.tokenizer.encode(text)) > 512 for text in texts]
 ```
 
 The manifest then says for each embedded kind how many texts were shortened: `{"limit": "512 tokens", "kinds": {"name": 0, "definition": 41}}`. Many shortened names

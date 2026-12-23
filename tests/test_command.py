@@ -1044,6 +1044,24 @@ FAILING_FUNCTIONS = {
     'fetch-without-argument': ('fetch', RAISES, None),
     'provider-is-no-function': ('provider', 'make = 1\n', None),
     'fetch-call-raises': ('fetch', FETCH_RAISES, 'RuntimeError'),
+    'fetch-is-cancelled': (
+        'fetch',
+        FETCH_RAISES.replace('raise ', 'import asyncio; raise asyncio.').replace('RuntimeError', 'CancelledError'),
+        'CancelledError',
+    ),
+    'embed-is-cancelled': (
+        'provider',
+        provider_with(
+            EMBED_RAISES.replace('raise ', 'import asyncio; raise asyncio.').replace('RuntimeError', 'CancelledError')
+        ),
+        'CancelledError',
+    ),
+    'fetch-raises-an-error-of-the-package': (
+        'fetch',
+        'from terminology_semantic_index.ingest import IngestError\n'
+        + FETCH_RAISES.replace('RuntimeError', 'IngestError'),
+        'IngestError',
+    ),
 }
 CALLED = {
     'provider': 'without arguments that returns an EmbeddingProvider',
@@ -1144,14 +1162,18 @@ def test_an_error_of_the_package_keeps_its_code_also_out_of_a_function(
     method = f"""
     def embed(self, texts):
         from terminology_semantic_index import {module}
-        raise {module}.{name}('the reason')
+        error = {module}.{name}('the reason')
+        error.details['cause'] = object()
+        raise error
 """
     _ = site.records(COLOURS)
-    provider = site.function('failing', provider_with(method))
+    call = ['build', site.deployment(provider=site.function('failing', provider_with(method))), *FILE]
 
-    message = tsi('build', site.deployment(provider=provider), *FILE).failed(exit_code, code)
+    plain, shown = tsi(*call), tsi(*call, '--show-errors')
 
-    assert 'the reason' in message
+    assert 'the reason' in plain.failed(exit_code, code)
+    assert plain.events[-1]['details']['cause'] == 'object'
+    assert f'{name}: the reason' in shown.err.partition('{')[0]
 
 
 def test_a_model_that_changes_during_a_build_is_noticed(site: Site, tsi: Tsi) -> None:

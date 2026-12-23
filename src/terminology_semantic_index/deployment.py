@@ -118,6 +118,8 @@ class _Named(NamedTuple):
     contract: str
     tell: Tell
 
+    # The wrappers take every error but that of the keyboard: a cancelled task of `asyncio` is no `Exception`.
+
     def load(self) -> Callable[..., object]:
         module, _, attribute = self.name.partition(':')
         function = cast('object', getattr(import_module(module), attribute))
@@ -133,14 +135,17 @@ class _Named(NamedTuple):
         return OperatorFunctionError(f'{self.name} failed with {reason}', code=None, **details, expected=self.contract)
 
     def guarded[**Given, Result](self, function: Callable[Given, Result]) -> Callable[Given, Result]:
-        """The function, whose errors say which one it is. Those of the package keep their meaning."""
+        """The function, whose errors say which one it is. Those of the package keep their code and text."""
 
         def call(*args: Given.args, **kwargs: Given.kwargs) -> Result:
             try:
                 return function(*args, **kwargs)
-            except SemanticIndexError:
+            except SemanticIndexError as error:
+                self.tell(error)
                 raise
-            except (Exception, SystemExit) as error:
+            except KeyboardInterrupt:
+                raise
+            except BaseException as error:
                 raise self.failed(error) from None
 
         return call
@@ -153,9 +158,9 @@ class _Named(NamedTuple):
             number, asked = next(numbers), address.partition('?')[0]
             try:
                 return _content(function(address))
-            except SemanticIndexError:
+            except KeyboardInterrupt:
                 raise
-            except (Exception, SystemExit) as error:
+            except BaseException as error:
                 where = f' at request {number} for the source {source}, {asked}'
                 raise self.failed(error, where, source=source, address=asked, request=number) from None
 
@@ -167,7 +172,9 @@ class _Named(NamedTuple):
         def call() -> Result:
             try:
                 return function()
-            except (Exception, SystemExit) as error:
+            except KeyboardInterrupt:
+                raise
+            except BaseException as error:
                 if isinstance(error, IndexStorageError) or is_from_driver(error):
                     self.tell(error)
                     raise IndexStorageError(f'{self.name} got no connection: {type(error).__name__}') from None
@@ -184,7 +191,9 @@ class _Named(NamedTuple):
             except OSError as error:
                 self.tell(error)
                 raise
-            except (Exception, SystemExit) as error:
+            except KeyboardInterrupt:
+                raise
+            except BaseException as error:
                 raise self.failed(error) from None
 
         return call
