@@ -55,7 +55,7 @@ _FINISHED: dict[BuildState, tuple[bool, ...]] = {
     'discarded': (True, False),
 }
 # Builds whose rows are to be deleted.
-_REMOVABLE = ('superseded', 'discarded')
+REMOVABLE = ('superseded', 'discarded')
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -139,7 +139,7 @@ def _passed(report: Report | None) -> bool:
 
 def removable(catalog: Catalog) -> list[str]:
     """The builds whose rows are to be deleted."""
-    return [key for key, build in catalog.builds.items() if build.state in _REMOVABLE]
+    return [key for key, build in catalog.builds.items() if build.state in REMOVABLE]
 
 
 def start(catalog: Catalog, manifest: Manifest) -> Catalog:
@@ -159,7 +159,7 @@ def start(catalog: Catalog, manifest: Manifest) -> Catalog:
 
 
 def _held(catalog: Catalog) -> list[Build]:
-    return [build for build in catalog.builds.values() if build.state not in _REMOVABLE]
+    return [build for build in catalog.builds.values() if build.state not in REMOVABLE]
 
 
 def _require_sources(catalog: Catalog, sources: set[str]) -> None:
@@ -276,6 +276,12 @@ def _served(build: Build) -> int:
     return 0 if build.state != 'complete' or build.withdrawn else build.activation or 0
 
 
+def is_kept(catalog: Catalog, build_id: str) -> bool:
+    """Whether the build is active or kept for a rollback."""
+    build = catalog.builds.get(build_id)
+    return build is not None and _served(build) > 0
+
+
 def _switched(catalog: Catalog, build: Build) -> Catalog:
     number = 1 + max(other.activation or 0 for other in catalog.builds.values())
     active = replace(_frozen(build), activation=number, withdrawn=False)
@@ -329,7 +335,7 @@ def rollback(catalog: Catalog, leaving: str, ranking: str) -> Catalog:
 def discard(catalog: Catalog, build_id: str) -> Catalog:
     """Give up a build that is neither active nor kept for a rollback."""
     build = _listed(catalog, build_id)
-    if build.state in _REMOVABLE:
+    if build.state in REMOVABLE:
         return catalog
     if _served(build):
         raise IndexStateError(f'Build {build_id} is active or kept for a rollback')
@@ -340,7 +346,7 @@ def remove(catalog: Catalog, build_id: str) -> Catalog:
     """Drop a build whose rows are gone."""
     if build_id not in catalog.builds:
         return catalog
-    if (state := catalog.builds[build_id].state) not in _REMOVABLE:
+    if (state := catalog.builds[build_id].state) not in REMOVABLE:
         raise IndexStateError(f'Build {build_id} is {state} and cannot be removed')
     return replace(catalog, builds={key: build for key, build in catalog.builds.items() if key != build_id})
 

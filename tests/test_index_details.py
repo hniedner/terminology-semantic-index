@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Iterable
+from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import replace
 import sys
+from typing import cast
 from typing import override
 
 import pytest
@@ -31,12 +34,14 @@ from memory_store import Database
 from memory_store import MemoryStore
 from terminology_semantic_index import catalog
 from terminology_semantic_index.engine import SemanticIndex
+from terminology_semantic_index.errors import IndexBuildError
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexQueryError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
+from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
@@ -270,7 +275,7 @@ def test_a_clean_up_that_cannot_reach_the_catalog_reports_the_build() -> None:
         _ = built(opened(store, on_event=events))
 
     (unfinished,) = read(MemoryStore(database)).builds
-    assert events.named('index_build_removal_pending') == [{'build_ids': [unfinished]}]
+    assert events.named('index_build_removal_pending') == [{'build_ids': [unfinished], 'reasons': {unfinished: 'gone'}}]
 
 
 MODELS: dict[str, tuple[Model, str]] = {
@@ -287,3 +292,142 @@ def test_a_refused_model_is_named_with_the_build(model: Model, message: str) -> 
 
     with pytest.raises(SemanticIndexError, match=rf'^Build {build_id} .*{message}'):
         _ = opened(store, model).verify_active()
+
+
+class OneCursor(MemoryStore):
+    """A store with one cursor, as ``store.py`` allows: a second call ends the iterator that is still open."""
+
+    def __init__(self, database: Database) -> None:
+        super().__init__(database)
+        self.reading: bool = False
+
+    @override
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
+        self.reading = True
+        return self._fields(super().words(build_id, words, condition))
+
+    def _fields(self, fields: Generator[tuple[RecordId, int, float]]) -> Generator[tuple[RecordId, int, float]]:
+        for field in fields:
+            if not self.reading:
+                return
+            yield field
+
+    @override
+    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+        self.reading = False
+        return super().exact(build_id, name, condition)
+
+
+def test_word_search_asks_nothing_else_while_it_reads_the_fields() -> None:
+    index = opened(OneCursor(Database('m')))
+    _ = served(index)
+
+    assert index.search_page('alpha', mode='lexical').total == 4
+
+
+@pytest.mark.parametrize('failure', ['handler', 'store'])
+def test_the_first_error_of_a_build_is_raised_whatever_the_clean_up_does(failure: str) -> None:
+    store = Hooked(Database('m'))
+    store.actions['finish'] = fail(LookupError('first'))
+    store.actions['remove'] = fail(IndexStorageError('second') if failure == 'handler' else OSError('second'))
+
+    def handler(name: str, _details: dict[str, object]) -> None:
+        if name == 'index_build_removal_pending':
+            raise ZeroDivisionError
+
+    with pytest.raises(LookupError, match='first') as raised:
+        _ = built(opened(store, on_event=handler))
+
+    (note,) = raised.value.__notes__
+    assert note == f'The clean-up failed too: {"ZeroDivisionError" if failure == "handler" else "OSError"}'
+
+
+def test_a_build_that_is_completed_while_the_list_is_made_is_not_called_abandoned() -> None:
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    _ = built(index)
+    finished = read(MemoryStore(database))
+    (build_id,) = finished.builds
+    begun = replace(finished.builds[build_id].manifest, counts=None, embedding=None, words_left_out=None)
+    edit(database, lambda _: catalog.Catalog(builds={build_id: catalog.Build(manifest=begun)}))
+
+    class Completing(MemoryStore):
+        @override
+        def is_abandoned(self, build_id: str) -> bool | None:
+            edit(database, lambda _: finished)
+            return True
+
+    (status,) = SemanticIndex(Completing(database)).list_builds()
+
+    assert (status.state, status.abandoned) == ('complete', None)
+
+
+def test_a_change_of_the_profile_while_records_are_read_does_not_reach_the_build() -> None:
+    profile = replace(PROFILE)
+    index = opened(MemoryStore(Database('m')))
+
+    def supplied() -> Iterable[SourceRecord]:
+        yield record('C1', 'alpha')
+        cast('dict[str, TextPolicy]', profile.policies)[OTHER] = TextPolicy(name='p')
+        yield record('C2', 'beta', source=OTHER)
+
+    with pytest.raises(IndexBuildError, match='names a source that the build does not have'):
+        _ = built(index, supplied(), profile=profile)
+
+
+def test_a_first_build_that_is_refused_has_nothing_to_clean_up() -> None:
+    events = Events()
+    index = opened(MemoryStore(Database('m')), on_event=events)
+
+    with pytest.raises(IndexBuildError, match='text policy'):
+        _ = built(index, releases=[SourceRelease('third', '1')], supplied=[record('C1', 'a', source=SOURCE)])
+
+    assert events == []
+
+
+def test_a_sample_that_became_active_before_its_update_failed_is_not_reported_for_removal() -> None:
+    database, events = Database('m'), Events()
+    store = Hooked(database)
+    index = opened(store, on_event=events)
+    store.actions['replaced'] = lambda: (
+        fail(KeyboardInterrupt())() if read(MemoryStore(database)).active is not None else None
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        _ = index.upsert_records(records(), [RELEASE], PROFILE)
+
+    assert index.search_page('alpha').total == 4
+    assert events.named('index_build_removal_pending') == []
+
+
+def test_a_failed_removal_is_reported_with_its_reason() -> None:
+    database, events = Database('m'), Events()
+    store = Hooked(database)
+    index = opened(store, on_event=events)
+    build_id = built(index).build_id
+    store.actions['remove'] = fail(IndexStorageError('locked'))
+
+    index.discard_build(build_id)
+
+    assert events.named('index_build_removal_pending') == [{'build_ids': [build_id], 'reasons': {build_id: 'locked'}}]
+
+
+@pytest.mark.parametrize('step', ['activate', 'rebuild'])
+def test_a_complete_build_that_the_store_no_longer_has_is_damage(step: str) -> None:
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    build_id = built(index).build_id
+    del database.builds[build_id]
+
+    with pytest.raises(IndexStorageError, match=f'The store has lost build {build_id}'):
+        _ = getattr(index, step)(build_id)
+
+
+def test_a_sample_of_an_unknown_revision_is_not_embedded_for_an_update_with_a_known_one() -> None:
+    database, model = Database('m'), Model()
+    _ = opened(MemoryStore(database), Model(revision=None)).upsert_records(records(), [RELEASE], PROFILE)
+
+    with pytest.raises(IndexCompatibilityError, match='rebuild'):
+        _ = opened(MemoryStore(database), model).upsert_records([record('C9', 'delta')], [RELEASE], PROFILE)
+
+    assert model.calls == 0

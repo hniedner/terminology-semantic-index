@@ -243,7 +243,7 @@ class SqliteStore:
             yield
         finally:
             lock.close()
-            file.unlink(missing_ok=True)
+            _delete(file)
 
     def is_abandoned(self, build_id: str) -> bool:
         file = self._lease_file(build_id)
@@ -341,7 +341,7 @@ class SqliteStore:
             _ = conn.execute('DELETE FROM builds WHERE name = ?', (build_id,))
             _ = conn.execute(f'DROP TABLE IF EXISTS {table}')
         if self.is_abandoned(build_id):
-            self._lease_file(build_id).unlink(missing_ok=True)
+            _delete(self._lease_file(build_id))
 
     # Reading
 
@@ -485,6 +485,12 @@ def _prepare_file(conn: sqlite3.Connection) -> bool:
         if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
             raise
         return False
+
+
+def _delete(lease: Path) -> None:
+    """A lease that nobody holds. One that stays, because its directory cannot be written, says nothing else."""
+    with suppress(OSError):
+        lease.unlink()
 
 
 def _new_version() -> str:

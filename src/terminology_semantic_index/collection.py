@@ -10,18 +10,22 @@ from functools import partial
 from typing import TYPE_CHECKING
 from typing import NamedTuple
 
+from .catalog import REMOVABLE
 from .catalog import Catalog
 from .catalog import decode
 from .catalog import discard
 from .catalog import encode
+from .catalog import is_kept
 from .catalog import removable
 from .catalog import remove
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .store import BuildGoneError
 from .store import CatalogConflictError
 
 if TYPE_CHECKING:
     from collections.abc import Generator
+    from collections.abc import Mapping
 
     from .catalog import Manifest
     from .store import Store
@@ -95,8 +99,16 @@ class Collection:
 
     def require_rows(self, manifest: Manifest) -> None:
         """Refuse a build that holds other numbers of rows than it had when it was completed."""
-        if self.store.counts(manifest.build_id) != manifest.counts:
-            raise self.damage(f'Build {manifest.build_id} has lost rows since it was completed')
+        build_id = manifest.build_id
+        try:
+            counts = self.store.counts(build_id)
+        except BuildGoneError as error:
+            build = self.read().builds.get(build_id)
+            if build is None or build.state in REMOVABLE:
+                raise
+            raise self.damage(f'The store has lost build {build_id}') from error
+        if counts != manifest.counts:
+            raise self.damage(f'Build {build_id} has lost rows since it was completed')
 
     # Removal
 
@@ -105,18 +117,22 @@ class Collection:
 
         It takes the catalog that a step gave, so that no failure to read it again hides the success of the step.
         """
-        pending = tuple(build_id for build_id in removable(catalog) if not self._is_removed(build_id))
-        if pending:
-            self.notify('index_build_removal_pending', {'build_ids': list(pending)})
-        return pending
+        failures = {build_id: error for build_id in removable(catalog) if (error := self._removal_error(build_id))}
+        self._report(failures)
+        return tuple(failures)
 
-    def _is_removed(self, build_id: str) -> bool:
+    def _removal_error(self, build_id: str) -> Exception | None:
         try:
             self.store.remove(build_id)
             _ = self.step(partial(remove, build_id=build_id))
-        except (IndexStorageError, IndexStateError):
-            return False
-        return True
+        except (IndexStorageError, IndexStateError) as error:
+            return error
+        return None
+
+    def _report(self, failures: Mapping[str, Exception]) -> None:
+        if failures:
+            reasons = {build_id: str(error) for build_id, error in failures.items()}
+            self.notify('index_build_removal_pending', {'build_ids': list(failures), 'reasons': reasons})
 
     def tidy(self) -> None:
         """Before a build: give up builds with a dead builder, report those of which nobody knows, remove leftovers."""
@@ -144,22 +160,28 @@ class Collection:
 
     @contextmanager
     def giving_up(self, build_id: str) -> Generator[None]:
-        """Discard the build and delete its rows if the block fails, also after an interrupt."""
+        """Discard the build and delete its rows if the block fails, also after an interrupt.
+
+        The error of the block is raised in every case. An error of the clean-up is added to it as a note.
+        """
         try:
             yield
-        except BaseException:
-            self._give_up(build_id)
+        except BaseException as error:
+            try:
+                self._give_up(build_id)
+            except Exception as second:
+                error.add_note(f'The clean-up failed too: {type(second).__name__}')
             raise
 
     def _give_up(self, build_id: str) -> None:
         # Only the catalog says whether the rows may go: another process can have activated the build already.
         try:
-            _ = self.step(partial(_discard_listed, build_id=build_id), creates=True)
-            removed = self._is_removed(build_id)
-        except (IndexStorageError, IndexStateError):
-            removed = False
-        if not removed:
-            self.notify('index_build_removal_pending', {'build_ids': [build_id]})
+            _, catalog = self.step(partial(_discard_unserved, build_id=build_id), creates=True)
+            failure = self._removal_error(build_id) if self.exists() and not is_kept(catalog, build_id) else None
+        except (IndexStorageError, IndexStateError) as error:
+            failure = error
+        if failure is not None:
+            self._report({build_id: failure})
 
 
 def _discard_unfinished(catalog: Catalog, build_id: str) -> Catalog:
@@ -168,5 +190,6 @@ def _discard_unfinished(catalog: Catalog, build_id: str) -> Catalog:
     return discard(catalog, build_id) if build is not None and build.state == 'building' else catalog
 
 
-def _discard_listed(catalog: Catalog, build_id: str) -> Catalog:
-    return discard(catalog, build_id) if build_id in catalog.builds else catalog
+def _discard_unserved(catalog: Catalog, build_id: str) -> Catalog:
+    """Another process, or the last step of the build itself, can have made it active."""
+    return discard(catalog, build_id) if build_id in catalog.builds and not is_kept(catalog, build_id) else catalog

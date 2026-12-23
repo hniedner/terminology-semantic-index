@@ -129,10 +129,11 @@ class _Search:
 
     def by_words(self) -> tuple[list[Ranked], int]:
         words, build_id, condition = self._words(), self.manifest.build_id, self.query.condition
+        exact = self._exact()  # before the fields, because a store is asked nothing while it is read
         if not words:
-            return rank_matches((), self._exact(), self.query.span)
+            return rank_matches((), exact, self.query.span)
         with closing(self.store.words(build_id, words, condition)) as fields:
-            page, total = rank_matches(fields, self._exact(), self.query.span)
+            page, total = rank_matches(fields, exact, self.query.span)
         if self.store.window is not None:
             total = self.store.total(build_id, words, name_key(self.query.text), condition)
         return page, total

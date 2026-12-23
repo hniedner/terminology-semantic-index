@@ -58,6 +58,7 @@ if TYPE_CHECKING:
     from collections.abc import Container
     from collections.abc import Generator
     from collections.abc import Iterable
+    from collections.abc import Mapping
     from collections.abc import Sequence
 
     from .catalog import Build
@@ -94,7 +95,10 @@ class IndexReader(Protocol):
         ...
 
     def get_record_snapshot(self, key: str, *, source: str | None = None, pin: Pin = ...) -> RecordSnapshot:
-        """One record of the build that serves. The source can be left out if the build has only one."""
+        """One record of the build that serves. The source can be left out if the build has only one.
+
+        No model is involved, so that of the index is not compared with that of the build.
+        """
         ...
 
     def search_page(  # noqa: PLR0913 - plain values
@@ -116,7 +120,8 @@ class SemanticIndex:
 
     ``provider`` is the model. Without one, listing, checking, activating, rolling back, discarding and the search by
     words work. ``on_event`` gets the name of an event and its details as plain data. An error in it ends the operation,
-    but undoes nothing that is done.
+    but undoes nothing that is done. An event is sent at most once: if the answer of the database is lost, a repeated
+    activation finds its work done and says nothing. The numbers of the activations in ``list_builds`` are complete.
     """
 
     def __init__(
@@ -254,10 +259,19 @@ class SemanticIndex:
 
     def list_builds(self) -> tuple[BuildStatus, ...]:
         """Every build in the catalog, in no particular order."""
-        catalog = self._collection.read()
-        return tuple(self._status(catalog, build) for build in catalog.builds.values())
+        catalog, ranking = self._collection.read(), self._identity
+        abandoned = {
+            build_id: self.store.is_abandoned(build_id)
+            for build_id, build in catalog.builds.items()
+            if build.state == 'building'
+        }
+        if True in abandoned.values():
+            # Its builder may just have completed it.
+            catalog = self._collection.read()
+        return tuple(self._status(catalog, build, ranking, abandoned) for build in catalog.builds.values())
 
-    def _status(self, catalog: Catalog, build: Build) -> BuildStatus:
+    @staticmethod
+    def _status(catalog: Catalog, build: Build, ranking: str, abandoned: Mapping[str, bool | None]) -> BuildStatus:
         build_id = build.manifest.build_id
         return BuildStatus(
             manifest=deepcopy(build.manifest),
@@ -265,9 +279,9 @@ class SemanticIndex:
             active=build_id == catalog.active,
             activation=build.activation,
             withdrawn=build.withdrawn,
-            admitted=is_admitted(build, self._identity),
+            admitted=is_admitted(build, ranking),
             reports=deepcopy(dict(build.latest)),
-            abandoned=self.store.is_abandoned(build_id) if build.state == 'building' else None,
+            abandoned=abandoned.get(build_id) if build.state == 'building' else None,
         )
 
     def build(
@@ -280,11 +294,12 @@ class SemanticIndex:
     ) -> Manifest:
         """Embed and store the records as a new complete build, which is not active yet.
 
-        A build that fails or is interrupted is discarded.
+        A build that fails or is interrupted is discarded. After an interrupt in the very last moment the list can hold
+        it as complete; the next activation removes it, like every other build that is not activated.
         """
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, kind)
-        entries = _nonempty(prepare(record, profile) for record in records)
+        entries = _nonempty(prepare(record, manifest.profile) for record in records)
         _, after = self._build(manifest, entries, complete)
         return deepcopy(after.builds[manifest.build_id].manifest)
 
@@ -325,7 +340,7 @@ class SemanticIndex:
         """
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, 'sample')
-        supplied = {entry.id: entry for entry in _nonempty(prepare(record, profile) for record in records)}
+        supplied = {entry.id: entry for entry in _nonempty(prepare(record, manifest.profile) for record in records)}
         active = self._active_sample()
         old = _of_same_releases(active, manifest)
         if old is not None:
@@ -356,6 +371,8 @@ class SemanticIndex:
         if base.profile != manifest.profile:
             raise IndexCompatibilityError(f'Sample {base.build_id} has another profile; build a new sample')
         self._require_model_of(base)
+        if base.embedding is not None and base.embedding.revision != self._require_provider().revision:
+            raise _other_vectors(base.build_id)
         return replace(manifest, releases=_merged(base.releases, manifest.releases))
 
     def activate(self, build_id: str, *, keep: int = 1) -> Activation:
@@ -456,12 +473,16 @@ def _earlier(first: str | None, second: str | None) -> str | None:
     return None if first is None or second is None else min(first, second, key=_moment)
 
 
+def _other_vectors(build_id: str) -> IndexCompatibilityError:
+    return IndexCompatibilityError(
+        f'Sample {build_id} has vectors of another model, revision or width; rebuild it and activate the result'
+    )
+
+
 def _publish_sample(catalog: Catalog, manifest: Manifest, active: Build | None, *, extended: bool) -> Catalog:
     if active is None:
         return complete_and_activate(catalog, manifest, expected=None)
     build_id = active.manifest.build_id
     if extended and manifest.embedding != active.manifest.embedding:
-        raise IndexCompatibilityError(
-            f'The model or its vectors changed; rebuild sample {build_id} and activate the result'
-        )
+        raise _other_vectors(build_id)
     return complete_and_activate(catalog, manifest, expected=build_id)
