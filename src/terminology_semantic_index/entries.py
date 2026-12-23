@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from reprlib import Repr
 from typing import TYPE_CHECKING
 from typing import NamedTuple
 
@@ -26,6 +27,9 @@ if TYPE_CHECKING:
     from .profile import TextKind
 
 __all__ = ['Entry', 'embedded_texts', 'prepare', 'store_row']
+
+# A key in a message: whole, or without its middle, because a wrong one can be a whole document.
+_shown = Repr(maxstring=200).repr
 
 
 class Entry(NamedTuple):
@@ -52,7 +56,7 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
     record_id = _record_id(record, profile)
     if record_id.source not in profile.policies:
         raise _refused(record, 'names a source that the build does not have')
-    _require_short(record_id)
+    _require_short(record, record_id)
     attributes = {name: _values(record, profile, name) for name in record.attributes}
     return Entry(record_id, _payload(record), _texts(record, profile), attributes)
 
@@ -65,7 +69,7 @@ def _payload(record: SourceRecord) -> str:
 
 
 def _refused(record: SourceRecord, reason: str) -> IndexBuildError:
-    return IndexBuildError(f'Record {record.key!r} {reason}')
+    return IndexBuildError(f'Record {_shown(record.key)} {reason}')
 
 
 def _record_id(record: SourceRecord, profile: Profile) -> RecordId:
@@ -75,12 +79,9 @@ def _record_id(record: SourceRecord, profile: Profile) -> RecordId:
     return RecordId(record.key, _only_source(record, profile) if record.source is None else record.source)
 
 
-def _require_short(record: RecordId) -> None:
-    if len(''.join(record).encode()) > LONGEST_ID:
-        raise IndexBuildError(
-            f'The key of a record and its source have more than {LONGEST_ID:,} bytes together. '
-            f'The key begins with {record.key[:50]!r}'
-        )
+def _require_short(record: SourceRecord, record_id: RecordId) -> None:
+    if len(''.join(record_id).encode()) > LONGEST_ID:
+        raise _refused(record, f'has a key that has more than {LONGEST_ID:,} bytes together with its source')
 
 
 def _only_source(record: SourceRecord, profile: Profile) -> str:

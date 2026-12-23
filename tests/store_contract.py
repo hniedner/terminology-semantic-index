@@ -19,10 +19,11 @@ import contextlib
 from dataclasses import dataclass
 from dataclasses import replace
 import functools
-import hashlib
 import itertools
 import math
+import random
 import re
+import string
 import sys
 import threading
 import traceback
@@ -660,14 +661,16 @@ def the_same_key_in_two_sources_is_two_records(subject: Subject) -> None:
 
 @check
 def the_longest_key_and_source_are_kept_whole(subject: Subject) -> None:
-    """Texts that cannot be compressed, because a database can compress a long one to fit into its index."""
-    noise = ''.join(hashlib.sha512(str(at).encode()).hexdigest() for at in range(LONGEST_ID // 128 + 1))
-    wide = ''.join(chr(0x20000 + int(noise[at : at + 4], 16) % 0xA000) for at in range(0, LONGEST_ID, 4))
+    """Texts that hardly get shorter if a database compresses them to fit into its index."""
+    chosen = random.Random(1)  # noqa: S311 - the same texts each time
+    noise = ''.join(chosen.choices(string.ascii_letters + string.digits + string.punctuation, k=LONGEST_ID))
+    wide = ''.join(chr(chosen.randrange(0x20000, 0x2A000)) for _ in range(LONGEST_ID // 4))
     ids = [
         rid(noise[: LONGEST_ID - 1]),
         rid(noise[: LONGEST_ID - 2] + '-'),
         rid(noise[: LONGEST_ID - 2]),
         rid('K1', noise[: LONGEST_ID - 2]),
+        rid('K1', noise[: LONGEST_ID - 3]),
         rid(wide[: (LONGEST_ID - 1) // 4]),
     ]
     rows = [record(one.key, cell(), cell(kind=1), source=one.source, payload=str(at)) for at, one in enumerate(ids)]

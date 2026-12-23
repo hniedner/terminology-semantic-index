@@ -50,8 +50,8 @@ if TYPE_CHECKING:
     from .embeddings import Similarity
 
 
-# Of the key and the source of a record together, in bytes of UTF-8. An index of PostgreSQL holds at most 2,704 bytes in
-# one entry, and a keyword of OpenSearch 32,766.
+# Of the key and the source of a record together, in bytes of UTF-8. A B-tree index of PostgreSQL holds at most 2,704
+# bytes in one entry, and a keyword of OpenSearch 32,766.
 LONGEST_ID = 2_048
 
 

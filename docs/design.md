@@ -147,7 +147,8 @@ A store implements these operations and nothing else:
 
 The engine refuses a key, source, text or attribute value with a NUL character: PostgreSQL cannot store it, and
 older versions of SQLite cut a value there. It also refuses a key and a source with more than 2,048 bytes together,
-because an index of PostgreSQL takes no entry above 2,704 bytes, and what one store takes every store has to take.
+because a B-tree index of PostgreSQL takes no entry above 2,704 bytes, and what one store takes every store has to
+take.
 The engine prepares what it writes: it normalises exact names, splits texts and queries into words and packs vectors.
 A store indexes exactly the words it gets (rule 10 below).
 
@@ -637,8 +638,8 @@ create, because that can need more rights.
   vector search also finds a record that lacks a row in `vectors`. A word search does not compare the statistics with
   the fields. A build that lost its row in `builds` or its table of records is damaged, not gone.
 - **Vectors** of a cosine build are stored with the length 1, so that a similarity is one product.
-- **Limits of PostgreSQL:** key and source together at most about 2,700 bytes, a vector at most 16,000 dimensions, and the
-  different words of one field about 1 MB. A text cannot hold the character NUL or a lone surrogate. A write that exceeds one raises. A word
+- **Limits of PostgreSQL:** a vector at most 16,000 dimensions, and the different words of one field about 1 MB. Key and
+  source together could have about 2,700 bytes; the engine already refuses more than 2,048. A text cannot hold the character NUL or a lone surrogate. A write that exceeds one raises. A word
   counts at most 256 times in one field.
 
 **Measured** in a container with 2 GB of memory on a busy laptop, for 200,000 records with 900,000 fields and vectors of

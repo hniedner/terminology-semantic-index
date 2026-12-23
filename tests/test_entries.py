@@ -66,8 +66,17 @@ def test_the_longest_key_is_taken_and_one_byte_more_is_refused(key: str) -> None
     with pytest.raises(IndexBuildError, match='more than 2,048 bytes together') as refusal:
         _ = prepare(record(key=key + 'x'), PROFILE)
 
-    assert f'{key[:20]}' in str(refusal.value)
-    assert len(str(refusal.value)) < 200  # the key could be a whole document
+    message = str(refusal.value)
+    assert message.startswith(f"Record '{key[:20]}")
+    assert key[-20:] + "x'" in message  # keys often begin alike
+
+
+@pytest.mark.parametrize('wrong', [{'key': 'x' * 100_000}, {'key': 'x' * 100_000, 'source': 'unknown'}])
+def test_an_error_does_not_quote_a_whole_document_as_the_key(wrong: dict[str, str]) -> None:
+    with pytest.raises(IndexBuildError) as refusal:
+        _ = prepare(replace(record(), **wrong), PROFILE)
+
+    assert len(str(refusal.value)) < 400
 
 
 def test_a_long_name_of_the_source_leaves_less_room_for_the_key() -> None:
