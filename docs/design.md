@@ -581,7 +581,7 @@ create, because that can need more rights.
 
 | Table | Columns |
 | --- | --- |
-| `catalog` | `version`, `document`, `format`; one row. The version is a random UUID, so it does not come back when a schema is dropped or an old copy is restored |
+| `catalog` | `version`, `document`, `format`; one row. Each version is a new random UUID, so it never names another document, also not after a schema was dropped or an old copy restored |
 | `builds` | `build`, `dimensions`, `similarity`, `state`, `written`, `searched`, `length`, `totals`; the state is `open`, `writing` or `finished`; `written` is the number of records, `searched` the number of fields with words and `length` how many words they have on average; the totals are the numbers of rows at the end of the build, which `counts` compares |
 | `records_<build>` | `number`, `key`, `source`, `payload`, `attributes` as `jsonb`, `fields`; the last is the number of fields |
 | `fields_<build>` | `record`, `position`, `kind`, `text`, `name`, `words` as `tsvector`, `length` |

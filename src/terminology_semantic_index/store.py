@@ -167,7 +167,10 @@ class Store(Protocol):
         ...
 
     def catalog_version(self) -> str | None:
-        """The version of the latest catalog, or None if the collection does not exist. A version never comes back."""
+        """The version of the latest catalog, or None if the collection does not exist.
+
+        A version never names two documents, also not after an old copy of the database was restored.
+        """
         ...
 
     def read_catalog(self) -> StoredCatalog | None:
