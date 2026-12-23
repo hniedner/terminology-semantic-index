@@ -484,3 +484,12 @@ def test_a_build_that_someone_removes_while_it_is_activated_is_gone_and_not_dama
 
     with pytest.raises(BuildGoneError):
         _ = SemanticIndex(Late(database)).activate(build_id)
+
+
+@pytest.mark.parametrize('operation', [lambda index: index.list_builds(), lambda index: index.activate('0' * 32)])
+def test_a_damaged_catalog_is_reported_with_its_collection(operation: Callable[[SemanticIndex], object]) -> None:
+    store = MemoryStore(Database('m'))
+    _ = store.replace_catalog('SENTINEL', None)
+
+    with pytest.raises(IndexStorageError, match=r'^The stored catalog is damaged \(memory://m\)$'):
+        _ = operation(SemanticIndex(store))

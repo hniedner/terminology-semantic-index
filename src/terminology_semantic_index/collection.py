@@ -60,9 +60,16 @@ class Collection:
         stored = self.store.read_catalog()
         if stored is None:
             raise self.damage('The collection does not exist')
-        catalog = decode(stored.document)
+        catalog = self._decoded(stored)
         self._held = _Held(stored.version, catalog)
         return catalog
+
+    def _decoded(self, stored: StoredCatalog) -> Catalog:
+        try:
+            return decode(stored.document)
+        except IndexStorageError as error:
+            error.location = self.store.location
+            raise
 
     def exists(self) -> bool:
         return self.store.catalog_version() is not None
@@ -77,7 +84,7 @@ class Collection:
         """
         for _ in range(_ATTEMPTS):
             stored = self._stored(creates)
-            before = Catalog() if stored is None else decode(stored.document)
+            before = Catalog() if stored is None else self._decoded(stored)
             after = change(before)
             if after == before or self._is_replaced(after, stored):
                 return before, after
@@ -162,7 +169,8 @@ class Collection:
     def giving_up(self, build_id: str) -> Generator[None]:
         """Discard the build and delete its rows if the block fails, also after an interrupt.
 
-        The error of the block is raised in every case. An error of the clean-up is added to it as a note.
+        An error of the clean-up does not replace that of the block, but is added to it as a note. Another interrupt
+        ends the clean-up at once; the next build finds what is left.
         """
         try:
             yield
