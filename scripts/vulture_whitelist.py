@@ -31,33 +31,6 @@ score_components  # MCP index_adapter.py:166 projects lexical and vector scores.
 _StoredConcept  # Concept.from_record uses this type via a quoted cast.
 _StoredManifest  # IndexManifest.from_payload uses this type via a quoted cast at the SQLite boundary.
 index_path  # MCP reads IndexManifest.to_dict(), including this field; the engine names the opened file instead.
-CatalogConflictError  # The store interface is implemented and called by the next pull requests of issue 42.
-BuildGoneError
-split_words
-attributes
-similarity
-words
-Store
-any_of
-none_of
-id
-window
-location
-candidates
-condition
-layout
-scan
-finish
-lease
-is_abandoned
-catalog_version
-read_catalog
-replace_catalog
-removable
-record_report  # The catalog steps up to decode are called by the engine of 1.0.0, which issue 42 adds next.
-complete_and_activate
-rollback
-discard
-remove
-choose
-decode
+record_report  # The public API of 1.0.0, and what issues 60 and 50 add next calls the rest.
+discard_build
+admitted

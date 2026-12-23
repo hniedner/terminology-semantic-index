@@ -100,9 +100,12 @@ class Collection:
 
     # Removal
 
-    def remove_leftovers(self) -> tuple[str, ...]:
-        """Delete the rows of every superseded or discarded build, and give the builds for which that failed."""
-        pending = tuple(build_id for build_id in removable(self.read()) if not self._is_removed(build_id))
+    def remove_leftovers(self, catalog: Catalog) -> tuple[str, ...]:
+        """Delete the rows of every superseded or discarded build, and give the builds for which that failed.
+
+        It takes the catalog that a step gave, so that no failure to read it again hides the success of the step.
+        """
+        pending = tuple(build_id for build_id in removable(catalog) if not self._is_removed(build_id))
         if pending:
             self.notify('index_build_removal_pending', {'build_ids': list(pending)})
         return pending
@@ -122,7 +125,7 @@ class Collection:
         for build in self.read().builds.values():
             if build.state == 'building':
                 self._look_after(build.manifest)
-        _ = self.remove_leftovers()
+        _ = self.remove_leftovers(self.read())
 
     def _look_after(self, manifest: Manifest) -> None:
         abandoned = self.store.is_abandoned(manifest.build_id)

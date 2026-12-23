@@ -450,9 +450,9 @@ the index is opened:
 | --- | --- | --- |
 | `get_active_manifest` | | Manifest, or nothing |
 | `verify_active` | pin | Manifest and the modes this index can serve |
-| `get_record_snapshot` | key, source, pin | Manifest and record |
-| `search_page` | query, limit, mode, offset, filter, pin | Page: hits, total, window, manifest |
-| `search_build` | build id, query, limit, mode, filter | Page |
+| `get_record_snapshot` | key, source, pin | Manifest and record, or nothing for a key that the build does not hold. Raises if no build is active |
+| `search_page` | query, limit, mode (`lexical`, `vector` or `hybrid`), offset, condition, pin | Page: hits, total, window, manifest |
+| `search_build` | build id, query, limit, mode, condition | Page |
 | `list_builds` | | Every build with state, start, last activation, the mark of a rollback, reports, whether it is admitted under the ranking of this index and, if known, whether its builder is dead |
 | `build` | records, releases, profile, kind | Manifest |
 | `rebuild` | build id | Manifest |

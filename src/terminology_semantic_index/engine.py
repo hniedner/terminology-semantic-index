@@ -390,12 +390,12 @@ class SemanticIndex:
         manifest = deepcopy(after.builds[after.active].manifest)
         if before.active != after.active:
             self._notify('index_activated', {'build_id': manifest.build_id, 'releases': _versions(manifest)})
-        return Activation(manifest=manifest, pending=self._collection.remove_leftovers())
+        return Activation(manifest=manifest, pending=self._collection.remove_leftovers(after))
 
     def discard_build(self, build_id: str) -> None:
         """Give up a build that is neither active nor kept for a rollback, and delete its rows."""
-        _ = self._collection.step(partial(discard, build_id=build_id))
-        _ = self._collection.remove_leftovers()
+        _, after = self._collection.step(partial(discard, build_id=build_id))
+        _ = self._collection.remove_leftovers(after)
 
 
 def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
