@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+from typing import cast
 
 import pytest
 
@@ -84,48 +85,60 @@ def test_a_repeated_text_is_stored_again_only_for_a_use_that_no_copy_has(
 
 
 NAMED = ('name', 'alpha')
-REFUSED: dict[str, SourceRecord] = {
-    'unknown-source': replace(record(), source='cl'),
-    'unknown-attribute': replace(record(), attributes={'colour': ('red',)}),
-    'unknown-kind': record(NAMED, ('definition', 'd')),
-    'required-missing': record(('synonym', 's')),
-    'required-blank': record(('name', ' \n'), ('synonym', 's')),
-    'second-of-a-single-kind': record(NAMED, ('name', 'beta')),
-    'equal-second-of-a-single-kind': record(NAMED, NAMED),
-    'nul-in-key': record(key='C1\0'),
-    'surrogate-in-key': record(key='C1\ud800'),
-    'nul-in-text': record(NAMED, ('synonym', 'a\0b')),
-    'surrogate-in-text': record(NAMED, ('synonym', 'a\udfff')),
-    'nul-in-value': replace(record(), attributes={'status': ('ok', '\0')}),
-    'surrogate-in-value': replace(record(), attributes={'status': ('\ud800',)}),
-    'payload-no-json-type': replace(record(), payload={'a': {1, 2}}),
-    'payload-not-a-number': replace(record(), payload={'a': float('nan')}),
+REFUSED: dict[str, tuple[SourceRecord, str]] = {
+    'unknown-source': (replace(record(), source='cl'), 'names a source that the build does not have'),
+    'unknown-attribute': (
+        replace(record(), attributes={'colour': ('red',)}),
+        "has the attribute 'colour', which the profile does not have",
+    ),
+    'unknown-kind': (record(NAMED, ('definition', 'd')), "has a text of the unknown kind 'definition'"),
+    'required-missing': (record(('synonym', 's')), "has no text of the kind 'name'"),
+    'required-blank': (record(('name', ' \n'), ('synonym', 's')), "has no text of the kind 'name'"),
+    'second-of-a-single-kind': (record(NAMED, ('name', 'beta')), "has several texts of the kind 'name'"),
+    'equal-second-of-a-single-kind': (record(NAMED, NAMED), "has several texts of the kind 'name'"),
+    'nul-in-key': (record(key='C1\0'), 'has a key with a NUL character or a lone surrogate'),
+    'surrogate-in-key': (record(key='C1\ud800'), 'has a key with a NUL character or a lone surrogate'),
+    'nul-in-text': (record(NAMED, ('synonym', 'a\0b')), 'has a text with a NUL character or a lone surrogate'),
+    'surrogate-in-text': (record(NAMED, ('synonym', 'a\udfff')), 'has a text with a NUL character or a lone surrogate'),
+    'nul-in-value': (
+        replace(record(), attributes={'status': ('ok', '\0')}),
+        'has a value of an attribute with a NUL character or a lone surrogate',
+    ),
+    'surrogate-in-value': (
+        replace(record(), attributes={'status': ('\ud800',)}),
+        'has a value of an attribute with a NUL character or a lone surrogate',
+    ),
+    'text-instead-of-values': (
+        replace(record(), attributes=cast('dict[str, tuple[str, ...]]', {'status': 'live'})),
+        "has a text for the attribute 'status' instead of a tuple of texts",
+    ),
+    'status-beside-the-attributes': (replace(record(), status='live'), 'has a status, which belongs to its attributes'),
+    'payload-no-json-type': (replace(record(), payload={'a': {1, 2}}), 'has a payload that is not JSON'),
+    'payload-not-a-number': (replace(record(), payload={'a': float('nan')}), 'has a payload that is not JSON'),
+    'blank-key': (record(key=' \t'), 'has no key'),
+    'empty-key': (record(key=''), 'has no key'),
 }
 
 
-@pytest.mark.parametrize('given', REFUSED.values(), ids=REFUSED)
-def test_a_record_that_cannot_be_indexed_is_refused_by_its_key(given: SourceRecord) -> None:
+@pytest.mark.parametrize(('given', 'reason'), REFUSED.values(), ids=REFUSED)
+def test_a_record_that_cannot_be_indexed_is_refused_with_its_key_and_the_reason(
+    given: SourceRecord, reason: str
+) -> None:
     with pytest.raises(IndexBuildError) as refusal:
         _ = prepare(given, PROFILE)
 
-    assert 'C1' in f'{refusal.value} {getattr(refusal.value, "details", "")}'
-
-
-@pytest.mark.parametrize('key', ['', ' \t'])
-def test_a_blank_key_is_refused(key: str) -> None:
-    with pytest.raises(IndexBuildError):
-        _ = prepare(record(key=key), PROFILE)
+    assert str(refusal.value) == f'Record {given.key!r} {reason}'
 
 
 def test_a_record_must_name_its_source_if_there_are_several() -> None:
-    with pytest.raises(IndexBuildError):
+    with pytest.raises(IndexBuildError, match=r'names no source, and the build has several$'):
         _ = prepare(record(), TWO_SOURCES)
 
 
 def test_a_record_without_an_embedded_text_is_refused() -> None:
     optional = replace(PROFILE, kinds=(replace(KINDS[NAME], required=False), *KINDS[1:]))
 
-    with pytest.raises(IndexBuildError):
+    with pytest.raises(IndexBuildError, match=r'has no text that is embedded$'):
         _ = prepare(record(('note', 'n'), ('synonym', ' ')), optional)
 
 

@@ -25,31 +25,39 @@ def one(kinds: tuple[TextKind, ...] = (NAME,), **changes: object) -> Profile:
     return Profile(**given)  # pyright: ignore[reportArgumentType]
 
 
-REFUSED: dict[str, Callable[[], object]] = {
-    'no-kind': lambda: one(()),
-    'no-embedded-kind': lambda: one((TextKind(name='code', embedded=False),)),
-    'kind-without-a-use': lambda: one((NAME, TextKind(name='x', embedded=False, words=False))),
-    'no-source': lambda: one(policies={}),
-    'blank-kind': lambda: one((TextKind(name=' '),)),
-    'blank-source': lambda: one(policies={' ': TextPolicy(name='p')}),
-    'blank-policy': lambda: one(policies={'ncit': TextPolicy(name=' ')}),
-    'kind-twice': lambda: one((NAME, TextKind(name='name'))),
-    'attribute-twice': lambda: one(attributes=('status', 'status')),
-    'attribute-empty': lambda: one(attributes=('',)),
-    'attribute-too-long': lambda: one(attributes=('a' * 65,)),
-    'attribute-space': lambda: one(attributes=('a b',)),
-    'attribute-dot': lambda: one(attributes=('a.b',)),
-    'attribute-not-ascii': lambda: one(attributes=('é',)),
-    'attribute-line-end': lambda: one(attributes=('status\n',)),
-    'attributes-as-one-text': lambda: one(attributes='abc'),
-    'source-with-nul': lambda: one(policies={'a\0b': TextPolicy(name='p')}),
-    'source-with-half-a-character': lambda: one(policies={'\ud800': TextPolicy(name='p')}),
+def many(number: int) -> tuple[TextKind, ...]:
+    return tuple(TextKind(name=f'kind-{position}') for position in range(number))
+
+
+REFUSED: dict[str, tuple[Callable[[], object], str]] = {
+    'no-kind': (lambda: one(()), 'embedded$'),
+    'no-embedded-kind': (lambda: one((TextKind(name='code', embedded=False),)), 'embedded$'),
+    'kind-without-a-use': (lambda: one((NAME, TextKind(name='x', embedded=False, words=False))), 'kind x have no use$'),
+    'no-source': (lambda: one(policies={}), '^A profile needs a text policy for each source$'),
+    'blank-kind': (lambda: one((TextKind(name=' '),)), '^A kind of text needs a name'),
+    'blank-source': (lambda: one(policies={' ': TextPolicy(name='p')}), '^A source needs a name'),
+    'blank-policy': (lambda: one(policies={'ncit': TextPolicy(name=' ')}), '^A text policy needs a name'),
+    'kind-twice': (lambda: one((NAME, TextKind(name='name'))), '^Each kind of text needs another name$'),
+    'attribute-twice': (lambda: one(attributes=('status', 'status')), '^Each attribute needs another name$'),
+    'attribute-empty': (lambda: one(attributes=('',)), '^The name of an attribute has 1 to 64 ASCII'),
+    'attribute-too-long': (lambda: one(attributes=('a' * 65,)), '^The name of an attribute has 1 to 64 ASCII'),
+    'attribute-space': (lambda: one(attributes=('a b',)), '^The name of an attribute has 1 to 64 ASCII'),
+    'attribute-dot': (lambda: one(attributes=('a.b',)), '^The name of an attribute has 1 to 64 ASCII'),
+    'attribute-not-ascii': (lambda: one(attributes=('é',)), '^The name of an attribute has 1 to 64 ASCII'),
+    'attribute-line-end': (lambda: one(attributes=('status\n',)), '^The name of an attribute has 1 to 64 ASCII'),
+    'attributes-as-one-text': (lambda: one(attributes='abc'), '^The attributes of a profile must be a tuple of names$'),
+    'source-with-nul': (lambda: one(policies={'a\0b': TextPolicy(name='p')}), '^A source needs a name without a NUL'),
+    'source-with-half-a-character': (
+        lambda: one(policies={'\ud800': TextPolicy(name='p')}),
+        '^A source needs a name without a NUL',
+    ),
+    'too-many-kinds': (lambda: one(many(128)), '^A profile has at most 127 kinds of text$'),
 }
 
 
-@pytest.mark.parametrize('build', REFUSED.values(), ids=REFUSED)
-def test_a_profile_that_cannot_index_a_record_is_refused(build: Callable[[], object]) -> None:
-    with pytest.raises(ValueError):
+@pytest.mark.parametrize(('build', 'reason'), REFUSED.values(), ids=REFUSED)
+def test_a_profile_that_cannot_index_a_record_is_refused(build: Callable[[], object], reason: str) -> None:
+    with pytest.raises(ValueError, match=reason):
         _ = build()
 
 
@@ -59,6 +67,7 @@ def test_a_profile_takes_names_at_the_limits_and_kinds_with_one_use() -> None:
     profile = one(kinds, attributes=('a' * 64, 'A-z_0'))
 
     assert profile.attributes == ('a' * 64, 'A-z_0')
+    assert len(one(many(127)).kinds) == 127
 
 
 def test_lists_of_kinds_and_attributes_make_an_equal_profile() -> None:

@@ -321,3 +321,32 @@ def test_a_record_without_any_similarity_is_not_on_a_page_in_vector_mode() -> No
 
     assert [hit.record for hit in rank_candidates(fields, {}, EVEN, 'vector', ALL)] == [A, C]
     assert [hit.record for hit in rank_candidates(fields, {A: 0}, EVEN, 'vector', ALL)] == [A, C]
+
+
+def test_the_identity_of_the_default_ranking_does_not_change_unnoticed() -> None:
+    """Every stored admission hangs on this text. Another one needs a new evaluation of every production build."""
+    assert Ranking().identity('store') == (
+        '{"fusion":1,"lexical_weight":0.55,"store":"store","vector_weight":0.45,"words":"words-1"}'
+    )
+
+
+def test_a_field_without_a_word_scores_0_also_if_all_others_score_the_same() -> None:
+    fields = candidates({A: [(0, None, 0.5)], B: [(0, 2.0, 0.5)]})
+
+    page = rank_candidates(fields, {}, EVEN, 'hybrid', ALL)
+
+    assert [(hit.record, hit.score, hit.lexical) for hit in page] == [(B, 1.0, 1.0), (A, 0.5, 0.0)]
+
+
+def test_a_page_that_ends_among_equal_scores_is_not_longer_than_its_limit() -> None:
+    fields = candidates({A: [(0, None, 0.0)], B: [(0, None, 1.0)], C: [(0, None, 0.0)], D: [(0, None, 0.0)]})
+
+    assert [hit.record for hit in rank_candidates(fields, {}, EVEN, 'vector', Span(0, 2))] == [B, A]
+
+
+def test_two_equal_texts_of_one_kind_give_one_hit() -> None:
+    fields = candidates({A: [(0, None, 0.0), (1, None, 1.0), (1, None, 1.0)], B: [(0, None, 0.5)]})
+
+    page = rank_candidates(fields, {}, EVEN, 'vector', ALL)
+
+    assert [(hit.record, hit.kind, hit.vector) for hit in page] == [(A, 1, 1.0), (B, 0, 0.5)]
