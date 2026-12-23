@@ -172,6 +172,7 @@ def test_an_incomplete_build_is_refused_before_anything_is_embedded_or_stored(
             with pytest.raises(IndexStorageError, match=INCOMPLETE.format(build=build)) as refused:
                 _ = OPERATIONS[operation](store, build)
             assert_names(refused.value, store.db_path)
+            assert '. Restore the store from a copy, or build again from the source' in str(refused.value)
         embed.assert_not_called()
 
     assert manifests(store.db_path) == before
@@ -420,6 +421,17 @@ def test_every_required_manifest_key_is_checked(tmp_path: Path, damage: Callable
     assert_damaged_manifest(store, 'get_active_manifest', active)
 
 
+def test_a_manifest_with_only_the_required_keys_is_served(tmp_path: Path) -> None:
+    store, active, _ = active_and_candidate(tmp_path)
+    [(payload,)] = rows(store.db_path, f"SELECT payload FROM manifests WHERE build_id = '{active}'")  # noqa: S608
+    required = {key: json.loads(str(payload))[key] for key in REQUIRED_KEYS}
+    change(store.db_path, 'UPDATE manifests SET payload = ? WHERE build_id = ?', json.dumps(required), active)
+
+    hits = store.search('alpha', PROVIDER, mode='bm25')
+
+    assert {hit.record.key for hit in hits} == {'C1', 'C2', 'C3'}
+
+
 @pytest.mark.parametrize('operation', ['activate', 'build', 'rebuild'])
 def test_an_unreadable_manifest_beside_the_build_is_named(tmp_path: Path, operation: str) -> None:
     store, active, candidate = active_and_candidate(tmp_path)
@@ -483,6 +495,7 @@ def test_a_missing_table_is_a_storage_error(tmp_path: Path, table: str, operatio
         _ = OPERATIONS[operation](store, build)
 
     assert_names(refused.value, store.db_path)
+    assert isinstance(refused.value.__cause__, sqlite3.OperationalError)
 
 
 def not_utf8(path: Path, table: str, column: str, where: str) -> None:
@@ -639,6 +652,8 @@ def vectors(value: bytes) -> str:
 
 SCORING_DAMAGE = {
     'vector-length': (vectors(b'\x00\x00'), 'vector', '^Stored vector length'),
+    # Text as long as the record's field kinds, so that the counts of the build still match.
+    'kinds-as-text': ("UPDATE concept_vectors SET kinds = 'ab' WHERE code = 'C1'", 'vector', '^Stored vector length'),
     'non-finite': (vectors(struct.pack('<f', float('nan')) * 256), 'vector', '^Stored vectors contain non-finite'),
     'unknown-ordinal': (
         "UPDATE concept_vectors SET kinds = x'0909' WHERE code = 'C1'",
@@ -688,7 +703,8 @@ def test_a_field_position_outside_the_stored_vectors_is_a_storage_error(
         code,
     )
 
-    with pytest.raises(IndexStorageError) as refused:
+    message = '^A stored field position does not match the vectors of its record'
+    with pytest.raises(IndexStorageError, match=message) as refused:
         _ = store.search('alpha', PROVIDER)
 
     assert_names(refused.value, store.db_path)
@@ -711,7 +727,8 @@ def test_a_database_of_something_else_is_refused_and_left_as_it_was(
     database(path, f'PRAGMA user_version = {version}')
     before = path.read_bytes()
 
-    with pytest.raises(IndexStorageError) as refused:
+    message = '^The file is a database of something else, not an index store'
+    with pytest.raises(IndexStorageError, match=message) as refused:
         _ = opened(tmp_path, project)
 
     assert_names(refused.value, path)

@@ -16,6 +16,9 @@ SECOND = SourceRecord('b:opaque', (('translation', 'Second'),), status='current'
 CURSOR = 'opaque/next+1'
 
 
+INCOMPLETE = '^index page was incomplete or exceeded its total; retry the build$'
+
+
 def input_pages() -> dict[str | None, SourcePage]:
     return {None: SourcePage(RELEASE, (FIRST,), 2, CURSOR, 1), CURSOR: SourcePage(RELEASE, (SECOND,), 2, None, 1)}
 
@@ -86,40 +89,73 @@ def test_unpinned_read_never_requests_a_page(release: SourceRelease) -> None:
         pytest.fail('an unpinned request must not expose records')
 
 
+def test_a_release_of_one_record_is_complete() -> None:
+    page = SourcePage(RELEASE, (FIRST,), 1)
+    with reconcile_pages(RELEASE, lambda _cursor: page) as records:
+        assert list(records) == [FIRST]
+
+
 @pytest.mark.parametrize('total', [0, -1, True, 2.0, '2'])
 def test_invalid_total_is_not_a_complete_release(total: int) -> None:
     pages = input_pages()
     pages[CURSOR] = replace(pages[CURSOR], total=total)
-    with pytest.raises(IngestError, match='no positive integer total'), reconcile_pages(RELEASE, pages.__getitem__):
+    with (
+        pytest.raises(IngestError, match=r'^index search page has no positive integer total$'),
+        reconcile_pages(RELEASE, pages.__getitem__),
+    ):
         pytest.fail('an invalid total must not expose records')
 
 
 @pytest.mark.parametrize(
     ('mutate', 'error', 'message'),
     [
-        (lambda page: replace(page, release=replace(RELEASE, source='other')), IngestError, 'source or version'),
+        (
+            lambda page: replace(page, release=replace(RELEASE, source='other')),
+            IngestError,
+            '^index page source or version did not match the selected release$',
+        ),
         (
             lambda page: replace(page, release=replace(RELEASE, version='bundle/26+rev:2')),
             IngestError,
-            'source or version',
+            '^index page source or version did not match the selected release$',
         ),
-        (lambda page: replace(page, records=(replace(SECOND, key=''),)), IngestError, 'missing record key'),
-        (lambda page: replace(page, records=(FIRST,)), DuplicateKeyError, 'duplicate record key'),
-        (lambda page: replace(page, continuation=CURSOR), IngestError, 'continuation stalled'),
-        (lambda page: replace(page, continuation='', records=(SECOND,)), IngestError, 'continuation stalled'),
+        (
+            lambda page: replace(page, records=(replace(SECOND, key=''),)),
+            IngestError,
+            '^index page contains a missing record key$',
+        ),
+        (
+            lambda page: replace(page, records=(FIRST,)),
+            DuplicateKeyError,
+            '^index pages contain a duplicate record key$',
+        ),
+        (
+            lambda page: replace(page, continuation=CURSOR),
+            IngestError,
+            '^index page continuation stalled before completion$',
+        ),
+        (
+            lambda page: replace(page, continuation='', records=(SECOND,)),
+            IngestError,
+            '^index page continuation stalled before completion$',
+        ),
         (
             lambda page: replace(page, continuation='next', records=(), expected_count=None),
             IngestError,
-            'continuation stalled',
+            '^index page continuation stalled before completion$',
         ),
-        (lambda page: replace(page, total=3), IngestError, 'total changed'),
-        (lambda page: replace(page, continuation='extra'), IngestError, 'incomplete'),
-        (lambda page: replace(page, records=()), IngestError, 'incomplete'),
-        (lambda page: replace(page, records=(), expected_count=None), IngestError, 'incomplete'),
+        (
+            lambda page: replace(page, total=3),
+            IngestError,
+            '^index page total changed during the build; retry the build$',
+        ),
+        (lambda page: replace(page, continuation='extra'), IngestError, INCOMPLETE),
+        (lambda page: replace(page, records=()), IngestError, INCOMPLETE),
+        (lambda page: replace(page, records=(), expected_count=None), IngestError, INCOMPLETE),
         (
             lambda page: replace(page, records=(SECOND, replace(SECOND, key='third')), expected_count=None),
             IngestError,
-            'exceeded',
+            INCOMPLETE,
         ),
     ],
 )

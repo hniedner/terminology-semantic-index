@@ -10,7 +10,8 @@ and status to index and passes them to the engine with their `SourceRelease`. Th
 and roll back a snapshot. BM25 needs no optional dependency; vector and hybrid search use the
 `index` extra, which loads NumPy only when needed.
 `PageQuery` requires a query of at most 10,000 characters, a positive limit, a nonnegative
-offset, and a mode of `bm25`, `vector`, or `hybrid`. Invalid page arguments raise `ValueError`
+offset, and a mode of `bm25`, `vector`, or `hybrid`. `search` and `search_build` return at most
+ten hits, ranked by hybrid score, unless told otherwise. Invalid page arguments raise `ValueError`
 before ranking or embedding. With a `status`, a search ranks and counts only the records whose
 stored status equals it.
 

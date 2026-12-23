@@ -152,7 +152,7 @@ def test_malformed_identity_paths_are_refused_at_construction(entry: object) -> 
         _ = SourceProfile('store.db', identity_paths=cast('Any', (valid, entry)))
 
 
-@pytest.mark.parametrize('file_name', ['store.sqlite3', '..store', 'a store.db'])
+@pytest.mark.parametrize('file_name', ['store.sqlite3', '..store', 'a store.db', 'X.sqlite3'])
 def test_a_plain_file_name_is_accepted_and_the_profile_cannot_be_changed(file_name: str) -> None:
     profile = source_profile(file_name, identity_paths=((('raw', 'a.b'), 'version'),))
     assert profile.file_name == file_name
@@ -168,11 +168,12 @@ def test_opening_a_store_without_a_profile_is_a_type_error_that_creates_no_file(
 
 
 def test_the_store_is_the_profile_file_in_the_data_directory(tmp_path: Path) -> None:
-    store = opened(tmp_path)
+    directory = tmp_path / 'not' / 'yet'  # the data directory and its parent are created
+    store = opened(directory)
     built = store.build([record()], SUPPLIED, HashingEmbeddingProvider())
-    assert store.db_path == tmp_path / 'store.sqlite3'
+    assert store.db_path == directory / 'store.sqlite3'
     assert built.index_path == str(store.db_path)
-    assert [path.name for path in tmp_path.iterdir()] == ['store.sqlite3']
+    assert [path.name for path in directory.iterdir()] == ['store.sqlite3']
 
 
 @pytest.mark.parametrize(
@@ -419,8 +420,8 @@ def test_a_stored_record_that_repeats_a_key_of_an_identity_path_is_refused(
 
 @pytest.mark.parametrize(
     'key',
-    ['a.b', "x') OR 1=1 --", '$[0]'],
-    ids=['dots', 'sql-text', 'path-syntax'],
+    ['a.b', "x') OR 1=1 --", '$[0]', 'X'],
+    ids=['dots', 'sql-text', 'path-syntax', 'letter'],
 )
 def test_an_identity_path_key_is_only_ever_a_key(tmp_path: Path, key: str) -> None:
     store = opened(tmp_path, identity_paths=((('raw', key), 'source'),))

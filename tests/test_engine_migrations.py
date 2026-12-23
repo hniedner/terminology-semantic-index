@@ -221,7 +221,9 @@ def test_schema_four_orphan_aborts_migration_without_losing_data(tmp_path: Path)
         _ = db.execute("UPDATE concepts SET release_version = 'orphan' WHERE release_version = 'r2'")
     before = _contents(path)
     events: list[tuple[str, dict[str, object]]] = []
-    with pytest.raises(IndexCompatibilityError, match='without a manifest; repair before migration'):
+    with pytest.raises(
+        IndexCompatibilityError, match=r'^Legacy index has records without a manifest; repair before migration$'
+    ):
         _ = ncit_index(tmp_path, on_event=lambda name, details: events.append((name, details)))
     assert events == [('index_migration_started', {'from_version': 4, 'to_version': SCHEMA_VERSION})]
     assert _contents(path) == before
@@ -264,7 +266,12 @@ def test_schema_five_refuses_field_width_mismatches_without_losing_json(tmp_path
             _ = db.execute("UPDATE manifests SET payload=json_set(payload, '$.embedding_dimensions', '2')")
     before = _contents(path)
 
-    with pytest.raises(IndexCompatibilityError, match='field vector width'):
+    problem = (
+        'manifest has invalid field vector width'
+        if case == 'invalid-manifest-width'
+        else 'field vector width does not match its build'
+    )
+    with pytest.raises(IndexCompatibilityError, match=f'^Schema-5 {problem}; repair before migration$'):
         _ = ncit_index(tmp_path)
     assert _contents(path) == before
 
@@ -283,6 +290,47 @@ def test_schema_five_checks_each_build_without_recording_an_unknown_width(tmp_pa
         assert db.execute('SELECT vector FROM concept_vectors WHERE build_id = ?', (BACKUP,)).fetchall() == [
             (struct.pack('<3f', -1.0, 0.0, 0.0),)
         ]
+
+
+def _schema_names(path: Path) -> set[tuple[str, str]]:
+    """Tables and indexes, but for the full-text tables that each build has of its own."""
+    with closing(sqlite3.connect(path)) as db:
+        rows = db.execute(r"SELECT type, name FROM sqlite_schema WHERE name NOT LIKE 'fts\_%' ESCAPE '\'")
+        return {(kind, name.lower()) for kind, name in rows}  # SQLite names have no case
+
+
+@pytest.mark.parametrize('version', [4, 5], ids=['schema4', 'schema5'])
+def test_a_migrated_store_holds_the_tables_and_indexes_of_a_new_one(tmp_path: Path, version: int) -> None:
+    (tmp_path / 'fresh').mkdir()
+    fresh = ncit_index(tmp_path / 'fresh').db_path
+    path = _legacy_file(tmp_path, version)
+
+    _ = ncit_index(tmp_path)
+
+    assert _schema_names(path) == _schema_names(fresh)
+
+
+def test_a_legacy_store_that_never_activated_a_build_is_migrated_without_one(tmp_path: Path) -> None:
+    path = _legacy_file(tmp_path, 4)
+    with closing(sqlite3.connect(path)) as db, db:
+        _ = db.execute('UPDATE manifests SET active = 0')
+
+    store = ncit_index(tmp_path)
+
+    assert {(build.release_version, build.active) for build in store.list_builds()} == {('r1', False), ('r2', False)}
+    assert store.get_active_manifest() is None
+
+
+def test_fields_that_score_alike_are_reported_as_the_first_kind_whatever_their_stored_order(tmp_path: Path) -> None:
+    # A schema-5 store keeps the order its fields were written in: C2 has its synonym before its name.
+    path = _legacy_file(tmp_path, 5)
+    with closing(sqlite3.connect(path)) as db, db:
+        _ = db.execute("UPDATE fields SET vector = '[1,0]' WHERE code = 'C2'")
+    store = ncit_index(tmp_path)
+
+    hits = store.search('unrelated', HashingEmbeddingProvider(2), mode='vector')
+
+    assert {hit.record.key: hit.matched_on for hit in hits}['C2'] == 'name'
 
 
 def test_newer_schema_is_refused_without_mutation(tmp_path: Path) -> None:
@@ -404,6 +452,7 @@ def test_unusable_stale_lease_reports_the_file_and_leaves_existing_builds(stale_
     with pytest.raises(IndexStorageError) as refused:
         _ = store.build(*supplied([_record('replacement')]), HashingEmbeddingProvider(2))
     assert refused.value.index_file == lease
+    assert 'unable to open database file' in str(refused.value)
     assert _contents(store.db_path) == before
 
 

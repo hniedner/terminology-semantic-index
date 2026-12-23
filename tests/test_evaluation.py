@@ -196,10 +196,25 @@ def test_padded_judgment_is_searched_stripped_and_reported_as_written(tmp_path: 
 @pytest.mark.parametrize(
     ('queries', 'modes', 'limit', 'message'),
     [
-        ([], ('bm25',), 10, 'queries must be nonempty'),
-        ([GoldQuery('name', ('C1',))], ('bm25',), 4, 'at least five'),
-        ([GoldQuery('name', ('C1',))], ('bm25',), True, 'at least five'),
-        ([GoldQuery('name', ('C1',))], ('bm25',), 5.0, 'at least five'),
+        ([], ('bm25',), 10, r'^Evaluation queries must be nonempty$'),
+        (
+            [GoldQuery('name', ('C1',))],
+            ('bm25',),
+            4,
+            r'^Evaluation limit must be an integer of at least five for Hit@5$',
+        ),
+        (
+            [GoldQuery('name', ('C1',))],
+            ('bm25',),
+            True,
+            r'^Evaluation limit must be an integer of at least five for Hit@5$',
+        ),
+        (
+            [GoldQuery('name', ('C1',))],
+            ('bm25',),
+            5.0,
+            r'^Evaluation limit must be an integer of at least five for Hit@5$',
+        ),
         ([GoldQuery('name', ('C1',))], ('bm25',), 1001, 'between 1 and 1000'),
     ],
     ids=[
@@ -371,7 +386,10 @@ def test_calibration_identity_mismatch_never_commits_a_report(tmp_path: Path, fi
         'embedding_model': replace(dataset(), embedding_model='different'),
         'embedding_dimensions': replace(dataset(), embedding_dimensions=768),
     }
-    with pytest.raises(IndexEvaluationError, match='calibration does not match'):
+    with pytest.raises(
+        IndexEvaluationError,
+        match=r'^Evaluation calibration does not match the build provider, model, dimensions or release\. ',
+    ):
         _ = evaluate_build(store, provider, mismatches[field], candidate.build_id)
     assert store.list_builds() == [candidate]
 

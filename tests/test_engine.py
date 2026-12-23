@@ -51,6 +51,7 @@ FIXTURES = Path(__file__).parent / 'fixtures' / 'engine'
 DATE = '2026-01-02'
 RELEASE = 'release/a'
 SOURCE = 'reference-source'
+SUPPLIED_PATH_CONFLICT = r'^A supplied record holds another source or version at an identity path$'
 
 
 def reference() -> dict[str, object]:
@@ -105,6 +106,27 @@ def test_reopens_reference_database_and_keeps_scores_paging_and_identity(tmp_pat
     with pytest.raises(IndexIdentityError) as rejected:
         _ = store.search_page(PageQuery('alpha', 2, 'bm25'), provider, pin=SearchPin('other'))
     assert [type(rejected.value).__name__, str(rejected.value)] == expected['foreign_source']
+
+
+# What the donor's ``ncit_index.scoring.rank_page`` (CBIIT/nci-sip-mcp 954ffd68) gives on the recorded database for
+# "alpha delta" in vector mode: per record the key, the matched field, the score and its vector component.
+DONOR_VECTOR = [
+    ('C1', 'definition', '0x1.0000000000000p+0', '0x1.0000000000000p+0'),
+    ('C2', 'definition', '0x1.0000000000000p+0', '0x1.0000000000000p+0'),
+    ('C3', 'synonym', '0x1.6a09e52bec35bp-1', '0x1.6a09e52bec35bp-1'),
+    ('C4', 'definition', '0x1.0000000000000p-1', '0x1.0000000000000p-1'),
+]
+
+
+def test_a_query_of_two_words_keeps_the_donor_scores_to_the_last_bit(tmp_path: Path) -> None:
+    # PRD-P4. The vector of two words is not exactly of length one as float32, so the scores show how it is scaled.
+    _ = sqlite_file(tmp_path)
+
+    hits = ncit_index(tmp_path).search('alpha delta', HashingEmbeddingProvider(), mode='vector')
+
+    assert [
+        (hit.record.key, hit.matched_on, hit.score.hex(), hit.score_components['vector'].hex()) for hit in hits
+    ] == DONOR_VECTOR
 
 
 def concept(code: str, name: str, alias: str, definition: str, *, retired: bool = False) -> Concept:
@@ -190,7 +212,11 @@ def test_activation_rejects_unevaluated_candidate_and_preserves_rollback(tmp_pat
     provider = HashingEmbeddingProvider()
     previous = store.upsert_records(*supplied(records(), DATE), provider)
     candidate = store.build(*supplied(records()[1:], DATE), provider, build_kind='production')
-    with pytest.raises(IndexEvaluationError, match='Production activation requires a passing evaluation'):
+    refused = (
+        r'^Production activation requires a passing evaluation\. '
+        f'Evaluate build {candidate.build_id} with a matching calibration before activation\\.$'
+    )
+    with pytest.raises(IndexEvaluationError, match=refused):
         _ = store.activate(candidate.build_id)
     assert store.verify_active(provider).build_id == previous.build_id
     identity, missing = store.evaluation_inputs(candidate.build_id, {'C2', 'C99'}, requested_source=SOURCE)
@@ -221,7 +247,8 @@ def test_rebuild_keeps_source_release_and_revision(tmp_path: Path) -> None:
 
 
 def test_changed_embedding_revision_and_foreign_build_are_refused(tmp_path: Path) -> None:
-    store = ncit_index(tmp_path)
+    events: list[tuple[str, dict[str, object]]] = []
+    store = ncit_index(tmp_path, on_event=lambda name, details: events.append((name, details)))
     provider = HashingEmbeddingProvider()
     before = store.upsert_records(*supplied(records(), DATE), provider)
 
@@ -230,7 +257,11 @@ def test_changed_embedding_revision_and_foreign_build_are_refused(tmp_path: Path
 
     with pytest.raises(IndexModelRevisionError, match='does not match the serving model revision'):
         _ = store.search('alpha', OtherRevision())
-    with pytest.raises(IndexBuildError, match='different source'):
+    assert events[-1] == (
+        'index_model_revision_mismatch',
+        {'build_id': before.build_id, 'stored_revision': 'hashing-v1', 'runtime_revision': 'fixture-other-revision'},
+    )
+    with pytest.raises(IndexBuildError, match=r'^The index store contains builds from a different source$'):
         _ = store.build(*supplied([replace(records()[0], terminology='elsewhere')], DATE), provider)
     assert store.verify_active(provider).build_id == before.build_id
 
@@ -261,7 +292,11 @@ def test_rebuild_of_unclassified_snapshot_names_original_candidate(tmp_path: Pat
     rebuilt = store.rebuild(original.build_id, HashingEmbeddingProvider())
     with pytest.raises(IndexEvaluationError) as rejected:
         _ = store.activate(rebuilt.build_id)
-    assert f'Snapshot {original.build_id} is unclassified. Evaluate rebuild {rebuilt.build_id}' in str(rejected.value)
+    assert str(rejected.value) == (
+        'Production activation requires a passing evaluation. '
+        f'Snapshot {original.build_id} is unclassified. Evaluate rebuild {rebuilt.build_id}, '
+        'or create it as a sample in a separate data directory.'
+    )
 
 
 def test_missing_runtime_revision_cannot_serve_a_pinned_model(tmp_path: Path) -> None:
@@ -306,9 +341,9 @@ def test_filtering_all_records_returns_empty_page_of_the_same_build(tmp_path: Pa
 @pytest.mark.parametrize(
     ('limit', 'mode', 'offset', 'message'),
     [
-        (1, 'bm25', -1, 'offset must be nonnegative'),
-        (0, 'vector', 0, 'limit must be positive'),
-        (1, 'unknown', 0, 'mode must be one of'),
+        (1, 'bm25', -1, r'^Page offset must be nonnegative$'),
+        (0, 'vector', 0, r'^Page limit must be positive$'),
+        (1, 'unknown', 0, r'^Search mode must be one of: bm25, vector, hybrid$'),
     ],
     ids=['negative-offset', 'zero-limit', 'unknown-mode'],
 )
@@ -372,6 +407,7 @@ def test_activation_reports_failed_pruning_then_retries_on_no_op(tmp_path: Path)
             active, remaining = store.activate_and_report(candidate.build_id)
         db.rollback()
     assert active.build_id == candidate.build_id and remaining == [first.build_id]
+    assert events[-2] == ('index_activated', {'build_id': candidate.build_id, 'release': RELEASE})
     assert events[-1] == ('index_build_removal_pending', {'build_ids': [first.build_id]})
     assert {build.build_id for build in store.list_builds()} == {second.build_id, candidate.build_id}
     store.on_event = observe
@@ -389,6 +425,7 @@ def test_public_storage_error_does_not_expose_the_file_path(tmp_path: Path) -> N
     assert rejected.value.public_message == 'Index storage is unavailable.'
     assert str(path) in str(rejected.value)
     assert str(path) not in rejected.value.public_message
+    assert str(IndexStorageError('no file is known')) == 'no file is known'
 
 
 @pytest.mark.parametrize('operation', ['build', 'upsert_records'])
@@ -413,22 +450,22 @@ def test_empty_and_mismatched_release_builds_do_not_write(tmp_path: Path, operat
             lambda: (records()[0], replace(records()[1], release_version='other')),
             '^Cannot mix release versions in one index build$',
         ),
-        (lambda: (records()[0], records()[0]), 'missing or duplicate record key'),
-        (lambda: (replace(records()[0], code=''),), 'missing or duplicate record key'),
+        (lambda: (records()[0], records()[0]), r'^Index build contains a missing or duplicate record key$'),
+        (lambda: (replace(records()[0], code=''),), r'^Index build contains a missing or duplicate record key$'),
         (lambda: (replace(records()[0], preferred_name='', evidence={}),), 'has no indexable text'),
         (
             lambda: (replace(records()[0], terminology='ncit', raw={'terminology': 'other'}),),
-            'another source or version at an identity path',
+            SUPPLIED_PATH_CONFLICT,
         ),
         (
             lambda: (replace(records()[0], terminology='ncit', raw={'version': 'other'}),),
-            'another source or version at an identity path',
+            SUPPLIED_PATH_CONFLICT,
         ),
         (
             lambda: (replace(records()[0], raw={'terminology': 'other'}),),
-            'another source or version at an identity path',
+            SUPPLIED_PATH_CONFLICT,
         ),
-        (lambda: (replace(records()[0], raw={'version': None}),), 'another source or version at an identity path'),
+        (lambda: (replace(records()[0], raw={'version': None}),), SUPPLIED_PATH_CONFLICT),
     ],
 )
 def test_invalid_build_inputs_never_complete_or_activate(
@@ -451,10 +488,17 @@ def test_index_checks_release_cursor_and_provider_before_serving(tmp_path: Path)
     with pytest.raises(IndexReleaseError) as released:
         _ = store.search_page(query, provider, pin=SearchPin(release='another-release'))
     assert released.value.details == {'requested': 'another-release', 'served': [RELEASE], 'source': 'index'}
+    assert str(released.value) == 'The index holds another release. Rebuild it for the requested release.'
     with pytest.raises(IndexCursorError) as cursor:
         _ = store.search_page(query, provider, pin=SearchPin(release=RELEASE, build_id='older-id'))
     assert cursor.value.details == {'requested': RELEASE, 'served': RELEASE}
-    with pytest.raises(IndexCompatibilityError, match='provider/model does not match'):
+    assert str(cursor.value) == 'The active index build changed. Restart the search against the active build.'
+    with pytest.raises(IndexCursorError) as cursor:
+        _ = store.search_page(query, provider, pin=SearchPin(release='older-release', build_id='older-id'))
+    assert cursor.value.details == {'requested': 'older-release', 'served': RELEASE}
+    with pytest.raises(
+        IndexCompatibilityError, match=r'^Index embedding provider/model does not match runtime configuration$'
+    ):
         _ = store.search_page(query, HashingEmbeddingProvider(4))
     assert store.verify_active(provider).build_id == active.build_id
 
@@ -470,9 +514,9 @@ class _MutableProvider(HashingEmbeddingProvider):
 @pytest.mark.parametrize(
     ('vectors', 'message'),
     [
-        ((), 'unexpected vector count'),
-        (((1.0,),), 'unexpected vector count'),
-        (((), (), ()), 'inconsistent vector dimensions'),
+        ((), r'^Embedding provider returned an unexpected vector count$'),
+        (((1.0,),), r'^Embedding provider returned an unexpected vector count$'),
+        (((), (), ()), r'^Embedding provider returned inconsistent vector dimensions$'),
     ],
 )
 def test_failed_embeddings_do_not_commit_a_replacement(
@@ -487,11 +531,18 @@ def test_failed_embeddings_do_not_commit_a_replacement(
     assert [entry.build_id for entry in store.list_builds()] == [active.build_id]
 
 
+@pytest.mark.filterwarnings('ignore:overflow encountered in cast:RuntimeWarning')  # NumPy's, before the refusal
 def test_search_refuses_invalid_query_embeddings(tmp_path: Path) -> None:
     store = ncit_index(tmp_path)
     provider = _MutableProvider()
     active = store.upsert_records(*supplied(records(), DATE), provider)
-    for vectors, message in [((), 'unexpected query vector count'), (((1.0,),), 'Query embedding dimensions')]:
+    non_finite = r'^The query embedding contains non-finite values$'
+    for vectors, message in [
+        ((), r'^Embedding provider returned an unexpected query vector count$'),
+        (((1.0,),), r'^Query embedding dimensions do not match the active index$'),
+        (((float('nan'),) * 128,), non_finite),
+        (((1e39,) * 128,), non_finite),  # finite, but not as the float32 the index compares in
+    ]:
         provider.vectors = vectors
         with pytest.raises(IndexCompatibilityError, match=message):
             _ = store.search('alpha', provider, mode='hybrid')
@@ -511,7 +562,11 @@ def test_sample_updates_combine_same_release_and_refuse_a_production_base(tmp_pa
     ):
         _ = store.upsert_records(*supplied(records(), DATE), HashingEmbeddingProvider(4))
     active = activate_evaluated(store, provider)
-    with pytest.raises(IndexEvaluationError, match='Sample updates cannot modify production build'):
+    refused = (
+        f'^Sample updates cannot modify production build {active.build_id}; '
+        'create the sample in a separate data directory$'
+    )
+    with pytest.raises(IndexEvaluationError, match=refused):
         _ = store.upsert_records(*supplied(records(), DATE), provider)
     assert store.verify_active(provider).build_id == active.build_id
 
@@ -548,10 +603,11 @@ def test_stale_sample_discards_only_its_staged_build_and_never_lists_it(tmp_path
     with (
         patch('terminology_semantic_index.index.build_lease', activate_first),
         patch.object(sqlite3, 'connect', observed_connect),
-        pytest.raises(IndexStateError, match='active index changed during sample indexing'),
+        pytest.raises(IndexStateError, match=r'^The active index changed during sample indexing; retry the sample$'),
     ):
         _ = store.upsert_records(*supplied(records()[1:2], DATE), provider)
     assert listed == {original.build_id, competing.build_id}
+    assert stored_builds(store) == {original.build_id, competing.build_id}
     expected = replace(competing, active=True)
     assert other.verify_active(provider) == expected
     assert {build.build_id for build in other.list_builds()} == {original.build_id, expected.build_id}
@@ -588,10 +644,19 @@ def test_sample_cleanup_leaves_a_concurrently_selected_predecessor_available_for
     assert at_lease_release == [predecessor] and result == predecessor
 
 
+def stored_builds(store: LocalIndex) -> set[str]:
+    """Every build the file holds anything of, listed or not."""
+    with closing(sqlite3.connect(store.db_path)) as db:
+        tables = ['manifests', 'concepts', 'fields', 'concept_vectors']
+        found = {build for table in tables for (build,) in db.execute(f'SELECT DISTINCT build_id FROM {table}')}  # noqa: S608
+        names = db.execute("SELECT name FROM sqlite_schema WHERE sql LIKE 'CREATE VIRTUAL TABLE%'")
+        return found | {name.removeprefix('fts_') for (name,) in names}
+
+
 def activate_evaluated(store: LocalIndex, provider: HashingEmbeddingProvider) -> IndexManifest:
     candidate = store.build(*supplied(records(), DATE), provider, build_kind='production')
     identity = evaluation_identity(candidate)
-    with pytest.raises(IndexBuildError, match='Evaluation identity does not match'):
+    with pytest.raises(IndexBuildError, match=r'^Evaluation identity does not match the candidate build$'):
         _ = store.record_evaluation(candidate.build_id, identity | {'release': 'another-release'})
     _ = store.record_evaluation(
         candidate.build_id,
@@ -604,15 +669,39 @@ def test_unknown_candidates_and_no_op_activation_do_not_change_active_state(tmp_
     store = ncit_index(tmp_path)
     with pytest.raises(NoActiveIndexError, match=r'^No active index is available$'):
         _ = store.evaluation_inputs(None, set())
-    with pytest.raises(IndexEvaluationError, match='Evaluation build is unavailable'):
+    with pytest.raises(IndexEvaluationError, match=r'^Evaluation build is unavailable; list completed builds$'):
         _ = store.evaluation_inputs('missing', set())
     provider = HashingEmbeddingProvider()
-    with pytest.raises(IndexStateError, match='Unknown build'):
+    with pytest.raises(IndexStateError, match=r'^Unknown build; list the available builds$'):
         _ = store.rebuild('missing', provider)
-    with pytest.raises(IndexStateError, match='Unknown completed build'):
+    with pytest.raises(IndexStateError, match=r'^Unknown completed build; list the available builds$'):
         _ = store.activate('missing')
     active = store.upsert_records(*supplied(records(), DATE), provider)
     assert store.activate(active.build_id) == active
+
+
+def test_activation_removes_every_row_of_the_builds_it_supersedes(tmp_path: Path) -> None:
+    store = ncit_index(tmp_path)
+    provider = HashingEmbeddingProvider()
+    built = [store.upsert_records(*supplied(records(), DATE), provider).build_id for _ in range(3)]
+    assert stored_builds(store) == set(built[1:])
+    candidate = store.build(*supplied(records(), DATE), provider).build_id
+    assert store.activate_and_report(candidate)[1] == []
+    assert stored_builds(store) == {built[2], candidate}
+
+
+@pytest.mark.parametrize('operation', ['activate_and_report', 'evaluation_inputs'])
+def test_a_request_for_another_source_is_refused_and_changes_nothing(tmp_path: Path, operation: str) -> None:
+    store = ncit_index(tmp_path)
+    candidate = store.build(*supplied(records(), DATE), HashingEmbeddingProvider()).build_id
+
+    with pytest.raises(IndexIdentityError, match=r'^The selected build does not contain the requested source$'):
+        if operation == 'activate_and_report':
+            _ = store.activate_and_report(candidate, requested_source='another-source')
+        else:
+            _ = store.evaluation_inputs(candidate, set(), requested_source='another-source')
+
+    assert store.get_active_manifest() is None
 
 
 def update_payload(path: Path, table: str, changes: dict[str, object]) -> None:
@@ -631,7 +720,10 @@ def test_stored_identity_refusal_precedes_scoring_and_rebuild(tmp_path: Path) ->
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
     build = cast('dict[str, str]', reference()['identity'])['build_id']
-    with pytest.raises(IndexIdentityError, match='active build contains stored records'):
+    with pytest.raises(
+        IndexIdentityError,
+        match=r'^The active build contains stored records that do not match its source and release, or their own code$',
+    ):
         _ = store.search('alpha', provider)
     with pytest.raises(IndexIdentityError, match='selected build does not contain'):
         _ = store.rebuild(build, provider, requested_source='another-source')
@@ -744,7 +836,7 @@ def test_build_that_is_no_longer_building_is_not_completed(tmp_path: Path, inter
 
     with (
         patch.object(provider, 'embed', side_effect=interfere_while_embedding),
-        pytest.raises(IndexStateError, match='staged index build is unavailable'),
+        pytest.raises(IndexStateError, match=r'^The staged index build is unavailable; retry the build$'),
     ):
         _ = store.build(*supplied(records(), DATE), provider)
     assert store.list_builds() == []
