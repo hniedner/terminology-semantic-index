@@ -439,6 +439,8 @@ NO_ANSWERS: dict[str, Callable[[str], Any]] = {
     'none-for-each': lambda _: None,
     'none-for-one': lambda text: None if text == 'beta' else False,
     'lengths': len,
+    'lengths-of-one': lambda _: 1,
+    'zeros': lambda _: 0.0,
     'words': lambda _: 'False',
     'no-number': lambda _: math.nan,
 }

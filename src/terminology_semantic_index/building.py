@@ -225,8 +225,8 @@ def _require_one_for_each(texts: Sequence[str], answers: Sequence[object]) -> No
         raise IndexCompatibilityError(
             'Embedding provider answered for an unexpected number of texts whether they are shortened'
         )
-    if not all(answer in {True, False} for answer in answers):
-        # A length or a None for one text would be counted as a yes or a no.
+    # NumPy calls its own type `bool` too. A length or a None for one text would be counted as a yes or a no.
+    if any(type(answer).__name__ != 'bool' for answer in answers):
         raise IndexCompatibilityError('Embedding provider answered neither true nor false whether a text is shortened')
 
 
