@@ -91,7 +91,7 @@ does not settle; the conformance suite must show it on a running service.
 | Read the latest catalog | New transaction | New transaction on the primary server | [Get by id](https://docs.opensearch.org/latest/api-reference/document-apis/get-documents/), which does not wait for a refresh. Test: from every node |
 | Make rows visible and final | Commit | Commit | [Refresh](https://docs.opensearch.org/latest/api-reference/index-apis/refresh/). With [segment replication](https://docs.opensearch.org/latest/tuning-your-cluster/availability-and-recovery/segment-replication/index/) replicas can lag, so 1.0.0 supports document replication only. Order: merge into one segment, refresh, count. Test |
 | Remove a build | Delete in one transaction | Drop the tables of the build | Delete the indexes of the build |
-| Refuse a write to a removed build | The full-text table of the build is gone | The tables of the build are gone | Write through an alias of the build with [`require_alias`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); without it, OpenSearch creates a missing index |
+| Refuse a write to a removed build | The row of the build is gone; read in the transaction of the write | The tables of the build are gone | Write through an alias of the build with [`require_alias`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); without it, OpenSearch creates a missing index |
 | Stable pages | Unique order | [Unique `ORDER BY`](https://www.postgresql.org/docs/current/queries-limit.html) | One primary shard for each build and the build id as `preference`. Test: same scores from every copy, also with an approximate index |
 
 - An OpenSearch alias switch is [atomic](https://docs.opensearch.org/latest/api-reference/alias/aliases-api/),
@@ -547,11 +547,12 @@ vector_weight = 0.45
 | Table | Columns |
 | --- | --- |
 | `catalog` | `version`, `document`; one row |
-| `records` | `id`, `build`, `source`, `key`, `payload`; unique by build, source and key |
-| `fields` | `id`, `record`, `kind`, `position`, `text`, `name`; `name` is the normalised text of an exact kind |
+| `builds` | `build`, `dimensions`, `similarity`, `attributes`, `state`, `totals`; the state is `open`, `finished` or, after a failed write, `spoiled`; the totals are the numbers of rows at the end of the build, which `counts` compares |
+| `records` | `id`, `build`, `key`, `source`, `payload`; unique by build, key and source |
+| `fields` | `id`, `record`, `position`, `kind`, `text`, `searched`, `name`, `slot`; `name` is the normalised text of an exact kind, `slot` the place of the field's vector among those of the record |
 | `vectors` | `record`, `build`, `kinds`, `vector`; all vectors of a record in one value, as today |
-| `attributes` | `build`, `name`, `value`, `record` |
-| `fts_<build>` | One full-text table for each build, as today |
+| `attributes` | `record`, `name`, `position`, `value`, `build` |
+| `fts_<build>` | One full-text table for each build, with the words that the engine made |
 
 **During development** a store carries a schema number above 1000. Version 1.0.0 supports 7 and refuses higher
 numbers, as every version does today, so no development store is ever read as schema 7.

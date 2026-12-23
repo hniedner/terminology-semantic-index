@@ -1,0 +1,773 @@
+"""What only the SQLite store promises: its file, its directory, damage, processes and the served copy.
+
+The conformance suite holds the promises of every store. Damage is made with SQL, as an outside writer would.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from collections.abc import Iterator
+from contextlib import closing
+import math
+import multiprocessing
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import sqlite3
+import subprocess
+import sys
+import traceback
+from typing import TYPE_CHECKING
+
+import pytest
+
+from store_contract import ALL
+from store_contract import BUILD
+from store_contract import OTHER_BUILD
+from store_contract import READS
+from store_contract import SAMPLE
+from store_contract import built
+from store_contract import cell
+from store_contract import hits
+from store_contract import layout
+from store_contract import pack
+from store_contract import record
+from store_contract import table
+from stores import ncit_index
+from terminology_semantic_index.catalog import Counts
+from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+from terminology_semantic_index.errors import IndexCompatibilityError
+from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.ingest import SourceRecord
+from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
+from terminology_semantic_index.sqlite_store import SqliteStore
+from terminology_semantic_index.store import CatalogConflictError
+from terminology_semantic_index.store import Filter
+from terminology_semantic_index.store import RecordId
+
+if TYPE_CHECKING:
+    from multiprocessing.connection import Connection
+    from multiprocessing.synchronize import Barrier
+
+OPERATIONS_DOC = Path(__file__).resolve().parents[1] / 'docs' / 'operations.md'
+needs_permissions = pytest.mark.skipif(
+    not hasattr(os, 'geteuid') or os.geteuid() == 0, reason='needs file permissions that bind this account'
+)
+
+type Operation = Callable[[SqliteStore], object]
+
+
+def held(store: SqliteStore) -> None:
+    with store.lease(BUILD):
+        pass
+
+
+def on_build(name: str) -> Operation:
+    read = READS[name][0]
+    return lambda store: read(store, BUILD)
+
+
+CATALOG_READS: dict[str, Operation] = {
+    'catalog_version': lambda store: store.catalog_version(),
+    'read_catalog': lambda store: store.read_catalog(),
+}
+BUILD_OPERATIONS: dict[str, Operation] = {
+    'create': lambda store: store.create(BUILD, layout()),
+    'write': lambda store: store.write(BUILD, SAMPLE),
+    'finish': lambda store: store.finish(BUILD),
+    'remove': lambda store: store.remove(BUILD),
+    **{name: on_build(name) for name in READS},
+}
+DATABASE_OPERATIONS: dict[str, Operation] = {
+    **CATALOG_READS,
+    'create_catalog': lambda store: store.replace_catalog('new', None),
+    'replace_catalog': lambda store: store.replace_catalog('new', '1'),
+    **BUILD_OPERATIONS,
+}
+
+
+def execute(path: Path, *statements: str) -> None:
+    with closing(sqlite3.connect(path)) as conn, conn:
+        for statement in statements:
+            _ = conn.execute(statement).fetchall()  # a pragma takes effect only when its statement is finished
+
+
+def stored_store(directory: Path) -> SqliteStore:
+    """A collection with one finished build of ``SAMPLE``."""
+    store = SqliteStore(directory / 'data' / 'index.sqlite3')
+    built(store, SAMPLE)
+    return store
+
+
+# Something else at the path.
+
+
+def not_a_database(path: Path) -> None:
+    _ = path.write_bytes(b'this is no database\n' * 100)
+
+
+def another_program(path: Path) -> None:
+    execute(path, 'CREATE TABLE notes (body TEXT)', "INSERT INTO notes VALUES ('keep')")
+
+
+def another_program_with_a_version(path: Path) -> None:
+    another_program(path)
+    execute(path, 'PRAGMA user_version = 3')
+
+
+SOMETHING_ELSE = {
+    'no-database': not_a_database,
+    'other-program': another_program,
+    'other-program-with-a-version': another_program_with_a_version,
+}
+
+
+@pytest.mark.parametrize('operation', DATABASE_OPERATIONS)
+@pytest.mark.parametrize('content', SOMETHING_ELSE)
+def test_a_file_of_something_else_is_refused_and_not_changed(tmp_path: Path, content: str, operation: str) -> None:
+    path = tmp_path / 'index.sqlite3'
+    SOMETHING_ELSE[content](path)
+    before = path.read_bytes()
+
+    with pytest.raises(IndexStorageError):
+        _ = DATABASE_OPERATIONS[operation](SqliteStore(path))
+
+    assert path.read_bytes() == before
+
+
+def empty_file(path: Path) -> None:
+    path.touch()
+
+
+def database_without_tables(path: Path) -> None:
+    execute(path, 'PRAGMA journal_mode = WAL', 'PRAGMA user_version = 5')
+
+
+@pytest.mark.parametrize('content', [empty_file, database_without_tables])
+def test_a_file_without_tables_is_a_missing_collection_that_the_first_catalog_creates(
+    tmp_path: Path, content: Callable[[Path], None]
+) -> None:
+    path = tmp_path / 'index.sqlite3'
+    content(path)
+    store = SqliteStore(path)
+    assert (store.catalog_version(), store.read_catalog()) == (None, None)
+
+    version = store.replace_catalog('first', None)
+
+    assert SqliteStore(path).read_catalog() == (version, 'first')
+
+
+# Other schemas.
+
+
+def older_store(directory: Path) -> Path:
+    """A store of schema 6, as the engine before this one writes it."""
+    index = ncit_index(directory / 'old')
+    records = [SourceRecord('C1', (('name', 'alpha'),))]
+    _ = index.build(records, SourceRelease('demo', '1'), HashingEmbeddingProvider(16))
+    return index.db_path
+
+
+def newer_store(directory: Path) -> Path:
+    path = stored_store(directory).path
+    execute(path, f'PRAGMA user_version = {SCHEMA_VERSION + 1}')
+    return path
+
+
+OTHER_SCHEMAS = {
+    'older': (older_store, r'schema 6\b.*Build the index again from the source'),
+    'newer': (newer_store, rf'schema {SCHEMA_VERSION + 1}\b'),
+}
+
+
+@pytest.mark.parametrize('operation', DATABASE_OPERATIONS)
+@pytest.mark.parametrize(('make', 'message'), OTHER_SCHEMAS.values(), ids=OTHER_SCHEMAS)
+def test_a_store_of_another_schema_is_refused_by_number_and_not_changed(
+    tmp_path: Path, make: Callable[[Path], Path], message: str, operation: str
+) -> None:
+    path = make(tmp_path)
+    before = path.read_bytes()
+
+    with pytest.raises(IndexCompatibilityError, match=message):
+        _ = DATABASE_OPERATIONS[operation](SqliteStore(path))
+
+    assert path.read_bytes() == before
+
+
+def left_by_a_killed_writer(source: Path, directory: Path) -> Path:
+    """A copy of a database whose last change is only in its write-ahead log, as a killed writer leaves it."""
+    left = directory / 'left.sqlite3'
+    with closing(sqlite3.connect(source)) as writer:
+        _ = writer.execute('PRAGMA journal_mode = WAL').fetchall()
+        with writer:
+            _ = writer.execute('CREATE TABLE late (value)')
+        _ = shutil.copyfile(source, left)
+        _ = shutil.copyfile(f'{source}-wal', f'{left}-wal')
+    return left
+
+
+def another_program_file(directory: Path) -> Path:
+    path = directory / 'other.sqlite3'
+    another_program(path)
+    return path
+
+
+LEFT_OVER = {
+    'other-program': (another_program_file, IndexStorageError),
+    'older-schema': (older_store, IndexCompatibilityError),
+}
+
+
+@pytest.mark.parametrize(('make', 'refusal'), LEFT_OVER.values(), ids=LEFT_OVER)
+def test_a_refused_file_with_a_leftover_log_is_not_changed(
+    tmp_path: Path, make: Callable[[Path], Path], refusal: type[Exception]
+) -> None:
+    path = left_by_a_killed_writer(make(tmp_path), tmp_path)
+    before = path.read_bytes()
+
+    with pytest.raises(refusal):
+        _ = SqliteStore(path).read_catalog()
+
+    assert path.read_bytes() == before
+
+
+# A file that disappeared.
+
+
+def answers(value: object) -> Callable[[SqliteStore, Operation], None]:
+    def check(store: SqliteStore, operation: Operation) -> None:
+        assert operation(store) == value
+
+    return check
+
+
+def raises(error: type[Exception]) -> Callable[[SqliteStore, Operation], None]:
+    def check(store: SqliteStore, operation: Operation) -> None:
+        with pytest.raises(error):
+            _ = operation(store)
+
+    return check
+
+
+AFTER_LOSS: dict[str, tuple[Operation, Callable[[SqliteStore, Operation], None]]] = {
+    **{name: (operation, answers(None)) for name, operation in CATALOG_READS.items()},
+    'replace_catalog': (DATABASE_OPERATIONS['replace_catalog'], raises(CatalogConflictError)),
+    'lease': (held, answers(None)),
+    'is_abandoned': (lambda store: store.is_abandoned(BUILD), answers(True)),
+    **{name: (operation, raises(IndexStorageError)) for name, operation in BUILD_OPERATIONS.items()},
+}
+
+
+def remove_file(path: Path) -> None:
+    path.unlink()
+
+
+def remove_directory(path: Path) -> None:
+    shutil.rmtree(path.parent)
+
+
+@pytest.mark.parametrize('lose', [remove_file, remove_directory])
+@pytest.mark.parametrize('name', AFTER_LOSS)
+def test_a_file_that_disappeared_is_not_made_again(tmp_path: Path, name: str, lose: Callable[[Path], None]) -> None:
+    store = stored_store(tmp_path)
+    lose(store.path)
+    operation, check = AFTER_LOSS[name]
+
+    check(store, operation)
+
+    assert not store.path.exists()
+
+
+# A directory that cannot be made or used.
+
+
+def file_in_place(directory: Path) -> Path:
+    _ = (directory / 'data').write_text('a file')
+    return directory / 'data' / 'index.sqlite3'
+
+
+def parent_without_write(directory: Path) -> Path:
+    directory.chmod(0o555)
+    return directory / 'data' / 'index.sqlite3'
+
+
+def without_write(directory: Path) -> Path:
+    path = stored_store(directory).path
+    path.parent.chmod(0o555)
+    return path
+
+
+def without_any_permission(directory: Path) -> Path:
+    path = stored_store(directory).path
+    path.parent.chmod(0)
+    return path
+
+
+LOCKS: dict[str, Operation] = {'lease': held, 'is_abandoned': lambda store: store.is_abandoned(BUILD)}
+FIRST: dict[str, Operation] = {'create_catalog': DATABASE_OPERATIONS['create_catalog'], 'lease': held}
+UNUSABLE: list[tuple[Callable[[Path], Path], dict[str, Operation]]] = [
+    (file_in_place, {**CATALOG_READS, **FIRST}),
+    (parent_without_write, FIRST),
+    (without_write, {'replace_catalog': DATABASE_OPERATIONS['replace_catalog'], **LOCKS}),
+    (without_any_permission, {**DATABASE_OPERATIONS, **LOCKS}),
+]
+
+
+@pytest.fixture
+def restored(tmp_path: Path) -> Iterator[Path]:
+    """A directory whose permissions come back, so that pytest can remove it."""
+    directory = tmp_path / 'restored'
+    directory.mkdir()
+    yield directory
+    for one in (directory, directory / 'data'):
+        if one.is_dir():
+            one.chmod(0o700)
+
+
+@needs_permissions
+@pytest.mark.parametrize(
+    ('make', 'operation'),
+    [
+        pytest.param(make, operation, id=f'{make.__name__}-{name}')
+        for make, operations in UNUSABLE
+        for name, operation in operations.items()
+    ],
+)
+def test_an_unusable_data_directory_is_a_storage_error_that_names_the_index_file(
+    restored: Path, make: Callable[[Path], Path], operation: Operation
+) -> None:
+    path = make(restored)
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = operation(SqliteStore(path))
+
+    assert refused.value.index_file == path
+    assert str(path) in str(refused.value)
+
+
+# Damage.
+
+DAMAGE_SAMPLE = (
+    record(
+        'K1',
+        cell('alpha', name='alpha'),
+        cell('beta', kind=1),
+        cell('gamma', kind=2, vector=None),
+        attributes={'status': ('live',)},
+    ),
+    record('K2', cell('delta', name='delta'), cell('epsilon', kind=1, searched=False, vector=None)),
+)
+WORDS = ['alpha', 'gamma']
+LIVE = Filter(any_of={'status': ('live',)})
+SEARCHES: dict[str, Operation] = {
+    'counts': lambda store: store.counts(BUILD),
+    'read': lambda store: store.read(BUILD, [RecordId('K1', 's')]),
+    'scan': lambda store: list(store.scan(BUILD)),
+    'exact': lambda store: store.exact(BUILD, 'alpha', ALL),
+    'words': lambda store: hits(store, *WORDS),
+    'total': lambda store: store.total(BUILD, WORDS, None, ALL),
+    'candidates': lambda store: table(store, WORDS),
+    'vector-only': lambda store: table(store),  # noqa: PLW0108 - table takes more than the store
+    'filtered': lambda store: hits(store, *WORDS, condition=LIVE),
+    'read_catalog': lambda store: store.read_catalog(),
+}
+JOINED = ('counts', 'scan', 'exact', 'words', 'total', 'candidates')
+SCORED = ('candidates', 'vector-only')
+
+type Damage = Callable[[Path], None]
+
+
+def sql(*statements: str) -> Damage:
+    def damage(path: Path) -> None:
+        execute(path, *(statement.replace('{build}', BUILD) for statement in statements))
+
+    return damage
+
+
+def unsearched(path: Path, *statements: tuple[str, tuple[object, ...]]) -> None:
+    with closing(sqlite3.connect(path)) as conn, conn:
+        _ = conn.execute('PRAGMA writable_schema = ON')
+        for statement, values in statements:
+            _ = conn.execute(statement, values)
+
+
+def behind_an_index(path: Path, index: str, change: Damage) -> None:
+    """Change a table while SQLite does not see the index, which then no longer agrees with the table."""
+    with closing(sqlite3.connect(path)) as conn:
+        entry = conn.execute('SELECT * FROM sqlite_schema WHERE name = ?', (index,)).fetchone()
+    unsearched(path, ('DELETE FROM sqlite_schema WHERE name = ?', (index,)))
+    change(path)
+    unsearched(path, ('INSERT INTO sqlite_schema VALUES (?, ?, ?, ?, ?)', entry))
+
+
+def entry_without_row(index: str, delete: str) -> Damage:
+    return lambda path: behind_an_index(path, index, sql(delete))
+
+
+def row_without_entry(index: str, name: str, where: str) -> Damage:
+    """Take the row out with its index entry, and put it back while the index is hidden."""
+
+    def damage(path: Path) -> None:
+        with closing(sqlite3.connect(path)) as conn, conn:
+            row = conn.execute(f'SELECT * FROM {name} WHERE {where}').fetchone()  # noqa: S608
+            _ = conn.execute(f'DELETE FROM {name} WHERE {where}')  # noqa: S608
+        marks = ', '.join('?' * len(row))
+
+        def put_back(file: Path) -> None:
+            unsearched(file, (f'INSERT INTO {name} VALUES ({marks})', row))  # noqa: S608
+
+        behind_an_index(path, index, put_back)
+
+    return damage
+
+
+def vector_of_k1(value: str) -> Damage:
+    return sql(f"UPDATE vectors SET vector = {value} WHERE record = (SELECT id FROM records WHERE key = 'K1')")  # noqa: S608
+
+
+def non_finite(value: float) -> Damage:
+    packed = pack((value, 0.0, 0.0, 1.0, 0.0, 0.0)).hex()
+    return vector_of_k1(f"x'{packed}'")
+
+
+def slot_of_alpha(slot: int) -> Damage:
+    return sql(f"UPDATE fields SET slot = {slot} WHERE text = 'alpha'")  # noqa: S608
+
+
+K1 = "key = 'K1'"
+ALPHA = "text = 'alpha'"
+GAMMA = "text = 'gamma'"
+VECTORS_OF_K1 = "record = (SELECT id FROM records WHERE key = 'K1')"
+DAMAGE: dict[str, tuple[Damage, tuple[str, ...]]] = {
+    'lost-record': (sql(f'DELETE FROM records WHERE {K1}'), ('counts',)),  # noqa: S608
+    'lost-searched-field': (sql(f'DELETE FROM fields WHERE {ALPHA}'), ('counts',)),  # noqa: S608
+    'lost-vectors': (sql(f'DELETE FROM vectors WHERE {VECTORS_OF_K1}'), ('counts', 'candidates')),  # noqa: S608
+    'lost-word-entry': (
+        sql(f'DELETE FROM fts_{{build}} WHERE rowid = (SELECT id FROM fields WHERE {ALPHA})'),  # noqa: S608
+        ('counts',),
+    ),
+    'no-records-table': (sql('DROP TABLE records'), ('read', *JOINED, 'vector-only')),
+    'no-fields-table': (sql('DROP TABLE fields'), (*JOINED, 'vector-only')),
+    'no-vectors-table': (sql('DROP TABLE vectors'), ('counts', *SCORED)),
+    'no-word-table': (sql('DROP TABLE fts_{build}'), ('counts', 'words', 'total', 'candidates')),
+    'no-attributes-table': (sql('DROP TABLE attributes'), ('scan', 'filtered')),
+    'no-builds-table': (sql('DROP TABLE builds'), ('read', *JOINED)),
+    'no-catalog-row': (sql('DELETE FROM catalog'), ('read_catalog',)),
+    'no-record-index': (sql('DROP INDEX records_identity'), ('counts',)),
+    'no-plain-index': (sql('DROP INDEX fields_plain'), ('candidates',)),
+    'no-catalog-table': (sql('DROP TABLE catalog'), ('read_catalog',)),
+    'short-vector': (vector_of_k1("x'0000'"), SCORED),
+    'long-vector': (vector_of_k1('zeroblob(28)'), SCORED),
+    'empty-vector': (vector_of_k1("x''"), SCORED),
+    'nan': (non_finite(math.nan), SCORED),
+    'infinity': (non_finite(math.inf), SCORED),
+    'slot-past-the-end': (slot_of_alpha(2), ('candidates',)),
+    'slot-far-away': (slot_of_alpha(99), ('candidates',)),
+    'slot-negative': (slot_of_alpha(-2), ('candidates',)),
+    'record-index-lost-entry': (row_without_entry('records_identity', 'records', K1), ('counts', *SCORED)),
+    'record-index-kept-entry': (
+        entry_without_row('records_identity', f'DELETE FROM records WHERE {K1}'),  # noqa: S608
+        ('counts',),
+    ),
+    'field-index-lost-entry': (row_without_entry('fields_record', 'fields', ALPHA), ('counts',)),
+    'field-index-kept-entry': (entry_without_row('fields_record', f'DELETE FROM fields WHERE {ALPHA}'), ('counts',)),  # noqa: S608
+    'plain-index-lost-entry': (row_without_entry('fields_plain', 'fields', GAMMA), ('candidates',)),
+    'plain-index-kept-entry': (
+        entry_without_row('fields_plain', f'DELETE FROM fields WHERE {GAMMA}'),  # noqa: S608
+        ('candidates', 'vector-only'),
+    ),
+    'vector-index-lost-entry': (row_without_entry('vectors_build', 'vectors', VECTORS_OF_K1), ('counts',)),
+    'vector-index-kept-entry': (
+        entry_without_row('vectors_build', f'DELETE FROM vectors WHERE {VECTORS_OF_K1}'),  # noqa: S608
+        ('counts',),
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ('damage', 'operation'),
+    [
+        pytest.param(damage, operation, id=f'{name}-{operation}')
+        for name, (damage, operations) in DAMAGE.items()
+        for operation in operations
+    ],
+)
+def test_damage_in_a_finished_build_is_a_storage_error(tmp_path: Path, damage: Damage, operation: str) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+    _ = SEARCHES[operation](store)  # the healthy build answers
+    damage(store.path)
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = SEARCHES[operation](store)
+
+    assert refused.value.index_file == store.path
+
+
+@pytest.mark.parametrize('operation', SCORED)
+@pytest.mark.parametrize('value', [math.nan, math.inf, -math.inf])
+def test_a_vector_that_is_not_finite_is_a_storage_error_in_a_dot_product_build(
+    tmp_path: Path, value: float, operation: str
+) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE, similarity='dot')
+    non_finite(value)(store.path)
+
+    with pytest.raises(IndexStorageError):
+        _ = SEARCHES[operation](store)
+
+
+@pytest.mark.parametrize(
+    'lost',
+    [
+        "DELETE FROM fields WHERE text = 'epsilon'",
+        "UPDATE fields SET name = NULL WHERE text = 'alpha'",
+        "DELETE FROM attributes WHERE name = 'status'",
+    ],
+    ids=['field', 'name', 'attribute'],
+)
+def test_counts_notices_rows_that_were_lost_without_a_trace(tmp_path: Path, lost: str) -> None:
+    """Nothing in the file contradicts the loss, except the numbers from the end of the build."""
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+
+    execute(store.path, lost)
+
+    with pytest.raises(IndexStorageError):
+        _ = store.counts(BUILD)
+
+
+# Text of the store that is in no line of this file, so that a traceback cannot print it from the source.
+STORED = bytes.fromhex('7a713773746f726564').decode()
+UNDECODABLE = "X'7a713773746f726564ff'"
+BAD_TEXT = {
+    'records.payload': ('read', 'scan'),
+    'records.key': ('scan', 'exact', 'words', 'candidates'),
+    'records.source': ('scan', 'exact', 'words', 'candidates'),
+    'fields.text': ('scan',),
+    'fields.name': ('scan',),
+    'attributes.value': ('scan',),
+    'catalog.document': ('read_catalog',),
+}
+
+
+@pytest.mark.parametrize(
+    ('column', 'operation'),
+    [(column, operation) for column, operations in BAD_TEXT.items() for operation in operations],
+)
+def test_text_that_is_not_utf_8_is_a_storage_error_that_does_not_repeat_it(
+    tmp_path: Path, column: str, operation: str
+) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+    name, field = column.split('.')
+    execute(store.path, f'UPDATE {name} SET {field} = CAST({UNDECODABLE} || {field} AS TEXT)')  # noqa: S608
+
+    with pytest.raises(IndexStorageError, match='not valid UTF-8') as refused:
+        _ = SEARCHES[operation](store)
+
+    assert STORED not in ''.join(traceback.format_exception(refused.value))
+
+
+# Processes.
+
+PROCESSES = 4
+
+
+def create_at_once(path: Path, document: str, barrier: Barrier, answer: Connection) -> None:
+    store = SqliteStore(path)
+    _ = barrier.wait(timeout=60)
+    try:
+        _ = store.replace_catalog(document, None)
+    except CatalogConflictError:
+        answer.send('conflict')
+    except Exception as error:  # reported to the test, which fails on it
+        answer.send(repr(error))
+    else:
+        answer.send('won')
+
+
+def test_of_first_catalogs_from_several_processes_exactly_one_wins(tmp_path: Path) -> None:
+    path = tmp_path / 'data' / 'index.sqlite3'
+    context = multiprocessing.get_context('spawn')
+    barrier = context.Barrier(PROCESSES)
+    pipes = [context.Pipe(duplex=False) for _ in range(PROCESSES)]
+    workers = [
+        context.Process(target=create_at_once, args=(path, f'from {one}', barrier, pipes[one][1]))
+        for one in range(PROCESSES)
+    ]
+    for worker in workers:
+        worker.start()
+
+    outcomes = [receive.recv() if receive.poll(60) else 'no answer' for receive, _ in pipes]
+    for worker in workers:
+        worker.join(timeout=60)
+
+    assert sorted(outcomes) == ['conflict'] * (PROCESSES - 1) + ['won']
+    store = SqliteStore(path)
+    assert store.read_catalog() == ('1', f'from {outcomes.index("won")}')
+    built(store, SAMPLE)
+    assert store.counts(BUILD) == Counts(records=2, fields=3, vectors=2)
+
+
+def build_until_killed(path: Path, ready: Connection, never: Connection) -> None:
+    with SqliteStore(path).lease(BUILD):
+        ready.send('held')
+        _ = never.recv()
+
+
+def test_a_build_is_abandoned_when_its_builder_is_killed_and_not_before(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    context = multiprocessing.get_context('spawn')
+    ready, sends_ready = context.Pipe(duplex=False)
+    never, _keeps_open = context.Pipe(duplex=False)
+    builder = context.Process(target=build_until_killed, args=(store.path, sends_ready, never))
+    builder.start()
+    try:
+        assert ready.poll(60) and ready.recv() == 'held'
+        assert store.is_abandoned(BUILD) is False
+    finally:
+        builder.kill()  # SIGKILL: no cleanup of the builder runs
+        builder.join(timeout=60)
+
+    assert store.is_abandoned(BUILD) is True
+
+
+# The served copy.
+
+
+def documented_copy(source: Path, target: Path) -> None:
+    """Run the copy command of the documentation, with the paths of this test."""
+    documented = OPERATIONS_DOC.read_text('utf-8')
+    (command,) = re.findall(r'^ *python (-m sqlite3 .*VACUUM INTO.*)$', documented, re.MULTILINE)
+    arguments = shlex.split(command)
+    paths = {'/build/nci_si.sqlite3': str(source), '/release/new/nci_si.sqlite3': str(target)}
+    for old, new in paths.items():
+        assert any(old in argument for argument in arguments), old
+        arguments = [argument.replace(old, new) for argument in arguments]
+    _ = subprocess.run([sys.executable, *arguments], check=True, timeout=60)  # noqa: S603 - the project's own docs
+
+
+def every_read(store: SqliteStore) -> dict[str, object]:
+    reads: dict[str, object] = {name: read(store, BUILD) for name, (read, _) in READS.items()}
+    reads.update({name: read(store) for name, read in CATALOG_READS.items()})
+    return reads
+
+
+@needs_permissions
+def test_the_documented_copy_serves_every_read_without_write_permission(tmp_path: Path, restored: Path) -> None:
+    store = stored_store(tmp_path)
+    copy = restored / 'data' / 'index.sqlite3'
+    copy.parent.mkdir()
+    documented_copy(store.path, copy)
+    before = copy.read_bytes()
+    copy.chmod(0o444)
+    copy.parent.chmod(0o555)
+
+    assert every_read(SqliteStore(copy)) == every_read(store)
+    assert list(copy.parent.iterdir()) == [copy]
+    assert copy.read_bytes() == before
+
+
+# Builds in one file.
+
+OTHER_ROWS = tuple(
+    record(
+        f'N{one}',
+        cell('alpha alpha beta', name='alpha'),
+        cell('gamma', kind=2, vector=None),
+        attributes={'status': ('live',)},
+    )
+    for one in range(20)
+)
+
+
+def test_another_build_does_not_change_the_word_scores(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    before = hits(store, 'alpha', 'gamma')
+    assert before
+
+    store.create(OTHER_BUILD, layout())
+    store.write(OTHER_BUILD, OTHER_ROWS)
+    written = hits(store, 'alpha', 'gamma')
+    store.finish(OTHER_BUILD)
+    finished = hits(store, 'alpha', 'gamma')
+    store.remove(OTHER_BUILD)
+
+    assert (written, finished, hits(store, 'alpha', 'gamma')) == (before, before, before)
+
+
+def dump(path: Path) -> list[str]:
+    """Every table of the file with every row."""
+    with closing(sqlite3.connect(path)) as conn:
+        return list(conn.iterdump())
+
+
+@pytest.mark.parametrize('finished', [True, False], ids=['finished', 'open'])
+def test_remove_leaves_no_row_and_no_table_of_the_build(tmp_path: Path, finished: bool) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)  # with attributes and fields without a vector, which have to stay
+    before = dump(store.path)
+    store.create(OTHER_BUILD, layout())
+    store.write(OTHER_BUILD, OTHER_ROWS)
+    if finished:
+        store.finish(OTHER_BUILD)
+
+    store.remove(OTHER_BUILD)
+
+    assert dump(store.path) == before
+
+
+# Refused arguments.
+
+
+@pytest.mark.parametrize('length', [0, 8, 11, 16])
+@pytest.mark.parametrize('rows', [SAMPLE, ()], ids=['records', 'no-records'])
+def test_a_query_vector_of_another_length_is_incompatible(
+    tmp_path: Path, rows: tuple[object, ...], length: int
+) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, SAMPLE if rows else ())
+
+    with pytest.raises(IndexCompatibilityError):
+        _ = store.candidates(BUILD, ['alpha'], bytes(length), ALL)
+
+
+BAD_IDS = {
+    'sql': "0'; DROP TABLE records; --",
+    'upper-case': 'A' * 32,
+    'line-end': BUILD + '\n',
+}
+
+
+def lease_of(store: SqliteStore, build: str) -> None:
+    with store.lease(build):
+        pass
+
+
+BY_ID: dict[str, Callable[[SqliteStore, str], object]] = {
+    'lease': lease_of,
+    'is_abandoned': lambda store, build: store.is_abandoned(build),
+    'create': lambda store, build: store.create(build, layout()),
+    'write': lambda store, build: store.write(build, SAMPLE),
+    'finish': lambda store, build: store.finish(build),
+    'remove': lambda store, build: store.remove(build),
+    **{name: read for name, (read, _) in READS.items()},
+}
+
+
+@pytest.mark.parametrize('build', BAD_IDS.values(), ids=BAD_IDS)
+@pytest.mark.parametrize('operation', BY_ID)
+def test_a_build_id_of_another_form_is_a_value_error_and_changes_nothing(
+    tmp_path: Path, operation: str, build: str
+) -> None:
+    store = stored_store(tmp_path)
+    before = (dump(store.path), sorted(tmp_path.rglob('*')))
+
+    with pytest.raises(ValueError, match='32 lowercase hexadecimal'):
+        _ = BY_ID[operation](store, build)
+
+    assert (dump(store.path), sorted(tmp_path.rglob('*'))) == before
