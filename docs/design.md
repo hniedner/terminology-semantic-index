@@ -555,6 +555,13 @@ vector_weight = 0.45
 | `attributes` | `build`, `record`, `name`, `position`, `value` |
 | `fts_<build>` | One full-text table for each build, with the words that the engine made |
 
+**Damage.** `counts` finds rows that a table or an index has lost, also in the tables of the word index. It does not
+find bytes that changed inside a row, such as a letter of a text or a part of the word index: the digest of the file
+that the operations page asks for shows them, and SQLite's `integrity_check`, for the word index in newer versions only.
+
+**Refused files.** A file of something else or of another schema is not written. If another program was killed in the
+middle of a transaction, SQLite first undoes that transaction, as for every reader.
+
 **During development** a store carries a schema number above 1000. Version 1.0.0 supports 7 and refuses higher
 numbers, as every version does today, so no development store is ever read as schema 7.
 

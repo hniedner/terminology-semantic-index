@@ -1011,9 +1011,10 @@ def test_a_collection_is_not_created_without_its_log(
     store = SqliteStore(tmp_path / 'index.sqlite3')
     with monkeypatch.context() as patch:
         patch.setattr(sqlite3, 'connect', refusing_the_log_mode(code))
-        with pytest.raises(IndexStorageError, match=r'^Another program uses the new file; try again'):
+        with pytest.raises(IndexStorageError, match=r'^Another program uses the new file; try again \(') as raised:
             _ = store.replace_catalog('{}', None)
 
+    assert raised.value.index_file == store.path
     assert store.read_catalog() is None
     assert store.replace_catalog('{}', None) == store.catalog_version()
 
