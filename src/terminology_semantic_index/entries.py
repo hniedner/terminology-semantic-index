@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from typing import NamedTuple
 
 from .errors import IndexBuildError
+from .store import LONGEST_ID
 from .store import FieldRow
 from .store import RecordId
 from .store import RecordRow
@@ -45,12 +46,13 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
 
     Refused are: a blank key; a source or an attribute that the profile does not have; an unknown kind; a missing text
     of a required kind; a second text of a single kind, also an equal one; a record without a text that is embedded; a
-    NUL or a lone surrogate in a key, a text or the value of an attribute; and a payload that is not JSON. The
-    error names the record.
+    NUL or a lone surrogate in a key, a text or the value of an attribute; a key that is too long together with its
+    source; and a payload that is not JSON. The error names the record.
     """
     record_id = _record_id(record, profile)
     if record_id.source not in profile.policies:
         raise _refused(record, 'names a source that the build does not have')
+    _require_short(record_id)
     attributes = {name: _values(record, profile, name) for name in record.attributes}
     return Entry(record_id, _payload(record), _texts(record, profile), attributes)
 
@@ -71,6 +73,14 @@ def _record_id(record: SourceRecord, profile: Profile) -> RecordId:
         raise _refused(record, 'has no key')
     _require_storable(record, 'key', record.key)
     return RecordId(record.key, _only_source(record, profile) if record.source is None else record.source)
+
+
+def _require_short(record: RecordId) -> None:
+    if len(''.join(record).encode()) > LONGEST_ID:
+        raise IndexBuildError(
+            f'The key of a record and its source have more than {LONGEST_ID:,} bytes together. '
+            f'The key begins with {record.key[:50]!r}'
+        )
 
 
 def _only_source(record: SourceRecord, profile: Profile) -> str:

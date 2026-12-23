@@ -146,8 +146,10 @@ A store implements these operations and nothing else:
 | `remove(build)` | Deletes the rows; may be repeated |
 
 The engine refuses a key, source, text or attribute value with a NUL character: PostgreSQL cannot store it, and
-older versions of SQLite cut a value there. The engine prepares what it writes: it normalises exact names, splits
-texts and queries into words and packs vectors. A store indexes exactly the words it gets (rule 10 below).
+older versions of SQLite cut a value there. It also refuses a key and a source with more than 2,048 bytes together,
+because an index of PostgreSQL takes no entry above 2,704 bytes, and what one store takes every store has to take.
+The engine prepares what it writes: it normalises exact names, splits texts and queries into words and packs vectors.
+A store indexes exactly the words it gets (rule 10 below).
 
 It also states its `ranking` identity and its `window`: the number of records that can be paged. A window of
 "all" means exact search. A store with a window of N takes the N best records by words and the N best by vector,

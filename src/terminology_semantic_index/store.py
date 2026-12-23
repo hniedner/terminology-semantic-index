@@ -20,9 +20,9 @@ no stop words. So a query matches the same fields in every store. No operation a
 The engine keeps to these rules, and what a store does otherwise is not defined: the collection exists before a build is
 created; one builder creates, writes and finishes a build, one call after another; a build id is never used again after
 ``remove``; a record is written once and has at least one field with a vector; vectors have the dimensions of the build;
-no single word and no name is an empty text; no text of any kind holds a NUL or a lone surrogate, which PostgreSQL
-cannot store; filters use attributes of the build; and a thread reads an iterator to its end or closes it before it
-calls the store again.
+no single word and no name is an empty text; the key and the source of a record have at most ``LONGEST_ID`` bytes
+together; no text of any kind holds a NUL or a lone surrogate, which PostgreSQL cannot store; filters use attributes of
+the build; and a thread reads an iterator to its end or closes it before it calls the store again.
 """
 
 from __future__ import annotations
@@ -48,6 +48,11 @@ if TYPE_CHECKING:
     from .arrays import Array
     from .catalog import Counts
     from .embeddings import Similarity
+
+
+# Of the key and the source of a record together, in bytes of UTF-8. An index of PostgreSQL holds at most 2,704 bytes in
+# one entry, and a keyword of OpenSearch 32,766.
+LONGEST_ID = 2_048
 
 
 def is_build_id(value: object) -> bool:

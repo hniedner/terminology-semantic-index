@@ -374,6 +374,13 @@ class KeyedByKeyAlone(MemoryStore):
         index.rows[row.id.key] = row
 
 
+@breaks('the_longest_key_and_source_are_kept_whole')
+class CutsLongKeys(Altering):
+    @override
+    def _altered(self, row: RecordRow) -> RecordRow:
+        return replace(row, id=row.id._replace(key=row.id.key[:2_000]))
+
+
 @breaks('scan_is_in_the_order_of_record_id_by_code_point')
 class Utf16Order(MemoryStore):
     @override
