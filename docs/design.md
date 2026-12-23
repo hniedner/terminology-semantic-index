@@ -1,8 +1,9 @@
 # Design for 1.0.0
 
-This page fixes the design of version 1.0.0 before the code is written. It describes what will be
-built, not what the current release does. The issues of the milestone
-[Production grade](https://github.com/hniedner/terminology-semantic-index/milestone/1) track it.
+This page fixes the design of version 1.0.0. The engine and the stores for SQLite and PostgreSQL exist; the issues of
+the milestone [Production grade](https://github.com/hniedner/terminology-semantic-index/milestone/1) track the rest.
+"Today" and "as today" mean the first engine, which `nci-sip-mcp` uses at its pinned commit and which this package no
+longer contains.
 
 The goal: any embedding model, any store and any terminology, ontology or registry, with the same
 rules for identity, evaluation and activation everywhere.
@@ -447,7 +448,7 @@ the index is opened:
   still names the requested and the served one. Only a value that is wrong in the caller's code, such as a profile
   without kinds, raises a plain `ValueError`.
 - `IndexStorageError.index_file` becomes `location`: a path, or a description without credentials.
-- `concept_count`, `terminology` and `index_path` in the manifest become `record_count`, `releases` and nothing;
+- `concept_count`, `terminology` and `index_path` in the manifest become `counts`, `releases` and nothing;
   the index knows its location.
 
 | Operation | Arguments | Result |

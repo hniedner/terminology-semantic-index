@@ -81,14 +81,18 @@ and a payload that comes back unchanged with every hit.
 | --- | --- |
 | `build` | Embeds and stores records as a new build. It is complete, but not active. One that fails is discarded |
 | `rebuild` | Embeds the stored records of a build again, for example with another model |
-| `upsert_records` | Adds records to the active sample or replaces them there, and activates the result |
-| `activate` | Serves a build from now on and keeps the builds that were active last, one by default. Every other complete build is deleted, also one that was never activated |
-| `rollback` | Leaves the active build and serves the one before it |
+| `upsert_records` | Adds records to the active sample or replaces them there, and activates the result. If no sample of the same release is active, the given records alone become the new active sample |
+| `activate` | Serves a build from now on and keeps the builds that were active last, one by default |
+| `rollback` | Leaves the active build, which is its argument, and serves the one before it |
 | `discard_build` | Deletes a build that is neither active nor kept |
 | `list_builds` | Every build with its state and evaluations, and whether this index may serve it |
 
-A build is a `sample` or for `production`. A sample can be activated at once. A production build needs an evaluation that it
-passed with the ranking in use.
+**An activation deletes every other complete build**, also one that was never activated and one that waits for its
+evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one.
+
+A build is a `sample` or for `production`. A production build needs an evaluation that it passed with the ranking in use. A
+sample needs none, so `activate` can also put a sample in the place of a production build; `upsert_records` cannot. Keep samples
+in a collection of their own.
 
 All builds of a collection hold the same set of sources. Builds and changes can come from several processes: only one of two
 competing changes wins, and the other one is checked again.
@@ -170,18 +174,22 @@ written. A build that has lost rows is refused with `IndexStorageError`. **Not f
 stayed, such as a letter of a text. To exclude that in SQLite, [publish a copy](operations.md#publish-a-store) and compare
 its SHA-256.
 
-Every error is a `SemanticIndexError` with a `code` that does not change, and `details` as plain data:
+What the index refuses or cannot do is a `SemanticIndexError` with a `code` that does not change, and `details` as plain
+data:
 
 | Error | Meaning |
 | --- | --- |
 | `IndexQueryError` | The search cannot be answered as it is asked. Also a `ValueError` |
 | `IndexCapabilityError` | Something is missing here: the provider, NumPy, or a newer SQLite |
-| `NoActiveIndexError` | No build is active |
+| `NoActiveIndexError` | No build is active. Before the first build there is no collection, which is an `IndexStorageError` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, or the file has another schema |
-| `IndexEvaluationError` | The build has not passed an evaluation, or a sample would replace a production build |
+| `IndexEvaluationError` | The build has not passed an evaluation, or `upsert_records` would replace a production build |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
 | `IndexStorageError` | The store cannot be used, is locked or is damaged. `location` names it; `public_message` has no path |
+
+Other errors are not of this class: those of your provider and of your records arrive unchanged, a wrong value in your code, such
+as a profile without kinds, is a plain `ValueError`, and a missing temporary directory is an `OSError`.
 
 `on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`,
 `index_build_unfinished`, `index_build_removal_pending` and `index_model_revision_unknown`.

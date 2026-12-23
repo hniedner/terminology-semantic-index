@@ -112,10 +112,7 @@ def _require_floors(*values: object) -> None:
 
 @dataclass(frozen=True, slots=True)
 class EvaluationSet:
-    """Judgments and floors, with the build identity the floors were measured on.
-
-    ``evaluate_build`` refuses a set without a ``terminology`` or an ``embedding_revision``.
-    """
+    """Judgments and floors, with the build identity the floors were measured on."""
 
     version: str
     queries: tuple[GoldQuery, ...]
