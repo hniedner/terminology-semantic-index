@@ -139,6 +139,7 @@ A store implements these operations and nothing else:
 | `counts(build)` | Records, fields and vectors as a search would find them |
 | `read(build, ids)` | The stored records, without the missing ones |
 | `scan(build)` | Every record with its fields in the order of key and source, without words and vectors, for a rebuild |
+| `embedded(build)` | Every field that has a vector, with it, in the same order, for other programs |
 | `exact(build, name, filter)` | Records with a field that equals the name, and the kind of that field |
 | `words(build, words, filter)` | For lexical mode, which needs no NumPy: record, kind and lexical score of the fields that hold a word |
 | `candidates(build, words, vector, filter)` | For vector and hybrid mode, as arrays, not objects: record, kind, lexical score and similarity of every field of the candidate records |
