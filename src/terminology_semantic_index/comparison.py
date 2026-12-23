@@ -81,7 +81,7 @@ def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> R
     held = index.store.read(index.manifest.build_id, records_of(questions.judgments))
     there = [one for one in questions.judgments if not held.keys().isdisjoint(one.expected)]
     measured = index.without_exact(there)
-    parts = _parts(measured)
+    parts = _parts(measured, _linked(one.expected for one in questions.judgments))
     _require_questions(parts, final=final)
     report = {
         **index.described(),
@@ -91,11 +91,13 @@ def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> R
         'exact': len(there) - len(measured),
         'questions': _sizes(parts),
     }
-    answers = index.answers(parts['chosen_on'], 'chosen_on', _NAMES)
+    texts = index.words_of_texts(records_of(measured))
+    answers = index.answers(parts['chosen_on'], 'chosen_on', _NAMES, texts)
     chosen = _choose(answers, index.ranking)
     report |= {'rankings': _measures(_NAMES, answers), 'chosen': chosen, 'final': None}
     if final:
-        second = index.answers(parts['set_aside'], 'set_aside', dict.fromkeys(('index', chosen, 'lexical', 'vector')))
+        names = dict.fromkeys(('index', chosen, 'lexical', 'vector'))
+        second = index.answers(parts['set_aside'], 'set_aside', names, texts)
         report['final'] = _final(second, chosen)
         answers += second
     return {**report, 'answers': _in_order(answers, questions)}
@@ -126,9 +128,10 @@ class Measured:
             'window': self.store.window,
         }
 
-    def answers(self, judgments: Sequence[Judgment], part: Part, names: Collection[str]) -> list[_Answer]:
+    def answers(
+        self, judgments: Iterable[Judgment], part: Part, names: Collection[str], texts: _Texts
+    ) -> list[_Answer]:
         """Ask every question once, and rank what comes back in each of the ways."""
-        texts = self._words_of_texts(records_of(judgments))
         answers: list[_Answer] = []
         for one in judgments:
             found = self._found(one)
@@ -142,7 +145,7 @@ class Measured:
         words, _ = search.by_words()
         return _Found(words, search.candidates('hybrid', vector), self.ranking, search.query.span)
 
-    def _words_of_texts(self, wanted: Iterable[RecordId]) -> _Texts:
+    def words_of_texts(self, wanted: Iterable[RecordId]) -> _Texts:
         """The words of each stored text of the wanted records."""
         records = set(wanted)
         return {
@@ -178,21 +181,34 @@ class _Found:
                 return rank_candidates(self.fields, {}, _WEIGHTED.get(name, self.ranking), 'hybrid', self.span)
 
 
-def _parts(judgments: Iterable[Judgment]) -> dict[Part, list[Judgment]]:
+def _parts(judgments: Iterable[Judgment], groups: Mapping[RecordId, RecordId]) -> dict[Part, list[Judgment]]:
     parts: dict[Part, list[Judgment]] = {'chosen_on': [], 'set_aside': []}
     for one in judgments:
-        parts[_part_of(one)].append(one)
+        parts[_part_of(groups[one.expected[0]])].append(one)
     return parts
 
 
-def _group(expected: Iterable[RecordId]) -> RecordId:
-    """The record that a question belongs to, whatever the order in the file."""
-    return min(expected)
+def _linked(expected: Iterable[Sequence[RecordId]]) -> dict[RecordId, RecordId]:
+    """For each record the smallest one of its group. Questions that share a record are in one group.
+
+    So no record can help to choose a ranking and then to confirm it, and the bootstrap draws what depends on each other
+    together.
+    """
+    above: dict[RecordId, RecordId] = {}
+
+    def smallest(record: RecordId) -> RecordId:
+        while (next_ := above.setdefault(record, record)) != record:
+            record = next_
+        return record
+
+    for records in expected:
+        tops = [smallest(record) for record in records]
+        above |= dict.fromkeys(tops, min(tops))
+    return {record: smallest(record) for record in above}
 
 
-def _part_of(judgment: Judgment) -> Part:
-    """The half of a question. All questions about a record are in one, in every file."""
-    record = _group(judgment.expected)
+def _part_of(record: RecordId) -> Part:
+    """The half of a group, by its smallest record. It is the same in every run and build."""
     digest = hashlib.sha256(f'{record.source}\0{record.key}'.encode()).digest()
     return 'set_aside' if digest[0] % 2 else 'chosen_on'
 
@@ -262,16 +278,18 @@ def _final(answers: Sequence[_Answer], chosen: str) -> Result:
 
 
 def _gain(name: str, answers: Sequence[_Answer]) -> dict[str, float]:
-    groups = [_group(one.judgment.expected) for one in answers]
-    return _interval(groups, [(one.ranks[name], one.ranks['index']) for one in answers])
+    return _interval(
+        [one.judgment.expected for one in answers], [(one.ranks[name], one.ranks['index']) for one in answers]
+    )
 
 
-def _interval(groups: Sequence[RecordId], pairs: Sequence[tuple[int | None, int | None]]) -> dict[str, float]:
-    """The mean difference of 1 / rank, and a 95 % interval from a bootstrap of records with all their questions."""
+def _interval(
+    expected: Sequence[Sequence[RecordId]], pairs: Sequence[tuple[int | None, int | None]]
+) -> dict[str, float]:
+    """The mean difference of 1 / rank, and a 95 % interval from a bootstrap that draws groups of linked questions."""
     numpy = load_numpy()
     gains = [_worth(one) - _worth(other) for one, other in pairs]
-    numbers = {group: number for number, group in enumerate(dict.fromkeys(groups))}
-    of = [numbers[group] for group in groups]
+    of = _numbered(expected)
     sums, sizes = numpy.bincount(of, gains), numpy.bincount(of)
     draw = numpy.random.default_rng(_SEED)
     means: list[float] = []
@@ -280,6 +298,14 @@ def _interval(groups: Sequence[RecordId], pairs: Sequence[tuple[int | None, int 
         means.append(float(sums[drawn].sum() / sizes[drawn].sum()) / _WHOLE)
     low, high = cast('list[float]', numpy.percentile(means, (2.5, 97.5)).tolist())
     return {'mrr_at_10': sum(gains) / len(gains) / _WHOLE, 'low': low, 'high': high}
+
+
+def _numbered(expected: Sequence[Sequence[RecordId]]) -> list[int]:
+    """The number of the group of each question."""
+    linked = _linked(expected)
+    groups = [linked[records[0]] for records in expected]
+    numbers = {group: number for number, group in enumerate(dict.fromkeys(groups))}
+    return [numbers[group] for group in groups]
 
 
 def _worth(rank: int | None) -> int:
@@ -332,8 +358,8 @@ def difference(
     return {'questions': len(both), 'left_out': len(mine.keys() ^ others.keys()), **apart}
 
 
-def _scored(report: Mapping[str, object], ranking: str, part: str) -> dict[str, tuple[RecordId, int | None]]:
-    """The record and the rank of each question in this part, by the text of the question."""
+def _scored(report: Mapping[str, object], ranking: str, part: str) -> dict[str, tuple[list[RecordId], int | None]]:
+    """The records and the rank of each question in this part, by the text of the question."""
     name = cast('str', report['chosen']) if ranking == 'chosen' else ranking
     answers = _answers_of(report, part)
     scored = {cast('str', one['query']): (_expected(one), _ranks(one).get(name)) for one in answers}
@@ -355,5 +381,5 @@ def _ranks(answer: Result) -> dict[str, int | None]:
     return cast('dict[str, int | None]', answer['ranks'])
 
 
-def _expected(answer: Result) -> RecordId:
-    return _group(RecordId(one['key'], one['source']) for one in cast('list[dict[str, str]]', answer['expected']))
+def _expected(answer: Result) -> list[RecordId]:
+    return [RecordId(one['key'], one['source']) for one in cast('list[dict[str, str]]', answer['expected'])]

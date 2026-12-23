@@ -54,6 +54,7 @@ from terminology_semantic_index.words import split_words
 
 if TYPE_CHECKING:
     from terminology_semantic_index.evaluation_sets import Questions
+    from terminology_semantic_index.store import RecordRow
 
 WEIGHTED = [f'weighted-0.{tenth}' for tenth in range(1, 10)]
 NAMES = ['lexical', 'vector', *WEIGHTED, 'index', 'reciprocal-rank']
@@ -105,7 +106,7 @@ def named(key: str) -> dict[str, object]:
 
 def scattered() -> tuple[list[SourceRecord], list[dict[str, object]]]:
     """Records and questions from few words, so that words and vectors rank them unlike and many scores are equal."""
-    draw = random.Random(87)  # noqa: S311
+    draw = random.Random(88)  # noqa: S311
 
     def text(least: int, most: int) -> str:
         return ' '.join(draw.choices(WORDS, k=draw.randint(least, most)))
@@ -118,7 +119,11 @@ def scattered() -> tuple[list[SourceRecord], list[dict[str, object]]]:
 
     def answers(query: str) -> list[str]:
         sharing = [one.key for one in records if set(query.split()) & set(' '.join(t for _, t in one.fields).split())]
-        return draw.sample(sharing or [one.key for one in records], k=draw.randint(1, 2))
+        key = draw.choice(sharing or [one.key for one in records])
+        # Some questions name a second record, always the same one of the same part, so that small groups are linked.
+        half = [one.key for one in records if is_set_aside(one.key) == is_set_aside(key)]
+        partner = half[min(half.index(key) ^ 1, len(half) - 1)]
+        return draw.sample([key, partner], k=2) if draw.random() < 0.4 and partner != key else [key]
 
     return records, [asked(query, *answers(query), category=f'{len(query.split())}-words') for query in queries]
 
@@ -135,6 +140,15 @@ def part_of(query: dict[str, Any]) -> str:
 
 def of_part(queries: Sequence[dict[str, Any]], part: str) -> list[dict[str, Any]]:
     return [query for query in queries if part_of(query) == part]
+
+
+def groups_of(queries: Sequence[dict[str, Any]]) -> list[set[str]]:
+    """The records that questions link with each other."""
+    groups: list[set[str]] = []
+    for query in queries:
+        joined = [group for group in groups if group & set(query['expected'])]
+        groups = [group for group in groups if group not in joined] + [set(query['expected']).union(*joined)]
+    return groups
 
 
 def best_scores(store: MemoryStore, build_id: str, model: Model, query: str) -> tuple[dict[str, float], ...]:
@@ -327,10 +341,12 @@ def test_the_part_set_aside_is_scored_with_the_difference_to_the_index_and_its_i
             assert one['difference'] is None
             continue
         reciprocals = list(map(reciprocal, ranks[name]))
-        groups: dict[str, list[Fraction]] = defaultdict(list)
-        for query, mine, theirs in zip(aside, reciprocals, base, strict=True):
-            groups[min(query['expected'])].append(mine - theirs)
-        low, high = resampled(list(groups.values()))
+        gains = [mine - theirs for mine, theirs in zip(reciprocals, base, strict=True)]
+        groups = [
+            [gain for query, gain in zip(aside, gains, strict=True) if query['expected'][0] in group]
+            for group in groups_of(aside)
+        ]
+        low, high = resampled(groups)
         difference = one['difference']
         assert difference.keys() == {'mrr_at_10', 'low', 'high'}
         assert difference['mrr_at_10'] == pytest.approx(float(sum(reciprocals) - sum(base)) / len(aside)), name
@@ -948,3 +964,50 @@ def test_an_interval_that_ends_at_0_ends_exactly_there() -> None:
         return {'set': {'version': '1', 'digest': 'same'}, 'chosen': 'index', 'answers': answers}
 
     assert difference(report(0), report(1))['low'] == 0
+
+
+def test_questions_that_share_a_record_are_in_one_part_and_drawn_together() -> None:
+    """Else a record could help to choose a ranking and then to confirm it."""
+    chosen_on, set_aside = next((a, b) for a in FIRST for b in ASIDE if a < b)
+    index, build_id = small()
+    queries = [asked('name one', chosen_on), asked('name two', chosen_on, set_aside), asked('name three', set_aside)]
+
+    report: Any = index.compare(build_id, questions_of(queries))
+
+    assert report['questions'] == {'chosen_on': 3, 'set_aside': 0}
+    better: Any = json.loads(json.dumps(report))
+    for number, answer in enumerate(better['answers'], 1):
+        answer['ranks']['index'] = number
+    found = difference(better, report, part='chosen_on')
+    assert found['low'] == found['high'] == pytest.approx(found['mrr_at_10'])
+
+
+def test_a_model_that_becomes_another_one_during_the_comparison_gives_no_report() -> None:
+    class Changing(Model):
+        @override
+        def embed_query(self, text: str) -> Sequence[float]:
+            vector = super().embed_query(text)
+            self.revision = 'another'
+            return vector
+
+    index, build_id = small(Changing())
+
+    with pytest.raises(IndexCompatibilityError):
+        _ = index.compare(build_id, questions_of([named(key) for key in FIRST]))
+
+
+def test_the_records_of_a_build_are_read_through_only_once() -> None:
+    class Scanned(MemoryStore):
+        scans = 0
+
+        @override
+        def scan(self, build_id: str) -> Generator[RecordRow]:
+            self.scans += 1
+            return super().scan(build_id)
+
+    store = Scanned(Database('scanned'))
+    index, build_id = small(store=store)
+
+    _ = index.compare(build_id, questions_of([named(key) for key in SMALL]), final=True)
+
+    assert store.scans == 1
