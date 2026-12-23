@@ -39,7 +39,7 @@ The API is synchronous in 1.0.0. An asynchronous caller runs a call in a thread.
   for a while. The reports go when the build is removed. Sample builds need no admission.
 
 The first build creates the collection. Opening a collection creates nothing, and a read from one that does not
-exist raises `IndexStorageError`.
+exist raises `IndexStorageError`. So does a build if the collection was there when the same index read it before.
 
 The catalog is the only thing that changes in place, and it has one write operation: replace it if
 nobody else replaced it since it was read. Every step of a build's life is one such replacement:

@@ -616,3 +616,16 @@ def test_a_copy_of_a_build_that_is_removed_while_it_is_read_is_refused(operation
 
     assert model.calls == 0
     assert base not in listed(other) and len(listed(other)) == 2
+
+
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+def test_a_collection_that_disappeared_is_not_silently_begun_anew(tmp_path: Path, operation: str) -> None:
+    path = tmp_path / 'index.sqlite3'
+    index = opened(SqliteStore(path))
+    _ = served(index)
+    path.unlink()
+
+    with pytest.raises(IndexStorageError, match='has disappeared'):
+        _ = getattr(index, operation)(records(), [RELEASE], PROFILE)
+
+    assert not path.exists()
