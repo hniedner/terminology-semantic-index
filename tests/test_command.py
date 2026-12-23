@@ -991,6 +991,11 @@ SHORTENED_RAISES = """
     def shortened(self, texts):
         raise RuntimeError('the service is gone')
 """
+SHORTENED_LATER = """
+    def shortened(self, texts):
+        raise RuntimeError('the service is gone')
+        yield
+"""
 REVISION_RAISES = """
     @property
     def revision(self):
@@ -1024,6 +1029,7 @@ FAILING_FUNCTIONS = {
     ),
     'revision-raises': ('provider', provider_with(REVISION_RAISES), 'the service is gone'),
     'shortened-raises': ('provider', provider_with(SHORTENED_RAISES), 'the service is gone'),
+    'shortened-raises-later': ('provider', provider_with(SHORTENED_LATER), 'the service is gone'),
     'provider-without-identity': ('provider', NO_IDENTITY, 'AttributeError'),
     'fetch-is-no-function': ('fetch', 'make = 1\n', 'takes an address and returns bytes'),
     'fetch-gives-text': ('fetch', 'def make(address):\n    return "{}"\n', 'takes an address and returns bytes'),
