@@ -91,7 +91,7 @@ def passing(condition: Filter) -> list[Json]:
     """The filter as clauses for a field or a record."""
     clauses = [_holds(name, values) for name, values in condition.any_of.items()]
     refused = [_holds(name, values) for name, values in condition.none_of.items()]
-    return [*clauses, {'bool': {'must_not': refused}}] if refused else clauses
+    return [*clauses, {'bool': {'must_not': refused}}]  # which passes everything if there are none
 
 
 def _holds(name: str, values: Iterable[str]) -> Json:

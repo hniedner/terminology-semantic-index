@@ -259,7 +259,7 @@ def test_a_build_that_lost_a_document_before_its_end_is_not_finished(
     index = f'{prefix}-{BUILD}'
     delete_document(made, index, documents(made, index, 'K2')[which])
 
-    with pytest.raises(IndexStorageError):
+    with pytest.raises(IndexStorageError, match=f'{BUILD} has lost rows before it was finished'):
         store.finish(BUILD)
 
 
@@ -273,7 +273,7 @@ def test_counts_notices_one_lost_document_of_a_finished_build(
     _ = made.ask('PUT', f'/{index}/_settings', {'index.blocks.write': None})
     delete_document(made, index, documents(made, index, 'K2')[which])
 
-    with pytest.raises(IndexStorageError):
+    with pytest.raises(IndexStorageError, match=f'{BUILD} is not finished, or has lost rows'):
         _ = store.counts(BUILD)
 
 

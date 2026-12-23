@@ -40,6 +40,7 @@ from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
+from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import StoredCatalog
@@ -440,7 +441,7 @@ def test_a_server_that_does_not_answer_is_a_storage_error_by_the_type_alone(oper
         _ = OPERATIONS[operation](answering(lost))
 
     text = shown(failed.value)
-    assert 'ConnectionRefusedError' in text
+    assert 'ConnectionRefusedError' in text and 'terms-*' in text
     assert 'hunter2' not in text and 'search.example' not in text, text
 
 
@@ -558,7 +559,7 @@ def test_a_creation_or_replacement_that_reaches_the_server_twice_is_no_conflict(
     store.create(BUILD, layout())
 
     assert store_on(pretended).read_catalog() == StoredCatalog(second, 'second')
-    with pytest.raises(CatalogConflictError):
+    with pytest.raises(CatalogConflictError, match='changed since it was read'):
         _ = store.replace_catalog('third', first)
     with pytest.raises(IndexStateError):
         store.create(BUILD, layout())
@@ -585,6 +586,11 @@ def test_a_step_that_the_server_does_not_confirm_raises(operation: str) -> None:
     store = OpenSearchStore(send, 'terms')
     with pytest.raises(IndexStorageError):
         store.remove(BUILD) if operation == 'DELETE' else store.finish(BUILD)
+
+
+def test_a_search_without_words_still_notices_that_the_build_is_not_there() -> None:
+    with pytest.raises(BuildGoneError):
+        _ = list(store_on(Pretended()).words(BUILD, (), Filter()))
 
 
 # Bulk requests.
@@ -622,7 +628,7 @@ def test_a_queue_that_stays_full_ends_in_an_error_after_a_limited_number_of_trie
     assert failed.value.code == 'store_overloaded'
     assert 1 < len(pretended.bulks()) <= 100
     assert naps and all(nap > 0 for nap in naps)
-    with pytest.raises((IndexStateError, IndexStorageError)):
+    with pytest.raises(IndexStateError, match=f'{BUILD} lacks the records of a write that failed'):
         store.finish(BUILD)
 
 
