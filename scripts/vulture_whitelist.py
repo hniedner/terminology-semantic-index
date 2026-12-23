@@ -36,7 +36,7 @@ BuildGoneError
 split_words
 attributes
 similarity
-searched
+words
 Store
 any_of
 none_of
