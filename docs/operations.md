@@ -129,9 +129,9 @@ a writer.
 
 ## Remove a collection
 
-Stop everything that builds, activates or searches first. Then delete the file, the schema in PostgreSQL, or in OpenSearch
-the indexes `<prefix>-catalog` and `<prefix>-<build id>`. A step that is still running could otherwise write its list of builds into a
-collection that was created anew. Reads of such builds fail, because their rows are gone.
+Stop everything that builds, activates or searches first. Then delete the file and those beside it with the same name and `-wal` or
+`-shm` at the end, the schema in PostgreSQL, or in OpenSearch the indexes `<prefix>-catalog` and `<prefix>-<build id>`. A step that is
+still running could otherwise write its list of builds into a collection that was created anew. Reads of such builds fail, because their rows are gone.
 
 ## SQLite version
 
