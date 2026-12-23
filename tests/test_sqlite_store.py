@@ -455,6 +455,8 @@ DAMAGE: dict[str, tuple[Damage, tuple[str, ...]]] = {
     'lost-vectors': (sql(f'DELETE FROM vectors WHERE {VECTORS_OF_K1}'), ('counts', *SCORED)),  # noqa: S608
     'lost-fields': (sql(f'DELETE FROM fields WHERE {VECTORS_OF_K1}'), ('counts', 'scan')),  # noqa: S608
     'lost-word-index': (sql('DELETE FROM fts_{build}_idx'), ('counts',)),
+    'empty-word-settings': (sql('DELETE FROM fts_{build}_config'), ('counts', 'words', 'total', 'candidates')),
+    'attribute-index-kept-entry': (entry_without_row('attributes_value', 'DELETE FROM attributes'), ('counts',)),
     'lost-word-settings': (sql('DROP TABLE fts_{build}_config'), ('counts', 'words', 'total', 'candidates')),
     'lost-word-entry': (
         sql(f'DELETE FROM fts_{{build}} WHERE rowid = (SELECT id FROM fields WHERE {ALPHA})'),  # noqa: S608
@@ -714,9 +716,9 @@ def test_another_build_does_not_change_the_word_scores(tmp_path: Path) -> None:
 
 
 def dump(path: Path) -> list[str]:
-    """Every table of the file with every row."""
+    """Every table of the file with every row, except the counter that keeps numbers of builds from coming back."""
     with closing(sqlite3.connect(path)) as conn:
-        return list(conn.iterdump())
+        return [line for line in conn.iterdump() if not line.startswith('INSERT INTO "sqlite_sequence"')]
 
 
 @pytest.mark.parametrize('finished', [True, False], ids=['finished', 'open'])
@@ -848,6 +850,16 @@ MESSAGES: dict[str, tuple[Callable[[SqliteStore], None], Operation, str]] = {
         BUILD_OPERATIONS['counts'],
         f'Build {BUILD} has lost rows since it was finished',
     ),
+    'record-without-vectors': (
+        lose("DELETE FROM vectors WHERE record = (SELECT id FROM records WHERE key = 'K1')"),
+        lambda store: table(store),  # noqa: PLW0108 - table takes more than the store
+        'A record has lost its vectors',
+    ),
+    'record-without-fields': (
+        lose('DELETE FROM fields'),
+        BUILD_OPERATIONS['scan'],
+        'A record has lost its fields',
+    ),
     'short-vector': (
         lose("UPDATE vectors SET vector = x'0000'"),
         BUILD_OPERATIONS['candidates'],
@@ -909,10 +921,11 @@ def test_a_build_with_a_failed_write_cannot_be_finished_even_after_a_good_write(
     with pytest.raises(sqlite3.IntegrityError):
         store.write(BUILD, [record('K2'), bad])
 
-    with pytest.raises(IndexStateError, match='is spoiled and takes no more records'):
-        store.write(BUILD, SAMPLE)
-    with pytest.raises(IndexStateError, match='is spoiled'):
-        store.finish(BUILD)
+    for handle in (store, SqliteStore(store.path)):
+        with pytest.raises(IndexStateError, match='is spoiled and takes no more records'):
+            handle.write(BUILD, SAMPLE)
+        with pytest.raises(IndexStateError, match='is spoiled'):
+            handle.finish(BUILD)
 
 
 def test_no_words_match_no_field(tmp_path: Path) -> None:
@@ -973,6 +986,21 @@ def refusing_the_log_mode(code: int) -> Callable[..., sqlite3.Connection]:
             return super().execute(sql, parameters)
 
     return partial(sqlite3.connect, factory=Refusing)
+
+
+def test_a_creation_that_another_process_disturbs_is_tried_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    calm = sqlite3.connect
+    disturbed = [refusing_the_log_mode(sqlite3.SQLITE_BUSY)] * 2
+
+    def connect(*args: Any, **options: Any) -> sqlite3.Connection:
+        return (disturbed.pop() if disturbed else calm)(*args, **options)
+
+    monkeypatch.setattr(sqlite3, 'connect', connect)
+
+    assert store.replace_catalog('{}', None) == store.catalog_version()
 
 
 @pytest.mark.parametrize('code', [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_RECOVERY])
@@ -1090,6 +1118,8 @@ def test_a_failure_that_the_file_could_not_keep_is_not_forgotten(tmp_path: Path)
         with pytest.raises(IndexStorageError, match='locked'):
             store.write(OTHER_BUILD, SAMPLE)
 
+    with pytest.raises(IndexStateError, match='exists already'):
+        store.create(OTHER_BUILD, layout())
     with pytest.raises(IndexStateError, match='is spoiled'):
         store.finish(OTHER_BUILD)
 
@@ -1112,6 +1142,15 @@ def test_a_version_for_a_file_without_tables_is_a_conflict(tmp_path: Path) -> No
 
     with pytest.raises(CatalogConflictError, match=r'^The collection does not exist$'):
         _ = store.replace_catalog('new', '1')
+
+
+def test_a_new_build_never_takes_over_rows_that_a_lost_build_left(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    execute(store.path, 'DELETE FROM builds')
+
+    built(store, [record('N1')], OTHER_BUILD)
+
+    assert [row.id.key for row in store.scan(OTHER_BUILD)] == ['N1']
 
 
 def test_removing_a_damaged_build_leaves_nothing_in_the_way_of_the_next(tmp_path: Path) -> None:
@@ -1139,6 +1178,30 @@ def test_a_lease_is_the_same_through_a_link_to_the_file(tmp_path: Path) -> None:
             store.lease(BUILD),
         ):
             pass
+
+
+def test_a_lease_that_ends_during_the_question_is_abandoned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = stored_store(tmp_path)
+    lease = store.lease(BUILD)
+    connect = sqlite3.connect
+
+    def end_the_lease_first(*args: Any, **options: Any) -> sqlite3.Connection:
+        monkeypatch.undo()
+        _ = lease.__exit__(None, None, None)
+        return connect(*args, **options)
+
+    lease.__enter__()
+    monkeypatch.setattr(sqlite3, 'connect', end_the_lease_first)
+
+    assert store.is_abandoned(BUILD)
+
+
+def test_a_lease_file_that_cannot_be_opened_is_a_storage_error(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    store.path.with_name(f'{store.path.name}.{BUILD}.lease').mkdir()
+
+    with pytest.raises(IndexStorageError):
+        _ = store.is_abandoned(BUILD)
 
 
 def test_a_lease_leaves_no_file_and_never_touches_the_index(tmp_path: Path) -> None:

@@ -43,7 +43,7 @@ def require_sqlite() -> None:
 
 
 # What SQLite says when a table or an index that the store created is gone, or part of a full-text table.
-_LOST = ('no such table: ', 'no such index: ', 'vtable constructor failed: ')
+_LOST = ('no such table: ', 'no such index: ', 'vtable constructor failed: ', 'invalid fts5 file format')
 _UNDECODABLE = 'The store holds text that is not valid UTF-8'
 
 

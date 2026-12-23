@@ -51,17 +51,19 @@ _RANKING_VERSION = 1
 _CHUNK = 2048
 # How long a writer waits for another one. The longest transaction removes a build, which takes seconds.
 _PATIENCE = 60.0
+# Processes that create the same file at once can disturb each other, but one of them always comes through.
+_ATTEMPTS = 20
 
-# `build` is the number of a build in this file. Every table and index starts with it or can be found by it, so that the
-# rows of other builds cost nothing, and a removal finds every row of a damaged build.
+# `build` is the number of a build in this file, which is never used again. Every table and index starts with it or can
+# be found by it, so that the rows of other builds cost nothing, and a removal finds the rows of a damaged build.
 _SCHEMA = (
     (
         'CREATE TABLE catalog (one INTEGER PRIMARY KEY CHECK (one = 1), collection TEXT NOT NULL, '
         'version INTEGER NOT NULL, document TEXT NOT NULL) STRICT'
     ),
     (
-        'CREATE TABLE builds (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, dimensions INTEGER NOT NULL, '
-        "similarity TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', totals TEXT) STRICT"
+        'CREATE TABLE builds (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, '
+        "dimensions INTEGER NOT NULL, similarity TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', totals TEXT) STRICT"
     ),
     (
         'CREATE TABLE records (id INTEGER PRIMARY KEY, build INTEGER NOT NULL, key TEXT NOT NULL, '
@@ -165,6 +167,13 @@ class SqliteStore:
         self._make_directory()
         # A name that is never used again, so that the versions of a deleted file do not come back in a new one.
         collection = uuid4().hex
+        for _ in range(_ATTEMPTS):
+            if self._created(collection, document):
+                return f'{collection}.1'
+        raise IndexStorageError('Another program uses the new file; try again', index_file=self.path)
+
+    def _created(self, collection: str, document: str) -> bool:
+        """Whether the file was free to become this collection."""
         with self._connect(create=True) as conn:
             has_log = _is_empty(conn) and _prepare_file(conn)
             _ = conn.execute('BEGIN IMMEDIATE')
@@ -172,12 +181,12 @@ class SqliteStore:
             if not _is_empty(conn):
                 raise CatalogConflictError('The collection exists already')
             if not has_log:
-                raise IndexStorageError('Another program uses the new file; try again')
+                return False
             for statement in _SCHEMA:
                 _ = conn.execute(statement)
             _ = conn.execute('INSERT INTO catalog VALUES (1, ?, 1, ?)', (collection, document))
             _ = conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
-        return f'{collection}.1'
+        return True
 
     def _make_directory(self) -> None:
         try:
@@ -243,7 +252,12 @@ class SqliteStore:
         file = self._lease_file(build_id)
         if not self._exists(file):
             return True
-        lock = self._locked(file, 'rw')
+        try:
+            lock = self._locked(file, 'rw')
+        except IndexStorageError:
+            if self._exists(file):
+                raise
+            return True  # the owner has just finished
         if lock is None:
             return False
         lock.close()
@@ -264,7 +278,6 @@ class SqliteStore:
 
     def create(self, build_id: str, layout: Layout) -> None:
         table = _words(build_id)
-        self._failed.discard(build_id)
         with self._write() as conn:
             if _row(conn, 'SELECT 1 FROM builds WHERE name = ?', (build_id,)) is not None:
                 raise IndexStateError(f'Build {build_id} exists already')
@@ -275,6 +288,7 @@ class SqliteStore:
             # One table for each build, so that another build does not change its word statistics. Of the tokenizers of
             # FTS5 only `ascii` leaves words alone: it splits at ASCII punctuation and spaces, and folds only A to Z.
             _ = conn.execute(f"CREATE VIRTUAL TABLE {table} USING fts5(words, tokenize = 'ascii')")
+        self._failed.discard(build_id)  # from a write before the build existed
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
         _ = _words(build_id)
@@ -424,7 +438,7 @@ class SqliteStore:
 # misses a row of them finds less without an error.
 _TOTALS = """
 WITH held AS (
-    SELECT count(r.payload) AS records, count(*) AS embedded, sum(length(v.kinds)) AS vectors
+    SELECT count(r.payload) AS records, sum(length(v.kinds)) AS vectors
     FROM vectors v CROSS JOIN records r ON r.id = v.record WHERE v.build = :build AND r.build = :build
 ), stored AS (
     SELECT count(text) AS fields, sum(searched) AS searched, count(name) AS names, count(DISTINCT record) AS records
@@ -440,6 +454,8 @@ SELECT json_object(
 held.records = (SELECT count(*) FROM records INDEXED BY records_identity WHERE build = :build)
 AND held.records = stored.records
 AND coalesce(stored.searched, 0) = (SELECT count(*) FROM {table})
+AND (SELECT count(*) FROM attributes INDEXED BY attributes_value WHERE build = :build)
+    = (SELECT count(*) FROM attributes INDEXED BY sqlite_autoindex_attributes_1 WHERE build = :build)
 AND stored.names = (SELECT count(*) FROM fields INDEXED BY fields_name WHERE build = :build AND name IS NOT NULL)
 AND stored.fields - coalesce(held.vectors, 0)
     = (SELECT count(*) FROM fields INDEXED BY fields_plain WHERE build = :build AND slot IS NULL)
