@@ -76,16 +76,24 @@ class IndexCapabilityError(RuntimeError):
 
 
 class IndexReleaseError(RuntimeError):
-    def __init__(self, requested: str, served: str) -> None:
+    """The index does not hold the requested release. Several sources are named by a mapping to their versions."""
+
+    def __init__(self, requested: str | dict[str, str], served: str | dict[str, str]) -> None:
         super().__init__('The index holds another release. Rebuild it for the requested release.')
         self.details: dict[str, object] = {
             'requested': requested,
-            'served': [served],
+            'served': [served] if isinstance(served, str) else served,
             'source': 'index',
         }
 
 
 class IndexCursorError(RuntimeError):
-    def __init__(self, requested: str, served: str) -> None:
+    """The build that a page belongs to is no longer served. Several sources are named as in IndexReleaseError."""
+
+    def __init__(
+        self, requested: str | dict[str, str], served: str | dict[str, str], *, build_id: str | None = None
+    ) -> None:
         super().__init__('The active index build changed. Restart the search against the active build.')
-        self.details: dict[str, str] = {'requested': requested, 'served': served}
+        self.details: dict[str, object] = {'requested': requested, 'served': served}
+        if build_id is not None:
+            self.details['build_id'] = build_id
