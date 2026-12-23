@@ -30,6 +30,19 @@ must change to use it.
 7. **Operation:** publish and replace stores as in [Run a store safely](operations.md), with the
    SHA-256 checked before each start.
 
+## Keep the coupling loose
+
+An application that may later use a remote service, or no index at all, should depend on this package in few
+places:
+
+- **Its own interface** with the read operations it needs, in its own types.
+- **One module** that implements it with this package, and no other import of the package outside the module for
+  operators. Results leave it as the application's own types. It also creates the embedding provider, so
+  removing the index removes the model as well.
+- **One table** that translates the errors of the package into those of the application.
+- **An implementation that is switched off**, chosen by a setting, which answers "not available" instead of failing to
+  start.
+
 ## Current limits
 
 These describe this release. They are not promises for later ones, and before 1.0 a minor release can

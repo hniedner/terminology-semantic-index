@@ -1,8 +1,8 @@
 # Design for 1.0.0
 
 This page fixes the design of version 1.0.0 before the code is written. It describes what will be
-built, not what the current release does. [Issue 41](https://github.com/hniedner/terminology-semantic-index/issues/41)
-tracks it.
+built, not what the current release does. The issues of the milestone
+[Production grade](https://github.com/hniedner/terminology-semantic-index/milestone/1) track it.
 
 The goal: any embedding model, any store and any terminology, ontology or registry, with the same
 rules for identity, evaluation and activation everywhere.
@@ -29,7 +29,8 @@ The API is synchronous in 1.0.0. An asynchronous caller runs a call in a thread.
 - **Build:** the records of one release of each source, with their texts and vectors. Its rows never
   change after completion.
 - **Catalog:** one small document for each collection. It lists every build with its state, manifest,
-  evaluation reports and the number of its last activation, and names the active build.
+  evaluation reports, the number of its last activation and a mark if a rollback withdrew it, and names the active
+  build.
 - **Record:** a source and a key. A record has several **fields**; each is one text of one kind.
 - **Admitted:** a production build that passed an evaluation with the ranking in use. The catalog keeps
   for each ranking the latest report and, once the build has been activated, one passing report. That passing report
@@ -48,8 +49,9 @@ nobody else replaced it since it was read. Every step of a build's life is one s
 | Start | Adds the build as `building` | The build would hold other sources than the builds in the list. A collection without builds has no sources yet |
 | Complete | `building` becomes `complete`, with the counts | The build was discarded meanwhile |
 | Record an evaluation | Stores the report as the latest one for its ranking | The build is gone, or the report names another build |
-| Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today | The build is not complete or not admitted |
-| Discard | A build that is `building`, or complete and not kept, becomes `discarded` | The build is active or kept for rollback |
+| Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today. | The build is not complete or not admitted |
+| Roll back | Marks the active build as withdrawn and names the build activated last among those that are complete and not withdrawn | The build to leave is neither active nor already withdrawn, there is no such build, or that build is not admitted |
+| Discard | A build that is `building`, withdrawn, or complete and not kept, becomes `discarded` | The build is active or kept for rollback |
 | Remove | Drops a `superseded` or `discarded` build from the list | Its rows are not deleted yet |
 
 - **A lost race:** the engine reads the catalog again and repeats the step with all its checks, at most ten times;
@@ -191,7 +193,8 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    are joined by "or", in every store: so a record matches exactly if one of its fields does. In a store whose
    window is "all", the total equals the records that can be paged. A blank query in lexical mode has the total 0.
 6. **Similarity** is the plain cosine or dot product, larger for closer texts. A store converts what its database
-   returns: OpenSearch gives `(2 - d) / 2` for a cosine distance, and pgvector a distance or a negative product. A
+   returns. In OpenSearch the formula depends on the engine and the kind of query, and pgvector returns a distance or a
+   negative product. The conformance suite checks the conversion with known vectors. A
    zero vector has the similarity 0, as today; a store that cannot hold one keeps the field without a vector, and `counts`
    reports such fields separately. For a zero query vector every embedded field has the
    similarity 0. A store whose database refuses such a vector does not send it, and returns the first records by key
@@ -384,20 +387,141 @@ identity. For
 releases it either lists them or accepts any. In both cases every production build is evaluated against
 the floors and needs all expected records before it can be activated.
 
-## Public types
+## Public API
 
-- `SemanticIndex(store, ranking=..., on_event=...)` replaces `LocalIndex`. `SqliteStore(path)` opens a file.
-- `build` takes the records, their releases, a `Profile` with the text kinds and attribute names, and the provider.
-  `load_source(path)` reads a configuration, which contains a profile.
-- `IndexReader` is a protocol with the four read operations `get_active_manifest`, `verify_active`,
-  `get_record_snapshot` and `search_page`, so that a client of a remote service can take the
-  place of a local index.
-- `discard_build` is new.
-- `search_page` and `get_record_snapshot` return objects with named fields instead of tuples, so that a field can
-  be added later.
+An application must be able to switch the index off, or to replace it by a remote service, without a change
+in the rest of its code. So the operations take and return plain data, and what they need is given once, when
+the index is opened:
+
+- **`SemanticIndex(store, provider=None, ranking=..., on_event=...)`** replaces `LocalIndex`. `SqliteStore(path)` opens
+  a file. To change the model, open a second index on the same collection with the new provider, then rebuild and
+  evaluate with it. From the activation of the new build on, an application with the old provider is refused, unless it
+  pins the old build. So change the applications first with a pin, or together with the activation.
+- **Without a provider**, listing, checking, activating, rolling back, discarding and word search work. Vector and
+  hybrid search, `build`, `rebuild`, `upsert_records` and an evaluation are refused with `IndexCapabilityError`. With a provider, its identity is checked in every mode, as
+  today.
+- **`IndexReader`** is a protocol with the four read operations `get_active_manifest`, `verify_active`,
+  `get_record_snapshot` and `search_page`. They take plain values only: texts, numbers, filters and pins. A local
+  index, a client of a remote service and a stub that is switched off can take each other's place. The stub is the
+  application's own; it raises `IndexCapabilityError` with the code `switched_off`.
+- **`verify_active`** is the check for readiness. It reads the catalog, compares the counts (once for each build while
+  the index is open) and checks the identity of the provider, without embedding anything. Its result says which modes this index can serve, so it does not fail
+  for an index without a provider.
+- **`build`** takes the records, their releases and a `Profile` with the text kinds and attribute names.
+  `load_source(path)` reads a configuration, which contains a profile. `discard_build` is new.
+- **Results** are objects with named fields, not tuples, so that a field can be added later. Manifests, records, hits and
+  pages have `to_dict` and `from_dict`, so that a service can send them as JSON. A build id stays a text of 32
+  lowercase hexadecimal characters.
+- **Errors** have a stable code, a message and details as plain data. A refused release still names the
+  requested and the served one.
 - `IndexStorageError.index_file` becomes `location`: a path, or a description without credentials.
 - `concept_count`, `terminology` and `index_path` in the manifest become `record_count`, `releases` and nothing;
-  the handle knows its location.
+  the index knows its location.
+
+| Operation | Arguments | Result |
+| --- | --- | --- |
+| `get_active_manifest` | | Manifest, or nothing |
+| `verify_active` | pin | Manifest and the modes this index can serve |
+| `get_record_snapshot` | key, source, pin | Manifest and record |
+| `search_page` | query, limit, mode, offset, filter, pin | Page: hits, total, window, manifest |
+| `search_build` | build id, query, limit, mode, filter | Page |
+| `list_builds` | | Every build with state, start, last activation, reports, whether it is admitted under the ranking of this index and, if known, whether its builder is dead |
+| `build` | records, releases, profile, kind | Manifest |
+| `rebuild` | build id | Manifest |
+| `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |
+| `evaluate` | build id, evaluation set | Report |
+| `activate` | build id, keep | Manifest, and the builds that are not yet removed |
+| `rollback` | build id to leave | The same |
+| `discard_build` | build id | Nothing |
+| `load_source` | A path | Source configuration with its profile |
+| `read_pages`, `read_lines` | A source configuration, and a request function or a file | Release and records |
+| `load_set` | A path | Evaluation set |
+
+**Rollback** names the build to leave, so that a repeated call is harmless:
+
+- If that build is active, it is marked as withdrawn, and the build that was activated last among those that are
+  complete and not withdrawn becomes active. If there is none, the rollback is refused.
+- If that build is already withdrawn, the call reports the active build and changes nothing.
+- Otherwise the call is refused.
+
+A withdrawn build does not count for `keep`, is not chosen by a pin of releases and can be discarded. `activate`
+removes the mark. A rollback supersedes no build; the next activation tidies up.
+
+**Retrieval time:** each release in a manifest has the time at which its reading began. The reader sets it, a caller with
+their own records can state it, and a rebuild copies it. It is one value for a release, not one for a record: a
+build holds a pinned release, whose content does not change while it is read. The start is the honest value, because
+it never claims a later state than was read. For a file, the caller states the time; without it, the release has none. A
+sample update keeps the earlier of the two times, or none if one is missing.
+
+## Command for operators
+
+`terminology-semantic-index <step> deployment.toml` runs one step. `python -P -m terminology_semantic_index` does the
+same where the command is not on the path; without `-P`, Python itself adds the current directory to the import
+path. The command contains no rules: each step is one call of the public API; `build`, `sample` and `evaluate` first
+read their files or pages with it. It uses only the standard library; vector
+search and an evaluation need NumPy.
+
+| Step | Further arguments | Uses | Result |
+| --- | --- | --- | --- |
+| `list` | | Connection | All builds, and for each whether it is admitted under the ranking of the file |
+| `check` | `--mode MODE`, `--without-provider` | Connection; the provider if the file names one | The active build, its counts and the modes it can serve. Without `--mode` word search is enough |
+| `activate` | build id, `--keep N` | Connection | The active build, and builds that are not yet removed |
+| `rollback` | id of the build to leave | Connection | The same |
+| `discard` | build id | Connection | `null` |
+| `build` | `--sample`; for files `--records SOURCE=FILE`, `--release SOURCE=VERSION` and `--retrieved SOURCE=TIME` | Connection, provider; the request function for each source without a file | The new build with its id, for the next steps |
+| `sample` | `--records`, `--release` and `--retrieved` as for `build` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
+| `rebuild` | build id | Connection, provider | The new build with its id |
+| `evaluate` | build id | Connection, provider | The report, also if it did not pass |
+
+```toml
+format = 1
+sources = ["ncit.toml"]                      # all sources of the collection
+evaluation = "ncit-26.11e.json"
+provider = "evs_index.model:provider"
+request = "evs_index.http:request"
+keep = 1                                     # earlier builds that an activation keeps
+
+[store]
+kind = "sqlite"
+path = "/var/lib/ncit/index.sqlite3"
+
+[ranking]
+lexical_weight = 0.55
+vector_weight = 0.45
+```
+
+- **Only what a step needs is imported.** `list`, `activate`, `rollback` and `discard` never import the module of the
+  provider, so they work in an incident in which the model cannot be loaded; `check --without-provider` does too. The
+  provider therefore needs a module of its own: a file that names the same module for `provider` and another function
+  is refused. The command cannot see what a module imports in turn: the module of the connection, and the package
+  around it, must not import the model either.
+- **Functions:** a name such as `package.module:function` is imported and called without arguments; it returns the
+  provider, the connection function or the request function. The module must be installed. The command does not add
+  the current directory to the import path, so a file that lies there cannot become code.
+- **Remote stores** have `kind = "postgresql"` with `schema`, or `kind = "opensearch"` with `prefix`, and a
+  `connection` function instead of `path`.
+- **Ranking:** the activation checks the ranking of the file. An application with another ranking serves the build only
+  if it is admitted under that one too. After a change of ranking, evaluate the kept builds under it as well, before the new one is
+  activated; otherwise a rollback is refused.
+- **Sources in arguments:** the part `SOURCE=` can be left out if the file names one source.
+- **Paths** in the file are relative to the file, and paths in arguments to the current directory.
+- **Trust:** the file is as trusted as code. It holds no secret, and neither does an argument: the functions get their
+  own credentials. Unknown keys are refused, so a password that is entered there fails instead of being ignored. The
+  error names the key, never its value.
+- **Output:** the result is JSON on standard output. Each event is one line of JSON on standard error, and an error is the
+  last such line, with code, message and details. What a function of the operator prints goes to standard error.
+- **A copy for serving:** a step changes the store that the file names. If the application serves a copy of it, as in
+  [Run a store safely](operations.md), publish the copy again, also after a rollback.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Success, also if superseded builds are not yet removed |
+| 1 | An unexpected error |
+| 2 | A wrong call or a wrong file |
+| 3 | A store that is missing, locked, damaged or of an unsupported schema, or a change that lost the race ten times |
+| 4 | A failure in a function of the operator |
+| 5 | A refusal by a rule, also if no build is active, an evaluation did not pass or NumPy is missing for the mode |
+| 130 | An interrupt from the keyboard |
 
 ## SQLite schema 7
 
@@ -430,4 +554,3 @@ expected values: the same records, built with schema 7, must give them to the la
 | --- | --- | --- |
 | Lexical formula for PostgreSQL | Measure a built-in function and BM25 computed in SQL | Issue of that store |
 | Lowest versions | PostgreSQL 15, pgvector 0.8, OpenSearch 2.19 | Issues of those stores |
-| Lowest Python version | 3.12, with 3.12, 3.13 and 3.14 in CI. It needs small changes to the code | Before 1.0.0 |
