@@ -14,22 +14,24 @@ from .errors import IndexStorageError
 if TYPE_CHECKING:
     from collections.abc import Iterable
     from collections.abc import Iterator
+    from collections.abc import Mapping
 
-__all__ = ['Json', 'Refusal', 'Requests', 'Send']
+__all__ = ['Json', 'RefusedRequestError', 'Requests', 'Send']
 
 # Sends one request: the method, the path with its query, and the body or None. It returns the status and the body of
 # every answer, also of a refusal, and raises an `OSError` if there is none.
 type Send = Callable[[str, str, bytes | None], tuple[int, bytes]]
-type Json = dict[str, object]
+type Json = Mapping[str, object]
 
 # Of one bulk request in bytes. Amazon recommends 3 to 5 MiB, and its small instances take at most 10.
 MOST_BYTES = 5 * 1024 * 1024
 # In seconds, before single documents are sent again that the server refused because it had too much to do.
 PAUSES = (1, 2, 4, 8, 16)
+_DONE = range(200, 300)
 _CREATED, _EXISTS, _BUSY = 201, 409, 429
 
 
-class Refusal(IndexStorageError):
+class RefusedRequestError(IndexStorageError):
     """The server answered, but not with success. ``kind`` is the name that it gives the reason."""
 
     def __init__(self, what: str, status: int, kind: str) -> None:
@@ -46,7 +48,7 @@ class Requests:
         self._location: str = location
 
     def ask(self, method: str, path: str, body: object = None) -> Json:
-        """The JSON of a successful answer. ``Refusal`` for every other one."""
+        """The JSON of a successful answer. ``RefusedRequestError`` for every other one."""
         return self._answer(method, path, None if body is None else json.dumps(body).encode())
 
     def _answer(self, method: str, path: str, body: bytes | None) -> Json:
@@ -56,8 +58,8 @@ class Requests:
             # Not the cause, whose text can hold the address with a password.
             raise IndexStorageError(f'{self._location} gave no answer: {type(error).__name__}') from None
         answer = _parsed(content)
-        if not 200 <= status < 300:
-            raise Refusal(f'{self._location} refused a request', status, _kind(answer))
+        if status not in _DONE:
+            raise RefusedRequestError(f'{self._location} refused a request', status, _kind(answer))
         if answer is None:
             raise IndexStorageError(f'{self._location} gave an answer that is not JSON')
         return answer
@@ -78,7 +80,9 @@ class Requests:
                 return
             time.sleep(pause)
         if self._refused(path, chunk):
-            raise IndexStorageError(f'{self._location} is overloaded and refuses to store more', code='store_overloaded')
+            raise IndexStorageError(
+                f'{self._location} is overloaded and refuses to store more', code='store_overloaded'
+            )
 
     def _refused(self, path: str, chunk: list[bytes]) -> list[bytes]:
         """The documents of this request that the server had no time for."""
@@ -88,7 +92,9 @@ class Requests:
             raise IndexStorageError(f'{self._location} answered for {len(results)} of {len(chunk)} documents')
         for result in results:
             if result['status'] not in {_CREATED, _EXISTS, _BUSY}:
-                raise Refusal(f'{self._location} refused a document', cast('int', result['status']), _kind(result))
+                raise RefusedRequestError(
+                    f'{self._location} refused a document', cast('int', result['status']), _kind(result)
+                )
         return list(compress(chunk, (result['status'] == _BUSY for result in results)))
 
 
@@ -103,11 +109,12 @@ def _parsed(content: bytes) -> Json | None:
 
 def _kind(answer: Json | None) -> str:
     """The type of the first cause, or nothing if the answer has another form, for example that of a proxy."""
-    match answer:
-        case {'error': {'root_cause': [{'type': str(kind)}, *_]}} | {'error': {'type': str(kind)}}:
-            return kind
-        case _:
-            return ''
+    error = (answer or {}).get('error')
+    if not isinstance(error, dict):
+        return ''
+    reason = cast('dict[str, object]', error)
+    causes = cast('list[dict[str, object]]', reason.get('root_cause') or [reason])
+    return str(causes[0].get('type', ''))
 
 
 def _chunks(documents: Iterable[tuple[str, bytes]]) -> Iterator[list[bytes]]:
