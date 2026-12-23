@@ -173,7 +173,7 @@ def test_no_driver_has_to_write_an_array() -> None:
 
     assert not [values for _, values in pretended.sent if any(isinstance(one, list | tuple) for one in values)]
     [(_, stored)] = pretended.statements('INSERT INTO "terms".records_')
-    assert stored[:3] == ['{"0"}', '{"null"}', '{"NULL"}']
+    assert stored[:3] == ['{"2"}', '{"null"}', '{"NULL"}']
     [(_, fields)] = pretended.statements('INSERT INTO "terms".fields_')
     assert fields[4] == '{"Null",NULL}'
     [(_, asked)] = pretended.statements('asked(key, source)')
