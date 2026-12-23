@@ -335,8 +335,8 @@ Embedding a terminology takes long, so another program can take the vectors of a
 
 - **Read it** with `numpy.load(path, mmap_mode='r', allow_pickle=False)`, which does not load all of it and runs no code out of the file. Compare
   the digests first.
-- **Text:** a line holds the text as the model was given it. A text that a record repeats has one line, unless a later kind has a use that
-  the first copy does not have; then it was embedded for both.
+- **Text:** a line holds the text as the model was given it. A text that a record repeats has one line for each copy that the
+  build keeps under an embedded kind, which is nearly always one.
 - **Length:** if the similarity of the model is `cosine`, every vector has the length 1 and `normalised` is `true`, whatever the store. A vector of
   zeros stays one. For `dot` the vectors are as the model gave them. Two stores agree to the precision of 32-bit numbers, not to the last bit.
 - **Use them only with the same model:** a query, or a text of the other program, needs the model, revision and parameters that the manifest names.
