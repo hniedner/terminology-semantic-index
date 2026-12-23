@@ -9,6 +9,19 @@ Code that reads input from outside has property-based tests, in `tests/test_*_pr
 [`tests/conftest.py`](tests/conftest.py) says how they run and how to run them with random inputs. If
 one finds a defect, keep the reduced input as a regression test.
 
+## Tests of the PostgreSQL store
+
+The tests of the PostgreSQL store need a server with pgvector and are skipped without one. CI runs them on the lowest
+and the newest supported version. To run them here:
+
+```bash
+podman run --detach --rm --name tsi-test-pg --publish 127.0.0.1:5432:5432 \
+  --env POSTGRES_USER=tsi --env POSTGRES_PASSWORD=only-for-the-tests docker.io/pgvector/pgvector:1.0.0-pg19
+export TSI_TEST_POSTGRES=postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
+uv run --frozen pytest tests/test_postgres_store.py
+podman stop tsi-test-pg
+```
+
 ## Maintainer settings
 
 - **Main:** Require pull requests and up-to-date branches. Protect against force-pushes and

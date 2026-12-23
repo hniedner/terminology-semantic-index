@@ -1,0 +1,331 @@
+"""What the PostgreSQL store sends and how it takes the answers, on a server that is only pretended.
+
+For what a real server does not do on demand: a pool without a connection, a replica, a snapshot that is just too old.
+``test_postgres_store`` holds everything that a real server can show.
+"""
+
+from __future__ import annotations
+
+import binascii
+from collections.abc import Callable
+from collections.abc import Sequence
+from dataclasses import dataclass
+from dataclasses import field
+import json
+import sys
+from types import ModuleType
+from typing import Any
+
+import numpy as np
+import pytest
+
+from store_contract import ALIGNED
+from store_contract import ALL
+from store_contract import BUILD
+from store_contract import SAMPLE
+from store_contract import cell
+from store_contract import error_text
+from store_contract import layout
+from store_contract import pack
+from store_contract import record
+from store_contract import rid
+from terminology_semantic_index.catalog import Counts
+from terminology_semantic_index.errors import IndexStateError
+from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.postgres_store import PostgresStore
+from terminology_semantic_index.store import BuildGoneError
+from terminology_semantic_index.store import Candidates
+from terminology_semantic_index.store import Filter
+
+
+class DatabaseError(Exception):
+    """As a DB-API driver names it."""
+
+
+@dataclass
+class Pretended:
+    """Answers each statement with the rows of the first text that it holds, and every other one with nothing.
+
+    Rows in a list of lists are for one statement after the other; the last ones stay. An error in place of a row is
+    raised.
+    """
+
+    answers: dict[str, list[list[Any]]]
+    sent: list[tuple[str, Sequence[Any]]] = field(default_factory=list[tuple[str, Sequence[Any]]])
+    failures: list[BaseException] = field(default_factory=list[BaseException])
+    autocommit: bool = False
+    rowcount: int = 1
+    _rows: list[Any] = field(default_factory=list[Any])
+
+    def connect(self) -> Any:
+        if self.failures:
+            raise self.failures.pop(0)
+        return self
+
+    def cursor(self) -> Any:
+        return self
+
+    def commit(self) -> None:
+        pass
+
+    def rollback(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def execute(self, query: str, values: Sequence[Any] = ()) -> None:
+        self.sent.append((query, values))
+        found = next((rows for text, rows in self.answers.items() if text in query), [[]])
+        self._rows = list(found.pop(0) if len(found) > 1 else found[0])
+        if self._rows and isinstance(self._rows[0], Exception):
+            raise self._rows[0]
+
+    def fetchone(self) -> Any:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[Any]:
+        return self._rows
+
+    def statements(self, text: str) -> list[tuple[str, Sequence[Any]]]:
+        return [one for one in self.sent if text in one[0]]
+
+
+def server(**answers: list[list[Any]]) -> Pretended:
+    """A primary server with a finished build. An answer is named by its key, or by the text of a statement."""
+    totals = {'records': 2, 'fields': 3, 'written': 3, 'vectors': 2, 'statistics': [3, 4]}
+    usual: dict[str, list[list[Any]]] = {
+        'pg_is_in_recovery': [[(False,)]],
+        'to_regclass': [[(True,)]],
+        'FOR UPDATE': [[('open', 2, 'cosine')]],
+        'SELECT totals': [[(json.dumps(totals),)]],
+        'WITH held': [[(json.dumps(totals),)]],
+        'SELECT similarity': [[('cosine', 3)]],
+        'SELECT searched': [[(3, 1.0)]],
+        'SELECT 1 FROM "terms".builds': [[(1,)]],
+        'SELECT count(*) FROM': [[(0,)]],
+        'SELECT format': [[(1, 'v', 'document')]],
+    }
+    return Pretended(usual | answers)
+
+
+def store_on(pretended: Pretended) -> PostgresStore:
+    return PostgresStore(pretended.connect, 'terms')
+
+
+# A write that fails before the database knows of it.
+
+
+def test_a_write_without_a_connection_is_not_forgotten() -> None:
+    pretended = server()
+    store = store_on(pretended)
+    pretended.failures = [DatabaseError('no connection'), DatabaseError('no connection')]
+
+    with pytest.raises(IndexStorageError):
+        store.write(BUILD, SAMPLE)
+
+    with pytest.raises(IndexStateError, match='lacks the records of a write that failed'):
+        store.finish(BUILD)
+    with pytest.raises(IndexStateError, match='lacks the records of a write that failed'):
+        store.write(BUILD, SAMPLE)
+
+
+def test_an_interrupted_write_is_not_forgotten() -> None:
+    pretended = server()
+    store = store_on(pretended)
+    pretended.failures = [KeyboardInterrupt()]
+
+    with pytest.raises(KeyboardInterrupt):
+        store.write(BUILD, SAMPLE)
+
+    with pytest.raises(IndexStateError, match='lacks the records of a write that failed'):
+        store.finish(BUILD)
+
+
+def test_a_write_before_the_build_existed_does_not_spoil_it() -> None:
+    pretended = server()
+    store = store_on(pretended)
+    pretended.failures = [DatabaseError('no connection'), DatabaseError('no connection')]
+    with pytest.raises(IndexStorageError):
+        store.write(BUILD, SAMPLE)
+
+    store.create(BUILD, layout())
+    store.write(BUILD, SAMPLE)
+    store.finish(BUILD)
+
+    assert pretended.statements("SET state = 'finished'")
+
+
+# Arrays.
+
+
+def test_no_driver_has_to_write_an_array() -> None:
+    """pg8000 does not quote ``null``, which PostgreSQL then takes for no value."""
+    pretended = server()
+    store = store_on(pretended)
+    odd = 'a"b\\c,{d} e'
+    condition = Filter(any_of={'status': ('Null', odd, '')})
+
+    store.write(BUILD, [record('null', cell('null', name='Null'), cell(name=None, kind=1), source='NULL')])
+    _ = store.read(BUILD, [rid('Null', 'NULL')])
+    _ = list(store.words(BUILD, ['null'], condition))
+    _ = store.total(BUILD, None, None, condition)
+
+    assert not [values for _, values in pretended.sent if any(isinstance(one, list | tuple) for one in values)]
+    [(_, stored)] = pretended.statements('INSERT INTO "terms".records_')
+    assert stored[:3] == ['{"2"}', '{"null"}', '{"NULL"}']
+    [(_, fields)] = pretended.statements('INSERT INTO "terms".fields_')
+    assert fields[4] == '{"Null",NULL}'
+    [(_, asked)] = pretended.statements('asked(key, source)')
+    assert asked == ['{"Null"}', '{"NULL"}']
+    [(_, words)] = pretended.statements('SELECT word, holders')
+    assert words == ['{"null"}']
+    [(_, passing)] = pretended.statements('SELECT count(*)')
+    assert passing == ['status', '{"Null","a\\"b\\\\c,{d} e",""}']
+
+
+# Damage.
+
+
+def test_counts_compares_the_rows_with_those_at_the_end_of_the_build() -> None:
+    assert store_on(server()).counts(BUILD) == Counts(records=2, fields=3, vectors=2)
+    totals = {'records': 2, 'fields': 3, 'vectors': 2, 'statistics': [2, 3]}
+
+    with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows since it was finished$'):
+        _ = store_on(server(**{'WITH held': [[(json.dumps(totals),)]]})).counts(BUILD)
+
+
+KNOWS: dict[str, Callable[[PostgresStore], object]] = {
+    'counts': lambda store: store.counts(BUILD),
+    'words': lambda store: list(store.words(BUILD, ['alpha'], ALL)),
+    'candidates': lambda store: store.candidates(BUILD, ['alpha'], pack(ALIGNED), ALL),
+    'write': lambda store: store.write(BUILD, SAMPLE),
+    'finish': lambda store: store.finish(BUILD),
+}
+NO_ENTRY: dict[str, list[list[Any]]] = {
+    text: [[]]
+    for text in ('FOR UPDATE', 'SELECT totals', 'SELECT similarity', 'SELECT searched', 'SELECT 1 FROM "terms".builds')
+}
+
+
+@pytest.mark.parametrize('name', KNOWS)
+def test_a_build_with_tables_and_no_entry_is_damage(name: str) -> None:
+    with pytest.raises(IndexStorageError, match='has lost what it knew about build'):
+        _ = KNOWS[name](store_on(server(**NO_ENTRY)))
+
+
+@pytest.mark.parametrize('name', KNOWS)
+def test_a_build_of_which_nothing_is_left_is_gone(name: str) -> None:
+    with pytest.raises(BuildGoneError):
+        _ = KNOWS[name](store_on(server(**NO_ENTRY, to_regclass=[[(False,)]])))
+
+
+def test_a_lost_table_of_records_is_damage_while_the_build_has_its_entry() -> None:
+    pretended = server(
+        LOCK=[[DatabaseError('relation "records_" does not exist')]], to_regclass=[[(False,)], [(True,)]]
+    )
+
+    with pytest.raises(IndexStorageError, match='does not exist'):
+        _ = store_on(pretended).read(BUILD, [rid('K1')])
+
+
+def test_a_record_that_lost_one_of_its_vectors_is_noticed() -> None:
+    row = tuple(np.array([one], dtype=kind).tobytes() for one, kind in ((0, '>i4'), (0, '>i4'), (0, '>i2'), (1, '>f4')))
+
+    def found(fields: int) -> Candidates:
+        pretended = server(**{'SELECT r.number': [[(0, fields, 'K1', 's')]], 'string_agg': [[row]]})
+        return store_on(pretended).candidates(BUILD, [], pack(ALIGNED), ALL)
+
+    assert found(1).similarity.tolist() == [1.0]
+    with pytest.raises(IndexStorageError, match='do not match each other'):
+        _ = found(2)
+
+
+# The catalog.
+
+
+def test_a_catalog_that_was_created_after_the_snapshot_is_read_again() -> None:
+    pretended = server(**{'SELECT format': [[], [(1, 'v', 'document')]]})
+
+    assert store_on(pretended).read_catalog() == ('v', 'document')
+
+
+def test_a_collection_that_is_created_while_a_reader_asks_twice_is_no_damage() -> None:
+    """The reader sees no table. Had it asked again, it could have met the creation: the table without its row."""
+    pretended = server(**{'to_regclass': [[(False,)], [(True,)]], 'SELECT format': [[]]})
+
+    assert store_on(pretended).read_catalog() is None
+
+
+def test_a_catalog_without_its_row_is_damage_when_it_is_read_again() -> None:
+    with pytest.raises(IndexStorageError, match='has lost its catalog'):
+        _ = store_on(server(**{'SELECT format': [[]]})).read_catalog()
+
+
+CATALOG: dict[str, Callable[[PostgresStore], object]] = {
+    'catalog_version': lambda store: store.catalog_version(),
+    'read_catalog': lambda store: store.read_catalog(),
+    'replace_catalog': lambda store: store.replace_catalog('new', 'v'),
+}
+
+
+@pytest.mark.parametrize('name', CATALOG)
+def test_a_replica_is_refused(name: str) -> None:
+    """Its catalog can be old, and nothing in it would show that."""
+    pretended = server(pg_is_in_recovery=[[(True,)]])
+
+    with pytest.raises(IndexStorageError, match='replica'):
+        _ = CATALOG[name](store_on(pretended))
+
+    assert not pretended.statements('UPDATE')
+
+
+# Errors of a driver.
+
+
+@pytest.fixture
+def driver(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A driver like psycopg2, whose pool has an error that derives from the base class alone."""
+    module: Any = ModuleType('pretended_driver')
+    module.Error = type('Error', (Exception,), {'__module__': module.__name__})
+    module.DatabaseError = type('DatabaseError', (module.Error,), {'__module__': module.__name__})
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    module.PoolError = type('PoolError', (module.Error,), {'__module__': 'pretended_driver.pool'})
+    return module
+
+
+def test_an_exhausted_pool_is_a_storage_error(driver: Any) -> None:
+    pretended = server()
+    pretended.failures = [driver.PoolError('connection pool exhausted')]
+
+    text = error_text(store_on(pretended).read_catalog)
+
+    assert text.endswith("No connection to PostgreSQL schema terms: PoolError')"), text
+
+
+def test_an_error_of_another_module_with_the_same_name_is_passed_on() -> None:
+    pretended = server()
+    pretended.failures = [
+        binascii.Error('bad secret'),
+    ]
+
+    with pytest.raises(binascii.Error):
+        _ = store_on(pretended).read_catalog()
+
+
+# The answer of a word search.
+
+
+def test_word_search_takes_its_answer_in_pieces() -> None:
+    """A driver would otherwise keep all of it in memory."""
+    rows = [('K1', 's', 0, 1.0), ('K2', 's', 0, 0.5), ('K3', 's', 1, 0.5)]
+    pretended = server(**{'SELECT word, holders': [[('alpha', 3)]], 'FETCH': [rows[:2], rows[2:], []]})
+    found = store_on(pretended).words(BUILD, ['alpha'], ALL)
+
+    first = next(found)
+
+    assert first == (rid('K1'), 0, 1.0)
+    assert len(pretended.statements('FETCH')) == 1
+    assert list(found) == [(rid(key), kind, score) for key, _, kind, score in rows[1:]]
+    [(query, _)] = pretended.statements('@@')
+    assert query.startswith('DECLARE')
