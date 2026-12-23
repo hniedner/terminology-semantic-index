@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import override
 
 import pytest
@@ -479,14 +480,24 @@ def test_a_release_that_no_store_can_hold_is_refused_before_anything_is_embedded
     assert (model.calls, database.catalog, database.builds) == (0, None, {})
 
 
+@pytest.mark.parametrize(
+    ('wrong', 'message'),
+    [
+        ({'payload': {'n': float('nan')}}, "Record 'C2' has a payload that is not JSON"),
+        ({'key': 'C' * 3_000}, "Record 'CCC.*' has a key that has more than 2,048 bytes together with its source"),
+    ],
+    ids=['payload', 'long-key'],
+)
 @pytest.mark.parametrize('operation', ['build', 'upsert_records'])
-def test_a_record_that_cannot_be_indexed_is_refused_before_the_model_is_asked_for_its_batch(operation: str) -> None:
+def test_a_record_that_cannot_be_indexed_is_refused_before_the_model_is_asked_for_its_batch(
+    operation: str, wrong: dict[str, Any], message: str
+) -> None:
     database = Database('first')
     model = Model()
     index = opened(MemoryStore(database), model)
-    supplied = [record('C1', 'alpha'), replace(record('C2', 'beta'), payload={'n': float('nan')})]
+    supplied = [record('C1', 'alpha'), replace(record('C2', 'beta'), **wrong)]
 
-    with pytest.raises(IndexBuildError, match="Record 'C2' has a payload that is not JSON"):
+    with pytest.raises(IndexBuildError, match=message):
         _ = getattr(index, operation)(supplied, (RELEASE,), PROFILE)
 
     assert (model.calls, database.builds) == (0, {})

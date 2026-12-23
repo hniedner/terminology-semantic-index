@@ -21,7 +21,9 @@ from dataclasses import replace
 import functools
 import itertools
 import math
+import random
 import re
+import string
 import sys
 import threading
 import traceback
@@ -37,6 +39,7 @@ import pytest
 from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.store import LONGEST_ID
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import FieldRow
@@ -624,7 +627,7 @@ ODD_KEYS = (
     'a*?#',
     '\u00e9',  # composed and, below, decomposed: two keys
     'e\u0301',
-    'x' * 200,  # the longest key tested: 200 bytes in UTF-8
+    'x' * 200,
     'x' * 199 + 'y',
     'é' * 100,
 )
@@ -654,6 +657,29 @@ def the_same_key_in_two_sources_is_two_records(subject: Subject) -> None:
     }
     assert [row.id for row in store.scan(BUILD)] == [rid('K1', 'one'), rid('K1', 'two')]
     assert store.total(BUILD, None, None, ALL) == 2
+
+
+@check
+def the_longest_key_and_source_are_kept_whole(subject: Subject) -> None:
+    """Texts that hardly get shorter if a database compresses them to fit into its index."""
+    chosen = random.Random(1)  # noqa: S311 - the same texts each time
+    noise = ''.join(chosen.choices(string.ascii_letters + string.digits + string.punctuation, k=LONGEST_ID))
+    wide = ''.join(chr(chosen.randrange(0x20000, 0x2A000)) for _ in range(LONGEST_ID // 4))
+    ids = [
+        rid(noise[: LONGEST_ID - 1]),
+        rid(noise[: LONGEST_ID - 2] + '-'),
+        rid(noise[: LONGEST_ID - 2]),
+        rid('K1', noise[: LONGEST_ID - 2]),
+        rid('K1', noise[: LONGEST_ID - 3]),
+        rid(wide[: (LONGEST_ID - 1) // 4]),
+    ]
+    rows = [record(one.key, cell(), cell(kind=1), source=one.source, payload=str(at)) for at, one in enumerate(ids)]
+
+    store = filled(subject, *rows)
+
+    assert dict(store.read(BUILD, ids)) == {row.id: row.payload for row in rows}
+    assert [row.id for row in store.scan(BUILD)] == sorted(ids)
+    assert [found for found, *_ in hits(store, 'alpha')] == sorted([*ids, *ids])
 
 
 SEPARATORS = ('', '/', ':', '|', '#', '-', '_', ' ', '\t', '\x1f')
