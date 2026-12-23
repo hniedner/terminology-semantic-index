@@ -8,9 +8,14 @@ from collections.abc import Iterable
 from collections.abc import Sequence
 import hashlib
 import math
+from typing import Literal
 from typing import override
 
 from .errors import IndexCompatibilityError
+
+type Similarity = Literal['cosine', 'dot']
+
+SIMILARITIES: tuple[Similarity, ...] = ('cosine', 'dot')
 
 
 class EmbeddingProvider(ABC):
@@ -19,12 +24,14 @@ class EmbeddingProvider(ABC):
     ``name`` is the kind of provider and ``model`` the public name of the model, never the place it was loaded from.
     ``revision`` stands for everything else that changes a vector: the weights and how they are used, such as pooling,
     normalisation, maximum length, precision, or a prefix or instruction for records or queries. It is None when it is
-    not known.
+    not known. ``similarity`` is how two vectors of the model are compared. The index changes no vector: a model that
+    needs vectors of the length 1 for ``dot`` has to give such vectors.
     """
 
     name: str
     model: str
     revision: str | None = None
+    similarity: Similarity = 'cosine'
 
     @abstractmethod
     def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:

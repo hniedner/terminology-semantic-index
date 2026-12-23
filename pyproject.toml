@@ -190,13 +190,17 @@ name = "The engine does not import a source adapter"
 type = "forbidden"
 source_modules = [
     "terminology_semantic_index.catalog",
+    "terminology_semantic_index.decoding",
     "terminology_semantic_index.embeddings",
+    "terminology_semantic_index.entries",
     "terminology_semantic_index.errors",
     "terminology_semantic_index.evaluation",
     "terminology_semantic_index.evaluation_sets",
+    "terminology_semantic_index.fusion",
     "terminology_semantic_index.identity",
     "terminology_semantic_index.index",
     "terminology_semantic_index.ingest",
+    "terminology_semantic_index.profile",
     "terminology_semantic_index.ranking",
     "terminology_semantic_index.records",
     "terminology_semantic_index.scoring",
@@ -211,10 +215,14 @@ source_modules = [
 forbidden_modules = ["terminology_semantic_index.ncit"]
 
 [[tool.importlinter.contracts]]
-name = "The ranking rules, the catalog, the words and the store interface do not depend on SQLite"
+name = "The rules of the engine and the store interface do not depend on SQLite"
 type = "forbidden"
 source_modules = [
     "terminology_semantic_index.catalog",
+    "terminology_semantic_index.decoding",
+    "terminology_semantic_index.entries",
+    "terminology_semantic_index.fusion",
+    "terminology_semantic_index.profile",
     "terminology_semantic_index.ranking",
     "terminology_semantic_index.store",
     "terminology_semantic_index.words",

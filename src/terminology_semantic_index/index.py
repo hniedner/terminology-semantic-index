@@ -66,11 +66,11 @@ from .storage import fts_table
 from .storage import holds_index
 from .storage import indexed_fields
 from .storage import migrate
-from .storage import name_key
 from .storage import projected
 from .storage import require_migratable
 from .storage import require_own_file
 from .storage import vector_bytes
+from .words import name_key
 
 if TYPE_CHECKING:
     from typing import TextIO

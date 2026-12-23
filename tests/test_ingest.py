@@ -44,6 +44,14 @@ def test_complete_opaque_pages_are_exposed_in_order() -> None:
     assert updates == [(2, 2, 2)]
 
 
+def test_the_source_and_the_attributes_of_a_record_pass_through() -> None:
+    record = replace(FIRST, source='another-vocabulary', attributes={'status': ('live', 'new'), 'none': ()})
+    page = SourcePage(RELEASE, (record, SECOND), 2)
+
+    with reconcile_pages(RELEASE, lambda _cursor: page) as records:
+        assert list(records) == [record, SECOND]
+
+
 def test_release_date_is_preserved_in_the_identity_record_but_does_not_gate_pages() -> None:
     dated = replace(RELEASE, date='2026-12-01')
     pages = input_pages()

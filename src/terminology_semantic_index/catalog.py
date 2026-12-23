@@ -6,7 +6,6 @@ one document on a condition, and a caller that lost the race repeats the step on
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import asdict
 from dataclasses import dataclass
@@ -17,6 +16,17 @@ import math
 from typing import Literal
 from typing import cast
 
+from .decoding import read_choice
+from .decoding import read_flag
+from .decoding import read_list
+from .decoding import read_number
+from .decoding import read_object
+from .decoding import read_optional
+from .decoding import read_positive
+from .decoding import read_text
+from .decoding import read_values
+from .embeddings import SIMILARITIES
+from .embeddings import Similarity
 from .errors import IndexBuildError
 from .errors import IndexCompatibilityError
 from .errors import IndexCursorError
@@ -26,6 +36,8 @@ from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import NoActiveIndexError
 from .ingest import SourceRelease
+from .profile import Profile
+from .profile import read_profile
 
 FORMAT = 1
 
@@ -63,18 +75,25 @@ class Embedding:
     model: str
     revision: str | None
     dimensions: int
+    similarity: Similarity
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Manifest:
-    """What a build was made from. ``counts`` and ``embedding`` are None until the build is complete."""
+    """What a build was made from.
+
+    ``words_left_out`` is the number of words that were too long for the word index. It, ``counts`` and ``embedding``
+    are None until the build is complete.
+    """
 
     build_id: str
     kind: BuildKind
     releases: tuple[SourceRelease, ...]
     started_at: str
+    profile: Profile
     embedding: Embedding | None = None
     counts: Counts | None = None
+    words_left_out: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -128,6 +147,8 @@ def start(catalog: Catalog, manifest: Manifest) -> Catalog:
     _require_unfinished(manifest)
     if not _names_sources(manifest):
         raise IndexBuildError('A build needs at least one release, and only one of each source')
+    if not _has_policies(manifest):
+        raise IndexBuildError('The profile of a build needs a text policy for each source, and for no other')
     known = catalog.builds.get(manifest.build_id)
     if known is not None:
         if known == Build(manifest=manifest):
@@ -150,12 +171,21 @@ def _require_sources(catalog: Catalog, sources: set[str]) -> None:
 
 
 def _require_unfinished(manifest: Manifest) -> None:
-    if manifest.counts is not None or manifest.embedding is not None:
+    if any(result is not None for result in _results(manifest)):
         raise IndexBuildError('A build that starts has no counts and no identity of its embedding yet')
+
+
+def _results(manifest: Manifest) -> tuple[object, ...]:
+    """What is known only when a build is complete."""
+    return manifest.counts, manifest.embedding, manifest.words_left_out
 
 
 def _names_sources(manifest: Manifest) -> bool:
     return 0 < len(_sources(manifest)) == len(manifest.releases)
+
+
+def _has_policies(manifest: Manifest) -> bool:
+    return set(manifest.profile.policies) == _sources(manifest)
 
 
 def _named(sources: set[str]) -> str:
@@ -168,7 +198,7 @@ def _sources(manifest: Manifest) -> set[str]:
 
 def complete(catalog: Catalog, manifest: Manifest) -> Catalog:
     """Make a build visible, with the final manifest."""
-    if manifest.counts is None or manifest.embedding is None:
+    if any(result is None for result in _results(manifest)):
         raise IndexBuildError('A complete build needs its counts and the identity of its embedding')
     build = _listed(catalog, manifest.build_id)
     if (build.state, build.manifest) == ('complete', manifest):
@@ -180,7 +210,7 @@ def complete(catalog: Catalog, manifest: Manifest) -> Catalog:
 def _require_started(build: Build, manifest: Manifest) -> None:
     if build.state != 'building':
         raise IndexStateError(f'Build {manifest.build_id} is {build.state} and cannot be completed')
-    if replace(manifest, counts=None, embedding=None) != build.manifest:
+    if replace(manifest, counts=None, embedding=None, words_left_out=None) != build.manifest:
         raise IndexStateError(f'Build {manifest.build_id} was started with another manifest')
 
 
@@ -401,12 +431,13 @@ def _finite(text: str) -> float:
 
 
 def _catalog(value: object) -> Catalog:
-    version = _number(_object(value).get('format'))
+    version = read_number(read_object(value).get('format'))
     if version != FORMAT:
         raise IndexCompatibilityError(f'The catalog has format {version}; this version of the package reads {FORMAT}')
-    _, builds, active = _values(value, 'format', 'builds', 'active')
+    _, builds, active = read_values(value, 'format', 'builds', 'active')
     catalog = Catalog(
-        builds={key: _build(key, build) for key, build in _object(builds).items()}, active=_optional(_text, active)
+        builds={key: _build(key, build) for key, build in read_object(builds).items()},
+        active=read_optional(read_text, active),
     )
     _require_order(catalog)
     if len({frozenset(_sources(build.manifest)) for build in _held(catalog)}) > 1:
@@ -422,20 +453,20 @@ def _require_order(catalog: Catalog) -> None:
 
 
 def _build(key: str, value: object) -> Build:
-    manifest, state, activation, withdrawn, latest, passing = _values(
+    manifest, state, activation, withdrawn, latest, passing = read_values(
         value, 'manifest', 'state', 'activation', 'withdrawn', 'latest', 'passing'
     )
     build = Build(
         manifest=_manifest(manifest),
-        state=_choice(state, _STATES),
-        activation=_optional(_positive, activation),
-        withdrawn=_flag(withdrawn),
+        state=read_choice(state, _STATES),
+        activation=read_optional(read_positive, activation),
+        withdrawn=read_flag(withdrawn),
         latest=_reports(key, latest),
         passing=_reports(key, passing),
     )
-    if build.manifest.build_id != key or not _names_sources(build.manifest):
+    if build.manifest.build_id != key or not all(map(_passed, build.passing.values())):
         raise ValueError
-    if not all(map(_passed, build.passing.values())):
+    if not (_names_sources(build.manifest) and _has_policies(build.manifest)):
         raise ValueError
     _require_finished(build)
     _require_history(build)
@@ -452,106 +483,62 @@ def _require_history(build: Build) -> None:
         raise ValueError
 
 
+def _is_partly_finished(manifest: Manifest) -> bool:
+    return len({result is None for result in _results(manifest)}) > 1
+
+
 def _require_finished(build: Build) -> None:
     """A build has counts and an embedding once it was complete, and a number only after that."""
     finished = build.manifest.counts is not None
-    if finished != (build.manifest.embedding is not None) or finished not in _FINISHED[build.state]:
+    if finished not in _FINISHED[build.state] or _is_partly_finished(build.manifest):
         raise ValueError
     if build.activation is not None and not finished:
         raise ValueError
 
 
 def _reports(build_id: str, value: object) -> dict[str, Report]:
-    reports = {ranking: _object(report) for ranking, report in _object(value).items()}
+    reports = {ranking: read_object(report) for ranking, report in read_object(value).items()}
     if any(report.get('build_id') != build_id for report in reports.values()):
         raise ValueError
     return dict(reports)
 
 
 def _manifest(value: object) -> Manifest:
-    build_id, kind, releases, started_at, embedding, counts = _values(
-        value, 'build_id', 'kind', 'releases', 'started_at', 'embedding', 'counts'
+    build_id, kind, releases, started_at, profile, embedding, counts, words_left_out = read_values(
+        value, 'build_id', 'kind', 'releases', 'started_at', 'profile', 'embedding', 'counts', 'words_left_out'
     )
     return Manifest(
-        build_id=_text(build_id),
-        kind=_choice(kind, _KINDS),
-        releases=tuple(_release(release) for release in _list(releases)),
-        started_at=_text(started_at),
-        embedding=_optional(_embedding, embedding),
-        counts=_optional(_counts, counts),
+        build_id=read_text(build_id),
+        kind=read_choice(kind, _KINDS),
+        releases=tuple(_release(release) for release in read_list(releases)),
+        started_at=read_text(started_at),
+        profile=read_profile(profile),
+        embedding=read_optional(_embedding, embedding),
+        counts=read_optional(_counts, counts),
+        words_left_out=read_optional(read_number, words_left_out),
     )
 
 
 def _release(value: object) -> SourceRelease:
-    source, version, date, retrieved_at = _values(value, 'source', 'version', 'date', 'retrieved_at')
-    return SourceRelease(_text(source), _text(version), _optional(_text, date), _optional(_text, retrieved_at))
+    source, version, date, retrieved_at = read_values(value, 'source', 'version', 'date', 'retrieved_at')
+    return SourceRelease(
+        read_text(source), read_text(version), read_optional(read_text, date), read_optional(read_text, retrieved_at)
+    )
 
 
 def _embedding(value: object) -> Embedding:
-    provider, model, revision, dimensions = _values(value, 'provider', 'model', 'revision', 'dimensions')
+    provider, model, revision, dimensions, similarity = read_values(
+        value, 'provider', 'model', 'revision', 'dimensions', 'similarity'
+    )
     return Embedding(
-        provider=_text(provider),
-        model=_text(model),
-        revision=_optional(_text, revision),
-        dimensions=_number(dimensions),
+        provider=read_text(provider),
+        model=read_text(model),
+        revision=read_optional(read_text, revision),
+        dimensions=read_number(dimensions),
+        similarity=read_choice(similarity, SIMILARITIES),
     )
 
 
 def _counts(value: object) -> Counts:
-    records, fields, vectors = (_number(count) for count in _values(value, 'records', 'fields', 'vectors'))
+    records, fields, vectors = (read_number(count) for count in read_values(value, 'records', 'fields', 'vectors'))
     return Counts(records=records, fields=fields, vectors=vectors)
-
-
-def _values(value: object, *keys: str) -> list[object]:
-    """The values of an object that has exactly these keys."""
-    stored = _object(value)
-    if stored.keys() != set(keys):
-        raise ValueError
-    return [stored[key] for key in keys]
-
-
-def _object(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
-        raise TypeError
-    return cast('dict[str, object]', value)
-
-
-def _list(value: object) -> list[object]:
-    if not isinstance(value, list):
-        raise TypeError
-    return cast('list[object]', value)
-
-
-def _text(value: object) -> str:
-    if not isinstance(value, str):
-        raise TypeError
-    return value
-
-
-def _number(value: object) -> int:
-    if type(value) is not int or value < 0:
-        raise TypeError
-    return value
-
-
-def _positive(value: object) -> int:
-    if (number := _number(value)) == 0:
-        raise ValueError
-    return number
-
-
-def _flag(value: object) -> bool:
-    if not isinstance(value, bool):
-        raise TypeError
-    return value
-
-
-def _choice[Name: str](value: object, names: tuple[Name, ...]) -> Name:
-    for name in names:
-        if name == value:
-            return name
-    raise ValueError
-
-
-def _optional[Value](read: Callable[[object], Value], value: object) -> Value | None:
-    return None if value is None else read(value)

@@ -1,0 +1,224 @@
+"""How the scores of a store become a page: scaled, weighed, the best field of each record, exact matches first.
+
+The rules are those of the section "Rules for every store" on the design page.
+"""
+
+from __future__ import annotations
+
+from bisect import bisect_left
+from dataclasses import dataclass
+import heapq
+import json
+import math
+from typing import TYPE_CHECKING
+from typing import Literal
+from typing import NamedTuple
+from typing import cast
+
+from .ranking import load_numpy
+from .words import ANALYSER
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from collections.abc import Mapping
+    from collections.abc import Sequence
+
+    import numpy as np
+
+    from .ranking import Array
+    from .store import Candidates
+    from .store import RecordId
+
+__all__ = ['Mode', 'Ranked', 'Ranking', 'Span', 'rank_candidates', 'rank_matches']
+
+type Mode = Literal['lexical', 'vector', 'hybrid']
+
+# Part of the identity of a ranking. Raise it with every change of this module that alters a score or an order.
+_VERSION = 1
+_MOST_KINDS = 127
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Ranking:
+    """The weights of the two scores in hybrid search. ``ValueError`` unless both are 0 to 1 and their sum is 1."""
+
+    lexical_weight: float = 0.55
+    vector_weight: float = 0.45
+
+    def __post_init__(self) -> None:
+        weights = (self.lexical_weight, self.vector_weight)
+        if not all(0 <= weight <= 1 for weight in weights) or not math.isclose(sum(weights), 1):
+            raise ValueError('The weights of a ranking must be 0 to 1, and their sum must be 1')
+
+    def identity(self, store: str) -> str:
+        """The identity of everything that decides scores and their order, for a store with the ranking ``store``.
+
+        Canonical JSON: equal settings give equal text.
+        """
+        parts = {
+            'store': store,
+            'fusion': _VERSION,
+            'words': ANALYSER,
+            'lexical_weight': float(self.lexical_weight),
+            'vector_weight': float(self.vector_weight),
+        }
+        return json.dumps(parts, sort_keys=True, separators=(',', ':'))
+
+
+class Span(NamedTuple):
+    """The part of a ranking that is asked for."""
+
+    offset: int
+    limit: int
+
+
+class Ranked(NamedTuple):
+    """A record on the page. ``kind`` is the position of the kind of its best field in the order of priority."""
+
+    record: RecordId
+    score: float
+    lexical: float
+    vector: float
+    kind: int
+
+
+def _scaled(values: Array[np.float32] | Array[np.float64]) -> Array[np.float64]:
+    """From 0 to 1 over the values that are there. A missing one, which is NaN, becomes 0."""
+    numpy = load_numpy()
+    missing = numpy.isnan(values)
+    if missing.all():
+        return numpy.zeros(len(values), dtype=numpy.float64)
+    there: Array[np.floating] = values[~missing]
+    low, high = float(there.min()), float(there.max())
+    if low == high:
+        return numpy.where(missing, 0.0, 1.0)
+    scaled = (values.astype(numpy.float64) - low) / (high - low)
+    scaled[missing] = 0.0
+    return scaled
+
+
+def rank_candidates(
+    fields: Candidates, exact: Mapping[RecordId, int], ranking: Ranking, mode: Literal['vector', 'hybrid'], span: Span
+) -> list[Ranked]:
+    """A page in vector or hybrid mode.
+
+    ``exact`` are the records with a field that equals the query and pass the filter, with the kind of that field. They
+    come first in the order of ``RecordId`` with score 1, also if they are not among the candidates; their vector score
+    is 1, and their lexical score is 1 in hybrid mode and 0 in vector mode.
+
+    The others: each of the two scores is scaled to 0 to 1 over all fields that have it (1 if all are equal). A field
+    without a word of the query has the lexical score 0. A field without a vector has the vector score 0 and does not
+    compete in vector mode. A record has the score of its best field, on equal scores of the kind that comes first.
+    Records with equal scores are in the order of ``RecordId``.
+    """
+    numpy = load_numpy()
+    lexical, vector = _scaled(fields.lexical), _scaled(fields.similarity)
+    if mode == 'vector':
+        scores = numpy.where(numpy.isnan(fields.similarity), -numpy.inf, vector)
+    else:
+        scores = ranking.lexical_weight * lexical + ranking.vector_weight * vector
+    best, winning = _winners(scores, fields)
+    placed = _positions(fields.records, exact)
+    best[placed] = -numpy.inf  # below every other record, and never on the page twice
+    first, rest = _split(exact, span)
+    page = [Ranked(record, 1.0, float(mode == 'hybrid'), 1.0, exact[record]) for record in first]
+    for index in _best_first(best, len(best) - len(placed), rest):
+        field = winning.item(index)
+        page.append(
+            Ranked(
+                fields.records[index],
+                best.item(index),
+                lexical.item(field),
+                vector.item(field),
+                fields.kind.item(field),
+            )
+        )
+    return page
+
+
+def _winners(scores: Array[np.float64], fields: Candidates) -> tuple[Array[np.float64], Array[np.int64]]:
+    """The best score of each record, and the number of the field that has it."""
+    numpy = load_numpy()
+    records, kinds, count = fields.record, fields.kind, len(fields.records)
+    best = numpy.full(count, -numpy.inf, dtype=numpy.float64)
+    numpy.maximum.at(best, records, scores)
+    matches = numpy.equal(scores, best[records])
+    best_kind = numpy.full(count, _MOST_KINDS, dtype=numpy.int8)
+    numpy.minimum.at(best_kind, records[matches], kinds[matches])
+    _ = numpy.logical_and(matches, numpy.equal(kinds, best_kind[records]), out=matches)
+    winning = numpy.full(count, len(scores), dtype=numpy.int64)
+    numpy.minimum.at(winning, records[matches], numpy.flatnonzero(matches))
+    return best, winning
+
+
+def _positions(records: Sequence[RecordId], wanted: Iterable[RecordId]) -> list[int]:
+    """Where the wanted records are among the others, which are in their order. One that is not there is left out."""
+    places = ((bisect_left(records, record), record) for record in wanted)
+    return [place for place, record in places if place < len(records) and records[place] == record]
+
+
+def _split(exact: Iterable[RecordId], span: Span) -> tuple[list[RecordId], Span]:
+    """The exact matches on the page, and what is left to take from the other records."""
+    first = sorted(exact)
+    end = span.offset + span.limit
+    offset = max(span.offset - len(first), 0)
+    return first[span.offset : end], Span(offset, max(end - len(first) - offset, 0))
+
+
+def _best_first(scores: Array[np.float64], count: int, span: Span) -> list[int]:
+    """The positions of a page among the ``count`` best scores. Equal scores keep their order."""
+    numpy = load_numpy()
+    end = min(span.offset + span.limit, count)
+    if end <= span.offset:
+        return []
+    threshold = numpy.partition(scores, len(scores) - end).item(len(scores) - end)
+    # A partition alone picks any of several equal scores, so the last ones are taken in their order.
+    above = numpy.flatnonzero(scores > threshold)
+    tied = numpy.flatnonzero(numpy.equal(scores, threshold))
+    selected = numpy.concatenate((above, tied[: end - len(above)]))
+    order = numpy.lexsort((selected, -scores[selected]))
+    return cast('list[int]', selected[order][span.offset :].tolist())
+
+
+def rank_matches(
+    fields: Iterable[tuple[RecordId, int, float]], exact: Mapping[RecordId, int], span: Span
+) -> tuple[list[Ranked], int]:
+    """A page in lexical mode, without NumPy, and the number of all records in ``fields`` or ``exact``.
+
+    A field is its record, kind and lexical score, in any order. Scaling, ties and exact matches are as in
+    ``rank_candidates``. The vector score is 0, and an exact match has the lexical score 1.
+    """
+    best, scale = _best_fields(fields)
+    total = len(best.keys() | exact.keys())
+    others = {record: field for record, field in best.items() if record not in exact}
+    first, rest = _split(exact, span)
+    page = [Ranked(record, 1.0, 1.0, 0.0, exact[record]) for record in first]
+    selected = heapq.nsmallest(
+        rest.offset + rest.limit, others, key=lambda record: (-scale.of(others[record][0]), record)
+    )
+    for record in selected[rest.offset :]:
+        value, kind = others[record]
+        page.append(Ranked(record, scale.of(value), scale.of(value), 0.0, kind))
+    return page, total
+
+
+class _Scale(NamedTuple):
+    low: float
+    high: float
+
+    def of(self, value: float) -> float:
+        return (value - self.low) / (self.high - self.low) if self.high != self.low else 1.0
+
+
+def _best_fields(
+    fields: Iterable[tuple[RecordId, int, float]],
+) -> tuple[dict[RecordId, tuple[float, int]], _Scale]:
+    """The best score of each record with its kind, and the range of the scores of all fields."""
+    best: dict[RecordId, tuple[float, int]] = {}
+    low, high = math.inf, -math.inf
+    for record, kind, score in fields:
+        low, high = min(low, score), max(high, score)
+        held = best.get(record)
+        if held is None or (-score, kind) < (-held[0], held[1]):
+            best[record] = (score, kind)
+    return best, _Scale(low, high)

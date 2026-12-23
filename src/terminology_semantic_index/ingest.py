@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterator
+from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -56,6 +57,9 @@ class SourceRecord:
     fields: tuple[tuple[str, str], ...]
     status: str | None = None
     payload: dict[str, object] = field(default_factory=dict)
+    # For SemanticIndex, in place of `status`. The source may be left out if a build has only one.
+    source: str | None = None
+    attributes: Mapping[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,6 +150,8 @@ class _RecordFields(TypedDict):
     fields: Sequence[Sequence[str]]
     status: str | None
     payload: dict[str, object]
+    source: str | None
+    attributes: Mapping[str, Sequence[str]]
 
 
 def _record_fields(record: SourceRecord) -> _RecordFields:
@@ -154,6 +160,8 @@ def _record_fields(record: SourceRecord) -> _RecordFields:
         'fields': record.fields,
         'status': record.status,
         'payload': record.payload,
+        'source': record.source,
+        'attributes': record.attributes,
     }
 
 
@@ -165,6 +173,8 @@ def _record(line: str) -> SourceRecord:
         tuple((label, text) for label, text in record['fields']),
         record['status'],
         record['payload'],
+        record['source'],
+        {name: tuple(values) for name, values in record['attributes'].items()},
     )
 
 

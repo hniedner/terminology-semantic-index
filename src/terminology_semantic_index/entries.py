@@ -1,0 +1,169 @@
+"""From a record of the caller to the rows of a store: what is refused, what is indexed, and under which kind."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING
+from typing import NamedTuple
+
+from .errors import IndexBuildError
+from .store import FieldRow
+from .store import RecordId
+from .store import RecordRow
+from .words import find_words
+from .words import is_storable
+from .words import name_key
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from collections.abc import Iterator
+    from collections.abc import Mapping
+    from collections.abc import Sequence
+
+    from .ingest import SourceRecord
+    from .profile import Profile
+    from .profile import TextKind
+
+__all__ = ['Entry', 'embedded_texts', 'prepare', 'store_row']
+
+
+class Entry(NamedTuple):
+    """A checked record. ``texts`` are the position of a kind in the profile and the text, in the order of the kinds."""
+
+    id: RecordId
+    payload: str
+    texts: tuple[tuple[int, str], ...]
+    attributes: Mapping[str, tuple[str, ...]]
+
+
+def prepare(record: SourceRecord, profile: Profile) -> Entry:
+    """Check a record and choose the texts that are stored, or raise ``IndexBuildError``.
+
+    A record may leave out its source if the profile has only one. Blank texts are dropped. A text that a record repeats
+    is stored once, under the first of its kinds; a later kind keeps its own copy only if it has a use (embedded, words
+    or exact) that no stored copy of the text has. Within one kind the texts keep their order.
+
+    Refused are: a blank key; a source or an attribute that the profile does not have; an unknown kind; a missing text
+    of a required kind; a second text of a single kind, also an equal one; a record without a text that is embedded; a
+    NUL or a lone surrogate in a key, a text or the value of an attribute; a payload that is not JSON; and a ``status``,
+    which belongs to the attributes. The error names the record.
+    """
+    record_id = _record_id(record, profile)
+    if record_id.source not in profile.policies:
+        raise _refused(record, 'names a source that the build does not have')
+    if record.status is not None:
+        raise _refused(record, 'has a status, which belongs to its attributes')
+    attributes = {name: _values(record, profile, name) for name in record.attributes}
+    return Entry(record_id, _payload(record), _texts(record, profile), attributes)
+
+
+def _payload(record: SourceRecord) -> str:
+    try:
+        return json.dumps(record.payload, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as error:
+        raise _refused(record, 'has a payload that is not JSON') from error
+
+
+def _refused(record: SourceRecord, reason: str) -> IndexBuildError:
+    return IndexBuildError(f'Record {record.key!r} {reason}')
+
+
+def _record_id(record: SourceRecord, profile: Profile) -> RecordId:
+    if not record.key.strip():
+        raise _refused(record, 'has no key')
+    _require_storable(record, 'key', record.key)
+    return RecordId(record.key, _only_source(record, profile) if record.source is None else record.source)
+
+
+def _only_source(record: SourceRecord, profile: Profile) -> str:
+    if len(profile.policies) > 1:
+        raise _refused(record, 'names no source, and the build has several')
+    return next(iter(profile.policies))
+
+
+def _require_storable(record: SourceRecord, what: str, text: str) -> None:
+    if not is_storable(text):
+        raise _refused(record, f'has a {what} with a NUL character or a lone surrogate')
+
+
+def _texts(record: SourceRecord, profile: Profile) -> tuple[tuple[int, str], ...]:
+    supplied = _by_kind(record, profile)
+    for kind in profile.kinds:
+        _require_number(record, kind, len(supplied[kind.name]))
+    kept = tuple(_without_repetitions(profile, supplied))
+    if not any(profile.kinds[number].embedded for number, _ in kept):
+        raise _refused(record, 'has no text that is embedded')
+    return kept
+
+
+def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
+    texts: dict[str, list[str]] = {kind.name: [] for kind in profile.kinds}
+    for name, text in record.fields:
+        if name not in texts:
+            raise _refused(record, f'has a text of the unknown kind {name!r}')
+        _require_storable(record, 'text', text)
+        if text.strip():
+            texts[name].append(text)
+    return texts
+
+
+def _require_number(record: SourceRecord, kind: TextKind, texts: int) -> None:
+    if kind.required and not texts:
+        raise _refused(record, f'has no text of the kind {kind.name!r}')
+    if kind.single and texts > 1:
+        raise _refused(record, f'has several texts of the kind {kind.name!r}')
+
+
+def _without_repetitions(profile: Profile, supplied: Mapping[str, Iterable[str]]) -> Iterator[tuple[int, str]]:
+    served: dict[str, set[str]] = {}
+    for number, kind in enumerate(profile.kinds):
+        uses = _uses(kind)
+        for text in supplied[kind.name]:
+            known = served.setdefault(text, set())
+            if uses - known:
+                known |= uses
+                yield number, text
+
+
+def _uses(kind: TextKind) -> set[str]:
+    return {use for use, wanted in (('vector', kind.embedded), ('words', kind.words), ('name', kind.exact)) if wanted}
+
+
+def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, ...]:
+    if name not in profile.attributes:
+        raise _refused(record, f'has the attribute {name!r}, which the profile does not have')
+    values = record.attributes[name]
+    if isinstance(values, str):  # which is a tuple of its characters, as far as the type goes
+        raise _refused(record, f'has a text for the attribute {name!r} instead of a tuple of texts')
+    for value in values:
+        _require_storable(record, 'value of an attribute', value)
+    return tuple(values)
+
+
+def embedded_texts(entry: Entry, profile: Profile) -> list[str]:
+    """The texts of the entry that need a vector, in their order."""
+    return [text for number, text in entry.texts if profile.kinds[number].embedded]
+
+
+def store_row(entry: Entry, profile: Profile, vectors: Sequence[bytes]) -> tuple[RecordRow, int]:
+    """The row of the entry, and how many of its words were too long for the word index.
+
+    ``vectors`` belong to ``embedded_texts``, in the same order.
+    """
+    remaining = iter(vectors)
+    fields: list[FieldRow] = []
+    left_out = 0
+    for number, text in entry.texts:
+        kind = profile.kinds[number]
+        words, too_long = find_words(text) if kind.words else (None, 0)
+        left_out += too_long
+        fields.append(
+            FieldRow(
+                kind=number,
+                text=text,
+                words=words,
+                name=name_key(text) if kind.exact else None,
+                vector=next(remaining) if kind.embedded else None,
+            )
+        )
+    return RecordRow(id=entry.id, payload=entry.payload, fields=tuple(fields), attributes=entry.attributes), left_out

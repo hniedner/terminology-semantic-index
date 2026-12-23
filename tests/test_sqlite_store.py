@@ -1137,6 +1137,22 @@ def test_the_versions_of_a_deleted_file_do_not_come_back(tmp_path: Path) -> None
         _ = store.replace_catalog('newer', old)
 
 
+def test_a_writer_from_before_an_old_copy_was_put_back_loses_the_race(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    first = store.replace_catalog('first', None)
+    old_copy = store.path.read_bytes()
+    held = store.replace_catalog('second', first)  # a writer read this version
+    _ = store.path.write_bytes(old_copy)
+    after = store.replace_catalog('after the restore', first)
+
+    with pytest.raises(CatalogConflictError):
+        _ = store.replace_catalog('from before the restore', held)
+
+    assert store.read_catalog() == (after, 'after the restore')
+    latest = store.replace_catalog('next', after)  # the writer that is up to date still wins
+    assert store.read_catalog() == (latest, 'next')
+
+
 def test_a_version_for_a_file_without_tables_is_a_conflict(tmp_path: Path) -> None:
     store = SqliteStore(tmp_path / 'index.sqlite3')
     store.path.touch()

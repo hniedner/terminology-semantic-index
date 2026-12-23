@@ -187,7 +187,8 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
 
 ### Rules for every store
 
-1. A record with an exact field that equals the query, ignoring case and repeated spaces, ranks first with score 1.
+1. A record with an exact field that equals the query, ignoring case and repeated spaces, ranks first with score 1, also
+   if a store with a window does not have it among its candidates.
 2. A record's score is that of its best field. A store with a window can miss a record that is among the best neither
    by words nor by vector; the pull request of each store measures how much that matters. The kind of the best field
    is reported; on equal scores the kind that comes first in the profile wins.
@@ -213,7 +214,8 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    these are all matching fields. Without a filter, today's scores do not change for ordinary text;
    rule 10 names the exceptions. With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
-9. The number of candidates does not depend on the page. A page beyond the window is refused.
+9. The number of candidates does not depend on the page. A page that ends beyond the window is refused. Each page names
+   the window beside the total, so that a caller can stop in time.
 10. **Words are made by the engine, not by the database.** Databases disagree about single characters: the word index of
     SQLite, for example, splits at letters that are newer than Unicode 6.1. So the engine splits texts and queries with
     one analyser, and a store compares the words it gets by code point. It splits nothing, folds nothing, and knows no
@@ -250,17 +252,20 @@ So scores of two stores are not comparable, and evaluation floors are not portab
 
 ### Identity of a ranking
 
-The identity holds the ranking version of the store, the analyser of the engine, the weights, the number of
-candidates, the parameters of an approximate index and, for a remote store, the major version of the service. An
+The identity is one line of JSON with sorted keys: the ranking of the store, the version of the fusion, the version of
+the analyser and both weights. The ranking of the store holds its own version, the number of
+candidates (its window), the parameters of an approximate index and, for a remote store, the major version of the service. An
 upgrade to another major version can change scores, so it needs a new evaluation. Minor versions are not included, because each of them would stop production builds from
 being served; the conformance suite runs on the lowest and the newest supported version instead. The SQLite
 version is not included for the same reason.
 
 The ranking version is a number of the store, not the version of the package. It is raised only by a change
 that alters scores or their order. A test compares recorded scores under that number, so a change without a
-new number fails. The caller sets the weights and parameters on the handle. An evaluation
+new number fails. The engine has such a number for the fusion and one for the analyser. The caller sets the weights and
+parameters on the handle. Both weights are stored as given, because 1 - 0.55 is not 0.45 for a computer. An evaluation
 report stores the identity, and a production build is served only with a ranking that it was admitted with.
-The similarity, cosine or dot product, belongs to the model: the provider states it and the manifest stores it.
+The similarity, cosine or dot product, belongs to the model: the provider states it, the manifest stores it, and a search
+compares them. The engine changes no vector: a model that needs vectors of the length 1 has to give such vectors.
 
 ## Records
 
@@ -273,7 +278,8 @@ the engine cannot see how the texts were selected. A build that comes from a sou
 SHA-256 digest of the text and attribute sections, taken from their parsed values in sorted JSON, and a
 calibration is bound to both: a changed path under the same name does not pass. For records from the caller's own code there is only the name, so that binding rests on
 what the caller declares. The manifest stores the name and the kinds; a search uses
-the stored kinds, so a changed profile affects only new builds.
+the stored kinds, so a changed profile affects only new builds. A digest of the whole profile, with the order of the
+kinds, is its identity. A calibration is bound to it, because the order decides between equal scores.
 
 **Repeated text:** blank text is dropped. Text that a record repeats is stored once, under the first of its kinds,
 as today. A later kind keeps its own copy only if it has a use (embedded, words or exact) that no stored copy of
@@ -432,7 +438,8 @@ the index is opened:
 - **Results** are objects with named fields, not tuples, so that a field can be added later. Manifests, records, hits and
   pages have `to_dict` and `from_dict`, so that a service can send them as JSON. A build id stays a text of 32
   lowercase hexadecimal characters.
-- **Errors** have a stable code, a message and details as plain data. A refused release still names the
+- **Errors** are all of the class `SemanticIndexError` and have a stable code, a message and details as plain data. A
+  search that cannot be answered as it is asked raises `IndexQueryError`, which is also a `ValueError`. A refused release still names the
   requested and the served one.
 - `IndexStorageError.index_file` becomes `location`: a path, or a description without credentials.
 - `concept_count`, `terminology` and `index_path` in the manifest become `record_count`, `releases` and nothing;
@@ -547,7 +554,7 @@ vector_weight = 0.45
 
 | Table | Columns |
 | --- | --- |
-| `catalog` | `collection`, `version`, `document`; one row. `collection` is a random name from the creation of the file; it is part of every version, so that a version does not come back in a new file |
+| `catalog` | `version`, `document`; one row. Each version is a new random text, so it never names another document, also not in a new file or after an old copy was restored |
 | `builds` | `id`, `name`, `dimensions`, `similarity`, `state`, `totals`; `name` is the build id, and `id` its number in this file. The state is `open`, `finished` or, after a failed write, `spoiled`. The totals are the numbers of rows at the end of the build, which `counts` compares |
 | `records` | `id`, `build`, `key`, `source`, `payload`; unique by build, key and source |
 | `fields` | `id`, `build`, `record`, `position`, `kind`, `text`, `searched`, `name`, `slot`; `name` is the normalised text of an exact kind, `slot` the place of the field's vector among those of the record |

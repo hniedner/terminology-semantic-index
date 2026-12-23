@@ -25,6 +25,7 @@ import re
 import sys
 import threading
 import traceback
+from typing import TYPE_CHECKING
 from typing import Any
 import unicodedata
 from urllib.parse import quote
@@ -43,11 +44,13 @@ from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import Layout
 from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import RecordRow
-from terminology_semantic_index.store import Similarity
 from terminology_semantic_index.store import Store
 from terminology_semantic_index.store import StoredCatalog
 from terminology_semantic_index.words import LONGEST_WORD
 from terminology_semantic_index.words import split_words
+
+if TYPE_CHECKING:
+    from terminology_semantic_index.embeddings import Similarity
 
 SMALL = 8
 THREADS = 8
