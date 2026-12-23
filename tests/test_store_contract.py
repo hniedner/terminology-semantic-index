@@ -21,4 +21,8 @@ SUBJECTS: dict[str, Callable[[], Subject]] = {
 @pytest.mark.parametrize('check', CHECKS)
 @pytest.mark.parametrize('subject', SUBJECTS)
 def test_the_store_keeps_its_promise(subject: str, check: str) -> None:
-    CHECKS[check](SUBJECTS[subject]())
+    made = SUBJECTS[subject]()
+    try:
+        CHECKS[check](made)
+    finally:
+        made.close()

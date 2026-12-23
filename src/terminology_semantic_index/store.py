@@ -15,8 +15,8 @@ that no character in them has a meaning. No error names a credential.
 
 The engine keeps to these rules, and what a store does otherwise is not defined: the collection exists before a build is
 created; a build id is never used again after ``remove``; a record is written once and has at least one field with a
-vector; vectors have the dimensions of the build; words and names are not empty; filters use attributes of the build;
-and a thread reads an iterator to its end or closes it before it calls the store again.
+vector; vectors have the dimensions of the build; no single word and no name is an empty text; filters use attributes of
+the build; and a thread reads an iterator to its end or closes it before it calls the store again.
 """
 
 from __future__ import annotations
@@ -109,8 +109,9 @@ class RecordRow:
 class Filter:
     """Conditions on attributes, which must all hold.
 
-    A record passes ``any_of`` if it has one of the listed values, and ``none_of`` if it has none of them. So nothing
-    passes an empty ``any_of``, and everything an empty ``none_of``. Values are compared exactly, letter case included.
+    A record passes ``any_of`` if it has one of the listed values, and ``none_of`` if it has none of them. So an
+    attribute with an empty tuple in ``any_of`` lets nothing pass, and one in ``none_of`` everything. Values are compared
+    exactly, letter case included.
     """
 
     any_of: Mapping[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
@@ -122,8 +123,8 @@ class Candidates:
     """The records that compete for a page with all their fields, one entry of each array for a field.
 
     ``records`` are in the order of ``RecordId``: for an exact store all that pass the filter, for a store with a window
-    only those in play. ``record`` holds positions in ``records``. A field
-    has the lexical score NaN if it holds no word of the query, and the similarity NaN if it has no vector.
+    only those in play. ``record`` holds positions in ``records``. A field has the lexical score NaN if it holds no word
+    of the query, and the similarity NaN if it has no vector.
     """
 
     records: Sequence[RecordId]
@@ -196,12 +197,16 @@ class Store(Protocol):
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
         """Add records. ``IndexStateError`` after ``finish``.
 
-        If it raises, some records may be missing, and the build must be removed: ``finish`` refuses it.
+        If the database fails, some records may be missing, and the build must be removed: ``finish`` refuses it with
+        ``IndexStateError`` or ``IndexStorageError``.
         """
         ...
 
     def finish(self, build_id: str) -> None:
-        """Make every row visible to every reader and build the search structures."""
+        """Make every row visible to every reader and build the search structures.
+
+        A second call changes nothing. It may raise ``IndexStateError``.
+        """
         ...
 
     def counts(self, build_id: str) -> Counts:

@@ -1,8 +1,8 @@
 """A ``Store`` in memory, the first subject of ``store_contract``.
 
 It behaves like a search engine, not like a relational database: no transaction and no lock spans more than one
-document. The only condition is on the catalog, which is one document. A removal takes the build out of the list and then deletes its rows one by one, so a read checks again after
-it has read that the build is still there.
+document. The only condition is on the catalog, which is one document. A removal takes the build out of the list and then
+deletes its rows one by one, so a read checks again after it has read that the build is still there.
 """
 
 from __future__ import annotations
@@ -42,7 +42,8 @@ from terminology_semantic_index.store import RecordRow
 from terminology_semantic_index.store import StoredCatalog
 from terminology_semantic_index.store import composed
 
-_RUN = re.compile(r'[^\W_]+')
+# The engine's rule for a word.
+_RUN = re.compile(r'[^\W_\u19b0-\u19c0\u19c8\u19c9\u1cf2\u1cf3]+')
 
 
 @dataclass(eq=False)
@@ -52,6 +53,7 @@ class Index:
     layout: Layout
     rows: dict[Any, RecordRow] = field(default_factory=dict[Any, RecordRow])
     open_writes: set[int] = field(default_factory=set[int])
+    finished: bool = False
 
 
 class Database:
@@ -153,6 +155,8 @@ class MemoryStore:
         return build_id not in self._db.leases if self._tells else None
 
     def create(self, build_id: str, layout: Layout) -> None:
+        if build_id in self._db.builds:
+            raise IndexStateError(f'Build {build_id} exists already')
         self._db.builds[build_id] = Index(layout)
 
     def _index(self, build_id: str) -> Index:
@@ -163,6 +167,8 @@ class MemoryStore:
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
         index = self._index(build_id)
+        if index.finished:
+            raise IndexStateError(f'Build {build_id} is finished')
         token = next(self._db.writes)
         index.open_writes.add(token)  # before the rows: a writer that dies leaves it behind
         fails, self._db.write_fails = self._db.write_fails, False
@@ -176,13 +182,16 @@ class MemoryStore:
         index.rows[row.id] = row
 
     def finish(self, build_id: str) -> None:
-        if self._index(build_id).open_writes:
+        index = self._index(build_id)
+        if index.open_writes:
             raise IndexStateError('A write of this build failed')
+        index.finished = True
 
     def remove(self, build_id: str) -> None:
         index = self._db.builds.pop(build_id, None)
         if index is not None:
-            index.rows.clear()
+            for key in list(index.rows):
+                del index.rows[key]
 
     def _visible(self, index: Index) -> dict[Any, RecordRow]:
         return index.rows
@@ -356,7 +365,7 @@ class MemoryStore:
 def memory_subject(store: type[MemoryStore] = MemoryStore, *, window: int | None = None, tells: bool = True) -> Subject:
     """Two new collections of one kind of memory store."""
     first, second = Database('first'), Database('second')
-    credential = 'memory-password'
+    credential = 'p@ss w:rd/%?#&=+\u00e9'  # characters that an address needs encoded
 
     def opened(database: Database) -> MemoryStore:
         return store(database, window=window, tells=tells, password=credential)

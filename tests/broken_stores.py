@@ -14,11 +14,14 @@ from dataclasses import replace
 from fnmatch import fnmatchcase
 import itertools
 import json
+import re
+import string
 import threading
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import override
 import unicodedata
+from urllib.parse import quote
 
 import numpy as np
 import pytest
@@ -31,6 +34,7 @@ from memory_store import memory_subject
 from store_contract import SMALL
 from store_contract import THREADS
 from store_contract import Subject
+from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Candidates
 from terminology_semantic_index.store import CatalogConflictError
@@ -43,12 +47,14 @@ from terminology_semantic_index.store import composed
 
 if TYPE_CHECKING:
     from terminology_semantic_index.catalog import Counts
+    from terminology_semantic_index.store import Layout
 
 
 @dataclass(frozen=True)
 class Broken:
-    """A broken subject, and what the check that catches it raises."""
+    """A broken subject, the check that catches it and what that check raises."""
 
+    check: str
     subject: Callable[[], Subject]
     raises: type[BaseException] = AssertionError
 
@@ -56,15 +62,19 @@ class Broken:
 BROKEN: dict[str, Broken] = {}
 
 
+def add(name: str, broken: Broken) -> None:
+    assert name not in BROKEN, name
+    BROKEN[name] = broken
+
+
 def breaks[S: type[MemoryStore]](
     check: str, *, window: int | None = None, tells: bool = True, raises: type[BaseException] = AssertionError
 ) -> Callable[[S], S]:
-    def add(store: S) -> S:
-        assert check not in BROKEN, check
-        BROKEN[check] = Broken(lambda: memory_subject(store, window=window, tells=tells), raises)
+    def register(store: S) -> S:
+        add(store.__name__, Broken(check, lambda: memory_subject(store, window=window, tells=tells), raises))
         return store
 
-    return add
+    return register
 
 
 # Catalog.
@@ -144,7 +154,7 @@ def one_collection() -> Subject:
     return replace(subject, other=subject.open)
 
 
-BROKEN['two_collections_do_not_share_a_catalog'] = Broken(one_collection)
+add('one_collection', Broken('two_collections_do_not_share_a_catalog', one_collection))
 
 
 def shared_builds() -> Subject:
@@ -158,7 +168,7 @@ def shared_builds() -> Subject:
     return memory_subject(SharedBuilds)
 
 
-BROKEN['two_collections_do_not_share_builds'] = Broken(shared_builds, pytest.fail.Exception)
+add('shared_builds', Broken('two_collections_do_not_share_builds', shared_builds, pytest.fail.Exception))
 
 
 def checks_then_writes() -> Subject:
@@ -177,7 +187,7 @@ def checks_then_writes() -> Subject:
     return memory_subject(ChecksThenWrites)
 
 
-BROKEN['of_concurrent_replacements_of_one_version_exactly_one_wins'] = Broken(checks_then_writes)
+add('checks_then_writes', Broken('of_concurrent_replacements_of_one_version_exactly_one_wins', checks_then_writes))
 
 
 # The life of a build.
@@ -237,7 +247,7 @@ def counts_as_written() -> Subject:
     return memory_subject(CountsAsWritten)
 
 
-BROKEN['counts_notices_a_lost_record'] = Broken(counts_as_written)
+add('counts_as_written', Broken('counts_notices_a_lost_record', counts_as_written))
 
 
 @breaks('a_failed_write_never_leads_to_a_finished_build', raises=pytest.fail.Exception)
@@ -279,7 +289,7 @@ def keeps_refused_rows() -> Subject:
     return memory_subject(KeepsRefusedRows)
 
 
-BROKEN['a_refused_write_leaves_nothing_for_a_later_build'] = Broken(keeps_refused_rows)
+add('keeps_refused_rows', Broken('a_refused_write_leaves_nothing_for_a_later_build', keeps_refused_rows))
 
 
 @breaks('every_read_of_a_build_that_is_not_there_raises', raises=pytest.fail.Exception)
@@ -451,7 +461,7 @@ class Stems(MemoryStore):
         return [word.removesuffix('ning').removesuffix('s') for word in super()._tokens(text)]
 
 
-@breaks('query_syntax_in_a_word_has_no_effect')
+@breaks('query_syntax_in_a_word_has_no_effect_on_words')
 class TakesWildcards(MemoryStore):
     @override
     def _query(self, words: Sequence[str]) -> set[str]:
@@ -840,7 +850,7 @@ def ties_alternate() -> Subject:
     return memory_subject(TiesAlternate, window=SMALL)
 
 
-BROKEN['the_same_query_gives_the_same_fields_every_time'] = Broken(ties_alternate)
+add('ties_alternate', Broken('the_same_query_gives_the_same_fields_every_time', ties_alternate))
 
 
 @breaks('the_total_is_not_limited_by_the_window', window=SMALL)
@@ -895,14 +905,6 @@ class GuessesThatABuilderLives(MemoryStore):
 # Reading while another handle removes the build.
 
 
-@breaks('a_read_in_progress_is_complete_or_raises')
-class StreamsWhatIsLeft(MemoryStore):
-    @override
-    def scan(self, build_id: str) -> Iterator[RecordRow]:
-        rows = self._index(build_id).rows
-        return (row for key in sorted(rows) if (row := rows.get(key)) is not None)
-
-
 @breaks('a_read_that_a_removal_interrupts_is_complete_or_raises')
 class DoesNotLookAgain(MemoryStore):
     @override
@@ -923,7 +925,493 @@ class ShowsThePassword(MemoryStore):
 
 @breaks('the_ranking_is_named_and_the_same_for_every_handle')
 class RankingOfTheHandle(MemoryStore):
+    _numbers = itertools.count()
+    _number: int | None = None
+
     @property
     @override
     def ranking(self) -> str:
-        return f'{super().ranking}/{id(self)}'
+        self._number = next(self._numbers) if self._number is None else self._number
+        return f'{super().ranking}/{self._number}'
+
+
+# A variant for one read of several. ``_read`` names the read that runs.
+
+
+class Aimed(MemoryStore):
+    """Knows which read is running, so that a subclass can break one and leave the others."""
+
+    _read = ''
+
+    @override
+    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+        self._read = 'exact'
+        return super().exact(build_id, name, condition)
+
+    @override
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
+        self._read = 'words'
+        return super().words(build_id, words, condition)
+
+    @override
+    def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        self._read = 'candidates'
+        return super().candidates(build_id, words, vector, condition)
+
+    @override
+    def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
+        self._read = 'total'
+        return super().total(build_id, words, name, condition)
+
+
+class Cuts(MemoryStore):
+    """One read returns at most ``_limit`` items and says nothing about the rest."""
+
+    _cut_read = ''
+    _limit = 0
+
+    def _end(self, name: str) -> int | None:
+        return self._limit if name == self._cut_read else None
+
+    @override
+    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+        found = super().exact(build_id, name, condition)
+        return dict(itertools.islice(found.items(), self._end('exact')))
+
+    @override
+    def scan(self, build_id: str) -> Iterator[RecordRow]:
+        return itertools.islice(super().scan(build_id), self._end('scan'))
+
+    @override
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
+        return itertools.islice(super().words(build_id, words, condition), self._end('words'))
+
+    @override
+    def counts(self, build_id: str) -> Counts:
+        found = super().counts(build_id)
+        return replace(found, records=min(found.records, self._end('counts') or found.records))
+
+    @override
+    def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
+        found = super().total(build_id, words, name, condition)
+        return min(found, self._end('total') or found)
+
+    @override
+    def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        found = super().candidates(build_id, words, vector, condition)
+        end = self._end('candidates') or len(found.records)
+        kept = found.record < end
+        return Candidates(
+            records=found.records[:end],
+            record=found.record[kept],
+            kind=found.kind[kept],
+            lexical=found.lexical[kept],
+            similarity=found.similarity[kept],
+        )
+
+
+def cutting(read: str, limit: int) -> Subject:
+    class CutsOneRead(Cuts):
+        _cut_read = read
+        _limit = limit
+
+    return memory_subject(CutsOneRead)
+
+
+for _limit in (10, 100, 1000):
+    for _read in ('exact', 'scan', 'words', 'counts', 'total', 'candidates'):
+        add(
+            f'{_read}_cut_at_{_limit}',
+            Broken('no_result_is_cut_without_a_word', lambda read=_read, limit=_limit: cutting(read, limit)),
+        )
+
+
+def reading_32_words(read: str) -> Subject:
+    class Reads32Words(Aimed):
+        @override
+        def _query(self, words: Sequence[str]) -> set[str]:
+            return super()._query(words[:32] if self._read == read else words)
+
+    return memory_subject(Reads32Words)
+
+
+for _read in ('words', 'candidates', 'total'):
+    add(f'32_words_in_{_read}', Broken('all_of_64_words_are_searched', lambda read=_read: reading_32_words(read)))
+
+
+def with_wildcards(read: str) -> Subject:
+    class Wildcards(Aimed):
+        """In one read ``*`` and ``%`` stand for any characters."""
+
+        @override
+        def _query(self, words: Sequence[str]) -> set[str]:
+            wild = {word.replace('%', '*') for word in words if self._read == read and set(word) & set('*%')}
+            return wild | super()._query([word for word in words if word.replace('%', '*') not in wild])
+
+        @override
+        def _occurrences(self, query: set[str], text: str) -> Counter[str]:
+            return Counter(word for word in self._tokens(text) for wanted in query if fnmatchcase(word, wanted))
+
+    return memory_subject(Wildcards)
+
+
+add(
+    'wildcards_in_candidates',
+    Broken('query_syntax_in_a_word_has_no_effect_on_candidates', lambda: with_wildcards('candidates')),
+)
+add('wildcards_in_total', Broken('query_syntax_in_a_word_has_no_effect_on_total', lambda: with_wildcards('total')))
+
+
+@breaks('query_syntax_in_a_word_has_no_effect_on_words')
+class ReadsColonStarAsAPrefix(MemoryStore):
+    @override
+    def _query(self, words: Sequence[str]) -> set[str]:
+        prefixes = {word.replace(':', '') for word in words if word.endswith(':*')}
+        return prefixes | super()._query([word for word in words if not word.endswith(':*')])
+
+    @override
+    def _occurrences(self, query: set[str], text: str) -> Counter[str]:
+        return Counter(word for word in self._tokens(text) for wanted in query if fnmatchcase(word, wanted))
+
+
+@breaks('query_syntax_in_a_word_has_no_effect_on_words')
+class ReadsAnExclamationMarkAsNot(MemoryStore):
+    @override
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
+        if not words[0].startswith('!'):
+            return super().words(build_id, words, condition)
+        excluded = {record for record, _, _ in super().words(build_id, [words[0][1:]], condition)}
+        return iter([(row.id, 0, 1.0) for row in self._rows(build_id) if row.id not in excluded])
+
+
+# Words.
+
+
+@breaks('punctuation_hyphens_and_underscores_split_words')
+class KeepsDottedNames(MemoryStore):
+    @override
+    def _tokens(self, text: str) -> list[str]:
+        return re.findall(r'[^\W_]+(?:\.[^\W_]+)*', text.lower())
+
+
+@breaks('words_are_compared_without_case')
+class LowersAsciiOnly(MemoryStore):
+    @override
+    def _tokens(self, text: str) -> list[str]:
+        return re.findall(r'[^\W_]+', text.translate(str.maketrans(string.ascii_uppercase, string.ascii_lowercase)))
+
+
+@breaks('every_word_the_engine_makes_of_a_text_finds_it')
+class SplitsAsPythonDoes(MemoryStore):
+    @override
+    def _tokens(self, text: str) -> list[str]:
+        return re.findall(r'[^\W_]+', text.lower())
+
+
+@breaks('every_word_the_engine_makes_of_a_text_finds_it')
+class IndexesTheBasicPlaneOnly(MemoryStore):
+    @override
+    def _indexed(self, text: str) -> str:
+        return ''.join(one if ord(one) <= 0xFFFF else ' ' for one in super()._indexed(text))
+
+
+@breaks('a_word_of_300_characters_is_compared_whole')
+class CutsWordsAt255(MemoryStore):
+    @override
+    def _tokens(self, text: str) -> list[str]:
+        return [word[:255] for word in super()._tokens(text)]
+
+
+@breaks('a_filter_does_not_change_lexical_scores')
+class ScoresOverThePassingRecords(MemoryStore):
+    _only = Filter()
+
+    @override
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
+        self._only = condition
+        return super().words(build_id, words, condition)
+
+    @override
+    def _lexical(self, rows: list[RecordRow], words: Sequence[str]) -> dict[tuple[RecordId, int], float]:
+        return super()._lexical([row for row in rows if self._passes(row, self._only)], words)
+
+
+def keeping_the_query_on_the_handle() -> Subject:
+    """Every thread has put its words there before the first one reads them."""
+    barrier = threading.Barrier(THREADS)
+
+    class KeepsTheQueryOnTheHandle(MemoryStore):
+        _asked: Sequence[str] = ()
+
+        @override
+        def words(
+            self, build_id: str, words: Sequence[str], condition: Filter
+        ) -> Iterator[tuple[RecordId, int, float]]:
+            self._asked = words
+            if threading.current_thread() is not threading.main_thread():
+                _ = barrier.wait(timeout=30)
+            return super().words(build_id, self._asked, condition)
+
+    return memory_subject(KeepsTheQueryOnTheHandle)
+
+
+add('query_on_the_handle', Broken('one_handle_serves_several_threads', keeping_the_query_on_the_handle))
+
+
+@breaks('total_by_name_counts_the_records_with_the_name')
+class IgnoresTheNameWithoutWords(MemoryStore):
+    @override
+    def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
+        return super().total(build_id, words, None if words is not None and not words else name, condition)
+
+
+# Names.
+
+
+@breaks('a_name_is_compared_as_text_character_by_character')
+class PutsTheNameIntoTheStatement(MemoryStore):
+    @override
+    def _is_named(self, one: FieldRow, name: str) -> bool:
+        return "' or '" in name or super()._is_named(one, name)
+
+
+@breaks('a_name_is_compared_as_text_character_by_character', raises=IndexStorageError)
+class BreaksOnAQuoteInAName(MemoryStore):
+    @override
+    def _is_named(self, one: FieldRow, name: str) -> bool:
+        if "'" in name:
+            raise IndexStorageError('syntax error')
+        return super()._is_named(one, name)
+
+
+@breaks('a_name_is_compared_as_text_character_by_character')
+class NameIsAPatternInTotal(Aimed):
+    @override
+    def _is_named(self, one: FieldRow, name: str) -> bool:
+        if self._read != 'total' or one.name is None:
+            return super()._is_named(one, name)
+        return fnmatchcase(one.name, name.replace('%', '*').replace('_', '?'))
+
+
+@breaks('a_name_is_compared_as_text_character_by_character')
+class ComposesNames(MemoryStore):
+    @override
+    def _is_named(self, one: FieldRow, name: str) -> bool:
+        return one.name is not None and composed(one.name) == composed(name)
+
+
+@breaks('a_name_is_compared_as_text_character_by_character')
+class CutsNamesAt255(MemoryStore):
+    @override
+    def _is_named(self, one: FieldRow, name: str) -> bool:
+        return one.name is not None and one.name[:255] == name[:255]
+
+
+# Filters.
+
+
+def comparing_values_as(normal: Callable[[str], str]) -> Subject:
+    class ComparesAlteredValues(MemoryStore):
+        @override
+        def _passes(self, row: RecordRow, condition: Filter) -> bool:
+            def altered(mapping: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+                return {name: tuple(map(normal, values)) for name, values in mapping.items()}
+
+            wanted = Filter(any_of=altered(condition.any_of), none_of=altered(condition.none_of))
+            return super()._passes(replace(row, attributes=altered(row.attributes)), wanted)
+
+    return memory_subject(ComparesAlteredValues)
+
+
+_EXACT_VALUES = 'a_filter_value_is_compared_character_by_character'
+add('values_without_case', Broken(_EXACT_VALUES, lambda: comparing_values_as(str.lower)))
+add('values_without_outer_spaces', Broken(_EXACT_VALUES, lambda: comparing_values_as(str.strip)))
+add('values_composed', Broken(_EXACT_VALUES, lambda: comparing_values_as(composed)))
+add('values_cut_at_255', Broken(_EXACT_VALUES, lambda: comparing_values_as(lambda value: value[:255])))
+add(
+    'backslash_is_an_escape',
+    Broken('a_filter_value_is_compared_as_text', lambda: comparing_values_as(lambda value: value.replace('\\', ''))),
+)
+
+
+@breaks('a_filter_value_is_compared_as_text')
+class ValuesArePatternsInTotal(Aimed):
+    @override
+    def _passes(self, row: RecordRow, condition: Filter) -> bool:
+        if self._read != 'total':
+            return super()._passes(row, condition)
+
+        def has(name: str, patterns: tuple[str, ...]) -> bool:
+            return any(fnmatchcase(value, one) for value in row.attributes.get(name, ()) for one in patterns)
+
+        wanted = all(has(*one) for one in condition.any_of.items())
+        return wanted and not any(has(*one) for one in condition.none_of.items())
+
+
+@breaks('each_attribute_name_is_its_own')
+class AttributeNamesWithoutCaseInTotal(Aimed):
+    @override
+    def _passes(self, row: RecordRow, condition: Filter) -> bool:
+        if self._read != 'total':
+            return super()._passes(row, condition)
+        lowered = {name.lower(): values for name, values in row.attributes.items()}
+        wanted = {name.lower(): values for name, values in condition.any_of.items()}
+        return super()._passes(replace(row, attributes=lowered), replace(condition, any_of=wanted))
+
+
+@breaks('an_empty_list_of_values_passes_nothing_in_any_of_and_everything_in_none_of')
+class SkipsAnEmptyAnyOf(MemoryStore):
+    @override
+    def _passes(self, row: RecordRow, condition: Filter) -> bool:
+        listed = {name: values for name, values in condition.any_of.items() if values}
+        return super()._passes(row, replace(condition, any_of=listed))
+
+
+@breaks('an_empty_list_of_values_passes_nothing_in_any_of_and_everything_in_none_of')
+class AnEmptyNoneOfPassesNothing(MemoryStore):
+    @override
+    def _passes(self, row: RecordRow, condition: Filter) -> bool:
+        return all(condition.none_of.values()) and super()._passes(row, condition)
+
+
+# Records, builds and the catalog.
+
+
+@breaks('a_key_and_a_source_do_not_run_together')
+class OneIdOfKeySlashSource(MemoryStore):
+    @override
+    def _put(self, index: Index, row: RecordRow) -> None:
+        index.rows[f'{row.id.key}/{row.id.source}'] = row
+
+
+@breaks('read_leaves_out_unknown_ids', raises=KeyError)
+class RaisesForAnUnknownId(MemoryStore):
+    @override
+    def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
+        payloads = {row.id: row.payload for row in self._rows(build_id)}
+        return {record: payloads[record] for record in records}
+
+
+@breaks('any_other_version_text_is_a_lost_race', raises=ValueError)
+class ReadsTheVersionAsANumber(MemoryStore):
+    @override
+    def replace_catalog(self, document: str, expected: str | None) -> str:
+        if expected is not None:
+            _ = int(expected)
+        return super().replace_catalog(document, expected)
+
+
+@breaks('any_other_version_text_is_a_lost_race', raises=pytest.fail.Exception)
+class TrimsTheVersion(MemoryStore):
+    @override
+    def replace_catalog(self, document: str, expected: str | None) -> str:
+        return super().replace_catalog(document, None if expected is None else expected.strip())
+
+
+@breaks('a_finished_build_takes_no_further_write', raises=pytest.fail.Exception)
+class WritesAfterFinish(MemoryStore):
+    @override
+    def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
+        self._index(build_id).finished = False
+        super().write(build_id, rows)
+
+
+@breaks('a_finished_build_takes_no_further_write')
+class EmptiesOnASecondFinish(MemoryStore):
+    @override
+    def finish(self, build_id: str) -> None:
+        index = self._index(build_id)
+        if index.finished:
+            index.rows.clear()
+        super().finish(build_id)
+
+
+@breaks('creating_a_build_again_is_refused_and_changes_nothing', raises=pytest.fail.Exception)
+class CreatesABuildAnew(MemoryStore):
+    @override
+    def create(self, build_id: str, layout: Layout) -> None:
+        _ = self._db.builds.pop(build_id, None)
+        super().create(build_id, layout)
+
+
+@breaks('creating_a_build_again_is_refused_and_changes_nothing')
+class EmptiesThenRefuses(MemoryStore):
+    @override
+    def create(self, build_id: str, layout: Layout) -> None:
+        if build_id in self._db.builds:
+            self._db.builds[build_id].rows.clear()
+        super().create(build_id, layout)
+
+
+# Vectors.
+
+
+@breaks('a_query_vector_of_zeros_takes_the_first_records', window=SMALL)
+class TakesOtherRecordsForAZeroQuery(MemoryStore):
+    @override
+    def _chosen(self, hits: list[Hit]) -> list[Hit]:
+        if any(hit.similarity for hit in hits):
+            return super()._chosen(hits)
+        records = sorted({hit.record for hit in hits}, reverse=True)[: self.window]
+        return [hit for hit in hits if hit.record in records]
+
+
+@breaks('a_stored_vector_of_zeros_ranks_above_negative_similarities', window=SMALL)
+class ZeroVectorsDoNotCompete(MemoryStore):
+    @override
+    def _chosen(self, hits: list[Hit]) -> list[Hit]:
+        competing = self._best([(hit.record, hit.similarity) for hit in hits if hit.similarity])
+        return [hit for hit in hits if hit.record in competing]
+
+
+@breaks('vectors_of_4000_numbers_are_compared_whole')
+class ComparesTwoThousandNumbers(MemoryStore):
+    @override
+    def _similarity(self, query: bytes, vector: bytes, similarity: str) -> float:
+        return super()._similarity(query[:8000], vector[:8000], similarity)
+
+
+# Leases and errors.
+
+
+@breaks('a_held_lease_counts_for_its_own_build_only')
+class AnyLeaseCountsForEveryBuild(MemoryStore):
+    @override
+    def is_abandoned(self, build_id: str) -> bool | None:
+        return not self._db.leases
+
+
+class Telling(MemoryStore):
+    """Its errors say more than they should."""
+
+    def _told(self) -> str:
+        return self._password
+
+    @override
+    def _index(self, build_id: str) -> Index:
+        try:
+            return super()._index(build_id)
+        except BuildGoneError:
+            raise BuildGoneError(f'No build {build_id} at memory://user:{self._told()}@host') from None
+
+
+@breaks('no_error_names_a_credential')
+class PasswordInAnError(Telling):
+    pass
+
+
+@breaks('no_error_names_a_credential')
+class EncodedPasswordInAnError(Telling):
+    @override
+    def _told(self) -> str:
+        return quote(self._password, safe='')
+
+
+@breaks('no_error_names_a_credential')
+class PasswordInTheCauseOfAnError(MemoryStore):
+    @override
+    def _index(self, build_id: str) -> Index:
+        try:
+            return super()._index(build_id)
+        except BuildGoneError as error:
+            raise error from ConnectionError(f'password={self._password}')

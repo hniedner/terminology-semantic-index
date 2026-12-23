@@ -9,15 +9,18 @@ from store_contract import CHECKS
 
 
 def test_every_check_has_a_store_that_it_catches() -> None:
-    assert set(BROKEN) == set(CHECKS)
+    assert {broken.check for broken in BROKEN.values()} == set(CHECKS)
 
 
-@pytest.mark.parametrize('check', BROKEN)
-def test_the_check_fails_on_a_store_that_breaks_its_promise(check: str) -> None:
-    broken = BROKEN[check]
+@pytest.mark.parametrize('name', BROKEN)
+def test_the_check_fails_on_a_store_that_breaks_its_promise(name: str) -> None:
+    broken = BROKEN[name]
+    subject = broken.subject()
 
     try:
         with pytest.raises(broken.raises):
-            CHECKS[check](broken.subject())
+            CHECKS[broken.check](subject)
     except pytest.skip.Exception as skipped:
         pytest.fail(f'the check was skipped: {skipped}')
+    finally:
+        subject.close()

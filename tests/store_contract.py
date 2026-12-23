@@ -5,6 +5,8 @@ subject and ``test_store_contract_catches`` runs them on broken stores. To add a
 ``Subject`` with new, empty collections and add it to the subjects of ``test_store_contract``.
 
 A subject with a window must have one of at least ``SMALL`` records, or the checks of small builds would see a part.
+The checks keep to the rules of the engine that ``store`` states: a build id is not used again after ``remove``, and an
+iterator is read to its end before the next call.
 """
 
 from __future__ import annotations
@@ -18,8 +20,11 @@ from dataclasses import dataclass
 import math
 import re
 import threading
+import traceback
 from typing import Any
 import unicodedata
+from urllib.parse import quote
+from urllib.parse import quote_plus
 
 import numpy as np
 import pytest
@@ -74,6 +79,8 @@ class Subject:
     # Runs the action once, in the middle of the next read of rows: between two requests of the store to its database,
     # never inside an open transaction, or a removal could wait for the reader that waits for it.
     during_next_read: Callable[[Callable[[], None]], None] | None = None
+    # Removes what the subject left in its database. The tests call it after every check.
+    close: Callable[[], None] = lambda: None
 
 
 type Check = Callable[[Subject], None]
@@ -122,8 +129,8 @@ def rid(key: str, source: str = 's') -> RecordId:
     return RecordId(key, source)
 
 
-def layout(similarity: Similarity = 'cosine') -> Layout:
-    return Layout(attributes=ATTRIBUTES, dimensions=3, similarity=similarity)
+def layout(similarity: Similarity = 'cosine', dimensions: int = 3) -> Layout:
+    return Layout(attributes=ATTRIBUTES, dimensions=dimensions, similarity=similarity)
 
 
 def collection(store: Store) -> Store:
@@ -133,9 +140,11 @@ def collection(store: Store) -> Store:
     return store
 
 
-def built(store: Store, rows: Sequence[RecordRow], build: str = BUILD, similarity: Similarity = 'cosine') -> None:
+def built(
+    store: Store, rows: Sequence[RecordRow], build: str = BUILD, similarity: Similarity = 'cosine', dimensions: int = 3
+) -> None:
     """A finished build. The rows are written against their order, so that no store passes by keeping it."""
-    collection(store).create(build, layout(similarity))
+    collection(store).create(build, layout(similarity, dimensions))
     store.write(build, list(reversed(rows)))
     store.finish(build)
 
@@ -259,6 +268,16 @@ def a_stale_version_is_refused_and_changes_nothing(subject: Subject) -> None:
 
 
 @check
+def any_other_version_text_is_a_lost_race(subject: Subject) -> None:
+    store = subject.open()
+    refused(store, 'first', 'abc')
+    version = store.replace_catalog('first', None)
+
+    for other in ('abc', '', f' {version}', f'{version} ', f'{version}0', f'{version}.0', '-1', "' OR '1'='1"):
+        refused(subject.open(), 'second', other)
+
+
+@check
 def every_replacement_changes_the_version(subject: Subject) -> None:
     store = subject.open()
 
@@ -354,6 +373,42 @@ def several_writes_make_one_build(subject: Subject) -> None:
     assert keys_hit(subject.open(), 'alpha') == {'K1', 'K2', 'K3'}
 
 
+def unchanged(store: Store) -> None:
+    """The finished build of ``SAMPLE`` is as it was."""
+    assert [row.id for row in store.scan(BUILD)] == [rid('K1'), rid('K2')]
+    assert store.counts(BUILD) == Counts(records=2, fields=3, vectors=2)
+    assert store.total(BUILD, None, None, ALL) == 2
+
+
+@check
+def a_finished_build_takes_no_further_write(subject: Subject) -> None:
+    store = filled(subject, *SAMPLE)
+
+    for handle in (store, subject.open()):
+        with pytest.raises(IndexStateError):
+            handle.write(BUILD, [record('K3')])
+        with contextlib.suppress(IndexStateError):  # to finish again may be refused or do nothing
+            handle.finish(BUILD)
+
+    unchanged(subject.open())
+
+
+@check
+def creating_a_build_again_is_refused_and_changes_nothing(subject: Subject) -> None:
+    builder = subject.open()
+    collection(builder).create(BUILD, layout())
+    builder.write(BUILD, SAMPLE)
+
+    with pytest.raises(IndexStateError):
+        subject.open().create(BUILD, layout())
+    builder.finish(BUILD)
+    for similarity in ('cosine', 'dot'):
+        with pytest.raises(IndexStateError):
+            subject.open().create(BUILD, layout(similarity))
+
+    unchanged(subject.open())
+
+
 @check
 def counts_counts_records_fields_and_vectors(subject: Subject) -> None:
     store = filled(subject, *SAMPLE, record('K3', cell(vector=None), cell(kind=1), cell(kind=2)))
@@ -420,18 +475,18 @@ def write_and_finish_of_a_build_that_is_not_there_raise(subject: Subject) -> Non
 
 @check
 def a_refused_write_leaves_nothing_for_a_later_build(subject: Subject) -> None:
-    store = subject.open()
-    for build in (removed(subject), NOT_BUILT):
-        with pytest.raises(BuildGoneError):
-            store.write(build, SAMPLE)
-        with pytest.raises(BuildGoneError):
-            store.finish(build)
+    """Only for a build that never existed: the id of a removed one is not used again."""
+    store = collection(subject.open())
+    with pytest.raises(BuildGoneError):
+        store.write(NOT_BUILT, SAMPLE)
+    with pytest.raises(BuildGoneError):
+        store.finish(NOT_BUILT)
 
-        collection(store).create(build, layout())
-        store.finish(build)
+    store.create(NOT_BUILT, layout())
+    store.finish(NOT_BUILT)
 
-        for name, (read, nothing) in READS.items():
-            assert read(subject.open(), build) == nothing, name
+    for name, (read, nothing) in READS.items():
+        assert read(subject.open(), NOT_BUILT) == nothing, name
 
 
 @check
@@ -583,6 +638,21 @@ def the_same_key_in_two_sources_is_two_records(subject: Subject) -> None:
     assert store.total(BUILD, None, None, ALL) == 2
 
 
+SEPARATORS = ('', '/', ':', '|', '#', '-', '_', ' ', '\t', '\x1f')
+
+
+@check
+def a_key_and_a_source_do_not_run_together(subject: Subject) -> None:
+    ids = [rid(f'a{mark}b', 'c') for mark in SEPARATORS] + [rid('a', f'b{mark}c') for mark in SEPARATORS]
+    rows = [record(one.key, source=one.source, payload=str(at)) for at, one in enumerate(ids)]
+
+    store = filled(subject, *rows)
+
+    assert dict(store.read(BUILD, ids)) == {row.id: row.payload for row in rows}
+    assert [row.id for row in store.scan(BUILD)] == sorted(ids)
+    assert store.total(BUILD, None, None, ALL) == len(ids)
+
+
 @check
 def scan_is_in_the_order_of_record_id_by_code_point(subject: Subject) -> None:
     ids = [rid(key) for key in ('B', 'a', 'A10', 'A9', '_', 'é', 'z', '\uffff', '\U00010000', 'a1')]
@@ -598,6 +668,7 @@ def read_leaves_out_unknown_ids(subject: Subject) -> None:
     store = filled(subject, record('K1', payload='1'), record('K2', payload='2'))
 
     asked = [rid('K1'), rid('K9'), rid('K2', 'other'), rid('k1'), rid('K')]
+    asked += [rid('K' * 1000), rid("K1' OR '1'='1"), rid('K%'), rid('K1', ''), rid('', 's')]
 
     assert dict(store.read(BUILD, asked)) == {rid('K1'): '1'}
     assert dict(store.read(BUILD, [])) == {}
@@ -611,6 +682,42 @@ def read_answers_thousands_of_ids_at_once(subject: Subject) -> None:
     asked = [rid(key, source) for key in keys for source in ('s', 'unknown')]
 
     assert dict(store.read(BUILD, iter(asked))) == {rid(key): f'"{key}"' for key in keys}
+
+
+CUT = 1005  # more than the usual silent limits of 10, 100 and 1,000
+
+
+@check
+def no_result_is_cut_without_a_word(subject: Subject) -> None:
+    """``words`` and ``candidates`` of a store with a window take as many records as that, and no fewer."""
+    store = filled(subject, *(record(f'K{one:05}', cell('apple', name='n')) for one in range(CUT)))
+    taken = CUT if store.window is None else min(store.window, CUT)
+
+    assert len(store.exact(BUILD, 'n', ALL)) == CUT
+    assert len(list(store.scan(BUILD))) == CUT
+    assert store.counts(BUILD) == Counts(records=CUT, fields=CUT, vectors=CUT)
+    for words, name in ((['apple'], None), (None, 'n'), (None, None)):
+        assert store.total(BUILD, words, name, ALL) == CUT, (words, name)
+    assert len(hits(store, 'apple')) == taken
+    found = store.candidates(BUILD, ['apple'], pack(ALIGNED), ALL)
+    assert (len(found.records), len(found.record)) == (taken, taken)
+
+
+@check
+def one_handle_serves_several_threads(subject: Subject) -> None:
+    store = texts(subject, *(f'w{one}' for one in range(THREADS)))
+    barrier = threading.Barrier(THREADS)
+
+    def search(one: int) -> tuple[set[str], set[str], int]:
+        word = f'w{one}'
+        _ = barrier.wait(timeout=30)
+        scored = {row[0].key for row in table(store, [word]) if row[2] is not None}
+        return keys_hit(store, word), scored, store.total(BUILD, [word], None, ALL)
+
+    with ThreadPoolExecutor(THREADS) as pool:
+        found = list(pool.map(search, range(THREADS)))
+
+    assert found == [({f'K{one + 1}'}, {f'K{one + 1}'}, 1) for one in range(THREADS)]
 
 
 # Word search.
@@ -653,10 +760,13 @@ def every_field_of_a_record_that_holds_the_word_is_returned(subject: Subject) ->
 
 @check
 def words_are_compared_without_case(subject: Subject) -> None:
-    store = texts(subject, 'ALPHA', 'Alpha', 'alpha')
+    store = texts(subject, 'ALPHA', 'Alpha', 'alpha', 'ΆΛΦΑ', 'άλφα', 'ЙОД')
 
-    assert keys_hit(store, 'alpha') == {'K1', 'K2', 'K3'}
-    assert keys_hit(store, 'aLPHa') == {'K1', 'K2', 'K3'}
+    for word in ('alpha', 'aLPHa'):
+        assert keys_hit(store, word) == {'K1', 'K2', 'K3'}, word
+    for word in ('άλφα', 'ΆΛΦΑ'):
+        assert keys_hit(store, word) == {'K4', 'K5'}, word
+    assert keys_hit(store, 'йод') == {'K6'}
 
 
 @check
@@ -692,9 +802,11 @@ def decomposed_text_is_found_by_the_composed_word(subject: Subject) -> None:
 
 @check
 def punctuation_hyphens_and_underscores_split_words(subject: Subject) -> None:
-    store = texts(subject, '(alpha),', 'x-alpha', 'alpha_y', '"alpha".', 'a/alpha;b', 'alpha\u2019s')
+    values = ('(alpha),', 'x-alpha', 'alpha_y', '"alpha".', 'a/alpha;b', 'alpha\u2019s', 'alpha.beta', 'www.alpha.org')
+    store = texts(subject, *values)
 
-    assert keys_hit(store, 'alpha') == {'K1', 'K2', 'K3', 'K4', 'K5', 'K6'}
+    assert keys_hit(store, 'alpha') == {f'K{at}' for at in range(1, 9)}
+    assert keys_hit(store, 'beta') == {'K7'}
 
 
 @check
@@ -723,24 +835,113 @@ SYNTAX = (
     '"alpha',
     'alpha)',
     '-alpha',
+    '!alpha',
+    'alpha^2',
+    'alph:*',
+    '[a TO z]',
     'text:alpha',
+    '{text}:alpha',
     '/al.*/',
     "alpha' OR '1'='1",
 )
+SYNTAX_TEXTS = ('alpha', 'gamma', 'text')
+
+
+def may_find(word: str) -> set[str]:
+    """The records of ``SYNTAX_TEXTS`` that hold a run of letters and digits of the word."""
+    runs = set(re.findall(r'[^\W_]+', word.lower()))
+    return {f'K{at}' for at, text in enumerate(SYNTAX_TEXTS, 1) if text in runs}
+
+
+# Safety rules: words are data. A store may split such a word or find nothing, not raise or find other letters.
 
 
 @check
-def query_syntax_in_a_word_has_no_effect(subject: Subject) -> None:
-    """A safety rule: words are data. A store may split such a word or find nothing, not raise or find other letters."""
-    values = ('alpha', 'gamma', 'text')
-    store = texts(subject, *values)
+def query_syntax_in_a_word_has_no_effect_on_words(subject: Subject) -> None:
+    store = texts(subject, *SYNTAX_TEXTS)
 
     for word in SYNTAX:
-        runs = set(re.findall(r'[^\W_]+', word.lower()))
-        allowed = {f'K{at}' for at, text in enumerate(values, 1) if text in runs}
-        assert keys_hit(store, word) <= allowed, word
-        _ = table(store, [word])
-        _ = store.total(BUILD, [word], None, ALL)
+        assert keys_hit(store, word) <= may_find(word), word
+
+
+@check
+def query_syntax_in_a_word_has_no_effect_on_candidates(subject: Subject) -> None:
+    store = texts(subject, *SYNTAX_TEXTS)
+
+    for word in SYNTAX:
+        assert {row[0].key for row in table(store, [word]) if row[2] is not None} <= may_find(word), word
+
+
+@check
+def query_syntax_in_a_word_has_no_effect_on_total(subject: Subject) -> None:
+    store = texts(subject, *SYNTAX_TEXTS)
+
+    for word in SYNTAX:
+        assert store.total(BUILD, [word], None, ALL) <= len(may_find(word)), word
+
+
+ENGINE_WORD = re.compile(r'[^\W_\u19b0-\u19c0\u19c8\u19c9\u1cf2\u1cf3]+')
+# Code points of every category that valid text can hold, from every plane that has characters, and noncharacters.
+SAMPLE_CODE_POINTS = """
+3 8 D 12 17 1C 20 27 2E 5F 80 85 8A 8F 94 99 A0 A5 AA AB AD B2 B7 BB BD DF 130 131 14C 17A 1C5 1C8
+1F2 2C7 2D2 2EB 301 345 384 387 3D6 3FE 488 489 556 5A1 5BE 604 609 7C0 A03 A71 BE7 BF9 C7C CC2 ED2
+F0E F3A F3B 1038 10ED 1680 17F1 1926 1949 19B0 19C0 19C8 19C9 19DA 1A56 1AAD 1ABE 1BEC 1C44 1C79
+1CF2 1CF3 1D4E 1DA4 1E1C 1EE3 1F89 1F8B 1F8D 1F8F 1F99 1F9B 1F9D 1F9F 1FA9 1FAB 2000 2001 2002 2003
+2004 2005 2006 2007 2008 200B 200C 200D 2011 2015 2018 2019 201B 201C 201D 201F 2028 2029 2039 203A
+203F 2040 2054 2055 2061 206C 207D 2099 20A6 20AF 20B8 20DD 20DE 20DF 20E0 20E2 20E3 20E4 2115 2160
+2162 216C 2176 2180 21E4 2216 22B2 2309 2460 2466 2498 255F 2731 276A 276F 278E 27C5 27E3 27E9 2983
+2988 298F 2994 299F 29DA 2A41 2ADD 2B81 2CB3 2E02 2E03 2E04 2E05 2E09 2E0A 2E0C 2E0D 2E1C 2E1D 2E20
+2E21 2E23 2E3B 2E42 2E4E 2E5A 2FCE 3007 300A 3011 3018 301F 3023 3030 309A 30FC 3286 33B6 42E8 4E00
+7F37 A670 A671 A6E6 A700 A714 A71F A73E A838 A9B5 A9F5 AB62 BF2D E000 E320 E960 EFA0 F5E0 FBBC FDD0
+FE30 FE33 FE34 FE37 FE3C FE43 FE4D FE4E FE4F FE58 FE5A FEFF FF10 FF21 FF3F FFFF 1014E 1016A 102E1
+10400 104C2 104F1 1078E 107A8 109E4 10A7F 10E7A 10EAD 1106B 110BC 1112F 111C0 11445 11456 115C1
+1166A 1182D 118AD 118E7 119BB 11A55 11B08 11D8B 11F58 11FC6 11FDD 11FDE 11FDF 11FE0 1240A 12426
+12442 1245E 13431 13438 1343F 16B38 16E62 16F62 16F82 16F97 16FE0 173DE 1880E 1CF23 1D056 1D175
+1D371 1D400 1D476 1D4EB 1D581 1D5F0 1D678 1D6DB 1D6DE 1D715 1D74F 1D76E 1D789 1D7C3 1D7E1 1D88D
+1DA9F 1DF02 1E031 1E04B 1E065 1E2FF 1E4F0 1E900 1ECB0 1ED14 1EEF1 1F123 1F3FB 1F3FC 1F3FD 1F3FE
+1F3FF 1F4AA 1F600 1F73E 1FA4F 1FFFE 227A1 276E4 2B820 2C64F 30000 305F1 311D4 31350 31DBC E0001
+E002B E0043 E005B E0073 E0100 E011E E015A E0196 E01D2 F0000 F1FFF F5FFE F9FFD FDFFC 100000 101FFF
+105FFE 109FFD 10DFFC 10FFFF
+"""
+
+
+@check
+def every_word_the_engine_makes_of_a_text_finds_it(subject: Subject) -> None:
+    """Each text has a sampled character between two letters; a filter leaves one record, whatever the window."""
+    values = [f'x{chr(int(code, 16))}y' for code in SAMPLE_CODE_POINTS.split()]
+    rows = [record(f'K{at:04}', cell(text), attributes={'type': (str(at),)}) for at, text in enumerate(values)]
+    store = filled(subject, *rows)
+
+    lost = [
+        (ascii(text), ascii(word))
+        for at, text in enumerate(values)
+        for word in dict.fromkeys(ENGINE_WORD.findall(composed(text).lower()))
+        if not hits(store, word, condition=Filter(any_of={'type': (str(at),)}))
+    ]
+
+    assert not lost, f'{len(lost)} words do not find their text: {lost[:20]}'
+
+
+@check
+def a_word_of_300_characters_is_compared_whole(subject: Subject) -> None:
+    values = ('a' * 300, 'a' * 299 + 'b', 'a' * 255)
+    store = texts(subject, *values)
+
+    for at, word in enumerate(values, 1):
+        assert keys_hit(store, word) == {f'K{at}'}, len(word)
+        assert store.total(BUILD, [word], None, ALL) == 1, len(word)
+
+
+@check
+def all_of_64_words_are_searched(subject: Subject) -> None:
+    words = [f'w{one:02}' for one in range(64)]
+    held = (0, 31, 32, 62, 63)
+    store = texts(subject, *(words[one] for one in held))
+    every = {f'K{at}' for at in range(1, len(held) + 1)}
+
+    assert keys_hit(store, *words) == every
+    assert {row[0].key for row in table(store, words) if row[2] is not None} == every
+    assert store.total(BUILD, words, None, ALL) == len(held)
 
 
 @check
@@ -821,6 +1022,19 @@ def exact_finds_only_a_field_with_that_whole_name(subject: Subject) -> None:
     assert dict(store.exact(BUILD, 'alpha', ALL)) == {rid('K1'): 0}
     assert dict(store.exact(BUILD, 'a%', ALL)) == {rid('K7'): 0}
     assert dict(store.exact(BUILD, 'omega', ALL)) == {}
+
+
+ODD_NAMES = ("x' or '1'='1", "it's", '%', '_', 'e\u0301', '\u00e9', 'n' * 1000, 'n' * 999 + 'm')
+
+
+@check
+def a_name_is_compared_as_text_character_by_character(subject: Subject) -> None:
+    store = filled(subject, *(record(f'K{at}', cell(name=name)) for at, name in enumerate(ODD_NAMES)))
+
+    for at, name in enumerate(ODD_NAMES):
+        assert dict(store.exact(BUILD, name, ALL)) == {rid(f'K{at}'): 0}, ascii(name[:20])
+        assert store.total(BUILD, None, name, ALL) == 1, ascii(name[:20])
+        assert store.total(BUILD, ['omega'], name, ALL) == 1, ascii(name[:20])
 
 
 @check
@@ -933,6 +1147,45 @@ def a_vector_of_zeros_has_the_similarity_zero(subject: Subject) -> None:
 
 
 @check
+def a_query_vector_of_zeros_takes_the_first_records(subject: Subject) -> None:
+    """All similarities tie at 0, so a window takes by record. The records that come last have the longest vectors."""
+    size = window_of(subject.open())
+    rows = [record(f'K{one:05}', cell(vector=(1.0, float(one), 0.0))) for one in range(size + 5)]
+    store = filled(subject, *rows)
+
+    found = table(store, query=(0.0, 0.0, 0.0))
+
+    assert records_of(found) == named('K', size + 5)[: store.window]
+    assert {row[3] for row in found} == {0.0}
+
+
+@check
+def a_stored_vector_of_zeros_ranks_above_negative_similarities(subject: Subject) -> None:
+    size = window_of(subject.open())
+    rows = group('a', size, ('pear', (-1.0, 0.0, 0.0))) + group('z', size, ('pear', (0.0, 0.0, 0.0)))
+    store = filled(subject, *rows)
+
+    expected = named('z', size) if store.window else named('a', size) + named('z', size)
+
+    assert records_of(table(store)) == expected
+
+
+def unit(at: int, size: int) -> tuple[float, ...]:
+    return tuple(float(one == at) for one in range(size))
+
+
+@check
+def vectors_of_4000_numbers_are_compared_whole(subject: Subject) -> None:
+    size = 4000
+    rows = [record(f'K{at}', cell(vector=unit(place, size))) for at, place in enumerate((size - 1, 0, 2000))]
+    built(subject.open(), rows, dimensions=size)
+
+    found = table(subject.open(), query=unit(size - 1, size))
+
+    assert [row[3] for row in found] == [1.0, 0.0, 0.0]
+
+
+@check
 def a_missing_score_is_nan(subject: Subject) -> None:
     store = filled(subject, record('K1', cell('alpha', kind=0, vector=None), cell('beta', kind=1)))
 
@@ -967,6 +1220,25 @@ def candidates_have_the_lexical_scores_of_words(subject: Subject) -> None:
     assert lexical == hits(store, 'alpha', 'rare')
 
 
+@check
+def a_filter_does_not_change_lexical_scores(subject: Subject) -> None:
+    active, retired = {'status': ('active',)}, {'status': ('retired',)}
+    store = filled(
+        subject,
+        record('K1', cell('alpha'), attributes=active),
+        record('K2', cell('alpha rare'), attributes=retired),
+        record('K3', cell('alpha beta'), attributes=active),
+        record('K4', cell('alpha alpha'), attributes=retired),
+        record('K5', cell('delta'), attributes=retired),
+    )
+    condition = Filter(any_of={'status': ('active',)})
+    passing = [hit for hit in hits(store, 'alpha', 'rare') if hit[0].key in {'K1', 'K3'}]
+
+    assert hits(store, 'alpha', 'rare', condition=condition) == passing
+    found = table(store, ['alpha', 'rare'], condition=condition)
+    assert [(row[0], row[1], row[2]) for row in found if row[2] is not None] == passing
+
+
 # Filters.
 
 FILTERED = (
@@ -991,9 +1263,12 @@ def selections(store: Store, condition: Filter) -> dict[str, list[str]]:
 
 
 def selects(store: Store, condition: Filter, *keys: str) -> None:
+    """These records by every search and every count, for records that all hold the word and the name ``alpha``."""
     assert selections(store, condition) == {search: list(keys) for search in ('words', 'exact', 'candidates')}, (
         condition
     )
+    for words, name in ((None, None), (['alpha'], None), (None, 'alpha')):
+        assert store.total(BUILD, words, name, condition) == len(keys), (words, name, condition)
 
 
 @check
@@ -1037,7 +1312,7 @@ def a_record_without_the_attribute_fails_any_of_and_passes_none_of(subject: Subj
 
 
 # With the plain value no more than ``SMALL`` records, which every window holds.
-ODD_VALUES = ('*', 'a%', 'a_c', 'x" OR "y', "x' --", 'a:b', '(a) AND b')
+ODD_VALUES = ('*', 'a%', 'a_c', 'x" OR "y', "x' --", 'a\\bc', '(a):b AND c')
 
 
 @check
@@ -1048,6 +1323,27 @@ def a_filter_value_is_compared_as_text(subject: Subject) -> None:
     for key, values in rows[:-1]:
         selects(store, Filter(any_of={'status': values['status']}), key)
         selects(store, Filter(none_of={'status': values['status']}), *(other for other, _ in rows if other != key))
+
+
+EXACT_VALUES = ('a', 'A', ' a', 'a ', '\u00e9', 'e\u0301', 'v' * 1000, 'v' * 999 + 'w')
+
+
+@check
+def a_filter_value_is_compared_character_by_character(subject: Subject) -> None:
+    rows = [(f'K{at}', {'status': (value,)}) for at, value in enumerate(EXACT_VALUES)]
+    store = filtered(subject, rows)
+
+    for key, values in rows:
+        selects(store, Filter(any_of={'status': values['status']}), key)
+
+
+@check
+def an_empty_list_of_values_passes_nothing_in_any_of_and_everything_in_none_of(subject: Subject) -> None:
+    store = filtered(subject)
+
+    selects(store, Filter(any_of={'status': ()}))
+    selects(store, Filter(none_of={'status': ()}), 'K1', 'K2', 'K3', 'K4')
+    selects(store, Filter(any_of={'type': ('a',), 'status': ()}))
 
 
 @check
@@ -1097,31 +1393,32 @@ def totalled(subject: Subject) -> Store:
     )
 
 
-def totals(subject: Subject, words: Sequence[str] | None, name: str | None, every: int, active: int) -> None:
-    store = totalled(subject)
-
+def totals(store: Store, words: Sequence[str] | None, name: str | None, every: int, active: int) -> None:
     assert store.total(BUILD, words, name, ALL) == every
     assert store.total(BUILD, words, name, Filter(any_of={'status': ('active',)})) == active
 
 
 @check
 def total_by_words_counts_records_not_fields(subject: Subject) -> None:
-    totals(subject, ['alpha', 'omega'], None, every=2, active=1)
+    totals(totalled(subject), ['alpha', 'omega'], None, every=2, active=1)
 
 
 @check
 def total_by_name_counts_the_records_with_the_name(subject: Subject) -> None:
-    totals(subject, None, 'n', every=2, active=2)
+    store = totalled(subject)
+
+    totals(store, None, 'n', every=2, active=2)
+    totals(store, [], 'n', every=2, active=2)
 
 
 @check
 def total_counts_a_record_with_word_and_name_once(subject: Subject) -> None:
-    totals(subject, ['alpha'], 'n', every=3, active=2)
+    totals(totalled(subject), ['alpha'], 'n', every=3, active=2)
 
 
 @check
 def total_without_words_and_name_counts_every_record_that_passes(subject: Subject) -> None:
-    totals(subject, None, None, every=4, active=3)
+    totals(totalled(subject), None, None, every=4, active=3)
 
 
 @check
@@ -1312,6 +1609,17 @@ def a_lease_that_ended_without_finish_leaves_an_abandoned_build(subject: Subject
 
 
 @check
+def a_held_lease_counts_for_its_own_build_only(subject: Subject) -> None:
+    builder = collection(subject.open())
+    with pytest.raises(KeyboardInterrupt), builder.lease(OTHER_BUILD):
+        builder.create(OTHER_BUILD, layout())
+        raise KeyboardInterrupt
+
+    with builder.lease(BUILD):
+        assert subject.open().is_abandoned(OTHER_BUILD) is (True if subject.tells_abandoned else None)
+
+
+@check
 def a_store_that_cannot_tell_always_answers_unknown(subject: Subject) -> None:
     if subject.tells_abandoned:
         pytest.skip('the subject can tell an abandoned build')
@@ -1326,44 +1634,20 @@ def a_store_that_cannot_tell_always_answers_unknown(subject: Subject) -> None:
 
 # Reading while another handle removes the build.
 
-LARGE = 3000
 
-
-@check
-def a_read_in_progress_is_complete_or_raises(subject: Subject) -> None:
-    """The first item is taken before the removal, so a store that reads in parts has to go on afterwards."""
-    store = subject.open()
-    searches: dict[str, Callable[[], Any]] = {
-        'scan': lambda: store.scan(BUILD),
-        'words': lambda: store.words(BUILD, ['alpha'], ALL),
-    }
-
-    for name, search in searches.items():
-        built(store, many(LARGE))
-        complete = len(list(search()))
-        items = search()
-        got = [next(items)]
-        subject.open().remove(BUILD)
-        try:
-            got += items
-        except BuildGoneError:
-            continue
-        assert len(got) == complete, name
-
-
-def interrupted(subject: Subject, name: str, hook: Callable[[Callable[[], None]], None]) -> None:
+def interrupted(subject: Subject, name: str, build: str, hook: Callable[[Callable[[], None]], None]) -> None:
     read, _ = READS[name]
-    built(subject.open(), SAMPLE)
-    complete = read(subject.open(), BUILD)
+    built(subject.open(), SAMPLE, build)
+    complete = read(subject.open(), build)
     removals: list[str] = []
 
     def remove() -> None:
-        subject.open().remove(BUILD)
+        subject.open().remove(build)
         removals.append(name)
 
     hook(remove)
     try:
-        answer = read(subject.open(), BUILD)
+        answer = read(subject.open(), build)
     except BuildGoneError:
         answer = complete
     assert removals == [name], f'the hook did not run during {name}'
@@ -1374,28 +1658,81 @@ def interrupted(subject: Subject, name: str, hook: Callable[[Callable[[], None]]
 def a_read_that_a_removal_interrupts_is_complete_or_raises(subject: Subject) -> None:
     hook = require(subject.during_next_read, 'act during a read')
 
-    for name in READS:
-        interrupted(subject, name, hook)
+    for at, name in enumerate(READS):
+        interrupted(subject, name, f'{at + 16:032x}', hook)
 
 
 # The handle.
 
 
-@check
-def the_location_holds_no_credentials(subject: Subject) -> None:
+def leaked(secrets: Sequence[str], text: str) -> list[str]:
+    """The secrets that the text holds, as they are or encoded for an address."""
+    forms = {form.lower() for one in secrets for form in (one, quote(one), quote(one, safe=''), quote_plus(one))}
+    return sorted(form for form in forms if form in text.lower())
+
+
+def credentials(subject: Subject) -> Sequence[str]:
     if not subject.secrets:
         pytest.skip('the subject has no credentials')
+    return subject.secrets
+
+
+@check
+def the_location_holds_no_credentials(subject: Subject) -> None:
+    secrets = credentials(subject)
+
     location = subject.open().location
 
     assert location
-    assert not [secret for secret in subject.secrets if secret in location], location
+    assert not leaked(secrets, location), location
+
+
+def error_text(action: Callable[[], object]) -> str:
+    """Everything that a log would show of the error: its message, its causes and its notes."""
+    try:
+        _ = action()
+    except (IndexStateError, IndexStorageError) as error:
+        return ''.join(traceback.format_exception(error)) + repr(error)
+    pytest.fail('nothing was raised')
+
+
+def failures(subject: Subject) -> list[Callable[[], object]]:
+    """One call for each kind of error that the subject can be made to raise."""
+    store = filled(subject, *SAMPLE)
+    calls: list[Callable[[], object]] = [
+        lambda: list(store.scan(NOT_BUILT)),
+        lambda: store.write(NOT_BUILT, SAMPLE),
+        lambda: store.write(BUILD, SAMPLE),
+        lambda: store.create(BUILD, layout()),
+        lambda: store.replace_catalog('second', 'abc'),
+    ]
+    fail = subject.fail_next_write
+    if fail is not None:
+        store.create(OTHER_BUILD, layout())
+
+        def failing_write() -> None:
+            fail()
+            store.write(OTHER_BUILD, SAMPLE)
+
+        calls += [failing_write, lambda: store.finish(OTHER_BUILD)]
+    return calls
+
+
+@check
+def no_error_names_a_credential(subject: Subject) -> None:
+    secrets = credentials(subject)
+
+    for at, call in enumerate(failures(subject)):
+        assert not leaked(secrets, error_text(call)), at
 
 
 @check
 def the_ranking_is_named_and_the_same_for_every_handle(subject: Subject) -> None:
-    ranking = subject.open().ranking
+    first = subject.open()
+    ranking = first.ranking
 
     built(subject.open(), SAMPLE)
+    later = [subject.open(), subject.open()]  # all alive at once
 
     assert ranking.strip()
-    assert [subject.open().ranking, subject.open().ranking] == [ranking, ranking]
+    assert [store.ranking for store in (first, *later)] == [ranking] * 3
