@@ -1,8 +1,8 @@
 # Design for 1.0.0
 
 This page fixes the design of version 1.0.0 before the code is written. It describes what will be
-built, not what the current release does. [Issue 41](https://github.com/hniedner/terminology-semantic-index/issues/41)
-tracks it.
+built, not what the current release does. The issues of the milestone
+[Production grade](https://github.com/hniedner/terminology-semantic-index/milestone/1) track it.
 
 The goal: any embedding model, any store and any terminology, ontology or registry, with the same
 rules for identity, evaluation and activation everywhere.
@@ -384,20 +384,75 @@ identity. For
 releases it either lists them or accepts any. In both cases every production build is evaluated against
 the floors and needs all expected records before it can be activated.
 
-## Public types
+## Public API
 
-- `SemanticIndex(store, ranking=..., on_event=...)` replaces `LocalIndex`. `SqliteStore(path)` opens a file.
-- `build` takes the records, their releases, a `Profile` with the text kinds and attribute names, and the provider.
-  `load_source(path)` reads a configuration, which contains a profile.
-- `IndexReader` is a protocol with the four read operations `get_active_manifest`, `verify_active`,
-  `get_record_snapshot` and `search_page`, so that a client of a remote service can take the
-  place of a local index.
-- `discard_build` is new.
-- `search_page` and `get_record_snapshot` return objects with named fields instead of tuples, so that a field can
-  be added later.
+An application must be able to switch the index off, or to replace it by a remote service, without a change
+in the rest of its code. So the operations take and return plain data, and what they need is given once, when
+the index is opened:
+
+- **`SemanticIndex(store, provider=None, ranking=..., on_event=...)`** replaces `LocalIndex`. `SqliteStore(path)` opens
+  a file. To change the model, open a second index on the same collection with the new provider, then rebuild and
+  evaluate with it.
+- **Without a provider** the steps of an operator and word search work. Vector and hybrid search, `build`, `rebuild` and
+  an evaluation are refused with `IndexCapabilityError`. With a provider, its identity is checked in every mode, as
+  today.
+- **`IndexReader`** is a protocol with the four read operations `get_active_manifest`, `verify_active`,
+  `get_record_snapshot` and `search_page`. They take plain values only: texts, numbers, filters and pins. A local
+  index, a client of a remote service and a stub that says "switched off" can take each other's place.
+- **`verify_active`** is the check for readiness. It reads the catalog, compares the counts (once for each build while
+  the index is open) and checks the identity of the provider, without embedding anything. Its result says which modes this index can serve, so it does not fail
+  for an index without a provider.
+- **`build`** takes the records, their releases and a `Profile` with the text kinds and attribute names.
+  `load_source(path)` reads a configuration, which contains a profile. `discard_build` is new.
+- **Results** are objects with named fields, not tuples, so that a field can be added later. Manifests, records, hits and
+  pages have `to_dict` and `from_dict`, so that a service can send them as JSON. A build id stays a text of 32
+  lowercase hexadecimal characters.
+- **Errors** have a stable code, a message and details as plain data. A refused release still names the
+  requested and the served one.
 - `IndexStorageError.index_file` becomes `location`: a path, or a description without credentials.
 - `concept_count`, `terminology` and `index_path` in the manifest become `record_count`, `releases` and nothing;
-  the handle knows its location.
+  the index knows its location.
+
+**Retrieval time:** each release in a manifest has the time at which its reading began. The reader sets it, a caller with
+their own records can state it, and a rebuild copies it. It is one value for a release, not one for a record: a
+build holds a pinned release, whose content does not change while it is read. The start is the honest value, because
+it never claims a later state than was read.
+
+## Command for operators
+
+`terminology-index <step> deployment.toml` runs one step: `build`, `evaluate`, `activate`, `rollback`, `rebuild`,
+`sample`, `list`, `check` or `discard`. It uses only the standard library and contains no rules: each step is one call of
+the public API, and `rollback` activates the previous build of the catalog.
+
+```toml
+format = 1
+source = "ncit.toml"                         # for build and sample
+evaluation = "ncit-26.11e.json"              # for evaluate
+provider = "evs_index.functions:provider"    # for build, rebuild, sample and evaluate
+
+[store]
+kind = "sqlite"
+path = "/var/lib/ncit/index.sqlite3"
+
+[pages]
+request = "evs_index.functions:request"      # for build and sample over HTTP
+
+[ranking]
+lexical_weight = 0.55
+vector_weight = 0.45
+```
+
+- **Functions:** a name such as `package.module:function` is imported and called without arguments; it returns the
+  provider, the connection function or the request function. The module must be installed. The command does not add
+  the current directory to the import path, so a file that lies there cannot become code.
+- **Remote stores** have `kind = "postgresql"` with `schema`, or `kind = "opensearch"` with `prefix`, and a
+  `connection` function instead of `path`.
+- **Paths** in the file are relative to the file.
+- **Trust:** the file is as trusted as code. It holds no secret, and neither does an argument: the functions get their
+  own credentials. Unknown keys are refused, so a password that is entered there fails instead of being ignored.
+- **Output:** the result is JSON on standard output, and each event is one line of JSON on standard error.
+- **Exit codes:** 0 for success, 1 for a refusal by a rule, 2 for a wrong call or file, 3 for a store that cannot be used,
+  and 4 for a failure in a function of the operator.
 
 ## SQLite schema 7
 
