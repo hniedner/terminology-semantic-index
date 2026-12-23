@@ -193,12 +193,19 @@ source_modules = [
     "terminology_semantic_index.identity",
     "terminology_semantic_index.index",
     "terminology_semantic_index.ingest",
+    "terminology_semantic_index.ranking",
     "terminology_semantic_index.records",
     "terminology_semantic_index.scoring",
     "terminology_semantic_index.sources",
     "terminology_semantic_index.storage",
 ]
 forbidden_modules = ["terminology_semantic_index.ncit"]
+
+[[tool.importlinter.contracts]]
+name = "The ranking rules do not depend on a store"
+type = "forbidden"
+source_modules = ["terminology_semantic_index.ranking"]
+forbidden_modules = ["sqlite3", "terminology_semantic_index.storage"]
 
 [tool.coverage.run]
 patch = ["subprocess"]

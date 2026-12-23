@@ -45,12 +45,12 @@ from .identity import require_complete
 from .identity import serving_identity
 from .ingest import SourceRecord
 from .ingest import SourceRelease
+from .ranking import PageQuery
 from .records import IndexManifest
 from .records import SearchHit
 from .records import StoredRecord
 from .records import is_manifest
 from .records import utc_now_iso
-from .scoring import PageQuery
 from .scoring import rank_page
 from .storage import FIELD_KINDS
 from .storage import SCHEMA_VERSION

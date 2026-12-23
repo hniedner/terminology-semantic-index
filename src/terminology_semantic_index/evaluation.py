@@ -11,8 +11,8 @@ from .evaluation_sets import require_distinct
 from .index import PageQuery
 from .index import evaluation_identity
 from .index import evaluation_next_step
+from .ranking import SEARCH_MODES
 from .records import utc_now_iso
-from .scoring import SEARCH_MODES
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
