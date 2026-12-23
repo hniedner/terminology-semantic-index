@@ -191,8 +191,9 @@ def test_a_payload_that_is_no_object_is_damage_and_its_text_is_not_shown() -> No
     for damaged in ('SENTINEL', '["SENTINEL"]', '{"n": NaN}', '{"n": 1e999}'):
         rows[RecordId('C1', SOURCE)] = replace(rows[RecordId('C1', SOURCE)], payload=damaged)
 
-        with pytest.raises(IndexStorageError, match=r'^A stored payload is damaged \(memory://m\)$'):
-            _ = index.get_record_snapshot('C1')
+        for operation in (lambda: index.get_record_snapshot('C1'), lambda: index.rebuild(build_id)):
+            with pytest.raises(IndexStorageError, match=r'^A stored payload is damaged \(memory://m\)$'):
+                _ = operation()
 
 
 def test_a_build_that_is_superseded_and_removed_while_it_is_read_raises() -> None:

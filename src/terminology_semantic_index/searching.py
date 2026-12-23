@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from .store import Filter
     from .store import Store
 
-__all__ = ['Query', 'find_page', 'find_record']
+__all__ = ['Query', 'find_page', 'find_record', 'read_payload']
 
 MAX_QUERY_LENGTH = 10_000
 # The owner-approved 64-word prefix bounds the work of a word search, not the vector input.
@@ -201,13 +201,13 @@ def _records(store: Store, manifest: Manifest, wanted: list[RecordId]) -> dict[R
         raise IndexStorageError('Stored records have an unknown source', location=store.location)
     return {
         record: Record(
-            key=record.key, source=record.source, release=releases[record.source], payload=_payload(store, payload)
+            key=record.key, source=record.source, release=releases[record.source], payload=read_payload(store, payload)
         )
         for record, payload in store.read(manifest.build_id, wanted).items()
     }
 
 
-def _payload(store: Store, document: str) -> dict[str, object]:
+def read_payload(store: Store, document: str) -> dict[str, object]:
     try:
         payload = read_json(document)
     except (ValueError, RecursionError):
