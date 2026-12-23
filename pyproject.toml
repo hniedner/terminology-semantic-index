@@ -202,7 +202,7 @@ source_modules = [
 forbidden_modules = ["terminology_semantic_index.ncit"]
 
 [[tool.importlinter.contracts]]
-name = "The ranking rules do not depend on a store"
+name = "The ranking rules do not depend on SQLite"
 type = "forbidden"
 source_modules = ["terminology_semantic_index.ranking"]
 forbidden_modules = ["sqlite3", "terminology_semantic_index.storage"]

@@ -74,6 +74,7 @@ class Candidates:
 
     ``keys`` are the records that match the filter, in order. ``records`` holds positions in ``keys``, and ``kinds``
     positions in the order of priority of the field kinds. A field without a word of the query has the lexical score 0.
+    Every key needs a field: a store that returns only some of the candidates is not supported yet.
     """
 
     keys: Sequence[str]
