@@ -288,7 +288,7 @@ class OpenSearchStore:
     def _create_catalog_index(self) -> None:
         self._require_server()
         try:
-            _ = self._create_index(f'{self._prefix}-catalog', {'index': _INDEX}, _CATALOG)
+            self._create_index(f'{self._prefix}-catalog', {'index': _INDEX}, _CATALOG)
         except RefusedRequestError as error:
             if error.kind == 'mapper_parsing_exception':
                 raise IndexCapabilityError(
@@ -296,18 +296,17 @@ class OpenSearchStore:
                 ) from None
             raise
 
-    def _create_index(self, name: str, settings: Json, mapping: Json) -> bool:
-        """Create the index with an alias for writes, or return False if there is one."""
+    def _create_index(self, name: str, settings: Json, mapping: Json) -> None:
+        """Create the index with an alias for writes, or leave the one that is there."""
         body: Json = {'settings': settings, 'mappings': mapping, 'aliases': {f'{name}-write': {}}}
         try:
             made = self._requests.ask('PUT', f'/{name}', body)
         except RefusedRequestError as error:
             if error.kind == 'resource_already_exists_exception':
-                return False
+                return
             raise
         if not part(made, 'shards_acknowledged'):
             raise IndexStorageError(f'{self.location}: the shard of a new index did not start in time')
-        return True
 
     # Building
 
@@ -336,32 +335,33 @@ class OpenSearchStore:
                 'vector': {'type': 'knn_vector', 'dimension': layout.dimensions},
             },
         }
-        if not self._create_index(name, settings, mapping) and self._meta(name).get('creation') != creation:
+        self._create_index(name, settings, mapping)
+        if part(self._mappings(name), '_meta', 'creation') != creation:
             raise IndexStateError(f'Build {build_id} exists already')
         # For each build, and not once for the collection, because an operator can change the server in between.
         self._require_abilities(name)
         self._failed.discard(build_id)  # from a write before the build existed
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
-        name = self._name(build_id)
         try:
             with self._build(build_id):
                 _, similarity = self._layout(build_id)
                 announced = {'role': 'write', 'records': len(rows), 'fields': sum(len(row.fields) for row in rows)}
                 # First and in a request of its own, so that `finish` misses every row that is not stored after it.
-                self._store(name, [(f'write-{uuid.uuid4().hex}', json.dumps(announced).encode())])
-                self._store(name, (document for row in rows for document in _documents(row, similarity)))
+                self._store(build_id, [(f'write-{uuid.uuid4().hex}', json.dumps(announced).encode())])
+                self._store(build_id, (document for row in rows for document in _documents(row, similarity)))
         except BaseException:
             # The server may know nothing of it, for example if there was no connection.
             self._failed.add(build_id)
             raise
 
-    def _store(self, name: str, documents: Iterable[tuple[str, bytes]]) -> None:
+    def _store(self, build_id: str, documents: Iterable[tuple[str, bytes]]) -> None:
+        name = self._name(build_id)
         try:
             self._requests.create_documents(f'{name}-write', documents)
         except RefusedRequestError as error:
             if error.kind == BLOCKED and self._is_finished(name):
-                raise IndexStateError('The build is finished, so it takes no more') from None
+                raise IndexStateError(f'Build {build_id} is finished, so it takes no more') from None
             raise
 
     def _is_finished(self, name: str) -> bool:
@@ -392,7 +392,7 @@ class OpenSearchStore:
             totals['write.fields'],
         ):
             raise IndexStorageError(f'Build {build_id} has lost rows before it was finished')
-        self._store(name, [('totals', json.dumps({'role': 'totals', 'stored': totals}).encode())])
+        self._store(build_id, [('totals', json.dumps({'role': 'totals', 'stored': totals}).encode())])
 
     def _refresh(self, name: str) -> None:
         """Make every row visible in every copy of the shard. One that is missing is later made from the others."""
@@ -444,20 +444,19 @@ class OpenSearchStore:
     def _exists(self, name: str) -> bool:
         """Whether an index is there, also if the server cannot say: then the failure that led here is what counts."""
         try:
-            _ = self._meta(name)
+            _ = self._mappings(name)
         except IndexStorageError as error:
             return not (isinstance(error, RefusedRequestError) and error.missing)
         return True
 
-    def _meta(self, name: str) -> Json:
-        """What the store wrote about an index when it was created."""
-        shown = self._requests.ask('GET', f'/{name}/_mapping')
-        return cast('Mapping[str, Json]', part(shown, name, 'mappings')).get('_meta', {})
+    def _mappings(self, name: str) -> object:
+        """How an index stores its documents, with what the store noted in `_meta` when it created it."""
+        return part(self._requests.ask('GET', f'/{name}/_mapping'), name, 'mappings')
 
     def _layout(self, build_id: str) -> tuple[int, str]:
         """The dimensions and the similarity of a build, which never change."""
         if build_id not in self._layouts:
-            meta = self._meta(self._name(build_id))
+            meta = part(self._mappings(self._name(build_id)), '_meta')
             self._layouts[build_id] = cast('int', part(meta, 'dimensions')), cast('str', part(meta, 'similarity'))
         return self._layouts[build_id]
 
@@ -485,9 +484,7 @@ class OpenSearchStore:
         for some in batched(ids, _READ):
             found = self._requests.ask('POST', f'/{name}/_mget?preference={name}', {'ids': some})
             for document in cast('list[Json]', part(found, 'docs')):
-                if 'error' in document:
-                    raise IndexStorageError(f'{self.location} could not read a document')
-                if part(document, 'found'):
+                if part(document, 'found'):  # which one that the server could not read lacks
                     yield cast('str', document['_id']), cast('Json', part(document, '_source', 'stored'))
 
     def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:

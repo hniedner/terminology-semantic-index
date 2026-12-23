@@ -322,7 +322,7 @@ def test_the_ranking_holds_the_window_and_only_the_major_version_of_the_server()
 # A server that cannot hold a collection.
 
 
-@pytest.mark.parametrize('number', ['2.19.0', '2.19.9', '3.0.0', '10.0.0'])
+@pytest.mark.parametrize('number', ['2.19.0', '2.19.9', '3.0.0-SNAPSHOT', '10.0.0'])
 def test_a_collection_is_created_on_a_server_that_can_hold_it(number: str) -> None:
     store = store_on(Pretended(version={**OPENSEARCH, 'number': number}))
     assert store.read_catalog() is None
@@ -461,6 +461,7 @@ def test_a_failure_of_the_caller_s_own_function_is_passed_on(operation: str) -> 
 UNUSABLE: dict[str, Answer] = {
     'page-of-a-proxy': (200, b'<html>please log in</html>'),
     'empty': (200, b''),
+    'a-list': (200, b'[]'),
     'unauthorized': (401, b'Unauthorized'),
     'unavailable': failure(503, 'cluster_block_exception'),
     'server-error': failure(500, 'null_pointer_exception'),
@@ -562,7 +563,7 @@ def test_a_creation_or_replacement_that_reaches_the_server_twice_is_no_conflict(
     assert store_on(pretended).read_catalog() == StoredCatalog(second, 'second')
     with pytest.raises(CatalogConflictError, match='changed since it was read'):
         _ = store.replace_catalog('third', first)
-    with pytest.raises(IndexStateError):
+    with pytest.raises(IndexStateError, match=f'{BUILD} exists already'):
         store.create(BUILD, layout())
 
 
@@ -575,18 +576,52 @@ def test_a_catalog_without_its_alias_is_damage_and_no_lost_race() -> None:
         _ = store_on(pretended).replace_catalog('second', version)
 
 
-@pytest.mark.parametrize('operation', ['_block/write', 'DELETE'])
+UNCONFIRMED: dict[str, tuple[Operation, str, Answer, str]] = {
+    'create': (
+        lambda store: store.create(OTHER_BUILD, layout()),
+        f'PUT /terms-{OTHER_BUILD}',
+        answer(200, {'acknowledged': True, 'shards_acknowledged': False}),
+        r'terms-\*: the shard of a new index did not start',
+    ),
+    'finish': (
+        lambda store: store.finish(BUILD),
+        '_block/write',
+        answer(200, {'acknowledged': False}),
+        r'terms-\* did not block writes',
+    ),
+    'remove': (
+        lambda store: store.remove(BUILD),
+        'DELETE',
+        answer(200, {'acknowledged': False}),
+        r'terms-\* did not delete a build',
+    ),
+    'replace_catalog': (
+        lambda store: store.replace_catalog('new', store.catalog_version()),
+        'PUT /terms-catalog-write/_doc',
+        answer(200, {'message': 'ok'}),
+        'lacks _seq_no',
+    ),
+    'write': (
+        lambda store: store.write(BUILD, SAMPLE),
+        '_bulk',
+        answer(200, {'items': []}),
+        r'terms-\* answered for 0 of 1 documents',
+    ),
+}
+
+
+@pytest.mark.parametrize('operation', UNCONFIRMED)
 def test_a_step_that_the_server_does_not_confirm_raises(operation: str) -> None:
+    run, request, unconfirmed, message = UNCONFIRMED[operation]
     pretended = Pretended()
     _ = prepared(pretended)
 
     def send(method: str, path: str, body: bytes | None) -> Answer:
         result = pretended.send(method, path, body)
-        return answer(200, {'acknowledged': False}) if operation in f'{method} {path}' else result
+        return unconfirmed if request in f'{method} {path}' else result
 
-    store = OpenSearchStore(send, 'terms')
-    with pytest.raises(IndexStorageError):
-        store.remove(BUILD) if operation == 'DELETE' else store.finish(BUILD)
+    with pytest.raises(IndexStorageError, match=message):
+        _ = run(OpenSearchStore(send, 'terms'))
 
 
 def test_a_search_without_words_still_notices_that_the_build_is_not_there() -> None:
@@ -805,6 +840,7 @@ def test_no_request_holds_a_wildcard_and_method_and_path_are_ascii() -> None:
 
     paths = [path for _, path, _ in pretended.sent]
     assert any('_bulk' in path for path in paths) and any('search' in path for path in paths)
+    assert {body for method, _, body in pretended.sent if method in {'GET', 'DELETE'}} == {None}
     for method, path, _ in pretended.sent:
         assert (method + path).isascii() and path.startswith('/'), (method, path)
         assert '*' not in path and '%2a' not in path.lower(), path
