@@ -33,7 +33,7 @@ def test_words_are_runs_of_letters_and_digits_without_case_and_single_latin_acce
     assert split_words(' '.join(words)) == tuple(words), 'a word does not split again'
 
 
-@pytest.mark.parametrize('text', ['Café', 'ΆΛΦΑ', 'йод', 'việt', 'Å'])
+@pytest.mark.parametrize('text', ['Café', 'ΆΛΦΑ', 'йод', 'việt', 'Å', 'ᾳ'])
 def test_a_text_has_the_same_words_however_its_accents_were_typed(text: str) -> None:
     forms = {split_words(unicodedata.normalize(form, text)) for form in ('NFC', 'NFD', 'NFKC')}
     assert len(forms) == 1
