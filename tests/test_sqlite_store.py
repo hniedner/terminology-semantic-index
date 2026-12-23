@@ -9,6 +9,7 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
+from functools import partial
 import math
 import multiprocessing
 import os
@@ -23,6 +24,7 @@ import traceback
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
+from typing import override
 
 import pytest
 
@@ -183,8 +185,8 @@ def newer_store(directory: Path) -> Path:
 
 
 OTHER_SCHEMAS = {
-    'older': (older_store, r'schema 6\b.*Build the index again from the source'),
-    'newer': (newer_store, rf'schema {SCHEMA_VERSION + 1}\b'),
+    'older': (older_store, rf'schema 6\b.* reads {SCHEMA_VERSION}\. Build the index again from the source$'),
+    'newer': (newer_store, rf'schema {SCHEMA_VERSION + 1}\b.*\. Install a newer version$'),
 }
 
 
@@ -521,7 +523,7 @@ def test_a_vector_that_is_not_finite_is_a_storage_error_in_a_dot_product_build(
     built(store, DAMAGE_SAMPLE, similarity='dot')
     non_finite(value)(store.path)
 
-    with pytest.raises(IndexStorageError):
+    with pytest.raises(IndexStorageError, match=r'^Stored vectors contain non-finite values \('):
         _ = SEARCHES[operation](store)
 
 
@@ -881,7 +883,7 @@ def test_a_field_that_its_index_lost_is_named_as_a_mismatch(tmp_path: Path) -> N
     built(store, DAMAGE_SAMPLE)
     row_without_entry('fields_plain', 'fields', GAMMA)(store.path)
 
-    with pytest.raises(IndexStorageError, match='^The search structures of the build do not match its rows'):
+    with pytest.raises(IndexStorageError, match=r'^The search structures of the build do not match its rows'):
         _ = SEARCHES['candidates'](store)
 
 
@@ -940,3 +942,44 @@ def test_an_older_sqlite_is_refused_by_number(monkeypatch: pytest.MonkeyPatch, t
 
     with pytest.raises(IndexCapabilityError, match=r'needs SQLite 3\.37\.2 or later; this Python uses 3\.37\.1$'):
         _ = SqliteStore(tmp_path)
+
+
+@pytest.mark.parametrize('operation', [CATALOG_READS['read_catalog'], held], ids=['read', 'lease'])
+def test_a_file_in_place_of_the_directory_is_named_as_an_unusable_directory(
+    tmp_path: Path, operation: Operation
+) -> None:
+    path = file_in_place(tmp_path)
+
+    with pytest.raises(IndexStorageError, match=r'^The data directory is not usable \('):
+        _ = operation(SqliteStore(path))
+
+
+def refusing_the_log_mode(code: int) -> Callable[..., sqlite3.Connection]:
+    """How SQLite answers when another process opens the new file at the same moment."""
+
+    class Refusing(sqlite3.Connection):
+        @override
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            if 'journal_mode' in sql:
+                error = sqlite3.OperationalError('refused')
+                error.sqlite_errorcode = code
+                raise error
+            return super().execute(sql, parameters)
+
+    return partial(sqlite3.connect, factory=Refusing)
+
+
+@pytest.mark.parametrize('code', [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_RECOVERY])
+def test_a_busy_file_does_not_stop_its_creation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    monkeypatch.setattr(sqlite3, 'connect', refusing_the_log_mode(code))
+
+    assert store.replace_catalog('{}', None) == store.catalog_version()
+
+
+def test_another_failure_of_a_new_file_is_a_storage_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    monkeypatch.setattr(sqlite3, 'connect', refusing_the_log_mode(sqlite3.SQLITE_IOERR))
+
+    with pytest.raises(IndexStorageError, match='refused'):
+        _ = store.replace_catalog('{}', None)

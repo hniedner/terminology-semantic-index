@@ -432,9 +432,9 @@ def _require_schema(conn: sqlite3.Connection) -> None:
     if not own:
         raise IndexStorageError('The file is a database of something else, not an index store')
     if version != SCHEMA_VERSION:
+        advice = 'Build the index again from the source' if version < SCHEMA_VERSION else 'Install a newer version'
         raise IndexCompatibilityError(
-            f'The file has schema {version}, and this version of the package reads {SCHEMA_VERSION}. '
-            'Build the index again from the source'
+            f'The file has schema {version}, and this version of the package reads {SCHEMA_VERSION}. {advice}'
         )
 
 
