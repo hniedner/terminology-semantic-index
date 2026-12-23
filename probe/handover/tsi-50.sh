@@ -1,0 +1,1 @@
+fail=0; for i in $(seq 50); do uv run --frozen --with pytest-xdist pytest -q -n 4 tests/test_store_contract.py tests/test_store_contract_catches.py > /tmp/tsi-50.out 2>&1 || { fail=$((fail+1)); cp /tmp/tsi-50.out /tmp/tsi-50.fail$i; }; done; echo "50 runs, $fail failed"; tail -1 /tmp/tsi-50.out

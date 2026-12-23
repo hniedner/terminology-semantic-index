@@ -1,0 +1,26 @@
+name: Probe
+on:
+  push:
+    branches: [probe/opensearch]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['2.19.0', '3.10.1']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rights
+        env:
+          ADMIN_PASSWORD: For-a-throwaway-Server-7
+        run: |
+          docker run -d --name os -p 9200:9200 -e discovery.type=single-node -e OPENSEARCH_INITIAL_ADMIN_PASSWORD="$ADMIN_PASSWORD" -e OPENSEARCH_JAVA_OPTS='-Xms2g -Xmx2g' "docker.io/opensearchproject/opensearch:${{ matrix.version }}" >/dev/null
+          timeout 180 bash -c 'until curl -skf -u "admin:$ADMIN_PASSWORD" https://127.0.0.1:9200/_cluster/health >/dev/null; do sleep 2; done'
+          pip install -q uv
+          uv run --frozen python probe/rights.py https://127.0.0.1:9200
