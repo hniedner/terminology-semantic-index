@@ -130,11 +130,9 @@ _FINISHED = (
 
 # Vectors of a cosine build are stored with the length 1, so its similarity is the dot product too. A vector of zeros
 # stays one, and has the product 0 with every other. `<#>` is the negative product, and faster than `<=>`.
-# The vector of the query is normalised in a subquery, which runs once. If a connection repeats a statement, PostgreSQL
-# can keep one plan for all vectors, and without the subquery that one would normalise the vector again for each row.
 _STORED = {'cosine': 'l2_normalize(v.embedding)', 'dot': 'v.embedding'}
 _COMPARED = {
-    'cosine': "coalesce(-(v.embedding <#> (SELECT l2_normalize(%s::vector))), 'NaN')::real",
+    'cosine': "coalesce(-(v.embedding <#> l2_normalize(%s::vector)), 'NaN')::real",
     'dot': "coalesce(-(v.embedding <#> %s::vector), 'NaN')::real",
 }
 # BM25 with the constants and the steps of `bm25` in SQLite, so both give the same number except for rounding.
@@ -235,6 +233,9 @@ class PostgresStore:
         with self._build(build, READ) as run:
             # The first table that `remove` drops. The snapshot is taken after the lock, by the first query.
             _ = run.run('LOCK TABLE {records} IN ACCESS SHARE MODE')
+            # If a connection repeats a statement, PostgreSQL can keep one plan for all values. That one normalises the
+            # vector of the query again for each row, and does not know how many records pass a filter.
+            _ = run.run('SET LOCAL plan_cache_mode = force_custom_plan')
             yield run
 
     # The catalog
