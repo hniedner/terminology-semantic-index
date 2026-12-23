@@ -479,12 +479,13 @@ the index is opened:
 | `rebuild` | build id | Manifest |
 | `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |
 | `evaluate` | build id, evaluation set | Report |
+| `compare` | build id, questions, `final` | Report on other rankings; nothing is stored |
 | `activate` | build id, keep | Manifest, and the builds that are not yet removed |
 | `rollback` | build id to leave | The same |
 | `discard_build` | build id | Nothing |
 | `load_source` | A path | Source configuration with its profile |
 | `read_pages`, `read_lines` | A source configuration, and the function `fetch`, or a file with its release version and, if known, its retrieval time | Release and records |
-| `load_set` | A path | Evaluation set |
+| `load_set`, `load_questions` | A path | Evaluation set, questions |
 
 **Rollback** names the build to leave, so that a repeated call is harmless:
 
@@ -508,7 +509,7 @@ sample update keeps the earlier of the two times, or none if one is missing.
 `python -P -m terminology_semantic_index` does the same where the command is not on the path; without `-P`, Python itself adds the current directory to the import
 path. The command contains no rules: each step is one call of the public API; `build`, `sample` and `evaluate` first
 read their files or pages with it. It uses only the standard library; vector
-search and an evaluation need NumPy.
+search, an evaluation and a comparison need NumPy.
 
 | Step | Further arguments | Uses | Result |
 | --- | --- | --- | --- |
@@ -522,6 +523,7 @@ search and an evaluation need NumPy.
 | `sample` | `--records`, `--release` and `--retrieved` as for `build` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
 | `rebuild` | build id | Connection, provider | The new build with its id |
 | `evaluate` | build id | Connection, provider | The report, also if it did not pass |
+| `compare` | build id, `--questions FILE`, `--final` | Connection, provider | The report on other rankings |
 
 ```toml
 format = 1
@@ -577,7 +579,7 @@ vector_weight = 0.45
 | --- | --- |
 | 0 | Success, also if superseded builds are not yet removed |
 | 1 | An unexpected error |
-| 2 | A wrong call, deployment file, source file or evaluation set |
+| 2 | A wrong call, deployment file, source file, evaluation set or file of questions |
 | 3 | A store that is missing, locked, damaged or of an unsupported schema, or a change that lost the race ten times |
 | 4 | A failure in a function of the operator |
 | 5 | A refusal by a rule, also of a record or page that does not fit, if no build is active, an evaluation did not pass or a mode cannot be served |

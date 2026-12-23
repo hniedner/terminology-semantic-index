@@ -29,7 +29,16 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from pathlib import Path
 
-__all__ = ['EvaluationSet', 'Floor', 'Judgment', 'load_set', 'read_set']
+__all__ = [
+    'EvaluationSet',
+    'Floor',
+    'Judgment',
+    'Questions',
+    'load_questions',
+    'load_set',
+    'read_questions',
+    'read_set',
+]
 
 FORMAT = 1
 
@@ -80,6 +89,15 @@ class EvaluationSet:
             _require_above_0(self.hybrid, 'floors.hybrid')
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Questions:
+    """Questions with the records to find, for a comparison. They hold no floors and are bound to no build."""
+
+    version: str
+    digest: str
+    judgments: tuple[Judgment, ...]
+
+
 def _require_above_0(floor: Floor, name: str) -> None:
     for part, least in (('hit_at_5', floor.hit_at_5), ('mrr_at_10', floor.mrr_at_10)):
         if least <= 0:
@@ -100,10 +118,7 @@ def read_set(content: bytes) -> EvaluationSet:
     source if there are several; a floor outside of 0 to 1, or of 0 in a set that is not ``test_only``, because such a
     floor lets everything pass; a model without a revision; and a ranking that is not an object of texts and numbers.
     """
-    try:
-        document = read_written_json(content.decode())
-    except (ValueError, RecursionError) as error:
-        raise EvaluationSetError(f'The file is not JSON in UTF-8 without repeated keys: {error}') from error
+    document = _document(content)
     version, test_only, releases, model, profile, ranking, floors, queries = _version_1(document)
     accepted = _releases(releases)
     vector, hybrid = _part(floors, 'floors', 'vector', 'hybrid')
@@ -121,11 +136,38 @@ def read_set(content: bytes) -> EvaluationSet:
     )
 
 
+def load_questions(path: Path) -> Questions:
+    """Read questions from their file. An ``OSError`` if the file cannot be read."""
+    return read_questions(path.read_bytes())
+
+
+def read_questions(content: bytes) -> Questions:
+    """Read questions from the bytes of their file, or raise ``EvaluationSetError``.
+
+    The file has exactly the keys ``format``, ``version``, ``sources`` and ``queries``. The queries are those of an
+    evaluation set, and ``sources`` lists the sources of their records.
+    """
+    version, sources, queries = _of_format_1(_document(content), 'version', 'sources', 'queries')
+    named = tuple(_text(source, 'A name in sources') for source in _entries(sources, 'sources'))
+    if len(set(named)) != len(named):
+        raise EvaluationSetError('sources names a source twice')
+    return Questions(
+        version=_text(version, 'version'),
+        digest=hashlib.sha256(content).hexdigest(),
+        judgments=_judgments(queries, named),
+    )
+
+
+def _document(content: bytes) -> object:
+    try:
+        return read_written_json(content.decode())
+    except (ValueError, RecursionError) as error:
+        raise EvaluationSetError(f'The file is not JSON in UTF-8 without repeated keys: {error}') from error
+
+
 def _version_1(document: object) -> list[object]:
-    number, *parts = _part(
+    return _of_format_1(
         document,
-        'The set',
-        'format',
         'version',
         'test_only',
         'releases',
@@ -135,6 +177,10 @@ def _version_1(document: object) -> list[object]:
         'floors',
         'queries',
     )
+
+
+def _of_format_1(document: object, *keys: str) -> list[object]:
+    number, *parts = _part(document, 'The set', 'format', *keys)
     if type(number) is not int or number != FORMAT:
         raise EvaluationSetError(f'The set has the format {number!r}; this version of the package reads {FORMAT}')
     return parts
@@ -259,5 +305,5 @@ def _record(value: object, name: str, sources: tuple[str, ...]) -> RecordId:
         return RecordId(_text(value, name), next(iter(sources)))
     source, key = _part(value, name, 'source', 'key')
     if source not in sources:
-        raise EvaluationSetError(f'{name} names a source that releases does not have')
+        raise EvaluationSetError(f'{name} names a source that the file does not list')
     return RecordId(_text(key, name), _text(source, name))

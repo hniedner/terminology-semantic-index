@@ -195,6 +195,56 @@ passes if vector and hybrid search both reach their floors and every expected re
 Floors are your engineering judgement against regressions. They do not prove that the answers are right for a clinical or any
 other purpose.
 
+## Comparing rankings
+
+An evaluation protects what you have. A comparison asks whether other weights, or one of the two searches alone, would find more on your
+terminology. It stores nothing and admits nothing.
+
+`index.compare(build_id, load_questions(path))` and [`tsi compare`](command.md#steps) take a file with questions of your users
+and the records that answer them:
+
+```json
+{
+  "format": 1,
+  "version": "colours-questions-1",
+  "sources": ["colours"],
+  "queries": [{"query": "colour of grass", "category": "typed by users", "expected": ["G"]}]
+}
+```
+
+**What is compared,** all on one build: words alone (`lexical`), the vector alone (`vector`), weights of the words from 0.1 to 0.9
+(`weighted-0.1` and so on), the ranking of the index (`index`), and [reciprocal rank
+fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciprocal-rank`). The last one exists only here.
+
+**Two halves.** One half of the questions chooses the ranking with the highest `mrr_at_10`, and gives numbers for every ranking. The other
+half is set aside, and nothing is ranked or embedded for it. With `final=True` it scores the ranking of the index, the chosen one and the
+three without weights, each with its difference to that of the index and a 95 % interval. `better` is true only if the whole interval of the
+chosen one is above 0. **Look at it once.** After you changed something because of it, these questions are no longer new.
+
+Questions that share an expected record are always in the same half, and the smallest record by key and source of such a group decides in
+which. So the halves are the same in every run and for every build. A record can be in the other half with another file, so do not choose
+with one file and confirm with another.
+
+**How to read the report:**
+
+- **`exact`** counts questions that equal a name of the build. Every ranking puts those records first, so they are left out. **`skipped`** counts
+  questions without an expected record in the build.
+- **`shared_words` and `other_words`** split the questions: do all their words occur in one text of an expected record? Questions that were
+  made from the texts of a terminology favour the words.
+- **`window`** names the limit of a store such as OpenSearch. All rankings are then made from the records inside of it.
+- **`answers`** holds the rank of each question. A question has only the answers that your file names, so the numbers are too low if other
+  records are right too.
+
+**Two models or stores:** make a build with each, compare both with the same file, and give the two reports to
+`difference` from `terminology_semantic_index.comparison`. It returns the difference with its interval. Choosing between them on the half that was set
+aside is a look at it too: `part='chosen_on'` keeps it for later. `left_out` counts the questions that only one report measured. For two profiles
+this number can be large, and then the difference says little: a question that equals a name under one of them is `exact` there, and drops out.
+
+**Before you start:** questions about a few hundred different records are needed before an interval says much. `groups` counts what is independent in each half: questions
+that share a record are one group. With fewer than 10 groups `better` is always false, because such an interval is too narrow. A record that very many questions name makes one large group and
+unequal halves. A run searches the store for each question and keeps
+nothing until its end, so try it with a few questions first.
+
 ## Search
 
 - **`search_page`** takes the query, a `limit`, an `offset`, a `mode` (`lexical`, `vector` or `hybrid`), a `condition` and a
@@ -309,8 +359,8 @@ data:
 | `NoActiveIndexError` | No build is active. Before the first build there is no collection, which is an `IndexStorageError` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |
-| `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build |
-| `EvaluationSetError` | The file of an evaluation set is wrong. Also a `ValueError` |
+| `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build. From a comparison: too few questions, or two reports that do not fit together |
+| `EvaluationSetError` | The file of an evaluation set or of questions is wrong. Also a `ValueError` |
 | `ConfigurationError` | A source file is wrong, or lacks what a step needs. Also a `ValueError` |
 | `IngestError` | A record or a page of a source does not fit. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
