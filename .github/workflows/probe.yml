@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [opensearch_requests-1, opensearch_requests-2, opensearch_search, opensearch_store-1, opensearch_store-2, opensearch_store-3, opensearch_store-4, opensearch_store-5, opensearch_store-6]
+        part: [one]
     services:
       opensearch:
         image: docker.io/opensearchproject/opensearch:3.10.1
@@ -33,9 +33,7 @@ jobs:
           curl -s -X PUT localhost:9200/_cluster/settings -H 'Content-Type: application/json' -d '{"persistent":{"cluster.max_shards_per_node":20000}}'; echo
           cat probe/mm.toml >> pyproject.toml
           M="uv run --frozen --with mutmut==3.10.0 mutmut"
-          names() { python3 probe/names.py "$PART"; }
-          date
-          timeout 6600 $M run --max-children 4 $(names) > run.txt 2>&1; echo "exit $?"; date
-          tr '\r' '\n' < run.txt | tail -5 | cut -c1-300
-          $M results > results.txt 2>&1; grep -v ': not checked' results.txt | sed 's/.*: //' | sort | uniq -c
-          grep -E ': (survived|no tests|timeout|suspicious)' results.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
+          N='terminology_semantic_index.opensearch_requests.x__parsed__mutmut_'
+          date; $M run --max-children 4 "$N*" > run.txt 2>&1; date; tr '\r' '\n' < run.txt | grep -E "x__parsed|passed|failed" | tail -20
+          cd mutants && for i in 1 2 3; do MUTANT_UNDER_TEST="${N}17" uv run --frozen pytest -q -x --tb=short -p no:randomly tests/test_opensearch_requests.py tests/test_opensearch_store.py tests/test_index_opensearch.py 2>&1 | tail -40 | cut -c1-300; done
+          curl -s 'localhost:9200/_cat/indices?h=index' | wc -l; curl -s 'localhost:9200/_cluster/stats?filter_path=indices.count,indices.shards.total'; docker ps -q | head -1 | xargs docker logs 2>&1 | grep -E "WARN|ERROR" | tail -5 | cut -c1-300
