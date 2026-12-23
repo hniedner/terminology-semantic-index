@@ -27,6 +27,7 @@ dev = [
     "actionlint-py>=1.7.12",
     "basedpyright>=1.29",
     "diff-cover>=11",
+    "hypothesis>=6.150",
     "import-linter>=2.18",
     "numpy>=2.5,<3",
     "pre-commit>=4.7",

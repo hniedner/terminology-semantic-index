@@ -4,6 +4,7 @@ __pycache__/
 .coverage
 .coverage.*
 coverage.xml
+.hypothesis/
 .import_linter_cache/
 .pytest_cache/
 .ruff_cache/
