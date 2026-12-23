@@ -376,22 +376,6 @@ class SqliteStore:
                     attributes=_attributes(conn, build, number),
                 )
 
-    def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
-        with self._read(build_id) as (conn, build):
-            (dimensions,) = cast('tuple[int]', _row(conn, 'SELECT dimensions FROM builds WHERE id = ?', (build,)))
-            rows = cast(
-                'Iterable[tuple[str, str, int, str, bytes]]',
-                conn.execute(
-                    'SELECT r.key, r.source, f.kind, f.text, substr(v.vector, f.slot * :size + 1, :size) '
-                    'FROM records r CROSS JOIN vectors v ON v.record = r.id '
-                    'CROSS JOIN fields f ON f.build = r.build AND f.record = r.id '
-                    'WHERE r.build = :build AND f.slot IS NOT NULL ORDER BY r.key, r.source, f.position',
-                    {'build': build, 'size': 4 * dimensions},
-                ),
-            )
-            for key, source, kind, text, vector in rows:
-                yield RecordId(key, source), kind, text, vector
-
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         with self._read(build_id) as (conn, build):
             passes, values = _condition(build, condition)

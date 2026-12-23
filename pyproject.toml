@@ -204,7 +204,6 @@ source_modules = [
     "terminology_semantic_index.errors",
     "terminology_semantic_index.evaluation",
     "terminology_semantic_index.evaluation_sets",
-    "terminology_semantic_index.exporting",
     "terminology_semantic_index.fusion",
     "terminology_semantic_index.ingest",
     "terminology_semantic_index.opensearch_requests",

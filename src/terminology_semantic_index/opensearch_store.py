@@ -7,7 +7,6 @@ from contextlib import nullcontext
 from itertools import batched
 import json
 import re
-import struct
 from typing import TYPE_CHECKING
 from typing import cast
 import uuid
@@ -70,10 +69,6 @@ WINDOW = 1000
 # Documents in one answer: of a search the most that the server gives by default, and of whole records fewer.
 _FOUND = 10_000
 _READ = 500
-# Records at a time whose vectors are read, which are the largest part of an answer.
-_EMBEDDED = 100
-# The vectors are not in `_source`, and only a script gives them back on every supported version.
-_VECTOR = {'vector': {'script': {'lang': 'painless', 'source': "doc['vector'].value"}}}
 _CONFLICT = 409
 # How the server refuses a search with a script, by a setting for scripts or for expensive queries.
 _NO_SCRIPT = 400
@@ -506,20 +501,6 @@ class OpenSearchStore:
         body: Json = {'query': all_of([_role('record')]), 'sort': ['record'], '_source': ['stored']}
         with self._build(build_id):
             yield from map(_record, self._hits(self._name(build_id), body, _READ))
-
-    def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
-        name = self._name(build_id)
-        scan: Json = {'query': all_of([_role('record')]), 'sort': ['record'], '_source': ['stored']}
-        with self._build(build_id):
-            for hits in batched(self._hits(name, scan, _EMBEDDED), _EMBEDDED):
-                rows = {row.id: row for row in map(_record, hits)}
-                clauses = [one_of('record', map(record_text, rows)), {'exists': {'field': 'vector'}}]
-                asked: Json = {'query': all_of(clauses), 'sort': [*SCORED], 'script_fields': _VECTOR}
-                for hit in self._hits(name, asked, _READ):
-                    text, position, kind, _ = _place(hit)
-                    [numbers] = cast('list[list[float]]', part(hit, 'fields', 'vector'))
-                    vector = struct.pack(f'<{len(numbers)}f', *numbers)
-                    yield record_id(text), kind, rows[record_id(text)].fields[position].text, vector
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         clauses: list[Json] = [{'term': {'name': digest(name)}}, *passing(condition)]

@@ -228,7 +228,6 @@ READS: dict[str, tuple[Read, object]] = {
     'words': (lambda store, build: hits(store, 'alpha', build=build), []),
     'candidates': (lambda store, build: table(store, ['alpha'], build=build), []),
     'total': (lambda store, build: store.total(build, None, None, ALL), 0),
-    'embedded': (lambda store, build: list(store.embedded(build)), []),
 }
 
 SAMPLE = (
@@ -740,7 +739,6 @@ def no_result_is_cut_without_a_word(subject: Subject) -> None:
 
     assert len(store.exact(BUILD, 'n', ALL)) == CUT
     assert len(list(store.scan(BUILD))) == CUT
-    assert [one[0] for one in store.embedded(BUILD)] == [rid(f'K{one:05}') for one in range(CUT)]
     assert store.counts(BUILD) == Counts(records=CUT, fields=CUT, vectors=CUT)
     for words, name in ((['apple'], None), (None, 'n'), (None, None)):
         assert store.total(BUILD, words, name, ALL) == CUT, (words, name)
@@ -1148,76 +1146,6 @@ def the_text_null_is_a_text_like_any_other(subject: Subject) -> None:
         assert {one} <= finds(store, one) <= set(NULLS), one
         assert [found.key for found in store.candidates(BUILD, [], pack(ALIGNED), condition).records] == [one]
         assert store.total(BUILD, None, None, Filter(none_of={'status': (one,)})) == len(NULLS), one
-
-
-# The vectors of a build.
-
-
-@check
-def embedded_gives_the_fields_with_a_vector_in_their_order(subject: Subject) -> None:
-    fields = (
-        cell(' Text\r\n\twith "quotes" ', kind=2, searched=False),
-        cell('no vector', kind=0, vector=None),
-        cell(unicodedata.normalize('NFD', 'Café'), kind=0, searched=False, name='café', vector=ACROSS),
-        cell('second of kind 2', kind=2, vector=(0.0, 0.0, 1.0)),
-        cell('again', kind=1),
-    )
-    rows = (record('K2', cell('other')), record('K1', *fields), record('K0', cell(vector=None)))
-
-    store = filled(subject, *rows, similarity='dot')
-
-    expected = [(rid('K1'), one.kind, one.text, one.vector) for one in fields if one.vector is not None]
-    assert list(store.embedded(BUILD)) == [*expected, (rid('K2'), 0, 'other', pack(ALIGNED))]
-
-
-@check
-def embedded_is_in_the_order_of_record_id_by_code_point(subject: Subject) -> None:
-    ids = [rid(key) for key in ('B', 'a', 'A10', 'A9', '_', 'é', 'z', '\uffff', '\U00010000', 'a1')]
-    ids += [rid('a', 'z'), rid('a!', 'a')]
-
-    store = filled(subject, *(record(one.key, source=one.source) for one in ids))
-
-    assert [(found.key, found.source) for found, *_ in store.embedded(BUILD)] == sorted(ids)
-
-
-# Lengths other than 1, numbers that a shorter number format would round, and a vector of zeros.
-WRITTEN = ((0.1, 0.2, 0.3), (-3.0, 4.0, -12.0), (1 / 3, 1e-7, 1234567.0), (0.0, 0.0, 0.0))
-
-
-def embedded_vectors(subject: Subject, similarity: Similarity) -> list[bytes]:
-    """The vectors of one record for each of ``WRITTEN``, as ``embedded`` gives them."""
-    rows = [record(f'K{at}', cell(vector=vector)) for at, vector in enumerate(WRITTEN)]
-    return [vector for *_, vector in filled(subject, *rows, similarity=similarity).embedded(BUILD)]
-
-
-@check
-def embedded_gives_the_vectors_of_a_dot_build_as_written(subject: Subject) -> None:
-    assert embedded_vectors(subject, 'dot') == [pack(vector) for vector in WRITTEN]
-
-
-def direction(vector: bytes) -> list[float]:
-    numbers = np.frombuffer(vector, dtype='<f4').astype(np.float64)
-    length = float(np.linalg.norm(numbers))
-    return (numbers / length if length else numbers).tolist()
-
-
-@check
-def embedded_keeps_the_direction_of_the_vectors_of_a_cosine_build(subject: Subject) -> None:
-    """The store may change the length of a vector. A vector of zeros stays one."""
-    found = embedded_vectors(subject, 'cosine')
-
-    assert [len(vector) for vector in found] == [12] * len(WRITTEN)
-    for got, written in zip(found, WRITTEN, strict=True):
-        assert direction(got) == pytest.approx(direction(pack(written)), abs=1e-6, rel=0), written
-
-
-@check
-def embedded_gives_several_hundred_fields_of_a_record(subject: Subject) -> None:
-    fields = tuple(cell(f'w{at}', kind=at % 3, vector=(1.0, float(at), 0.0)) for at in range(300))
-
-    store = filled(subject, record('K1', *fields), similarity='dot')
-
-    assert list(store.embedded(BUILD)) == [(rid('K1'), one.kind, one.text, one.vector) for one in fields]
 
 
 # Candidates.
