@@ -30,6 +30,8 @@ from .catalog import record_report
 from .catalog import rollback
 from .catalog import start
 from .collection import Collection
+from .comparison import Measured
+from .comparison import compare_rankings
 from .entries import prepare
 from .errors import IndexBuildError
 from .errors import IndexCapabilityError
@@ -74,6 +76,7 @@ if TYPE_CHECKING:
     from .embeddings import EmbeddingProvider
     from .entries import Entry
     from .evaluation_sets import EvaluationSet
+    from .evaluation_sets import Questions
     from .fusion import Mode
     from .ingest import SourceRecord
     from .ingest import SourceRelease
@@ -412,13 +415,34 @@ class SemanticIndex:
         build, ranking = find_complete(self._collection.read(), build_id), self._identity
         self._require_model_of(build.manifest)
         require_same_binding(judged, build.manifest, ranking)
-        held = self._read(build, lambda: self.store.read(build_id, expected_records(judged)))
+        held = self._read(build, lambda: self.store.read(build_id, expected_records(judged.judgments)))
         report = report_of(judged, build.manifest, ranking, held, partial(self._answered, build_id))
-        if self._identity != ranking:
-            raise IndexStateError('The ranking changed during the evaluation; repeat it')
+        self._require_same_ranking(ranking)
         if judged.test_only and build.manifest.kind == 'production':
             return report
         return self._recorded(build_id, ranking, report, judged.version)
+
+    def _require_same_ranking(self, ranking: str) -> None:
+        if self._identity != ranking:
+            raise IndexStateError('The ranking changed during the evaluation; repeat it')
+
+    def compare(self, build_id: str, questions: Questions, *, final: bool = False) -> dict[str, object]:
+        """Measure other weights, each score alone and reciprocal rank fusion on a complete build. Stores nothing.
+
+        Half of the questions choose the best ranking. The other half is not searched unless ``final`` is true, and then
+        says whether the chosen one is better than that of this index, with an interval. Look at it once: after that no
+        questions are left that are new. ``comparison.difference`` compares the reports of two builds.
+
+        ``IndexEvaluationError`` with the code ``too_few_questions`` if a half that is needed has none.
+        """
+        provider = self._require_provider()
+        _ = load_numpy()
+        build, ranking = find_complete(self._collection.read(), build_id), self._identity
+        self._require_model_of(build.manifest)
+        measured = Measured(self.store, build.manifest, self.ranking, provider)
+        report = self._read(build, lambda: compare_rankings(measured, questions, final=final))
+        self._require_same_ranking(ranking)
+        return report
 
     def _answered(self, build_id: str, mode: Mode, query: str) -> list[RecordId]:
         page = self.search_build(build_id, query, limit=DEPTH, mode=mode)

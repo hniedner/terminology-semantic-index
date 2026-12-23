@@ -195,6 +195,48 @@ passes if vector and hybrid search both reach their floors and every expected re
 Floors are your engineering judgement against regressions. They do not prove that the answers are right for a clinical or any
 other purpose.
 
+## Comparing rankings
+
+An evaluation protects what you have. A comparison asks whether other weights, or one of the two searches alone, would find more on your
+terminology. It stores nothing and admits nothing.
+
+`index.compare(build_id, load_questions(path))` and [`tsi compare`](command.md#steps) take a file with questions of your users
+and the records that answer them:
+
+```json
+{
+  "format": 1,
+  "version": "colours-questions-1",
+  "sources": ["colours"],
+  "queries": [{"query": "colour of grass", "category": "typed by users", "expected": ["G"]}]
+}
+```
+
+**What is compared,** all on one build: words alone (`lexical`), the vector alone (`vector`), weights of the words from 0.1 to 0.9
+(`weighted-0.1` and so on), the ranking of the index (`index`), and [reciprocal rank
+fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciprocal-rank`). The last one exists only here.
+
+**Two halves.** One half of the questions chooses the ranking with the highest `mrr_at_10`, and gives numbers for every ranking. The other
+half is set aside, and is not even searched. With `final=True` it says how much the chosen ranking differs from that of the index,
+with a 95 % interval, and `better` is true only if the whole interval is above 0. **Look at it once.** After you changed something because of it,
+these questions are no longer new. A question belongs to a half by its first expected record, so the halves are the same in every run.
+
+**How to read the report:**
+
+- **`exact`** counts questions that equal a name of the build. Every ranking puts those records first, so they are left out. **`skipped`** counts
+  questions without an expected record in the build.
+- **`shared_words` and `other_words`** split the questions: do all their words occur in one text of an expected record? Questions that were
+  made from the texts of a terminology favour the words.
+- **`window`** names the limit of a store such as OpenSearch. All rankings are then made from the records inside of it.
+- **`answers`** holds the rank of each question. A question has only the answers that your file names, so the numbers are too low if other
+  records are right too.
+
+**Two models, stores or profiles:** make a build with each, compare both with the same file, and give the two reports to
+`difference` from `terminology_semantic_index.comparison`. It returns the difference with its interval. Choosing between them on the half that was set
+aside is a look at it too: `part='chosen_on'` keeps it for later.
+
+A few hundred questions are needed before an interval says much. With two halves of 50, only large differences show.
+
 ## Search
 
 - **`search_page`** takes the query, a `limit`, an `offset`, a `mode` (`lexical`, `vector` or `hybrid`), a `condition` and a
