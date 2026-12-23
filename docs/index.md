@@ -219,10 +219,13 @@ and the records that answer them:
 fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciprocal-rank`). The last one exists only here.
 
 **Two halves.** One half of the questions chooses the ranking with the highest `mrr_at_10`, and gives numbers for every ranking. The other
-half is set aside, and nothing is ranked or embedded for it. With `final=True` it says how much the chosen ranking differs from that of the index,
-with a 95 % interval, and `better` is true only if the whole interval is above 0. **Look at it once.** After you changed something because of it,
-these questions are no longer new. Questions that share an expected record are always in the same half, and the smallest record by key and source of
-such a group decides in which. So the halves are the same in every run and for every build, but a record can be in the other half with another file: do not choose with one file and confirm with another.
+half is set aside, and nothing is ranked or embedded for it. With `final=True` it scores the ranking of the index, the chosen one and the
+three without weights, each with its difference to that of the index and a 95 % interval. `better` is true only if the whole interval of the
+chosen one is above 0. **Look at it once.** After you changed something because of it, these questions are no longer new.
+
+Questions that share an expected record are always in the same half, and the smallest record by key and source of such a group decides in
+which. So the halves are the same in every run and for every build. A record can be in the other half with another file, so do not choose
+with one file and confirm with another.
 
 **How to read the report:**
 
