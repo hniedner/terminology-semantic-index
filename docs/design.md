@@ -29,7 +29,8 @@ The API is synchronous in 1.0.0. An asynchronous caller runs a call in a thread.
 - **Build:** the records of one release of each source, with their texts and vectors. Its rows never
   change after completion.
 - **Catalog:** one small document for each collection. It lists every build with its state, manifest,
-  evaluation reports and the number of its last activation, and names the active build.
+  evaluation reports, the number of its last activation and a mark if a rollback withdrew it, and names the active
+  build.
 - **Record:** a source and a key. A record has several **fields**; each is one text of one kind.
 - **Admitted:** a production build that passed an evaluation with the ranking in use. The catalog keeps
   for each ranking the latest report and, once the build has been activated, one passing report. That passing report
@@ -48,8 +49,9 @@ nobody else replaced it since it was read. Every step of a build's life is one s
 | Start | Adds the build as `building` | The build would hold other sources than the builds in the list. A collection without builds has no sources yet |
 | Complete | `building` becomes `complete`, with the counts | The build was discarded meanwhile |
 | Record an evaluation | Stores the report as the latest one for its ranking | The build is gone, or the report names another build |
-| Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today. A rollback supersedes none | The build is not complete or not admitted |
-| Discard | A build that is `building`, or complete and not kept, becomes `discarded` | The build is active or kept for rollback |
+| Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today. | The build is not complete or not admitted |
+| Roll back | Marks the active build as withdrawn and names the one that was active before | The build to leave is not active, or no other build was ever active |
+| Discard | A build that is `building`, withdrawn, or complete and not kept, becomes `discarded` | The build is active or kept for rollback |
 | Remove | Drops a `superseded` or `discarded` build from the list | Its rows are not deleted yet |
 
 - **A lost race:** the engine reads the catalog again and repeats the step with all its checks, at most ten times;
@@ -419,35 +421,43 @@ the index is opened:
 | Operation | Arguments | Result |
 | --- | --- | --- |
 | `get_active_manifest` | | Manifest, or nothing |
-| `verify_active` | | Manifest and the modes this index can serve |
-| `get_record_snapshot` | key, source | Manifest and record |
+| `verify_active` | pin | Manifest and the modes this index can serve |
+| `get_record_snapshot` | key, source, pin | Manifest and record |
 | `search_page` | query, limit, mode, offset, filter, pin | Page: hits, total, window, manifest |
 | `search_build` | build id, query, limit, mode, filter | Page |
-| `list_builds` | | Every build with state, start, last activation, reports and, if known, whether its builder is dead |
+| `list_builds` | | Every build with state, start, last activation, reports, whether it is admitted under the ranking of this index and, if known, whether its builder is dead |
 | `build` | records, releases, profile, kind | Manifest |
 | `rebuild` | build id | Manifest |
-| `upsert_records` | records, releases, profile | Manifest of the active sample |
+| `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |
 | `evaluate` | build id, evaluation set | Report |
 | `activate` | build id, keep | Manifest, and the builds that are not yet removed |
 | `rollback` | build id to leave | The same |
 | `discard_build` | build id | Nothing |
 | `load_source`, `read_pages`, `read_lines` | A configuration, and a request function or a file | Release and records |
+| `load_set` | A file | Evaluation set |
 
-**Rollback** activates the build that was active before the one it leaves. It names the build to leave, so that a
-repeated call is harmless: if that build was already left, it reports the active build and changes nothing, and if
-another build is active, it is refused. It supersedes no build; the next activation tidies up.
+**Rollback** names the build to leave, so that a repeated call is harmless:
+
+- If that build is active, it is marked as withdrawn, and the build that was activated last among those that are
+  complete and not withdrawn becomes active. If there is none, the rollback is refused.
+- If that build is already withdrawn, the call reports the active build and changes nothing.
+- Otherwise the call is refused.
+
+A withdrawn build does not count for `keep`, is not chosen by a pin of releases and can be discarded. `activate`
+removes the mark. A rollback supersedes no build; the next activation tidies up.
 
 **Retrieval time:** each release in a manifest has the time at which its reading began. The reader sets it, a caller with
 their own records can state it, and a rebuild copies it. It is one value for a release, not one for a record: a
 build holds a pinned release, whose content does not change while it is read. The start is the honest value, because
 it never claims a later state than was read. For a file, the caller states the time; without it, the release has none. A
-sample update keeps the earlier of the two times.
+sample update keeps the earlier of the two times, or none if one is missing.
 
 ## Command for operators
 
 `terminology-semantic-index <step> deployment.toml` runs one step. `python -P -m terminology_semantic_index` does the
 same where the command is not on the path; without `-P`, Python itself adds the current directory to the import
-path. The command contains no rules: each step is one call of the public API. It uses only the standard library; vector
+path. The command contains no rules: each step is one call of the public API; `build`, `sample` and `evaluate` first
+read their files or pages with it. It uses only the standard library; vector
 search and an evaluation need NumPy.
 
 | Step | Further arguments | Uses | Result |
@@ -457,8 +467,8 @@ search and an evaluation need NumPy.
 | `activate` | build id, `--keep N` | Connection | The active build, and builds that are not yet removed |
 | `rollback` | id of the build to leave | Connection | The same |
 | `discard` | build id | Connection | The discarded build |
-| `build` | `--sample`; `--records SOURCE=FILE` and `--release SOURCE=VERSION` for files | Connection, provider, request function without files | The new build with its id, for the next steps |
-| `sample` | a file with records, `--release VERSION` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
+| `build` | `--sample`; for files `--records SOURCE=FILE`, `--release SOURCE=VERSION` and `--retrieved SOURCE=TIME` | Connection, provider; the request function for each source without a file | The new build with its id, for the next steps |
+| `sample` | `--records`, `--release` and `--retrieved` as for `build` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
 | `rebuild` | build id | Connection, provider | The new build with its id |
 | `evaluate` | build id | Connection, provider | The report, also if it did not pass |
 
@@ -491,6 +501,7 @@ vector_weight = 0.45
 - **Ranking:** the application must open the index with the ranking of the file, or it refuses the build that was
   activated here. After a change of ranking, evaluate the kept builds under it as well, before the new one is
   activated; otherwise a rollback is refused.
+- **Sources in arguments:** the part `SOURCE=` can be left out if the file names one source.
 - **Paths** in the file are relative to the file, and paths in arguments to the current directory.
 - **Trust:** the file is as trusted as code. It holds no secret, and neither does an argument: the functions get their
   own credentials. Unknown keys are refused, so a password that is entered there fails instead of being ignored. The
@@ -505,9 +516,10 @@ vector_weight = 0.45
 | 0 | Success, also if superseded builds are not yet removed |
 | 1 | An unexpected error |
 | 2 | A wrong call or a wrong file |
-| 3 | A store that is missing, locked or damaged, or a change that lost the race ten times |
+| 3 | A store that is missing, locked, damaged or of an unsupported schema, or a change that lost the race ten times |
 | 4 | A failure in a function of the operator |
-| 5 | A refusal by a rule, also if no build is active or an evaluation did not pass |
+| 5 | A refusal by a rule, also if no build is active, an evaluation did not pass or NumPy is missing for the mode |
+| 130 | An interrupt from the keyboard |
 
 ## SQLite schema 7
 
