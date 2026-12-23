@@ -376,7 +376,9 @@ def encode(catalog: Catalog) -> str:
     try:
         document = json.dumps({'format': FORMAT, **asdict(catalog)}, sort_keys=True)
         _ = decode(document)
-    except (IndexStorageError, RecursionError) as error:
+    except RecursionError as error:
+        raise IndexBuildError('A report is nested too deeply to be stored') from error
+    except IndexStorageError as error:
         raise IndexBuildError('The changed catalog contradicts itself and is not stored') from error
     return document
 

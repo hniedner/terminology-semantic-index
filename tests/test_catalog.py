@@ -1085,6 +1085,7 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         (('active',), A),  # B was activated later
         (('active',), None),
         (('builds', A, 'activation'), 4),  # the number of B after the rollback
+        (('builds', A, 'activation'), 3),  # the number of C, which is not the last one
         (('builds', A, 'passing', R1, 'passed'), False),
         (('builds', B, 'manifest', 'counts'), None),
         (('builds', B, 'manifest', 'embedding'), None),
@@ -1112,7 +1113,8 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         'number-zero',
         'active-is-not-the-last',
         'nothing-active',
-        'number-twice',
+        'last-number-twice',
+        'earlier-number-twice',
         'passing-report-that-failed',
         'complete-without-counts',
         'complete-without-embedding',

@@ -165,6 +165,16 @@ def assert_consistent(catalog: Catalog) -> None:
     assert len({frozenset(release.source for release in begun.releases) for begun in held}) <= 1
 
 
+def assert_last_activation_serves(catalog: Catalog) -> None:
+    """A rollback is an activation too. A pin finds also the builds that are not active any more, or withdrawn."""
+    if catalog.active is not None:
+        last = max(build.activation or 0 for build in catalog.builds.values())
+        assert catalog.builds[catalog.active].activation == last
+    for key, build in catalog.builds.items():
+        if build.state == 'complete' and build.activation is not None:
+            assert choose(catalog, Pin(build_id=key)) == build
+
+
 def assert_history(before: Build, after: Build) -> None:
     """An admission is never lost, and a build that was dropped does not come back."""
     assert before.passing.keys() <= after.passing.keys()
@@ -184,6 +194,7 @@ def test_no_order_of_steps_breaks_the_catalog(walk: list[Plan]) -> None:
         if catalog.active is not None:
             assert after.active is not None, 'a step never leaves the readers without a build'
             assert after.builds[catalog.active].state == 'complete', 'a search that has begun can end'
+        assert_last_activation_serves(after)
         for key in catalog.builds.keys() & after.builds.keys():
             assert_history(catalog.builds[key], after.builds[key])
         catalog = after
@@ -243,3 +254,4 @@ def test_a_report_that_is_nested_too_deep_is_refused() -> None:
     with pytest.raises((IndexBuildError, RecursionError)) as refusal:
         _ = encode(record_report(completed(Catalog(), 'a'), 'a', 'r', report('a', nested=nested)))
     assert refusal.type is IndexBuildError
+    assert 'nested too deeply' in str(refusal.value)
