@@ -52,6 +52,8 @@ from .records import StoredRecord
 from .records import is_manifest
 from .records import utc_now_iso
 from .scoring import rank_page
+from .sqlite_errors import require_sqlite
+from .sqlite_errors import storage_errors
 from .storage import FIELD_KINDS
 from .storage import SCHEMA_VERSION
 from .storage import build_lease
@@ -63,7 +65,6 @@ from .storage import field_name
 from .storage import fts_table
 from .storage import holds_index
 from .storage import indexed_fields
-from .storage import is_from_caller
 from .storage import migrate
 from .storage import name_key
 from .storage import projected
@@ -313,74 +314,6 @@ def _complete_build(conn: sqlite3.Connection, manifest: IndexManifest) -> None:
         raise IndexStateError('The staged index build is unavailable; retry the build')
 
 
-# SQLite result codes of the database file itself. Other codes (SQL usage, constraints) are bugs, except a missing
-# table: the engine creates every table it reads, so only damage removes one.
-_STORAGE_ERROR_CODES = frozenset(
-    {
-        sqlite3.SQLITE_BUSY,
-        sqlite3.SQLITE_LOCKED,
-        sqlite3.SQLITE_IOERR,
-        sqlite3.SQLITE_CANTOPEN,
-        sqlite3.SQLITE_NOTADB,
-        sqlite3.SQLITE_CORRUPT,
-        sqlite3.SQLITE_FULL,
-        sqlite3.SQLITE_READONLY,
-    }
-)
-
-
-# The oldest version the whole test suite passed on.
-_MINIMUM_SQLITE = (3, 37, 2)
-
-
-def _require_sqlite() -> None:
-    if sqlite3.sqlite_version_info < _MINIMUM_SQLITE:
-        needed = '.'.join(map(str, _MINIMUM_SQLITE))
-        raise IndexCapabilityError(
-            f'The index needs SQLite {needed} or later; this Python uses {sqlite3.sqlite_version}'
-        )
-
-
-_UNDECODABLE = 'The store holds text that is not valid UTF-8'
-
-
-def _storage_failure(error: sqlite3.Error) -> str | None:
-    """What a database error says about the store, or nothing if it is a bug or not about this store."""
-    if is_from_caller(error):
-        return None
-    return _failure_message(error, str(error))
-
-
-def _failure_message(error: sqlite3.Error, message: str) -> str | None:
-    # The primary result code is the low byte; the rest names the sub-case.
-    # An error of the module itself has none, such as a value it cannot bind or a text it cannot decode.
-    if (getattr(error, 'sqlite_errorcode', None) or 0) & 0xFF in _STORAGE_ERROR_CODES:
-        return message
-    if message.startswith('Could not decode to UTF-8'):
-        return _UNDECODABLE
-    return message if message.startswith('no such table: ') else None
-
-
-def _cause(error: sqlite3.Error, message: str) -> sqlite3.Error | None:
-    """The original error, unless it quotes stored text, which would then be in every traceback."""
-    return None if message is _UNDECODABLE else error
-
-
-@contextmanager
-def _storage_errors(path: Path) -> Generator[None]:
-    """Raise a failure of the store as IndexStorageError, with the file that is open."""
-    try:
-        yield
-    except IndexStorageError as error:
-        error.index_file = error.index_file or path
-        raise
-    except sqlite3.Error as error:
-        message = _storage_failure(error)
-        if message is None:
-            raise
-        raise IndexStorageError(message, index_file=path) from _cause(error, message)
-
-
 class LocalIndex:
     def __init__(
         self,
@@ -413,14 +346,14 @@ class LocalIndex:
         """Commit or roll back and close; database failures retain their file context."""
         # Only the first opening may create the file: a store that disappeared is an error, not a new empty one.
         uri = f'{self.db_path.absolute().as_uri()}?mode={"rwc" if create else "rw"}'
-        with _storage_errors(self.db_path), closing(sqlite3.connect(uri, uri=True)) as conn:
+        with storage_errors(self.db_path), closing(sqlite3.connect(uri, uri=True)) as conn:
             conn.row_factory = sqlite3.Row
             with conn:
                 yield conn
 
     def _init_db(self) -> None:
         migration: tuple[int, float] | None = None
-        _require_sqlite()
+        require_sqlite()
         with self._connect(create=True) as conn:
             require_own_file(conn)
             if self._schema_version(conn) == SCHEMA_VERSION:
