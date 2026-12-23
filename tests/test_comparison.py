@@ -295,6 +295,7 @@ def test_each_ranking_is_measured_on_the_first_part_as_its_name_says(window: int
     assert report['exact'] == len(queries) - len(kept) >= 8
     assert report['skipped'] == 0
     assert report['questions'] == {'chosen_on': len(first), 'set_aside': len(kept) - len(first)}
+    assert report['groups'] == {part: len(groups_of(of_part(kept, part))) for part in ('chosen_on', 'set_aside')}
 
 
 def resampled(groups: Sequence[Sequence[Fraction]]) -> tuple[float, float]:
@@ -548,7 +549,8 @@ def percentiles(groups: Sequence[Sequence[Fraction]]) -> tuple[float, float]:
 UP, DOWN, EVEN = Fraction(1, 2), Fraction(-1, 2), Fraction(0)
 # The blocks that are set aside, the differences of weighted-0.5 to the index for each record, and whether it is better.
 ASIDE_CASES: dict[str, tuple[list[tuple[Block, int]], list[list[Fraction]], bool]] = {
-    'gain-everywhere': ([(GAIN, 1)] * 3, [[UP]] * 3, True),
+    'gain-everywhere': ([(GAIN, 1)] * 10, [[UP]] * 10, True),
+    'gain-everywhere-but-few-records': ([(GAIN, 1)] * 8 + [(GAIN, 9)], [[UP]] * 8 + [[UP] * 9], False),
     'interval-above-0': ([(GAIN, 1)] * 5 + [(SAME, 1)] * 5, [[UP]] * 5 + [[EVEN]] * 5, True),
     'interval-touches-0': ([(GAIN, 4)] + [(SAME, 1)] * 3, [[UP] * 4] + [[EVEN]] * 3, False),
     'loss': ([(LOSS, 1)] * 3, [[DOWN]] * 3, False),
@@ -765,7 +767,7 @@ def test_the_report_names_the_file_and_what_the_build_is_and_changes_nothing() -
     assert (database.catalog, index.list_builds(), list(events)) == (catalog, builds, [])
     assert report.keys() == {
         'build_id', 'set', 'releases', 'model', 'profile', 'ranking', 'window', 'missing', 'skipped', 'exact',
-        'questions', 'rankings', 'chosen', 'final', 'answers', 'shortened',
+        'questions', 'groups', 'rankings', 'chosen', 'final', 'answers', 'shortened',
     }  # fmt: skip
     assert report['build_id'] == build_id
     assert report['set'] == {'version': 'questions-1', 'digest': judged.digest}
@@ -898,7 +900,8 @@ def expected_difference(*groups: Sequence[Fraction], left_out: int = 0) -> Any:
     low, high = percentiles(groups)
     count = sum(map(len, groups))
     mean = float(sum(map(sum, groups), Fraction(0)) / count)
-    return pytest.approx({'questions': count, 'left_out': left_out, 'mrr_at_10': mean, 'low': low, 'high': high})
+    counts = {'questions': count, 'groups': len(groups), 'left_out': left_out}
+    return pytest.approx({**counts, 'mrr_at_10': mean, 'low': low, 'high': high})
 
 
 def test_the_difference_of_two_reports_is_one_minus_other_with_an_interval_over_drawn_records() -> None:
@@ -996,6 +999,38 @@ def test_questions_that_share_a_record_are_in_one_part_and_drawn_together() -> N
         answer['ranks']['index'] = number
     found = difference(better, report, part='chosen_on')
     assert found['low'] == found['high'] == pytest.approx(found['mrr_at_10'])
+
+
+@pytest.mark.parametrize('order', list(itertools.permutations(range(3))))
+def test_a_chain_of_questions_is_one_group_in_every_order(order: tuple[int, ...]) -> None:
+    index, build_id = small()
+    chain = [FIRST[0], *ASIDE]
+    links = [asked(f'name link {number}', *pair) for number, pair in enumerate(itertools.pairwise(chain))]
+
+    for queries in (
+        [links[number] for number in order],
+        [links[number] | {'expected': links[number]['expected'][::-1]} for number in order],
+    ):
+        report: Any = index.compare(build_id, questions_of(queries))
+
+        assert report['questions'] == {'chosen_on': 3, 'set_aside': 0}
+        assert report['groups'] == {'chosen_on': 1, 'set_aside': 0}
+
+
+def test_the_halves_are_the_same_in_a_build_that_answers_a_linking_question_by_its_name() -> None:
+    """Else two reports of the same questions could not be compared."""
+    index, build_id = small()
+    first, second = FIRST[0], ASIDE[0]
+    judged = questions_of([asked('name one', first), asked('the link', first, second), asked('name two', second)])
+    renamed = memory()
+    other = built(renamed, [record(key, f'name of {key}') for key in SMALL] + [record('z', 'the link')]).build_id
+
+    reports: list[Any] = [index.compare(build_id, judged), renamed.compare(other, judged)]
+
+    assert [report['questions'] for report in reports] == [
+        {'chosen_on': 3, 'set_aside': 0},
+        {'chosen_on': 2, 'set_aside': 0},
+    ]
 
 
 def test_a_model_that_becomes_another_one_during_the_comparison_gives_no_report() -> None:
