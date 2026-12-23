@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from collections.abc import Mapping
 
-__all__ = ['Json', 'RefusedRequestError', 'Requests', 'Send']
+__all__ = ['Json', 'RefusedRequestError', 'Requests', 'Send', 'part']
 
 # Sends one request: the method, the path with its query, and the body or None. It returns the status and the body of
 # every answer, also of a refusal, and raises an `OSError` if there is none.
@@ -28,16 +28,27 @@ MOST_BYTES = 5 * 1024 * 1024
 # In seconds, before single documents are sent again that the server refused because it had too much to do.
 PAUSES = (1, 2, 4, 8, 16)
 _DONE = range(200, 300)
-_CREATED, _EXISTS, _BUSY = 201, 409, 429
+_CREATED, _MISSING, _EXISTS, _BUSY = 201, 404, 409, 429
+# A block of the whole index, for example because the disk is full. It does not go away while the store waits.
+BLOCKED = 'cluster_block_exception'
 
 
 class RefusedRequestError(IndexStorageError):
-    """The server answered, but not with success. ``kind`` is the name that it gives the reason."""
+    """The server answered, but not with success.
 
-    def __init__(self, what: str, status: int, kind: str) -> None:
+    ``kind`` is the name that it gives the reason. ``missing`` says that OpenSearch itself has no such index or
+    document; another 404 can come from a proxy. ``busy`` says that it has too much to do now.
+    """
+
+    def __init__(self, what: str, status: int, answer: Json | None) -> None:
+        kind = _kind(answer)
         super().__init__(f'{what}: {status} {kind}'.rstrip())
         self.status: int = status
         self.kind: str = kind
+        self.missing: bool = status == _MISSING and (
+            kind == 'index_not_found_exception' or _found(answer, 'found') is False
+        )
+        self.busy: bool = status == _BUSY and kind != BLOCKED
 
 
 class Requests:
@@ -57,10 +68,10 @@ class Requests:
         except OSError as error:
             # Not the cause, whose text can hold the address with a password.
             raise IndexStorageError(f'{self._location} gave no answer: {type(error).__name__}') from None
-        # An answer to HEAD never has a body.
-        answer = _parsed(b'{}' if method == 'HEAD' else content)
+        answer = _parsed(content)
         if status not in _DONE:
-            raise RefusedRequestError(f'{self._location} refused a request', status, _kind(answer))
+            # The path holds nothing but names of the store and of the operation.
+            raise RefusedRequestError(f'OpenSearch refused {method} {path.partition("?")[0]}', status, answer)
         if answer is None:
             raise IndexStorageError(f'{self._location} gave an answer that is not JSON')
         return answer
@@ -86,17 +97,26 @@ class Requests:
             )
 
     def _refused(self, path: str, chunk: list[bytes]) -> list[bytes]:
-        """The documents of this request that the server had no time for."""
-        items = cast('list[dict[str, Json]]', self._answer('POST', path, b''.join(chunk)).get('items', []))
+        """The documents of this request that the server had no time for, which can be all of them."""
+        try:
+            items = cast('list[object]', part(self._answer('POST', path, b''.join(chunk)), 'items'))
+        except RefusedRequestError as error:
+            if error.busy:
+                return chunk
+            raise
         if len(items) != len(chunk):
             raise IndexStorageError(f'{self._location} answered for {len(items)} of {len(chunk)} documents')
-        return list(compress(chunk, [self._is_refused_for_now(item['create']) for item in items]))
+        return list(compress(chunk, map(self._is_refused_for_now, items)))
 
-    def _is_refused_for_now(self, result: Json) -> bool:
-        status = cast('int', result['status'])
-        if status not in {_CREATED, _EXISTS, _BUSY}:
-            raise RefusedRequestError(f'{self._location} refused a document', status, _kind(result))
-        return status == _BUSY
+    def _is_refused_for_now(self, item: object) -> bool:
+        result = part(item, 'create')
+        status = cast('int', part(result, 'status'))
+        if status in {_CREATED, _EXISTS}:
+            return False
+        refused = RefusedRequestError('OpenSearch refused a document', status, cast('Json', result))
+        if refused.busy:
+            return True
+        raise refused
 
 
 def _parsed(content: bytes) -> Json | None:
@@ -108,14 +128,28 @@ def _parsed(content: bytes) -> Json | None:
     return cast('Json', answer) if isinstance(answer, dict) else None
 
 
+def _found(answer: object, *way: str | int) -> object:
+    """What is at the end of the way through objects and lists, or None."""
+    for step in way:
+        try:
+            answer = cast('dict[str | int, object]', answer)[step]
+        except (KeyError, IndexError, TypeError):  # another name, a shorter list, or no container at all
+            return None
+    return answer
+
+
+def part(answer: object, *way: str | int) -> object:
+    """What an answer must have. A proxy, or a service that only looks like OpenSearch, can give another one."""
+    found = _found(answer, *way)
+    if found is None:
+        raise IndexStorageError(f'An answer of OpenSearch lacks {".".join(map(str, way))}')
+    return found
+
+
 def _kind(answer: Json | None) -> str:
     """The type of the first cause, or nothing if the answer has another form, for example that of a proxy."""
-    error = (answer or {}).get('error')
-    if not isinstance(error, dict):
-        return ''
-    reason = cast('dict[str, object]', error)
-    causes = cast('list[dict[str, object]]', reason.get('root_cause') or [reason])
-    return str(causes[0].get('type', ''))
+    kind = _found(answer, 'error', 'root_cause', 0, 'type') or _found(answer, 'error', 'type')
+    return kind if isinstance(kind, str) else ''
 
 
 def _chunks(documents: Iterable[tuple[str, bytes]]) -> Iterator[list[bytes]]:

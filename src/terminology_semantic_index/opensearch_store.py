@@ -16,8 +16,10 @@ from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .opensearch_requests import BLOCKED
 from .opensearch_requests import RefusedRequestError
 from .opensearch_requests import Requests
+from .opensearch_requests import part
 from .opensearch_search import SCORED
 from .opensearch_search import all_of
 from .opensearch_search import any_of
@@ -66,12 +68,20 @@ WINDOW = 1000
 # Documents in one answer: of a search the most that the server gives by default, and of whole records fewer.
 _FOUND = 10_000
 _READ = 500
-_NOT_FOUND = 404
 _CONFLICT = 409
+# How the server refuses a search with a script: by a setting for scripts, or for expensive queries.
+_NO_SCRIPT = {400, 500}
 
 # Each index has one primary shard, so that a word has one weight for all fields. With segment replication, a copy of
-# the shard could lag behind it after a refresh.
-_INDEX = {'number_of_shards': 1, 'replication.type': 'DOCUMENT'}
+# the shard could lag behind it after a refresh. The pipelines are named because a template of the operator could name
+# others, which change documents and hits.
+_INDEX = {
+    'number_of_shards': 1,
+    'replication.type': 'DOCUMENT',
+    'default_pipeline': '_none',
+    'final_pipeline': '_none',
+    'search.default_pipeline': '_none',
+}
 _CATALOG: Json = {
     'dynamic': 'strict',
     'properties': {
@@ -83,7 +93,7 @@ _CATALOG: Json = {
     },
 }
 _TOKEN = {'type': 'keyword', 'doc_values': False}
-_WORDS = {'type': 'text', 'analyzer': 'words'}
+_WORDS = {'type': 'text', 'analyzer': 'words', 'similarity': 'BM25'}
 _NUMBER = {'type': 'integer', 'index': False}
 # Of four kinds of document. A `field` is what a search scores. A `record` holds what is read, and all words and names
 # of its fields for the exact total. A `write` says how many of both one call of `write` brings, and is stored before
@@ -136,6 +146,15 @@ _TOTALS: Json = {
 }
 
 
+# Where the answer has each number.
+_WAYS = {
+    **{role: (role, 'doc_count') for role in ('field', 'record', 'write')},
+    **{f'field.{name}': ('field', name, 'doc_count') for name in ('vector', 'name', 'words')},
+    'record.fields': ('record', 'fields', 'value'),
+    **{f'write.{name}': ('write', name, 'value') for name in ('records', 'fields')},
+}
+
+
 class OpenSearchStore:
     """A collection in the indexes whose names begin with ``prefix``, which the first catalog and each build create.
 
@@ -174,8 +193,8 @@ class OpenSearchStore:
 
     def _server(self) -> tuple[int, ...]:
         """The version. In its compatibility mode, OpenSearch says 7.10 and leaves out what it is."""
-        match self._requests.ask('GET', '/'):
-            case {'version': {'distribution': 'opensearch', 'number': str(number)}}:
+        match part(self._requests.ask('GET', '/'), 'version'):
+            case {'distribution': 'opensearch', 'number': str(number)}:
                 return tuple(map(int, number.partition('-')[0].split('.')))
             case _:
                 raise IndexCapabilityError(
@@ -189,36 +208,36 @@ class OpenSearchStore:
             least, version = ('.'.join(map(str, numbers)) for numbers in (MINIMUM_SERVER, found))
             raise IndexCapabilityError(f'The index needs OpenSearch {least} or later; this server has {version}')
 
-    def _require_abilities(self) -> None:
+    def _require_abilities(self, name: str) -> None:
         """What only an index can show: how it is copied, and whether a search may bring a script."""
-        shown = self._requests.ask('GET', f'/{self._prefix}-catalog/_settings?flat_settings=true')
-        [index] = cast('Iterable[dict[str, Json]]', shown.values())
-        if index['settings'].get('index.replication.type') != 'DOCUMENT':
+        shown = self._requests.ask('GET', f'/{name}/_settings?flat_settings=true')
+        if part(shown, name, 'settings', 'index.replication.type') != 'DOCUMENT':
             raise IndexCapabilityError(
                 'The server copies indexes by segment replication, for example on OR1 instances of Amazon, and a copy '
                 'can lag behind. The index needs document replication'
             )
         try:
-            _ = self._requests.ask('POST', f'/{self._prefix}-catalog/_search', {'query': compared([1.0], [])})
+            _ = self._search(name, {'query': compared([1.0], [])})
         except RefusedRequestError as error:
-            if error.status != 400:  # noqa: PLR2004 - a query that the server does not take
+            if error.status not in _NO_SCRIPT:
                 raise
             raise IndexCapabilityError(
-                'The server refuses a script in a search, and the index needs inline scripts (script.allowed_types)'
+                f'The server refuses a search with a script ({error.status} {error.kind}). The index needs inline '
+                'scripts (script.allowed_types) and expensive queries (search.allow_expensive_queries)'
             ) from None
 
     # The catalog
 
     def catalog_version(self) -> str | None:
         stored = self._catalog('&_source_includes=version,format')
-        return None if stored is None else cast('str', _source(stored)['version'])
+        return None if stored is None else cast('str', part(stored, '_source', 'version'))
 
     def read_catalog(self) -> StoredCatalog | None:
         stored = self._catalog()
         if stored is None:
             return None
-        source = cast('dict[str, str]', _source(stored))
-        return StoredCatalog(source['version'], source['document'])
+        version, document = (cast('str', part(stored, '_source', name)) for name in ('version', 'document'))
+        return StoredCatalog(version, document)
 
     def _catalog(self, chosen: str = '') -> Json | None:
         """The document from the primary shard, which has every write, without waiting for a refresh.
@@ -228,10 +247,10 @@ class OpenSearchStore:
         try:
             stored = self._requests.ask('GET', f'/{self._prefix}-catalog/_doc/catalog?preference=_primary{chosen}')
         except RefusedRequestError as error:
-            if error.status == _NOT_FOUND:
+            if error.missing:
                 return None
             raise
-        _require_format(self.location, _source(stored).get('format'))
+        _require_format(self.location, part(stored, '_source', 'format'))
         return stored
 
     def replace_catalog(self, document: str, expected: str | None) -> str:
@@ -242,12 +261,18 @@ class OpenSearchStore:
         try:
             # Through an alias that must exist, or else the server would make an index that was deleted meanwhile.
             path = f'/{self._prefix}-catalog-write/_doc/catalog?{condition}&require_alias=true'
-            _ = self._requests.ask('PUT', path, body)
+            _ = part(self._requests.ask('PUT', path, body), '_seq_no')
         except RefusedRequestError as error:
-            if error.status in {_NOT_FOUND, _CONFLICT}:
+            if not self._has_lost(error):
+                raise
+            # A request that was repeated after a lost answer conflicts with itself.
+            if self.catalog_version() != version:
                 raise _changed() from None
-            raise
         return version
+
+    def _has_lost(self, error: RefusedRequestError) -> bool:
+        """Whether the catalog is another one now, or gone. An index that is there without its alias is damage."""
+        return error.status == _CONFLICT or (error.missing and not self._exists(f'{self._prefix}-catalog'))
 
     def _if_still(self, expected: str | None) -> str:
         """The condition of a write that the catalog has this version, in the terms of OpenSearch."""
@@ -255,26 +280,19 @@ class OpenSearchStore:
             self._create_catalog_index()
             return 'op_type=create'
         stored = self._catalog('&_source_includes=version,format')
-        if stored is None or _source(stored)['version'] != expected:
+        if stored is None or part(stored, '_source', 'version') != expected:
             raise _changed()
-        return f'if_seq_no={stored["_seq_no"]}&if_primary_term={stored["_primary_term"]}'
+        return f'if_seq_no={part(stored, "_seq_no")}&if_primary_term={part(stored, "_primary_term")}'
 
     def _create_catalog_index(self) -> None:
         self._require_server()
         try:
-            created = self._create_index(f'{self._prefix}-catalog', {'index': _INDEX}, _CATALOG)
+            _ = self._create_index(f'{self._prefix}-catalog', {'index': _INDEX}, _CATALOG)
         except RefusedRequestError as error:
             if error.kind == 'mapper_parsing_exception':
                 raise IndexCapabilityError(
                     'The server has no field type knn_vector: it lacks the k-NN plugin'
                 ) from None
-            raise
-        if not created:  # by another process, which looks at the abilities, and may already have stored a catalog
-            return
-        try:
-            self._require_abilities()
-        except IndexCapabilityError:
-            _ = self._requests.ask('DELETE', f'/{self._prefix}-catalog')
             raise
 
     def _create_index(self, name: str, settings: Json, mapping: Json) -> bool:
@@ -286,7 +304,7 @@ class OpenSearchStore:
             if error.kind == 'resource_already_exists_exception':
                 return False
             raise
-        if made.get('shards_acknowledged') is not True:
+        if not part(made, 'shards_acknowledged'):
             raise IndexStorageError(f'{self.location}: the shard of a new index did not start in time')
         return True
 
@@ -304,19 +322,23 @@ class OpenSearchStore:
 
     def create(self, build_id: str, layout: Layout) -> None:
         name = self._name(build_id)
+        # Tells a request that was repeated after a lost answer from a second creation.
+        creation = uuid.uuid4().hex
         # Without the search structure for near vectors, which an exact search does not use. Until the end of the
         # build nobody searches.
         settings: Json = {'index': {**_INDEX, 'knn': False, 'refresh_interval': '-1'}, 'analysis': _ANALYSIS}
         mapping: Json = {
             **_BUILD,
-            '_meta': {'dimensions': layout.dimensions, 'similarity': layout.similarity},
+            '_meta': {'dimensions': layout.dimensions, 'similarity': layout.similarity, 'creation': creation},
             'properties': {
                 **cast('Json', _BUILD['properties']),
                 'vector': {'type': 'knn_vector', 'dimension': layout.dimensions},
             },
         }
-        if not self._create_index(name, settings, mapping):
+        if not self._create_index(name, settings, mapping) and self._meta(name).get('creation') != creation:
             raise IndexStateError(f'Build {build_id} exists already')
+        # For each build, and not once for the collection, because an operator can change the server in between.
+        self._require_abilities(name)
         self._failed.discard(build_id)  # from a write before the build existed
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
@@ -337,7 +359,7 @@ class OpenSearchStore:
         try:
             self._requests.create_documents(f'{name}-write', documents)
         except RefusedRequestError as error:
-            if error.kind == 'cluster_block_exception' and self._written_totals(name) is not None:
+            if error.kind == BLOCKED and self._written_totals(name) is not None:
                 raise IndexStateError('The build is finished, so it takes no more') from None
             raise
 
@@ -349,7 +371,8 @@ class OpenSearchStore:
                     raise IndexStateError(f'Build {build_id} lacks the records of a write that failed')
                 self._write_totals(name, build_id)
             # A second call repeats this, because the first one can have been interrupted before it.
-            _ = self._requests.ask('PUT', f'/{name}/_block/write')
+            if part(self._requests.ask('PUT', f'/{name}/_block/write'), 'acknowledged') is not True:
+                raise IndexStorageError(f'{self.location} did not block writes to a finished build')
             self._refresh(name)
 
     def _write_totals(self, name: str, build_id: str) -> None:
@@ -368,14 +391,8 @@ class OpenSearchStore:
         _require_shards(self.location, self._requests.ask('POST', f'/{name}/_refresh'))
 
     def _totals(self, name: str) -> dict[str, int]:
-        found = self._search(name, {'size': 0, 'aggs': _TOTALS})
-        totals = dict[str, int]()
-        for role, group in cast('dict[str, dict[str, object]]', found['aggregations']).items():
-            totals[role] = cast('int', group['doc_count'])
-            for part in cast('Json', cast('Json', _TOTALS[role])['aggs']):
-                counted = cast('dict[str, float]', group[part])
-                totals[f'{role}.{part}'] = int(counted.get('doc_count', counted.get('value', 0)))
-        return totals
+        found = part(self._search(name, {'size': 0, 'aggs': _TOTALS}), 'aggregations')
+        return {title: int(cast('float', part(found, *way))) for title, way in _WAYS.items()}
 
     def _written_totals(self, name: str) -> dict[str, int] | None:
         """What `finish` counted, or None before that. It is read by its id, so it needs no refresh."""
@@ -392,10 +409,13 @@ class OpenSearchStore:
 
     def remove(self, build_id: str) -> None:
         try:
-            _ = self._requests.ask('DELETE', f'/{self._name(build_id)}')
+            deleted = self._requests.ask('DELETE', f'/{self._name(build_id)}')
         except RefusedRequestError as error:
-            if error.status != _NOT_FOUND:
-                raise
+            if error.missing:
+                return
+            raise
+        if part(deleted, 'acknowledged') is not True:
+            raise IndexStorageError(f'{self.location} did not delete a build')
 
     # Reading
 
@@ -414,28 +434,30 @@ class OpenSearchStore:
             raise gone(build_id) from None
 
     def _exists(self, name: str) -> bool:
+        """Whether an index is there, also if the server cannot say: then the failure that led here is what counts."""
         try:
-            _ = self._requests.ask('HEAD', f'/{name}')
-        except RefusedRequestError as error:
-            if error.status == _NOT_FOUND:
-                return False
-            raise
+            _ = self._meta(name)
+        except IndexStorageError as error:
+            return not (isinstance(error, RefusedRequestError) and error.missing)
         return True
+
+    def _meta(self, name: str) -> Json:
+        """What the store wrote about an index when it was created."""
+        shown = self._requests.ask('GET', f'/{name}/_mapping')
+        return cast('Mapping[str, Json]', part(shown, name, 'mappings')).get('_meta', {})
 
     def _layout(self, build_id: str) -> tuple[int, str]:
         """The dimensions and the similarity of a build, which never change."""
         if build_id not in self._layouts:
-            shown = self._requests.ask('GET', f'/{self._name(build_id)}/_mapping')
-            [index] = cast('Iterable[dict[str, dict[str, Json]]]', shown.values())
-            meta = index['mappings']['_meta']
-            self._layouts[build_id] = cast('int', meta['dimensions']), cast('str', meta['similarity'])
+            meta = self._meta(self._name(build_id))
+            self._layouts[build_id] = cast('int', part(meta, 'dimensions')), cast('str', part(meta, 'similarity'))
         return self._layouts[build_id]
 
     def _search(self, name: str, body: Json) -> Json:
         """A complete answer. One copy of the shard answers all requests for a build, as long as it is there."""
         path = f'/{name}/_search?preference={name}&allow_partial_search_results=false'
         found = self._requests.ask('POST', path, {'track_total_hits': False, '_source': False, **body})
-        if found.get('timed_out') is not False:
+        if part(found, 'timed_out'):
             raise IndexStorageError(f'{self.location} stopped a search before its end')
         _require_shards(self.location, found)
         return found
@@ -452,13 +474,13 @@ class OpenSearchStore:
 
     def _stored_under(self, name: str, ids: Sequence[str]) -> Iterator[tuple[str, Json]]:
         """Each id that a document has, with what it stores."""
-        for part in batched(ids, _READ):
-            found = self._requests.ask('POST', f'/{name}/_mget?preference={name}', {'ids': part})
-            for document in cast('list[Json]', found['docs']):
+        for some in batched(ids, _READ):
+            found = self._requests.ask('POST', f'/{name}/_mget?preference={name}', {'ids': some})
+            for document in cast('list[Json]', part(found, 'docs')):
                 if 'error' in document:
                     raise IndexStorageError(f'{self.location} could not read a document')
-                if document['found']:
-                    yield cast('str', document['_id']), cast('Json', _source(document)['stored'])
+                if part(document, 'found'):
+                    yield cast('str', document['_id']), cast('Json', part(document, '_source', 'stored'))
 
     def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
         asked = {digest(record_text(record)): record for record in records}
@@ -531,13 +553,10 @@ class OpenSearchStore:
             named: list[Json] = [] if name is None else [{'term': {'all_names': digest(name)}}]
             clauses.append(any_of([any_word('all_words', words or ()), *named]))
         with self._build(build_id):
-            found = self._requests.ask('POST', f'/{self._name(build_id)}/_count', {'query': all_of(clauses)})
-            _require_shards(self.location, found)
-        return cast('int', found['count'])
-
-
-def _source(document: Json) -> Json:
-    return cast('Json', document['_source'])
+            # Not `_count`, which does not say that the server stopped it before its end.
+            body = {'query': all_of(clauses), 'size': 0, 'track_total_hits': True}
+            found = self._search(self._name(build_id), body)
+        return cast('int', part(found, 'hits', 'total', 'value'))
 
 
 def _changed() -> CatalogConflictError:
@@ -553,12 +572,12 @@ def _require_format(location: str, found: object) -> None:
 
 def _require_shards(location: str, answer: Json) -> None:
     """Refuse the answer of a part of the shards, which looks like a complete one."""
-    if cast('Json', answer['_shards'])['failed'] != 0:
+    if part(answer, '_shards', 'failed') != 0 or part(answer, '_shards', 'successful') == 0:
         raise IndexStorageError(f'{location}: a copy of the shard failed')
 
 
 def _hits(found: Json) -> list[Json]:
-    return cast('list[Json]', cast('Json', found['hits'])['hits'])
+    return cast('list[Json]', part(found, 'hits', 'hits'))
 
 
 def _place(hit: Json) -> Place:
@@ -611,7 +630,7 @@ def _packed(document: Json, vector: bytes | None, similarity: str) -> bytes:
 
 def _record(hit: Json) -> RecordRow:
     [text] = cast('list[str]', hit['sort'])
-    stored = cast('Json', _source(hit)['stored'])
+    stored = cast('Json', part(hit, '_source', 'stored'))
     return RecordRow(
         id=record_id(text),
         payload=cast('str', stored['payload']),

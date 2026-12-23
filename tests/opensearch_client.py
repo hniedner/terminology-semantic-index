@@ -18,5 +18,7 @@ def send(address: str, method: str, path: str, body: bytes | None) -> tuple[int,
         connection.request(method, path, body, headers)
         answer = connection.getresponse()
         return answer.status, answer.read()
+    except http.client.HTTPException as error:  # such as an answer that breaks off
+        raise ConnectionError(type(error).__name__) from None
     finally:
         connection.close()

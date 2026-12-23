@@ -672,7 +672,7 @@ So the search is exact and has no window.
 ## OpenSearch format 1
 
 `OpenSearchStore(send, prefix)` keeps a collection in indexes whose names begin with the prefix. It needs OpenSearch
-2.19.0 or later with the k-NN plugin, which the usual distribution and Amazon OpenSearch Service have.
+2.19.0 or later with the k-NN plugin, which the usual distribution has. Amazon OpenSearch Service has not been tested yet.
 
 | Index | Documents |
 | --- | --- |
@@ -686,19 +686,28 @@ Each index has an alias `<index>-write`. Every write goes through it and require
     always sets `Content-Type: application/json`, also for `_bulk`, and may compress the body.
   - It returns every answer, also 404, and raises an `OSError` if there is none. The store reports that as `IndexStorageError`
     with the type of the error only, because its text can hold an address with a password.
-  - Address, credentials, TLS, signature, time limits and the repetition of a request without an answer belong to it. A
-    request may be repeated: a document has the same id each time, and one that is there stays.
-- **Rights:** a reader needs `GET /`, and on `<prefix>-*` `_search`, `_count`, `_mget`, `_doc`, `_mapping` and `HEAD`. A builder also creates and
-  deletes indexes with an alias, reads their settings, writes documents and sets the write block. No request holds a wildcard.
-- **Refused when the collection is created:** a server that does not call itself OpenSearch, as in its compatibility
-  mode; an older version; one without the k-NN plugin or without inline scripts in Painless; and one that copies indexes by segment
+  - Address, credentials, TLS, signature, time limits and the repetition of a request without an answer belong to it. Every
+    request may be repeated soon after: a document has the same id each time and one that is there stays, and an index and the catalog
+    say which call made them. A creation that arrives after the build was removed leaves an empty index that no catalog names.
+- **Rights** in the terms of OpenSearch's security plugin. No request holds a wildcard.
+
+  | Role | On the cluster | On `<prefix>-*` |
+  | --- | --- | --- |
+  | Reader | RIGHTS-READER-CLUSTER | RIGHTS-READER-INDEX |
+  | Builder, in addition | RIGHTS-BUILDER-CLUSTER | RIGHTS-BUILDER-INDEX |
+- **Refused** when the collection is created: a server that does not call itself OpenSearch, as in its compatibility
+  mode; an older version; and one without the k-NN plugin. Refused at the start of each build, before a record is stored: a server without
+  inline scripts in Painless or without expensive queries (`search.allow_expensive_queries`), and one that copies indexes by segment
   replication, as the OR1, OR2, OM2 and OI2 instances of Amazon do. Amazon OpenSearch Serverless is not supported.
+- **Index templates** of an operator can set replicas and other things. The store sets what decides documents and scores itself: the shards,
+  the way of replication, BM25 and that no pipeline runs.
 - **Replicas** are not set, so the default of the cluster or an index template decides. A replica that is missing at the end of a
   build is made from the primary shard later.
 - **One primary shard** holds a build, because the weight of a word is counted for each shard. OpenSearch advises at most some tens of
   gigabytes for a shard. NCIt has about 3 GB of vectors.
-- **Too much to do:** a server with a full queue refuses single documents of a request. The store sends those again, five times
-  in 31 seconds, and then raises `IndexStorageError` with the code `store_overloaded`. One request has at most 5 MiB, unless one document is
+- **Too much to do:** a server with a full queue refuses single documents of a request, or all of it. The store sends those again, five times
+  in 31 seconds, and then raises `IndexStorageError` with the code `store_overloaded`. A full disk has the same status, and is told
+  at once as `cluster_block_exception`. One request has at most 5 MiB, unless one document is
   larger.
 - **A write** first stores how many records and fields follow. `finish` compares these numbers with the documents that a search finds,
   stores the totals and blocks further writes. If a write fails before its numbers are stored, the server does not know of it. The
@@ -707,7 +716,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   some of its fields. A search that misses a shard, or that the server stopped, raises.
 - **Search** compares every vector that passes the filter, in a script of the store with 64-bit numbers. The function of the
   plugin is faster, but on 3.10.1 it gave scores that differed by up to 2e-7 while the server warmed up, and so could move a
-  record to another page. A similarity comes back with an error of about 1e-7.
+  record to another page. A similarity comes back with an error of about 1e-7, or that part of a dot product above 1.
 - **Window:** 1,000 records by words and 1,000 by vector. The first 1,000 records of a search can be paged.
 - **Long texts:** names and values of attributes are stored as SHA-256 beside the text, because OpenSearch indexes no value of more
   than 32,766 bytes.
