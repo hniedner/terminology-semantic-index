@@ -23,8 +23,7 @@ def _form(letter: str) -> str:
 def _plain(letter: str) -> str:
     """The letter without its accent, if it is a Latin one with a single accent."""
     parts = unicodedata.normalize('NFD', letter)
-    single = len(parts) == 2 and parts[0].isascii() and unicodedata.combining(parts[1])  # noqa: PLR2004 - and its accent
-    return parts[0] if single else letter
+    return parts[0] if len(parts) == 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
 
 
 # `lower` is enough for the letters from U+2000 on.
