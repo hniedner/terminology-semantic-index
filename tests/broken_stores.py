@@ -1203,6 +1203,51 @@ class CutsNamesAt255(MemoryStore):
         return one.name is not None and one.name[:255] == name[:255]
 
 
+def without_null(text: str | None) -> str | None:
+    return None if text is None or text.lower() == 'null' else text
+
+
+_NULL = 'the_text_null_is_a_text_like_any_other'
+
+
+@breaks(_NULL)
+class NullIsNoName(MemoryStore):
+    @override
+    def _put(self, index: Index, row: RecordRow) -> None:
+        super()._put(index, replace(row, fields=tuple(replace(one, name=without_null(one.name)) for one in row.fields)))
+
+
+@breaks(_NULL)
+class NullIsNoWord(MemoryStore):
+    @override
+    def _tokens(self, text: str) -> list[str]:
+        return [word for word in super()._tokens(text) if without_null(word)]
+
+
+@breaks(_NULL)
+class NullIsNoKey(MemoryStore):
+    @override
+    def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
+        return super().read(build_id, [one for one in records if without_null(one.key)])
+
+
+@breaks(_NULL)
+class NullIsNoValue(MemoryStore):
+    @override
+    def _passes(self, row: RecordRow, condition: Filter) -> bool:
+        def known(mapping: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+            return {name: tuple(filter(without_null, values)) for name, values in mapping.items()}
+
+        return super()._passes(row, Filter(any_of=known(condition.any_of), none_of=known(condition.none_of)))
+
+
+@breaks('a_word_that_is_asked_twice_counts_twice')
+class CountsARepeatedWordOnce(MemoryStore):
+    @override
+    def _lexical(self, rows: list[RecordRow], words: Sequence[str]) -> dict[tuple[RecordId, int], float]:
+        return super()._lexical(rows, list(dict.fromkeys(words)))
+
+
 # Filters.
 
 

@@ -57,6 +57,9 @@ uv run --frozen pytest
 uv run --frozen --only-group docs python scripts/docs_site.py site-preview
 ```
 
+The tests of the PostgreSQL store need a server and are skipped without one; see
+[Contributing](CONTRIBUTING.md#tests-of-the-postgresql-store).
+
 CI measures branch coverage and requires 95% coverage of changed lines. Codecov reports
 coverage but does not gate merges. CI also checks the built wheel and sdist and imports the
 wheel in a separate environment.

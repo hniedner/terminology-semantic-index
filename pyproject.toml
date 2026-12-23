@@ -30,6 +30,7 @@ dev = [
     "hypothesis>=6.150",
     "import-linter>=2.18",
     "numpy>=2.5,<3",
+    "pg8000>=1.31.8",
     "pre-commit>=4.7",
     "pytest>=8.3",
     "pytest-asyncio>=0.24",
@@ -200,6 +201,9 @@ source_modules = [
     "terminology_semantic_index.identity",
     "terminology_semantic_index.index",
     "terminology_semantic_index.ingest",
+    "terminology_semantic_index.postgres_connection",
+    "terminology_semantic_index.postgres_scan",
+    "terminology_semantic_index.postgres_store",
     "terminology_semantic_index.profile",
     "terminology_semantic_index.ranking",
     "terminology_semantic_index.records",
@@ -228,6 +232,12 @@ source_modules = [
     "terminology_semantic_index.words",
 ]
 forbidden_modules = ["sqlite3", "terminology_semantic_index.storage"]
+
+[[tool.importlinter.contracts]]
+name = "The package imports no PostgreSQL client: the caller supplies the connection"
+type = "forbidden"
+source_modules = ["terminology_semantic_index"]
+forbidden_modules = ["asyncpg", "pg8000", "psycopg", "psycopg2"]
 
 [tool.coverage.run]
 patch = ["subprocess"]

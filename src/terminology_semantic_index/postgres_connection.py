@@ -1,0 +1,146 @@
+"""Transactions on a connection that the caller supplies, and which failures of its driver are failures of the store."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from collections.abc import Generator
+from contextlib import AbstractContextManager
+from contextlib import closing
+from contextlib import contextmanager
+import sys
+from typing import TYPE_CHECKING
+from typing import Protocol
+from typing import cast
+from typing import override
+
+from .errors import IndexStorageError
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from types import TracebackType
+    from typing import LiteralString
+
+__all__ = ['READ', 'WRITE', 'Connect', 'Connection', 'Cursor', 'Statements', 'transaction']
+
+# Both are stated, because a database or a role can have other defaults. A writer that waited for another one must see
+# what that one did, which a stricter isolation refuses with an error of its own.
+READ = 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'
+WRITE = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE'
+
+# A tuple or a list, depending on the driver.
+type Row = Sequence[object]
+
+
+class Cursor(Protocol):
+    """What the store uses of a DB-API cursor. Parameters are written ``%s``."""
+
+    @property
+    def rowcount(self) -> int: ...
+    # A client can ask for a literal statement, so that nobody puts data into one. `Statements` keeps that promise.
+    def execute(self, query: LiteralString, _values: Sequence[object], /) -> object: ...
+    def fetchone(self) -> Row | None: ...
+    def fetchall(self) -> Sequence[Row]: ...
+
+
+class Connection(Protocol):
+    """What the store uses of a DB-API connection."""
+
+    def cursor(self) -> Cursor: ...
+    def commit(self) -> object: ...
+    def rollback(self) -> object: ...
+    def close(self) -> object: ...
+
+
+type Connect = Callable[[], Connection]
+
+
+def _parameter(value: object) -> object:
+    """An array as PostgreSQL writes it. Not left to the driver: pg8000 does not quote ``null``, which is then NULL."""
+    if not isinstance(value, list):
+        return value
+    return f'{{{",".join(map(_element, cast("list[object]", value)))}}}'
+
+
+def _element(value: object) -> str:
+    if value is None:
+        return 'NULL'
+    quoted = str(value).replace('\\', '\\\\').replace('"', '\\"')
+    return f'"{quoted}"'
+
+
+class Statements:
+    """Runs statements in one transaction. In a statement, ``{name}`` stands for one of the names given here."""
+
+    def __init__(self, cursor: Cursor, names: dict[str, str]) -> None:
+        self._cursor: Cursor = cursor
+        self._names: dict[str, str] = names
+
+    def run(self, statement: str, *values: object) -> Cursor:
+        # The names are the only text put into a statement, and the store makes them from validated parts.
+        query = cast('LiteralString', statement.format_map(self._names))
+        _ = self._cursor.execute(query, list(map(_parameter, values)))
+        return self._cursor
+
+    def row(self, statement: str, *values: object) -> tuple[object, ...] | None:
+        found = self.run(statement, *values).fetchone()
+        return None if found is None else tuple(found)
+
+
+def _is_from_driver(error: BaseException) -> bool:
+    """Whether a DB-API driver reports a failure. Its classes have these names in every driver."""
+    return any(base.__name__ in {'DatabaseError', 'InterfaceError'} or _is_base(base) for base in type(error).__mro__)
+
+
+def _is_base(kind: type) -> bool:
+    """Whether this is the class ``Error`` of a driver, from which psycopg2 derives the error of its pool directly.
+
+    Other modules have an ``Error`` as well, such as ``binascii``, but no ``DatabaseError`` beside it.
+    """
+    return kind.__name__ == 'Error' and hasattr(sys.modules.get(kind.__module__), 'DatabaseError')
+
+
+def _reason(error: BaseException) -> str:
+    """What the server says, without the parts that quote the statement and the stored text."""
+    match cast('tuple[object, ...]', error.args):
+        case ({'M': str(message)}, *_):  # pg8000 gives each part by its letter
+            return message
+        case _:  # in other drivers all parts but the first are on lines of their own
+            return str(error).partition('\n')[0]
+
+
+class _StorageErrors(AbstractContextManager[None]):
+    """Raises an error of the driver as ``IndexStorageError`` and lets every other one pass."""
+
+    def __init__(self, what: str, *, quoted: bool) -> None:
+        self._what: str = what
+        self._quoted: bool = quoted
+
+    @override
+    def __exit__(
+        self, _kind: type[BaseException] | None, error: BaseException | None, _trace: TracebackType | None
+    ) -> None:
+        if error is None or not _is_from_driver(error):
+            return
+        reason = f' - {_reason(error)}' if self._quoted else ''
+        # Not the cause, which would show the same in every traceback.
+        raise IndexStorageError(f'{self._what}: {type(error).__name__}{reason}') from None
+
+
+@contextmanager
+def transaction(connect: Connect, mode: str, names: dict[str, str], location: str) -> Generator[Statements]:
+    """One transaction on a connection of its own, which is closed at the end. Closing without a commit undoes it."""
+    # A driver can quote the whole address in its message, with the password.
+    connecting = _StorageErrors(f'No connection to {location}', quoted=False)
+    with connecting:
+        connection = connect()
+    with _StorageErrors(f'{location} failed', quoted=True), closing(connection):
+        if getattr(connection, 'autocommit', False):
+            raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
+        with connecting:
+            # A connection of a pool can be in the middle of a transaction, which has an old snapshot.
+            _ = connection.rollback()
+            cursor = connection.cursor()
+        statements = Statements(cursor, names)
+        _ = statements.run(mode)
+        yield statements
+        _ = connection.commit()

@@ -1043,6 +1043,16 @@ def a_more_frequent_word_scores_higher(subject: Subject) -> None:
     assert found['K1'] > found['K2'], found
 
 
+@check
+def a_word_that_is_asked_twice_counts_twice(subject: Subject) -> None:
+    store = texts(subject, 'alpha', 'beta', 'x', 'y', 'z')
+
+    once, twice = scores(store, 'alpha', 'beta'), scores(store, 'alpha', 'beta', 'beta')
+
+    assert once['K1'] == once['K2'], once
+    assert twice['K1'] < twice['K2'], twice
+
+
 # Exact names.
 
 
@@ -1084,6 +1094,32 @@ def exact_does_not_depend_on_the_word_index(subject: Subject) -> None:
 
     assert dict(store.exact(BUILD, 'alpha', ALL)) == {rid('K1'): 0}
     assert dict(store.exact(BUILD, 'other', ALL)) == {}
+
+
+NULLS = ('null', 'Null', 'NULL')  # an array of PostgreSQL without quotes reads each as no value
+
+
+@check
+def the_text_null_is_a_text_like_any_other(subject: Subject) -> None:
+    """As key, source, name, word and value. A store may compare the ASCII letters of words without case."""
+    ids = [rid(one, one) for one in NULLS]
+    rows = [
+        record(one, cell(one, name=one), source=one, payload=str(at), attributes={'status': (one,)})
+        for at, one in enumerate(NULLS)
+    ]
+    store = filled(subject, *rows, record('K1'))
+
+    assert dict(store.read(BUILD, ids)) == {one: str(at) for at, one in enumerate(ids)}
+    assert {row.id: dict(row.attributes) for row in store.scan(BUILD)} == {
+        **{one: {'status': (one.key,)} for one in ids},
+        rid('K1'): {},
+    }
+    for one in NULLS:
+        condition = Filter(any_of={'status': (one,)})
+        assert dict(store.exact(BUILD, one, ALL)) == {rid(one, one): 0}, one
+        assert {one} <= finds(store, one) <= set(NULLS), one
+        assert [found.key for found in store.candidates(BUILD, [], pack(ALIGNED), condition).records] == [one]
+        assert store.total(BUILD, None, None, Filter(none_of={'status': (one,)})) == len(NULLS), one
 
 
 # Candidates.
