@@ -216,11 +216,18 @@ def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:
     answers = provider.shortened(texts)
     if answers is None:
         return None
+    _require_one_for_each(texts, answers)
+    return [bool(answer) for answer in answers]
+
+
+def _require_one_for_each(texts: Sequence[str], answers: Sequence[object]) -> None:
     if len(answers) != len(texts):
         raise IndexCompatibilityError(
             'Embedding provider answered for an unexpected number of texts whether they are shortened'
         )
-    return [bool(answer) for answer in answers]
+    if not all(answer in {True, False} for answer in answers):
+        # A length or a None for one text would be counted as a yes or a no.
+        raise IndexCompatibilityError('Embedding provider answered neither true nor false whether a text is shortened')
 
 
 def _create(collection: Collection, manifest: Manifest, embedding: Embedding) -> None:
