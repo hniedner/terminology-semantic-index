@@ -63,6 +63,8 @@ _NAMES = ('lexical', 'vector', *_WEIGHTED, 'index', 'reciprocal-rank')
 # The usual constant of reciprocal rank fusion.
 _CONSTANT = 60
 _DRAWS, _SEED = 2000, 85
+# With fewer independent groups a bootstrap gives intervals that are too narrow, and with one an interval of no width.
+_FEWEST_GROUPS = 10
 # A multiple of every rank that counts.
 _WHOLE = math.lcm(*range(1, DEPTH + 1))
 
@@ -91,6 +93,7 @@ def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> R
         'skipped': len(questions.judgments) - len(there),
         'exact': len(there) - len(measured),
         'questions': _sizes(parts),
+        'groups': _groups(parts),
     }
     texts = index.words_of_texts(records_of(measured))
     answers = index.answers(parts['chosen_on'], 'chosen_on', _NAMES, texts)
@@ -224,6 +227,11 @@ def _require_questions(parts: Mapping[Part, Sequence[Judgment]], *, final: bool)
         )
 
 
+def _groups(parts: Mapping[Part, Sequence[Judgment]]) -> dict[str, object]:
+    """How many groups of questions each half has. Only these are independent of each other."""
+    return {part: _number_of_groups(ones) for part, ones in parts.items()}
+
+
 def _sizes(parts: Mapping[Part, Sequence[Judgment]]) -> dict[str, object]:
     return {part: len(ones) for part, ones in parts.items()}
 
@@ -274,9 +282,18 @@ def _rates_of(name: str, answers: Sequence[_Answer]) -> Result | None:
 
 
 def _final(answers: Sequence[_Answer], chosen: str) -> Result:
-    apart = {name: _gain(name, answers) for name in answers[0].ranks if name != 'index'}
-    rankings = [{**_measure(name, answers), 'difference': apart.get(name)} for name in answers[0].ranks]
-    return {'rankings': rankings, 'better': chosen in apart and apart[chosen]['low'] > 0}
+    names = list(answers[0].ranks)
+    apart = {name: _gain(name, answers) for name in names if name != 'index'}
+    rankings = [{**_measure(name, answers), 'difference': apart.get(name)} for name in names]
+    return {'rankings': rankings, 'better': _is_above_0(apart.get(chosen)) and _are_enough(answers)}
+
+
+def _are_enough(answers: Iterable[_Answer]) -> bool:
+    return _number_of_groups(one.judgment for one in answers) >= _FEWEST_GROUPS
+
+
+def _is_above_0(interval: Mapping[str, float] | None) -> bool:
+    return interval is not None and interval['low'] > 0
 
 
 def _gain(name: str, answers: Sequence[_Answer]) -> dict[str, float]:
@@ -308,6 +325,10 @@ def _numbered(expected: Sequence[Sequence[RecordId]]) -> list[int]:
     groups = [linked[records[0]] for records in expected]
     numbers = {group: number for number, group in enumerate(dict.fromkeys(groups))}
     return [numbers[group] for group in groups]
+
+
+def _number_of_groups(judgments: Iterable[Judgment]) -> int:
+    return len(set(_numbered([one.expected for one in judgments])))
 
 
 def _worth(rank: int | None) -> int:
@@ -355,9 +376,10 @@ def difference(
     both = sorted(mine.keys() & others.keys())
     if not both:
         raise IndexEvaluationError('The two reports have no question in common', code='too_few_questions')
-    pairs = [(mine[query][1], others[query][1]) for query in both]
-    apart = _interval([mine[query][0] for query in both], pairs)
-    return {'questions': len(both), 'left_out': len(mine.keys() ^ others.keys()), **apart}
+    expected = [mine[query][0] for query in both]
+    left_out = len(mine.keys() ^ others.keys())
+    counts = {'questions': len(both), 'groups': len(set(_numbered(expected))), 'left_out': left_out}
+    return {**counts, **_interval(expected, [(mine[query][1], others[query][1]) for query in both])}
 
 
 def _scored(report: Mapping[str, object], ranking: str, part: str) -> dict[str, tuple[list[RecordId], int | None]]:
