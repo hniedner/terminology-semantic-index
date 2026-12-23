@@ -91,7 +91,7 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
 | --- | --- |
 | 0 | Success, also if superseded builds are not yet removed |
 | 1 | An unexpected error, with a traceback before the last line |
-| 2 | A wrong call, deployment file, source file or evaluation set |
+| 2 | A wrong call, deployment file, source file, evaluation set or file of questions |
 | 3 | A store that is missing, locked, damaged or of an unsupported schema, or a change that lost the race ten times |
 | 4 | A failure in a function of yours. The message names the function and its error; for `connect` only the type of the error, because its text can hold a password. The details say how the function is called |
 | 5 | A refusal by a rule: no build is active, a build is not admitted, a record does not fit, and so on |

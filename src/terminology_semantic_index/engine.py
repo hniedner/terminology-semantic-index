@@ -429,7 +429,7 @@ class SemanticIndex:
     def compare(self, build_id: str, questions: Questions, *, final: bool = False) -> dict[str, object]:
         """Measure other weights, each score alone and reciprocal rank fusion on a complete build. Stores nothing.
 
-        Half of the questions choose the best ranking. The other half is not searched unless ``final`` is true, and then
+        Half of the questions choose the best ranking. The other half is not ranked unless ``final`` is true, and then
         says whether the chosen one is better than that of this index, with an interval. Look at it once: after that no
         questions are left that are new. ``comparison.difference`` compares the reports of two builds.
 

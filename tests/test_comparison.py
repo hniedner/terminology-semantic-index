@@ -910,3 +910,22 @@ def test_the_difference_of_reports_that_cannot_be_compared_is_refused() -> None:
         with pytest.raises(IndexEvaluationError) as refusal:
             _ = difference(one, other, **options)
         assert refusal.value.code == code, (code, options)
+
+
+def test_an_interval_that_ends_at_0_ends_exactly_there() -> None:
+    """Thirds and sixths leave a rest in binary numbers, which would make a ranking better that is not."""
+    ranks = [(6, None), (1, None), (3, 5), (2, 9), (4, 3), *[(1, 1)] * 35]
+
+    def report(side: int) -> dict[str, object]:
+        answers = [
+            {
+                'query': f'question {number}',
+                'expected': [{'source': SOURCE, 'key': f'K{number}'}],
+                'part': 'set_aside',
+                'ranks': {'index': pair[side]},
+            }
+            for number, pair in enumerate(ranks)
+        ]
+        return {'set': {'version': '1', 'digest': 'same'}, 'chosen': 'index', 'answers': answers}
+
+    assert difference(report(0), report(1))['low'] == 0
