@@ -6,6 +6,7 @@ from collections.abc import Sequence
 import json
 import struct
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import cast
 from typing import override
 
@@ -16,16 +17,21 @@ from terminology_semantic_index.embeddings import EmbeddingProvider
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexEvaluationError
+from terminology_semantic_index.evaluation import EvaluationOptions
 from terminology_semantic_index.evaluation import evaluate_build
+from terminology_semantic_index.evaluation import evaluate_retrieval
 from terminology_semantic_index.evaluation_sets import EvaluationSet
+from terminology_semantic_index.evaluation_sets import GoldQuery
 from terminology_semantic_index.evaluation_sets import load_set
 from terminology_semantic_index.index import LocalIndex
+from terminology_semantic_index.index import PageQuery
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.sources import SourceProfile
 from terminology_semantic_index.storage import vector_bytes
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
 
@@ -98,11 +104,11 @@ def trees(*names: str) -> list[SourceRecord]:
     return [SourceRecord(key=name.upper(), fields=(('name', name),), payload={}) for name in names]
 
 
-def calibration(path: Path, revision: str) -> EvaluationSet:
+def calibration(path: Path, revision: str, query: str = 'oak tree') -> EvaluationSet:
     floor = {'hit_at_5': 1.0, 'mrr_at_10': 1.0}
     stated = {
         'version': 'plants-1-other-model',
-        'queries': [{'query': 'oak tree', 'category': 'common name', 'expected_codes': ['OAK']}],
+        'queries': [{'query': query, 'category': 'common name', 'expected_codes': ['OAK']}],
         'thresholds': {'semantic': floor, 'hybrid': floor},
         'terminology': SOURCE,
         'release': '1',
@@ -182,3 +188,116 @@ def test_a_build_passes_the_texts_of_64_records_in_one_call(tmp_path: Path) -> N
     _ = store.build(records, SourceRelease(SOURCE, '1'), provider)
 
     assert [len(call) for call in provider.calls] == [128, 2]
+
+
+def test_embed_query_returns_by_default_what_embed_returns_for_that_one_text() -> None:
+    provider = OtherModel('v3')
+
+    assert list(provider.embed_query('an oak')) == [1.0, 0.0, 0.0]
+    assert provider.calls == [['an oak']]
+
+
+class InstructedModel(OtherModel):
+    """A model with a query instruction: only ``embed_query`` knows that 'chene' asks for an oak."""
+
+    def __init__(self) -> None:
+        super().__init__('v3')
+        self.queries: list[str] = []
+        self.query_vector: list[float] | None = None
+
+    @override
+    def embed_query(self, text: str) -> list[float]:
+        self.queries.append(text)
+        return [float(text == 'chene'), 0.0, 0.0] if self.query_vector is None else self.query_vector
+
+
+type Query = Callable[[LocalIndex, InstructedModel, str, Path], str]
+
+
+def first_by_evaluate_retrieval(store: LocalIndex, provider: InstructedModel, build: str, work: Path) -> str:
+    options = EvaluationOptions(('vector', 'hybrid'), build_id=build)
+    results = evaluate_retrieval(store, provider, [GoldQuery('chene', ('OAK',))], options=options)
+    [first] = {result.per_query[0].ranked_codes[0] for result in results}
+    return first
+
+
+def first_by_evaluate_build(store: LocalIndex, provider: InstructedModel, build: str, work: Path) -> str:
+    judged = calibration(work / 'set.json', 'v3', query='chene')
+    report = evaluate_build(store, provider, judged, build).evaluation_report
+    assert report is not None
+    results = cast('list[dict[str, Any]]', report['results'])
+    [first] = {result['per_query'][0]['ranked_codes'][0] for result in results if result['mode'] != 'bm25'}
+    return first
+
+
+QUERIES: dict[str, Query] = {
+    'search': lambda store, provider, build, work: store.search('chene', provider, 1, 'vector')[0].record.key,
+    'search_page': lambda store, provider, build, work: (
+        store.search_page(PageQuery('chene', 1, 'hybrid'), provider)[0][0].record.key
+    ),
+    'search_build': lambda store, provider, build, work: (
+        store.search_build(build, 'chene', provider, 1, 'vector')[0][0].record.key
+    ),
+    'evaluate_retrieval': first_by_evaluate_retrieval,
+    'evaluate_build': first_by_evaluate_build,
+}
+
+
+def serving(directory: Path, provider: InstructedModel) -> tuple[LocalIndex, str]:
+    """A store that serves an evaluable build, with the calls of building it forgotten."""
+    store = LocalIndex(directory, profile=SourceProfile('plants.sqlite3'))
+    build = store.upsert_records(trees('oak', 'fir', 'elm'), SourceRelease(SOURCE, '1'), provider).build_id
+    provider.calls.clear()
+    return store, build
+
+
+@pytest.mark.parametrize('operation', QUERIES)
+def test_every_query_is_embedded_by_embed_query_and_ranks_by_its_vector(tmp_path: Path, operation: str) -> None:
+    provider = InstructedModel()
+    store, build = serving(tmp_path / 'store', provider)
+
+    first = QUERIES[operation](store, provider, build, tmp_path)
+
+    # Without the instruction every record scores the same and ELM, the lowest key, comes first.
+    assert first == 'OAK'
+    assert set(provider.queries) == {'chene'}
+    assert provider.calls == []
+
+
+def test_record_texts_are_embedded_by_embed_and_never_by_embed_query(tmp_path: Path) -> None:
+    store = LocalIndex(tmp_path, profile=SourceProfile('plants.sqlite3'))
+    provider = InstructedModel()
+    release = SourceRelease(SOURCE, '1')
+
+    built = store.build(trees('oak', 'fir'), release, provider, build_kind='sample')
+    _ = store.rebuild(built.build_id, provider)
+    _ = store.upsert_records(trees('elm'), release, provider)
+
+    assert [sorted(call) for call in provider.calls] == [['fir', 'oak'], ['fir', 'oak'], ['elm']]
+    assert provider.queries == []
+
+
+def test_a_bm25_search_embeds_nothing(tmp_path: Path) -> None:
+    provider = InstructedModel()
+    store, _ = serving(tmp_path, provider)
+
+    assert [hit.record.key for hit in store.search('oak', provider, 1, 'bm25')] == ['OAK']
+    assert (provider.queries, provider.calls) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ('vector', 'message'),
+    [
+        ([1.0], 'Query embedding dimensions do not match the active index'),
+        ([float('nan'), 0.0, 0.0], 'The query embedding contains non-finite values'),
+        ([float('inf'), 0.0, 0.0], 'The query embedding contains non-finite values'),
+    ],
+    ids=['width', 'nan', 'inf'],
+)
+def test_an_unusable_vector_from_embed_query_is_refused(tmp_path: Path, vector: list[float], message: str) -> None:
+    provider = InstructedModel()
+    store, _ = serving(tmp_path, provider)
+    provider.query_vector = vector
+
+    with pytest.raises(IndexCompatibilityError, match=f'^{message}$'):
+        _ = store.search('chene', provider, mode='vector')

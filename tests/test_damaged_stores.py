@@ -583,23 +583,30 @@ def locked() -> sqlite3.Error:
     raise AssertionError('the provider database was not locked')
 
 
-@pytest.mark.parametrize('operation', ['search-hybrid', 'search_build', 'build', 'rebuild', 'upsert_records'])
 @pytest.mark.parametrize(
-    'error',
+    ('method', 'operation'),
     [
-        RuntimeError('the provider failed'),
-        KeyError('the provider failed'),
-        sqlite3.OperationalError('no such table: vectors'),
-        locked(),
+        *(('embed', name) for name in ('search-hybrid', 'search_build', 'build', 'rebuild', 'upsert_records')),
+        *(('embed_query', name) for name in ('search-hybrid', 'search_build', 'evaluate_build')),
+    ],
+)
+@pytest.mark.parametrize(
+    'failure',  # a new error each time, because the engine adds a note to it
+    [
+        lambda: RuntimeError('the provider failed'),
+        lambda: KeyError('the provider failed'),
+        lambda: sqlite3.OperationalError('no such table: vectors'),
+        locked,
     ],
     ids=['runtime', 'key', 'own-table', 'own-lock'],
 )
 def test_a_failure_of_the_embedding_provider_is_not_a_storage_error(
-    tmp_path: Path, error: Exception, operation: str
+    tmp_path: Path, failure: Callable[[], Exception], method: str, operation: str
 ) -> None:
     store, _, candidate = active_and_candidate(tmp_path)
+    error = failure()
 
-    with patch.object(PROVIDER, 'embed', side_effect=error), pytest.raises(type(error)) as raised:
+    with patch.object(PROVIDER, method, side_effect=error), pytest.raises(type(error)) as raised:
         _ = OPERATIONS[operation](store, candidate)
 
     assert raised.value is error

@@ -10,8 +10,8 @@ must change to use it.
    use `ncit.Concept` and `ncit.PROFILE`.
 2. **An embedding provider** that reports its identity as the
    [contract](index.md#embedding-provider) says. Set the model, its source and its parameters there:
-    - Set pooling, normalisation, maximum length and any prefix explicitly. A library default can
-      change with an upgrade, and the vectors then change under the same revision.
+    - Set pooling, normalisation, maximum length and any prefix for records or queries explicitly. A
+      library default can change with an upgrade, and the vectors then change under the same revision.
     - Report the public name of the model, not a path.
     - Build the revision from the version of the weights and these settings.
     - A model loaded from a copy may report the revision of the original only after every file that the
@@ -42,8 +42,6 @@ change the public API and the stored format.
   The store keeps the active build and the one before it. To serve two sources or two releases at the
   same time, use two directories.
 - **Ranking:** exact search over all vectors, with fixed hybrid weights.
-- **Embedding:** one method for records and queries, so a model that needs another prefix for queries is
-  not supported.
 - **Calibration:** a set belongs to one release. A new release needs a new set.
 
 ## Move `nci-sip-mcp` from its Git pin

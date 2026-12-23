@@ -539,6 +539,7 @@ def test_search_refuses_invalid_query_embeddings(tmp_path: Path) -> None:
     non_finite = r'^The query embedding contains non-finite values$'
     for vectors, message in [
         ((), r'^Embedding provider returned an unexpected query vector count$'),
+        (((1.0,) * 128,) * 2, r'^Embedding provider returned an unexpected query vector count$'),
         (((1.0,),), r'^Query embedding dimensions do not match the active index$'),
         (((float('nan'),) * 128,), non_finite),
         (((1e39,) * 128,), non_finite),  # finite, but not as the float32 the index compares in
