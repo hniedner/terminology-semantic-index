@@ -169,7 +169,7 @@ def _similarities(blobs: bytes, query: Array[np.float32], similarity: str) -> Ar
     matrix = numpy.frombuffer(blobs, dtype='<f4').reshape(-1, len(query))
     if not numpy.isfinite(matrix).all():
         raise IndexStorageError('Stored vectors contain non-finite values')
-    return matrix @ query
+    return _products(matrix, query)
 
 
 def _batches(
@@ -201,6 +201,14 @@ def _lexical(
     return lexical
 
 
+def _products(matrix: np.ndarray[tuple[int, int], np.dtype[np.float32]], query: Array[np.float32]) -> Array[np.float32]:
+    """The dot product of each row on its own.
+
+    ``matrix @ query`` gives the last bits of a row by its place and the number of rows, so equal vectors would not tie.
+    """
+    return cast('Array[np.float32]', load_numpy().vecdot(matrix, query))
+
+
 def _cosines(blobs: bytes, query: Array[np.float32]) -> Array[np.float32]:
     numpy = load_numpy()
     width = len(query)
@@ -212,7 +220,8 @@ def _cosines(blobs: bytes, query: Array[np.float32]) -> Array[np.float32]:
     for start in range(0, len(matrix), _CHUNK):
         chunk = matrix[start : start + _CHUNK]
         norms = numpy.linalg.norm(chunk, axis=1)
-        _ = numpy.divide(chunk @ query, norms, out=scores[start : start + len(chunk)], where=numpy.not_equal(norms, 0))
+        products, there = _products(chunk, query), numpy.not_equal(norms, 0)
+        _ = numpy.divide(products, norms, out=scores[start : start + len(chunk)], where=there)
     return scores
 
 
