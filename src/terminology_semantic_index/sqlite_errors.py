@@ -42,6 +42,8 @@ def require_sqlite() -> None:
         )
 
 
+# What SQLite says when a table or an index that the store created is gone, or part of a full-text table.
+_LOST = ('no such table: ', 'no such index: ', 'vtable constructor failed: ')
 _UNDECODABLE = 'The store holds text that is not valid UTF-8'
 
 
@@ -59,7 +61,7 @@ def _failure_message(error: sqlite3.Error, message: str) -> str | None:
         return message
     if message.startswith('Could not decode to UTF-8'):
         return _UNDECODABLE
-    return message if message.startswith(('no such table: ', 'no such index: ')) else None
+    return message if message.startswith(_LOST) else None
 
 
 def _cause(error: sqlite3.Error, message: str) -> sqlite3.Error | None:

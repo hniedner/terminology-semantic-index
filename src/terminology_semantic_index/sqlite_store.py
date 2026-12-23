@@ -14,6 +14,7 @@ from pathlib import Path
 import sqlite3
 from typing import TYPE_CHECKING
 from typing import cast
+from uuid import uuid4
 
 from .catalog import Counts
 from .errors import IndexCompatibilityError
@@ -25,7 +26,6 @@ from .sqlite_errors import storage_errors
 from .sqlite_scan import NO_SLOT
 from .sqlite_scan import Selection
 from .sqlite_scan import scan
-from .storage import build_lease
 from .store import BuildGoneError
 from .store import CatalogConflictError
 from .store import FieldRow
@@ -49,41 +49,48 @@ SCHEMA_VERSION = 1007
 # Raised by every change that alters a score or the order of equal scores.
 _RANKING_VERSION = 1
 _CHUNK = 2048
+# How long a writer waits for another one. The longest transaction removes a build, which takes seconds.
+_PATIENCE = 60.0
 
+# `build` is the number of a build in this file. Every table and index starts with it or can be found by it, so that the
+# rows of other builds cost nothing, and a removal finds every row of a damaged build.
 _SCHEMA = (
     (
-        'CREATE TABLE catalog (one INTEGER PRIMARY KEY CHECK (one = 1), version INTEGER NOT NULL, '
-        'document TEXT NOT NULL) STRICT'
+        'CREATE TABLE catalog (one INTEGER PRIMARY KEY CHECK (one = 1), collection TEXT NOT NULL, '
+        'version INTEGER NOT NULL, document TEXT NOT NULL) STRICT'
     ),
     (
-        'CREATE TABLE builds (build TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, similarity TEXT NOT NULL, '
-        "state TEXT NOT NULL DEFAULT 'open', totals TEXT) STRICT"
+        'CREATE TABLE builds (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, dimensions INTEGER NOT NULL, '
+        "similarity TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', totals TEXT) STRICT"
     ),
     (
-        'CREATE TABLE records (id INTEGER PRIMARY KEY, build TEXT NOT NULL, key TEXT NOT NULL, source TEXT NOT NULL, '
-        'payload TEXT NOT NULL) STRICT'
+        'CREATE TABLE records (id INTEGER PRIMARY KEY, build INTEGER NOT NULL, key TEXT NOT NULL, '
+        'source TEXT NOT NULL, payload TEXT NOT NULL) STRICT'
     ),
     'CREATE UNIQUE INDEX records_identity ON records(build, key, source)',
     # `slot` is the place of the field's vector among the vectors of its record, NULL if it has none.
     (
-        'CREATE TABLE fields (id INTEGER PRIMARY KEY, record INTEGER NOT NULL, position INTEGER NOT NULL, '
-        'kind INTEGER NOT NULL, text TEXT NOT NULL, searched INTEGER NOT NULL, name TEXT, slot INTEGER) STRICT'
+        'CREATE TABLE fields (id INTEGER PRIMARY KEY, build INTEGER NOT NULL, record INTEGER NOT NULL, '
+        'position INTEGER NOT NULL, kind INTEGER NOT NULL, text TEXT NOT NULL, searched INTEGER NOT NULL, name TEXT, '
+        'slot INTEGER) STRICT'
     ),
-    'CREATE UNIQUE INDEX fields_record ON fields(record, position)',
-    'CREATE INDEX fields_name ON fields(name) WHERE name IS NOT NULL',
-    'CREATE INDEX fields_plain ON fields(record) WHERE slot IS NULL',
+    'CREATE UNIQUE INDEX fields_record ON fields(build, record, position)',
+    'CREATE INDEX fields_name ON fields(build, name, record) WHERE name IS NOT NULL',
+    'CREATE INDEX fields_plain ON fields(build, record) WHERE slot IS NULL',
     # `kinds` holds one byte for each vector. All vectors of a record are one value, because a search reads them all.
     (
-        'CREATE TABLE vectors (record INTEGER PRIMARY KEY, build TEXT NOT NULL, kinds BLOB NOT NULL, '
+        'CREATE TABLE vectors (record INTEGER PRIMARY KEY, build INTEGER NOT NULL, kinds BLOB NOT NULL, '
         'vector BLOB NOT NULL) STRICT'
     ),
     'CREATE INDEX vectors_build ON vectors(build)',
     (
-        'CREATE TABLE attributes (record INTEGER NOT NULL, name TEXT NOT NULL, position INTEGER NOT NULL, '
-        'value TEXT NOT NULL, build TEXT NOT NULL, PRIMARY KEY (record, name, position)) STRICT, WITHOUT ROWID'
+        'CREATE TABLE attributes (build INTEGER NOT NULL, record INTEGER NOT NULL, name TEXT NOT NULL, '
+        'position INTEGER NOT NULL, value TEXT NOT NULL, PRIMARY KEY (build, record, name, position)) '
+        'STRICT, WITHOUT ROWID'
     ),
     'CREATE INDEX attributes_value ON attributes(build, name, value, record)',
 )
+_TABLES = ('fields', 'attributes', 'vectors', 'records')
 
 
 class SqliteStore:
@@ -91,7 +98,8 @@ class SqliteStore:
 
     def __init__(self, path: Path) -> None:
         require_sqlite()
-        self.path: Path = Path(path)
+        self.path: Path = Path(path).absolute()
+        self._failed: set[str] = set()
 
     @property
     def location(self) -> str:
@@ -108,27 +116,27 @@ class SqliteStore:
     # The catalog
 
     def catalog_version(self) -> str | None:
-        stored = self._catalog('version')
-        return None if stored is None else str(stored[0])
+        stored = self._catalog("''")
+        return None if stored is None else stored.version
 
     def read_catalog(self) -> StoredCatalog | None:
-        stored = self._catalog('version, document')
-        return None if stored is None else StoredCatalog(str(stored[0]), cast('str', stored[1]))
+        return self._catalog('document')
 
-    def _catalog(self, columns: str) -> tuple[object, ...] | None:
+    def _catalog(self, document: str) -> StoredCatalog | None:
         if not self._exists():
             return None
         with self._connect() as conn:
             if _is_empty(conn):
                 return None
-            stored = _row(conn, f'SELECT {columns} FROM catalog')  # noqa: S608 - the names above
-            if stored is None:
-                raise IndexStorageError('The store has lost its catalog')
-            return stored
+            stored = _row(conn, f'SELECT collection, version, {document} FROM catalog')  # noqa: S608 - from above
+        if stored is None:
+            raise IndexStorageError('The store has lost its catalog', index_file=self.path)
+        collection, version, text = cast('tuple[str, int, str]', stored)
+        return StoredCatalog(f'{collection}.{version}', text)
 
-    def _exists(self) -> bool:
+    def _exists(self, file: Path | None = None) -> bool:
         try:
-            _ = self.path.stat()
+            _ = (file or self.path).stat()
         except FileNotFoundError:
             return False
         except OSError as error:
@@ -141,30 +149,35 @@ class SqliteStore:
         if not self._exists():
             raise CatalogConflictError('The collection does not exist')
         with self._write() as conn:
-            replaced = conn.execute(
-                'UPDATE catalog SET version = version + 1, document = ? WHERE CAST(version AS TEXT) = ?',
+            if _is_empty(conn):
+                raise CatalogConflictError('The collection does not exist')
+            replaced = _row(
+                conn,
+                "UPDATE catalog SET version = version + 1, document = ? WHERE collection || '.' || version = ? "
+                "RETURNING collection || '.' || version",
                 (document, expected),
             )
-            if replaced.rowcount != 1:
+            if replaced is None:
                 raise CatalogConflictError('The catalog changed since it was read')
-        return str(int(expected) + 1)
+        return cast('str', replaced[0])
 
     def _create_collection(self, document: str) -> str:
         self._make_directory()
+        # A name that is never used again, so that the versions of a deleted file do not come back in a new one.
+        collection = uuid4().hex
         with self._connect(create=True) as conn:
-            if _is_empty(conn):
-                # Larger pages avoid overflow-page reads for the vectors of a record.
-                _ = conn.execute('PRAGMA page_size = 65536')
-                _use_wal(conn)
+            has_log = _is_empty(conn) and _prepare_file(conn)
             _ = conn.execute('BEGIN IMMEDIATE')
             # Another process may have created the collection while this one waited for the lock.
             if not _is_empty(conn):
                 raise CatalogConflictError('The collection exists already')
+            if not has_log:
+                raise IndexStorageError('Another program uses the new file; try again')
             for statement in _SCHEMA:
                 _ = conn.execute(statement)
-            _ = conn.execute('INSERT INTO catalog VALUES (1, 1, ?)', (document,))
+            _ = conn.execute('INSERT INTO catalog VALUES (1, ?, 1, ?)', (collection, document))
             _ = conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
-        return '1'
+        return f'{collection}.1'
 
     def _make_directory(self) -> None:
         try:
@@ -178,8 +191,12 @@ class SqliteStore:
     def _connect(self, *, create: bool = False) -> Generator[sqlite3.Connection]:
         """Commit or roll back, and close."""
         # Only the first catalog creates the file: a store that disappeared is an error, not a new empty one.
-        uri = f'{self.path.absolute().as_uri()}?mode={"rwc" if create else "rw"}'
-        with storage_errors(self.path), closing(sqlite3.connect(uri, uri=True)) as conn, conn:
+        uri = f'{self.path.as_uri()}?mode={"rwc" if create else "rw"}'
+        with (
+            storage_errors(self.path),
+            closing(sqlite3.connect(uri, uri=True, timeout=_PATIENCE)) as conn,
+            conn,
+        ):
             # Closing the last connection writes a leftover log into the file. Not into a file that is refused.
             _ = conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
             _require_schema(conn)
@@ -187,13 +204,12 @@ class SqliteStore:
             yield conn
 
     @contextmanager
-    def _read(self, build: str) -> Generator[sqlite3.Connection]:
-        """One snapshot of the file, in which the build exists."""
-        _ = _words(build)
+    def _read(self, build_id: str) -> Generator[tuple[sqlite3.Connection, int]]:
+        """One snapshot of the file, and the number of the build in it."""
+        _ = _words(build_id)
         with self._connect() as conn:
             _ = conn.execute('BEGIN')
-            _require_build(conn, build)
-            yield conn
+            yield conn, _number(conn, build_id)
 
     @contextmanager
     def _write(self) -> Generator[sqlite3.Connection]:
@@ -203,202 +219,241 @@ class SqliteStore:
 
     # Building
 
+    def _lease_file(self, build_id: str) -> Path:
+        """Beside the real file, so that every link to it leads to the same lease."""
+        _ = _words(build_id)
+        file = self.path.resolve()
+        return file.with_name(f'{file.name}.{build_id}.lease')
+
     @contextmanager
     def lease(self, build_id: str) -> Generator[None]:
-        _ = _words(build_id)
+        """A lock on a file of its own. SQLite gives it back when the process dies, on every operating system."""
+        file = self._lease_file(build_id)
         self._make_directory()  # the first build takes its lease before the collection exists
+        lock = self._locked(file, 'rwc')
+        if lock is None:
+            raise IndexStateError(f'Another process holds the lease of build {build_id}')
         try:
-            with build_lease(self.path.parent, build_id):
-                yield
-        except IndexStorageError as error:
-            error.index_file = self.path
-            raise
+            yield
+        finally:
+            lock.close()
+            file.unlink(missing_ok=True)
 
     def is_abandoned(self, build_id: str) -> bool:
-        try:
-            with self.lease(build_id):
-                return True
-        except sqlite3.OperationalError as error:
-            if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
-                raise
+        file = self._lease_file(build_id)
+        if not self._exists(file):
+            return True
+        lock = self._locked(file, 'rw')
+        if lock is None:
             return False
+        lock.close()
+        return True
+
+    def _locked(self, file: Path, mode: str) -> sqlite3.Connection | None:
+        """The file of a lease, locked, or None if somebody else has locked it."""
+        with storage_errors(self.path):
+            lock = sqlite3.connect(f'{file.as_uri()}?mode={mode}', uri=True, timeout=0)
+            try:
+                _ = lock.execute('BEGIN EXCLUSIVE')
+            except sqlite3.Error as error:
+                lock.close()
+                if error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
+                    return None
+                raise
+            return lock
 
     def create(self, build_id: str, layout: Layout) -> None:
+        table = _words(build_id)
+        self._failed.discard(build_id)
         with self._write() as conn:
-            if _row(conn, 'SELECT 1 FROM builds WHERE build = ?', (build_id,)) is not None:
+            if _row(conn, 'SELECT 1 FROM builds WHERE name = ?', (build_id,)) is not None:
                 raise IndexStateError(f'Build {build_id} exists already')
             _ = conn.execute(
-                'INSERT INTO builds(build, dimensions, similarity) VALUES (?, ?, ?)',
+                'INSERT INTO builds(name, dimensions, similarity) VALUES (?, ?, ?)',
                 (build_id, layout.dimensions, layout.similarity),
             )
             # One table for each build, so that another build does not change its word statistics. Of the tokenizers of
             # FTS5 only `ascii` leaves words alone: it splits at ASCII punctuation and spaces, and folds only A to Z.
-            _ = conn.execute(f"CREATE VIRTUAL TABLE {_words(build_id)} USING fts5(words, tokenize = 'ascii')")
+            _ = conn.execute(f"CREATE VIRTUAL TABLE {table} USING fts5(words, tokenize = 'ascii')")
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
         _ = _words(build_id)
         try:
             with self._write() as conn:
-                _require_open(conn, build_id)
+                build = self._require_open(conn, build_id)
                 for row in rows:
-                    _store_record(conn, build_id, row)
+                    _store_record(conn, build_id, build, row)
         except BaseException:
             self._spoil(build_id)
             raise
 
     def _spoil(self, build_id: str) -> None:
-        """Remember that rows are missing. If that fails too, the counts of the build still show it."""
+        """Remember that rows are missing: in the file for every process, and here if the file cannot be written."""
+        self._failed.add(build_id)
         with suppress(IndexStorageError), self._write() as conn:
-            _ = conn.execute("UPDATE builds SET state = 'spoiled' WHERE build = ? AND state = 'open'", (build_id,))
+            _ = conn.execute("UPDATE builds SET state = 'spoiled' WHERE name = ? AND state = 'open'", (build_id,))
+
+    def _require_open(self, conn: sqlite3.Connection, build_id: str) -> int:
+        build = _number(conn, build_id)
+        (state,) = cast('tuple[str]', _row(conn, 'SELECT state FROM builds WHERE id = ?', (build,)))
+        if state == 'open' and build_id in self._failed:
+            state = 'spoiled'
+        if state != 'open':
+            raise IndexStateError(f'Build {build_id} is {state} and takes no more records')
+        return build
 
     def finish(self, build_id: str) -> None:
-        _ = _words(build_id)
+        # Counting takes seconds. A build has one builder, so nothing changes until the lock is taken.
+        with self._read(build_id) as (conn, build):
+            totals = _totals(conn, build_id, build)
         with self._write() as conn:
-            _require_open(conn, build_id)
-            _ = conn.execute(
-                "UPDATE builds SET state = 'finished', totals = ? WHERE build = ?",
-                (json.dumps(_totals(conn, build_id)), build_id),
-            )
+            build = self._require_open(conn, build_id)
+            _ = conn.execute("UPDATE builds SET state = 'finished', totals = ? WHERE id = ?", (totals, build))
 
     def counts(self, build_id: str) -> Counts:
-        with self._read(build_id) as conn:
-            totals = _totals(conn, build_id)
-            written = _row(conn, 'SELECT totals FROM builds WHERE build = ?', (build_id,))
-        if written != (json.dumps(totals),):
-            raise IndexStorageError(f'Build {build_id} has lost rows since it was finished')
-        records, *_, fields, vectors = totals
-        return Counts(records=records, fields=fields, vectors=vectors)
+        with self._read(build_id) as (conn, build):
+            totals = _totals(conn, build_id, build)
+            written = _row(conn, 'SELECT totals FROM builds WHERE id = ?', (build,))
+        if written != (totals,):
+            raise IndexStorageError(f'Build {build_id} has lost rows since it was finished', index_file=self.path)
+        numbers = cast('dict[str, int]', json.loads(totals))
+        return Counts(records=numbers['records'], fields=numbers['fields'], vectors=numbers['vectors'])
 
     def remove(self, build_id: str) -> None:
+        table = _words(build_id)
         with self._write() as conn:
-            _ = conn.execute('DELETE FROM builds WHERE build = ?', (build_id,))
-            _ = conn.execute('DELETE FROM fields WHERE record IN (SELECT id FROM records WHERE build = ?)', (build_id,))
-            _ = conn.execute('DELETE FROM attributes WHERE build = ?', (build_id,))
-            _ = conn.execute('DELETE FROM vectors WHERE build = ?', (build_id,))
-            _ = conn.execute('DELETE FROM records WHERE build = ?', (build_id,))
-            _ = conn.execute(f'DROP TABLE IF EXISTS {_words(build_id)}')
+            for name in _TABLES:
+                _ = conn.execute(
+                    f'DELETE FROM {name} WHERE build = (SELECT id FROM builds WHERE name = ?)',  # noqa: S608
+                    (build_id,),
+                )
+            _ = conn.execute('DELETE FROM builds WHERE name = ?', (build_id,))
+            _ = conn.execute(f'DROP TABLE IF EXISTS {table}')
+        if self.is_abandoned(build_id):
+            self._lease_file(build_id).unlink(missing_ok=True)
 
     # Reading
 
     def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
-        with self._read(build_id) as conn:
+        with self._read(build_id) as (conn, build):
             found = {
                 record: _row(
                     conn,
                     'SELECT payload FROM records WHERE build = ? AND key = ? AND source = ?',
-                    (build_id, record.key, record.source),
+                    (build, record.key, record.source),
                 )
                 for record in records
             }
         return {record: cast('str', row[0]) for record, row in found.items() if row is not None}
 
     def scan(self, build_id: str) -> Generator[RecordRow]:
-        with self._read(build_id) as conn:
+        with self._read(build_id) as (conn, build):
             rows = cast(
-                'Iterable[tuple[int, str, str, str, int, str, str | None]]',
+                'Iterable[tuple[int, str, str, str, int | None, str, str | None]]',
                 conn.execute(
                     'SELECT r.id, r.key, r.source, r.payload, f.kind, f.text, f.name FROM records r '
-                    'CROSS JOIN fields f ON f.record = r.id WHERE r.build = ? ORDER BY r.key, r.source, f.position',
-                    (build_id,),
+                    'LEFT JOIN fields f ON f.build = r.build AND f.record = r.id WHERE r.build = ? '
+                    'ORDER BY r.key, r.source, f.position',
+                    (build,),
                 ),
             )
             for (number, key, source, payload), fields in groupby(rows, lambda row: row[:4]):
                 yield RecordRow(
                     id=RecordId(key, source),
                     payload=payload,
-                    fields=tuple(
-                        FieldRow(kind=kind, text=text, words=None, name=name, vector=None)
-                        for *_, kind, text, name in fields
-                    ),
-                    attributes=_attributes(conn, number),
+                    fields=tuple(_field(kind, text, name) for *_, kind, text, name in fields),
+                    attributes=_attributes(conn, build, number),
                 )
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
-        passes, values = _condition(build_id, condition)
-        with self._read(build_id) as conn:
+        with self._read(build_id) as (conn, build):
+            passes, values = _condition(build, condition)
             rows = cast(
                 'Iterable[tuple[str, str, int]]',
                 conn.execute(
                     'SELECT r.key, r.source, min(f.kind) FROM fields f CROSS JOIN records r ON r.id = f.record '  # noqa: S608
-                    f'WHERE f.name = ? AND r.build = ?{passes} GROUP BY r.id',
-                    (name, build_id, *values),
+                    f'WHERE f.build = ? AND f.name = ? AND {passes} GROUP BY r.id',
+                    (build, name, *values),
                 ),
             )
             return {RecordId(key, source): kind for key, source, kind in rows}
 
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
-        passes, values = _condition(build_id, condition)
-        matches = _matches(build_id, f'r.build = ?{passes}')
-        with self._read(build_id) as conn:
+        table = _words(build_id)
+        with self._read(build_id) as (conn, build):
+            passes, values = _condition(build, condition)
             rows = conn.execute(
-                f'SELECT r.key, r.source, f.kind, -bm25({_words(build_id)}) {matches}',
-                (_match(words), build_id, *values),
+                f'SELECT r.key, r.source, f.kind, -bm25({table}) {_matches(table, passes)}', (_match(words), *values)
             )
             while chunk := cast('list[tuple[str, str, int, float]]', rows.fetchmany(_CHUNK)):
                 for key, source, kind, score in chunk:
                     yield RecordId(key, source), kind, score
 
     def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
-        passes, values = _condition(build_id, condition)
-        query = f'SELECT count(*) FROM records r WHERE r.build = ?{passes}'  # noqa: S608
-        searched: tuple[str | None, ...] = ()
         table = _words(build_id)
-        if words is not None or name is not None:
-            query += (
-                f' AND (r.id IN (SELECT f.record FROM {table} CROSS JOIN fields f ON f.id = {table}.rowid '  # noqa: S608
-                f'WHERE {table} MATCH ?) OR r.id IN (SELECT record FROM fields WHERE name = ?))'
-            )
-            searched = (_match(words or ()), name)  # nothing is equal to NULL
-        with self._read(build_id) as conn:
-            (total,) = cast('tuple[int]', _row(conn, query, (build_id, *values, *searched)))
+        with self._read(build_id) as (conn, build):
+            passes, values = _condition(build, condition)
+            query = f'SELECT count(*) FROM records r WHERE {passes}'  # noqa: S608
+            if words is not None or name is not None:
+                query += (
+                    f' AND (r.id IN (SELECT f.record FROM {table} CROSS JOIN fields f ON f.id = {table}.rowid '  # noqa: S608
+                    f'WHERE {table} MATCH ?) OR r.id IN (SELECT record FROM fields WHERE build = ? AND name = ?))'
+                )
+                values += [_match(words or ()), build, name]  # nothing is equal to NULL
+            (total,) = cast('tuple[int]', _row(conn, query, values))
         return total
 
     def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
-        passes, values = _condition(build_id, condition)
-        with self._read(build_id) as conn:
+        table = _words(build_id)
+        with self._read(build_id) as (conn, build):
             similarity, dimensions = cast(
-                'tuple[str, int]', _row(conn, 'SELECT similarity, dimensions FROM builds WHERE build = ?', (build_id,))
+                'tuple[str, int]', _row(conn, 'SELECT similarity, dimensions FROM builds WHERE id = ?', (build,))
             )
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
-            selection = Selection(conn, f'r.build = ?{passes}', (build_id, *values))
-            return scan(selection, vector, similarity, self._hits(selection, build_id, words))
-
-    @staticmethod
-    def _hits(selection: Selection, build_id: str, words: Sequence[str]) -> Iterator[tuple[int, int, int, float]]:
-        if words:
-            rows = selection.conn.execute(
-                f'SELECT f.record, f.id, coalesce(f.slot, {NO_SLOT}), -bm25({_words(build_id)}) '
-                f'{_matches(build_id, selection.condition)}',
-                (_match(words), *selection.values),
-            )
-            while chunk := cast('list[tuple[int, int, int, float]]', rows.fetchmany(_CHUNK)):
-                yield from chunk
+            passes, values = _condition(build, condition)
+            hits: Iterator[tuple[int, int, int, float]] = iter(())
+            if words:
+                query = f'SELECT f.record, f.id, coalesce(f.slot, {NO_SLOT}), -bm25({table}) {_matches(table, passes)}'
+                hits = cast('Iterator[tuple[int, int, int, float]]', conn.execute(query, (_match(words), *values)))
+            return scan(Selection(conn, build, passes, values), vector, similarity, hits)
 
 
-# A damaged index can hold rows that the table lost, or the other way round. So every number is counted twice: through
-# the index or the join that a search uses, and in the table.
-_TOTALS = (
-    'SELECT (SELECT count(*) FROM records INDEXED BY records_identity WHERE build = :build), count(r.payload), '
-    '(SELECT count(*) FROM {words}), coalesce(sum(held.searched), 0), '
-    '(SELECT count(*) FROM fields f INDEXED BY fields_name CROSS JOIN records r ON r.id = f.record '
-    'WHERE f.name IS NOT NULL AND r.build = :build), coalesce(sum(held.names), 0), '
-    '(SELECT count(*) FROM attributes INDEXED BY attributes_value WHERE build = :build), '
-    '(SELECT count(*) FROM records r CROSS JOIN attributes a ON a.record = r.id WHERE r.build = :build), '
-    'coalesce(sum(held.fields), 0), coalesce(sum(length(v.kinds)), 0) '
-    'FROM vectors v CROSS JOIN records r ON r.id = v.record CROSS JOIN '
-    '(SELECT record, count(text) AS fields, sum(searched) AS searched, count(name) AS names '
-    'FROM fields GROUP BY record) held ON held.record = v.record WHERE v.build = :build'
+# A damaged index can hold rows that the table lost, or the other way round. So numbers are counted twice: through the
+# index or the join that a search uses, and in the table. The word index is made of tables of its own, and a search that
+# misses a row of them finds less without an error.
+_TOTALS = """
+WITH held AS (
+    SELECT count(r.payload) AS records, count(*) AS embedded, sum(length(v.kinds)) AS vectors
+    FROM vectors v CROSS JOIN records r ON r.id = v.record WHERE v.build = :build AND r.build = :build
+), stored AS (
+    SELECT count(text) AS fields, sum(searched) AS searched, count(name) AS names, count(DISTINCT record) AS records
+    FROM fields INDEXED BY fields_record WHERE build = :build
 )
+SELECT json_object(
+    'records', held.records, 'fields', stored.fields, 'vectors', coalesce(held.vectors, 0), 'names', stored.names,
+    'attributes', (SELECT count(*) FROM attributes INDEXED BY attributes_value WHERE build = :build),
+    'words', json_array(
+        (SELECT count(*) FROM {table}_data), (SELECT count(*) FROM {table}_idx), (SELECT count(*) FROM {table}_docsize)
+    )
+),
+held.records = (SELECT count(*) FROM records INDEXED BY records_identity WHERE build = :build)
+AND held.records = stored.records
+AND coalesce(stored.searched, 0) = (SELECT count(*) FROM {table})
+AND stored.names = (SELECT count(*) FROM fields INDEXED BY fields_name WHERE build = :build AND name IS NOT NULL)
+AND stored.fields - coalesce(held.vectors, 0)
+    = (SELECT count(*) FROM fields INDEXED BY fields_plain WHERE build = :build AND slot IS NULL)
+FROM held, stored
+"""
 
 
-def _totals(conn: sqlite3.Connection, build_id: str) -> tuple[int, ...]:
-    """The numbers of records, entries of the word index, names, attributes, fields and vectors of a build."""
-    found = cast('tuple[int, ...]', _row(conn, _TOTALS.format(words=_words(build_id)), {'build': build_id}))
-    pairs, rest = found[:8], found[8:]
-    if pairs[::2] != pairs[1::2]:
+def _totals(conn: sqlite3.Connection, build_id: str, build: int) -> str:
+    """The numbers of rows of a build as JSON, if its tables and indexes agree."""
+    table = _words(build_id)
+    totals, agree = cast('tuple[str, int]', _row(conn, _TOTALS.format(table=table), {'build': build}))
+    if not agree:
         raise IndexStorageError(f'The rows of build {build_id} do not match each other')
-    return (*pairs[::2], *rest)
+    return totals
 
 
 def _is_empty(conn: sqlite3.Connection) -> bool:
@@ -406,14 +461,17 @@ def _is_empty(conn: sqlite3.Connection) -> bool:
     return _row(conn, 'SELECT 1 FROM sqlite_master LIMIT 1') is None
 
 
-def _use_wal(conn: sqlite3.Connection) -> None:
+def _prepare_file(conn: sqlite3.Connection) -> bool:
+    """Whether the new file now has a write-ahead log, which lets others read while one writes."""
+    # Larger pages avoid overflow pages for the vectors of a record.
+    _ = conn.execute('PRAGMA page_size = 65536')
     try:
-        # It returns a row; finish the statement before the write lock is taken.
-        conn.execute('PRAGMA journal_mode = WAL').close()
+        return conn.execute('PRAGMA journal_mode = WAL').fetchall() == [('wal',)]
     except sqlite3.OperationalError as error:
         # Another process creates the collection at this moment. Whoever waits for its lock finds it there.
         if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
             raise
+        return False
 
 
 def _require_schema(conn: sqlite3.Connection) -> None:
@@ -444,17 +502,11 @@ def _row(
     return cast('tuple[object, ...] | None', conn.execute(query, values).fetchone())
 
 
-def _require_build(conn: sqlite3.Connection, build_id: str) -> None:
-    if _row(conn, 'SELECT 1 FROM builds WHERE build = ?', (build_id,)) is None:
+def _number(conn: sqlite3.Connection, build_id: str) -> int:
+    found = _row(conn, 'SELECT id FROM builds WHERE name = ?', (build_id,))
+    if found is None:
         raise BuildGoneError(f'The store holds no build {build_id}')
-
-
-def _require_open(conn: sqlite3.Connection, build_id: str) -> None:
-    state = _row(conn, 'SELECT state FROM builds WHERE build = ?', (build_id,))
-    if state is None:
-        raise BuildGoneError(f'The store holds no build {build_id}')
-    if state != ('open',):
-        raise IndexStateError(f'Build {build_id} is {state[0]} and takes no more records')
+    return cast('int', found[0])
 
 
 def _words(build_id: str) -> str:
@@ -469,73 +521,83 @@ def _match(words: Sequence[str]) -> str:
     return ' OR '.join('"' + word.replace('"', '""') + '"' for word in words) or '""'
 
 
-def _matches(build_id: str, condition: str) -> str:
+def _matches(table: str, condition: str) -> str:
     # The order is fixed, because bm25 needs the full-text table to be the outer loop.
-    table = _words(build_id)
     return (
         f'FROM {table} CROSS JOIN fields f ON f.id = {table}.rowid CROSS JOIN records r ON r.id = f.record '
         f'WHERE {table} MATCH ? AND {condition}'
     )
 
 
-def _condition(build_id: str, condition: Filter) -> tuple[str, list[str]]:
-    """The filter as further conditions on a record `r`, with their values."""
-    query, values = '', list[str]()
+def _condition(build: int, condition: Filter) -> tuple[str, list[object]]:
+    """The build and the filter as conditions on a record `r`, with their values."""
+    query, values = 'r.build = ?', list[object]([build])
     for operator, attributes in (('IN', condition.any_of), ('NOT IN', condition.none_of)):
         for name, wanted in attributes.items():
             query += (
                 f' AND r.id {operator} (SELECT record FROM attributes '  # noqa: S608 - only IN or NOT IN
                 'WHERE build = ? AND name = ? AND value IN (SELECT value FROM json_each(?)))'
             )
-            values += [build_id, name, json.dumps(wanted)]
+            values += [build, name, json.dumps(wanted)]
     return query, values
 
 
-def _store_record(conn: sqlite3.Connection, build_id: str, row: RecordRow) -> None:
+def _store_record(conn: sqlite3.Connection, build_id: str, build: int, row: RecordRow) -> None:
     record = conn.execute(
         'INSERT INTO records(build, key, source, payload) VALUES (?, ?, ?, ?)',
-        (build_id, row.id.key, row.id.source, row.payload),
+        (build, row.id.key, row.id.source, row.payload),
     ).lastrowid
-    _store_vectors(conn, build_id, record, row)
+    embedded = [(field.kind, field.vector) for field in row.fields if field.vector is not None]
+    _ = conn.execute(
+        'INSERT INTO vectors(record, build, kinds, vector) VALUES (?, ?, ?, ?)',
+        (record, build, bytes(kind for kind, _ in embedded), b''.join(vector for _, vector in embedded)),
+    )
+    _store_fields(conn, build_id, (build, record), row)
+    _store_attributes(conn, build, record, row)
+
+
+def _store_fields(conn: sqlite3.Connection, build_id: str, owner: tuple[int, int | None], row: RecordRow) -> None:
     slots = count()
     for position, field in enumerate(row.fields):
         slot = None if field.vector is None else next(slots)
-        _store_field(conn, build_id, (record, position, slot), field)
+        number = conn.execute(
+            'INSERT INTO fields(build, record, position, slot, kind, text, searched, name) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            (*owner, position, slot, field.kind, field.text, field.words is not None, field.name),
+        ).lastrowid
+        _index_words(conn, build_id, number, field.words)
+
+
+def _index_words(conn: sqlite3.Connection, build_id: str, field: int | None, words: tuple[str, ...] | None) -> None:
+    if words is not None:
+        _ = conn.execute(
+            f'INSERT INTO {_words(build_id)}(rowid, words) VALUES (?, ?)',  # noqa: S608
+            (field, ' '.join(words)),
+        )
+
+
+def _store_attributes(conn: sqlite3.Connection, build: int, record: int | None, row: RecordRow) -> None:
     _ = conn.executemany(
-        'INSERT INTO attributes(record, name, position, value, build) VALUES (?, ?, ?, ?, ?)',
+        'INSERT INTO attributes(build, record, name, position, value) VALUES (?, ?, ?, ?, ?)',
         [
-            (record, name, position, value, build_id)
+            (build, record, name, position, value)
             for name, values in row.attributes.items()
             for position, value in enumerate(values)
         ],
     )
 
 
-def _store_vectors(conn: sqlite3.Connection, build_id: str, record: int | None, row: RecordRow) -> None:
-    embedded = [(field.kind, field.vector) for field in row.fields if field.vector is not None]
-    _ = conn.execute(
-        'INSERT INTO vectors VALUES (?, ?, ?, ?)',
-        (record, build_id, bytes(kind for kind, _ in embedded), b''.join(vector for _, vector in embedded)),
-    )
+def _field(kind: int | None, text: str, name: str | None) -> FieldRow:
+    if kind is None:
+        raise IndexStorageError('A record has lost its fields')
+    return FieldRow(kind=kind, text=text, words=None, name=name, vector=None)
 
 
-def _store_field(
-    conn: sqlite3.Connection, build_id: str, place: tuple[int | None, int, int | None], field: FieldRow
-) -> None:
-    number = conn.execute(
-        'INSERT INTO fields(record, position, slot, kind, text, searched, name) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        (*place, field.kind, field.text, field.words is not None, field.name),
-    ).lastrowid
-    if field.words is not None:
-        _ = conn.execute(
-            f'INSERT INTO {_words(build_id)}(rowid, words) VALUES (?, ?)',  # noqa: S608
-            (number, ' '.join(field.words)),
-        )
-
-
-def _attributes(conn: sqlite3.Connection, record: int) -> dict[str, tuple[str, ...]]:
+def _attributes(conn: sqlite3.Connection, build: int, record: int) -> dict[str, tuple[str, ...]]:
     rows = cast(
         'Iterable[tuple[str, str]]',
-        conn.execute('SELECT name, value FROM attributes WHERE record = ? ORDER BY name, position', (record,)),
+        conn.execute(
+            'SELECT name, value FROM attributes WHERE build = ? AND record = ? ORDER BY name, position', (build, record)
+        ),
     )
     return {name: tuple(value for _, value in values) for name, values in groupby(rows, lambda row: row[0])}

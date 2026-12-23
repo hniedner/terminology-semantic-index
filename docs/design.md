@@ -141,8 +141,9 @@ A store implements these operations and nothing else:
 | `total(build, words, name, filter)` | The exact number of records after rule 5 below; without words and name, of those that match the filter |
 | `remove(build)` | Deletes the rows; may be repeated |
 
-The engine prepares what it writes: it normalises exact names, splits texts and queries into words and packs vectors. A
-store indexes exactly the words it gets (rule 10 below).
+The engine refuses a key, source, text or attribute value with a NUL character: PostgreSQL cannot store it, and
+older versions of SQLite cut a value there. The engine prepares what it writes: it normalises exact names, splits
+texts and queries into words and packs vectors. A store indexes exactly the words it gets (rule 10 below).
 
 It also states its `ranking` identity and its `window`: the number of records that can be paged. A window of
 "all" means exact search. A store with a window of N takes the N best records by words and the N best by vector,
@@ -546,12 +547,12 @@ vector_weight = 0.45
 
 | Table | Columns |
 | --- | --- |
-| `catalog` | `version`, `document`; one row |
-| `builds` | `build`, `dimensions`, `similarity`, `state`, `totals`; the state is `open`, `finished` or, after a failed write, `spoiled`; the totals are the numbers of rows at the end of the build, which `counts` compares |
+| `catalog` | `collection`, `version`, `document`; one row. `collection` is a random name from the creation of the file; it is part of every version, so that a version does not come back in a new file |
+| `builds` | `id`, `name`, `dimensions`, `similarity`, `state`, `totals`; `name` is the build id, and `id` its number in this file. The state is `open`, `finished` or, after a failed write, `spoiled`. The totals are the numbers of rows at the end of the build, which `counts` compares |
 | `records` | `id`, `build`, `key`, `source`, `payload`; unique by build, key and source |
-| `fields` | `id`, `record`, `position`, `kind`, `text`, `searched`, `name`, `slot`; `name` is the normalised text of an exact kind, `slot` the place of the field's vector among those of the record |
+| `fields` | `id`, `build`, `record`, `position`, `kind`, `text`, `searched`, `name`, `slot`; `name` is the normalised text of an exact kind, `slot` the place of the field's vector among those of the record |
 | `vectors` | `record`, `build`, `kinds`, `vector`; all vectors of a record in one value, as today |
-| `attributes` | `record`, `name`, `position`, `value`, `build` |
+| `attributes` | `build`, `record`, `name`, `position`, `value` |
 | `fts_<build>` | One full-text table for each build, with the words that the engine made |
 
 **During development** a store carries a schema number above 1000. Version 1.0.0 supports 7 and refuses higher

@@ -54,6 +54,7 @@ from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import RecordId
+from terminology_semantic_index.store import RecordRow
 
 if TYPE_CHECKING:
     from multiprocessing.connection import Connection
@@ -318,7 +319,7 @@ FIRST: dict[str, Operation] = {'create_catalog': DATABASE_OPERATIONS['create_cat
 UNUSABLE: list[tuple[Callable[[Path], Path], dict[str, Operation]]] = [
     (file_in_place, {**CATALOG_READS, **FIRST}),
     (parent_without_write, FIRST),
-    (without_write, {'replace_catalog': DATABASE_OPERATIONS['replace_catalog'], **LOCKS}),
+    (without_write, {'replace_catalog': DATABASE_OPERATIONS['replace_catalog'], 'lease': held}),
     (without_any_permission, {**DATABASE_OPERATIONS, **LOCKS}),
 ]
 
@@ -451,7 +452,10 @@ VECTORS_OF_K1 = "record = (SELECT id FROM records WHERE key = 'K1')"
 DAMAGE: dict[str, tuple[Damage, tuple[str, ...]]] = {
     'lost-record': (sql(f'DELETE FROM records WHERE {K1}'), ('counts',)),  # noqa: S608
     'lost-searched-field': (sql(f'DELETE FROM fields WHERE {ALPHA}'), ('counts',)),  # noqa: S608
-    'lost-vectors': (sql(f'DELETE FROM vectors WHERE {VECTORS_OF_K1}'), ('counts', 'candidates')),  # noqa: S608
+    'lost-vectors': (sql(f'DELETE FROM vectors WHERE {VECTORS_OF_K1}'), ('counts', *SCORED)),  # noqa: S608
+    'lost-fields': (sql(f'DELETE FROM fields WHERE {VECTORS_OF_K1}'), ('counts', 'scan')),  # noqa: S608
+    'lost-word-index': (sql('DELETE FROM fts_{build}_idx'), ('counts',)),
+    'lost-word-settings': (sql('DROP TABLE fts_{build}_config'), ('counts', 'words', 'total', 'candidates')),
     'lost-word-entry': (
         sql(f'DELETE FROM fts_{{build}} WHERE rowid = (SELECT id FROM fields WHERE {ALPHA})'),  # noqa: S608
         ('counts',),
@@ -615,7 +619,9 @@ def test_of_first_catalogs_from_several_processes_exactly_one_wins(tmp_path: Pat
 
     assert sorted(outcomes) == ['conflict'] * (PROCESSES - 1) + ['won']
     store = SqliteStore(path)
-    assert store.read_catalog() == ('1', f'from {outcomes.index("won")}')
+    stored = store.read_catalog()
+    assert stored is not None
+    assert stored.document == f'from {outcomes.index("won")}'
     built(store, SAMPLE)
     assert store.counts(BUILD) == Counts(records=2, fields=3, vectors=2)
 
@@ -970,10 +976,17 @@ def refusing_the_log_mode(code: int) -> Callable[..., sqlite3.Connection]:
 
 
 @pytest.mark.parametrize('code', [sqlite3.SQLITE_BUSY, sqlite3.SQLITE_BUSY_RECOVERY])
-def test_a_busy_file_does_not_stop_its_creation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int) -> None:
+def test_a_collection_is_not_created_without_its_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """Without the log, readers would block the builder for as long as the file exists."""
     store = SqliteStore(tmp_path / 'index.sqlite3')
-    monkeypatch.setattr(sqlite3, 'connect', refusing_the_log_mode(code))
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, 'connect', refusing_the_log_mode(code))
+        with pytest.raises(IndexStorageError, match=r'^Another program uses the new file; try again'):
+            _ = store.replace_catalog('{}', None)
 
+    assert store.read_catalog() is None
     assert store.replace_catalog('{}', None) == store.catalog_version()
 
 
@@ -983,3 +996,178 @@ def test_another_failure_of_a_new_file_is_a_storage_error(tmp_path: Path, monkey
 
     with pytest.raises(IndexStorageError, match='refused'):
         _ = store.replace_catalog('{}', None)
+
+
+# Several users of one file. No test waits: a connection that finds the file locked gives up at once.
+
+
+@pytest.fixture
+def impatient(monkeypatch: pytest.MonkeyPatch) -> None:
+    connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, 'connect', lambda *args, **options: connect(*args, **{**options, 'timeout': 0}))
+
+
+class Rows(tuple[RecordRow, ...]):
+    """Rows that run an action when the store takes the first one, so in the middle of its transaction."""
+
+    action: Callable[[], None]
+
+    @override
+    def __iter__(self) -> Iterator[RecordRow]:
+        self.action()
+        return super().__iter__()
+
+
+@pytest.mark.usefixtures('impatient')
+def test_others_read_and_only_wait_to_write_while_a_build_is_written(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    other = SqliteStore(store.path)
+    version = other.catalog_version()
+    seen: list[object] = []
+
+    def use_the_store() -> None:
+        seen.append(other.counts(BUILD))
+        with pytest.raises(IndexStorageError, match='locked'):
+            _ = other.replace_catalog('new', version)
+
+    rows = Rows(SAMPLE)
+    rows.action = use_the_store
+    store.create(OTHER_BUILD, layout())
+    store.write(OTHER_BUILD, rows)
+    store.finish(OTHER_BUILD)
+
+    assert seen == [store.counts(OTHER_BUILD)]
+
+
+@pytest.mark.usefixtures('impatient')
+def test_an_open_read_does_not_stop_a_writer_and_does_not_see_its_changes(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    expected = list(store.scan(BUILD))
+    rows = store.scan(BUILD)
+    first = next(rows)
+
+    SqliteStore(store.path).remove(BUILD)
+
+    assert [first, *rows] == expected
+
+
+def during(monkeypatch: pytest.MonkeyPatch, start: str, action: Callable[[], None]) -> None:
+    """Run the action when a statement that starts like this has been executed."""
+
+    class Watched(sqlite3.Connection):
+        @override
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            found = super().execute(sql, parameters)
+            if sql.startswith(start):
+                action()
+            return found
+
+    monkeypatch.setattr(sqlite3, 'connect', partial(sqlite3.connect, factory=Watched))
+
+
+@pytest.mark.usefixtures('impatient')
+def test_another_writer_does_not_wait_while_finish_counts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = stored_store(tmp_path)
+    store.create(OTHER_BUILD, layout())
+    store.write(OTHER_BUILD, SAMPLE)
+    versions = [store.catalog_version()]
+
+    def replace_the_catalog() -> None:
+        versions.append(store.replace_catalog('new', versions[-1]))
+
+    during(monkeypatch, '\nWITH held', replace_the_catalog)
+    store.finish(OTHER_BUILD)
+
+    assert len(set(versions)) == 2
+
+
+@pytest.mark.usefixtures('impatient')
+def test_a_failure_that_the_file_could_not_keep_is_not_forgotten(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    store.create(OTHER_BUILD, layout())
+    with closing(sqlite3.connect(store.path)) as other:
+        _ = other.execute('BEGIN IMMEDIATE')
+        with pytest.raises(IndexStorageError, match='locked'):
+            store.write(OTHER_BUILD, SAMPLE)
+
+    with pytest.raises(IndexStateError, match='is spoiled'):
+        store.finish(OTHER_BUILD)
+
+
+def test_the_versions_of_a_deleted_file_do_not_come_back(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    old = store.replace_catalog('old', None)
+    store.path.unlink()
+
+    new = store.replace_catalog('new', None)
+
+    assert new != old
+    with pytest.raises(CatalogConflictError):
+        _ = store.replace_catalog('newer', old)
+
+
+def test_a_version_for_a_file_without_tables_is_a_conflict(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    store.path.touch()
+
+    with pytest.raises(CatalogConflictError, match=r'^The collection does not exist$'):
+        _ = store.replace_catalog('new', '1')
+
+
+def test_removing_a_damaged_build_leaves_nothing_in_the_way_of_the_next(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    execute(store.path, 'DELETE FROM records')
+
+    store.remove(BUILD)
+    built(store, SAMPLE, OTHER_BUILD)
+
+    assert store.counts(OTHER_BUILD) == Counts(records=2, fields=3, vectors=2)
+
+
+# The lease.
+
+
+def test_a_lease_is_the_same_through_a_link_to_the_file(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    link = tmp_path / 'link.sqlite3'
+    link.symlink_to(store.path)
+
+    with SqliteStore(link).lease(BUILD):
+        assert not store.is_abandoned(BUILD)
+        with (
+            pytest.raises(IndexStateError, match=f'^Another process holds the lease of build {BUILD}$'),
+            store.lease(BUILD),
+        ):
+            pass
+
+
+def test_a_lease_leaves_no_file_and_never_touches_the_index(tmp_path: Path) -> None:
+    """Also not an index whose name looks like that of a lease."""
+    store = SqliteStore(tmp_path / f'build-{BUILD}.sqlite3')
+    built(store, SAMPLE)
+
+    with store.lease(BUILD):
+        assert len(list(tmp_path.glob('*.lease'))) == 1
+
+    assert list(tmp_path.iterdir()) == [store.path]
+    assert store.counts(BUILD) == Counts(records=2, fields=3, vectors=2)
+
+
+def test_an_error_inside_a_lease_keeps_the_file_that_it_names(tmp_path: Path) -> None:
+    other = tmp_path / 'other.sqlite3'
+
+    with pytest.raises(IndexStorageError) as raised, SqliteStore(tmp_path / 'index.sqlite3').lease(BUILD):
+        raise IndexStorageError('damaged', index_file=other)
+
+    assert raised.value.index_file == other
+
+
+def test_removing_an_abandoned_build_removes_its_lease_file(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    left = store.path.with_name(f'{store.path.name}.{BUILD}.lease')
+    left.touch()
+
+    assert store.is_abandoned(BUILD)
+    store.remove(BUILD)
+
+    assert not left.exists()

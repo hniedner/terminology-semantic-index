@@ -39,11 +39,13 @@ class Selection:
     """The records of a build that pass a filter: a condition on a record ``r`` and the values it needs."""
 
     conn: sqlite3.Connection
+    build: int
     condition: str
-    values: Sequence[str]
+    values: Sequence[object]
 
     def rows(self, query: str) -> sqlite3.Cursor:
-        return self.conn.execute(query.format(condition=self.condition), self.values)
+        """The query names the build in its own table with the first value, so that no row of another one is read."""
+        return self.conn.execute(query.format(condition=self.condition), (self.build, *self.values))
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +106,9 @@ def _records(selection: Selection) -> tuple[list[RecordId], _Places]:
     numpy = load_numpy()
     numbers = array('q')
     records = list[RecordId]()
-    rows = selection.rows('SELECT r.id, r.key, r.source FROM records r WHERE {condition} ORDER BY r.key, r.source')
+    rows = selection.rows(
+        'SELECT r.id, r.key, r.source FROM records r WHERE r.build = ? AND {condition} ORDER BY r.key, r.source'
+    )
     for number, key, source in cast('Iterable[tuple[int, str, str]]', rows):
         numbers.append(number)
         # One text for each source, not one for each record: a large build has very many records.
@@ -123,7 +127,7 @@ def _plain(selection: Selection) -> Iterable[tuple[int, int, int]]:
     """The fields without a vector: the number of the record and of the field, and the kind."""
     rows = selection.rows(
         'SELECT f.record, f.id, f.kind FROM fields f INDEXED BY fields_plain CROSS JOIN records r ON r.id = f.record '
-        'WHERE f.slot IS NULL AND {condition} ORDER BY f.id'
+        'WHERE f.build = ? AND f.slot IS NULL AND {condition} ORDER BY f.id'
     )
     return cast('Iterable[tuple[int, int, int]]', rows)
 
@@ -131,7 +135,7 @@ def _plain(selection: Selection) -> Iterable[tuple[int, int, int]]:
 def _compare(selection: Selection, places: _Places, plain: int, query: Array[np.float32], similarity: str) -> _Fields:
     """Every embedded field, and after them room for the plain ones, so that no array is copied to append them."""
     numpy = load_numpy()
-    joined = 'FROM vectors v CROSS JOIN records r ON r.id = v.record WHERE {condition}'
+    joined = 'FROM vectors v CROSS JOIN records r ON r.id = v.record WHERE v.build = ? AND {condition}'
     (size,) = cast('tuple[int]', selection.rows(f'SELECT coalesce(sum(length(v.kinds)), 0) {joined}').fetchone())
     fields = _Fields(
         record=numpy.empty(size + plain, dtype=numpy.int32),
@@ -152,6 +156,8 @@ def _compare(selection: Selection, places: _Places, plain: int, query: Array[np.
         fields.kind[start:end] = numpy.frombuffer(b''.join(kinds), dtype=numpy.int8)
         fields.similarity[start:end] = _similarities(b''.join(blobs), compared, similarity)
         start = end
+    if not fields.sizes.all():
+        raise IndexStorageError('A record has lost its vectors')
     return fields
 
 
