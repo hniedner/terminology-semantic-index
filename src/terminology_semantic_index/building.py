@@ -12,6 +12,7 @@ from itertools import chain
 from itertools import compress
 from itertools import islice
 from typing import TYPE_CHECKING
+from typing import cast
 
 from .catalog import Counts
 from .catalog import Embedding
@@ -55,7 +56,7 @@ def require_known_similarity(provider: EmbeddingProvider) -> None:
 
 def _require_limit(provider: EmbeddingProvider) -> None:
     """Before anything is embedded, because the catalog would refuse another type only at the end of the build."""
-    limit: object = provider.longest_input
+    limit = cast('object', provider.longest_input)
     if limit is not None and not isinstance(limit, str):
         raise IndexCompatibilityError(f'longest_input of the provider must be a text or None, not {limit!r}')
 
