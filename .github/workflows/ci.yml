@@ -104,16 +104,19 @@ jobs:
           print('python', version, 'sqlite', sqlite3.sqlite_version)
           assert version.startswith(os.environ['PY'] + '.'), version
           EOF
-      - name: Import the evaluator with NumPy installed but not loaded
+      - name: Import the engine and the stores with NumPy installed but not loaded
         run: |
           uv run --frozen python -I - <<'EOF'
           from importlib.util import find_spec
           import sys
 
           assert find_spec('numpy') is not None, 'NumPy is missing from the test environment'
-          import terminology_semantic_index.evaluation
+          import terminology_semantic_index.engine
+          import terminology_semantic_index.evaluation_sets
+          import terminology_semantic_index.postgres_store
+          import terminology_semantic_index.sqlite_store
 
-          assert 'numpy' not in sys.modules, 'Importing the evaluator loaded NumPy'
+          assert 'numpy' not in sys.modules, 'Importing the engine or a store loaded NumPy'
           EOF
       - if: matrix.python != '3.14'
         run: uv run --frozen pytest
