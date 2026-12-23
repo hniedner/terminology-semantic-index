@@ -181,8 +181,8 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
 
 1. A record with an exact field that equals the query, ignoring case and repeated spaces, ranks first with score 1.
 2. A record's score is that of its best candidate field. For an exact store that is its best field. A store with a
-   window can miss a field that is among the best neither by words nor by vector; the measured recall shows how much
-   that matters. The kind of that field is reported; on equal scores the kind
+   window can miss a field that is among the best neither by words nor by vector; the pull request of each store measures how
+   much that matters. The kind of that field is reported; on equal scores the kind
    that comes first in the profile wins.
 3. Records with equal scores are ordered by exact match, key and source.
 4. A filter removes records before candidates are chosen.
@@ -202,11 +202,13 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    embedded has no similarity: it adds nothing to the vector part and does not compete in vector mode. Every
    record needs at least one embedded text.
 8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
-   these are all matching fields. Without a filter, today's scores do not change. With a filter, lexical scores
+   these are all matching fields. Without a filter, today's scores do not change for composed
+   text (rule 10). With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page beyond the window is refused.
 10. A word is a run of letters and digits, compared without case and without stemming, as SQLite does
-    today. Text and query are first brought to composed characters (NFC). Then a single accent on a Latin letter is
+    today. For this comparison, text and query are first brought to composed characters (NFC); the stored and the
+    embedded text stay as supplied. This finds decomposed text that today is missed. Then a single accent on a Latin letter is
     ignored; other accents, and letters such as `ø`, `ł` and `ß`, count. The conformance suite holds the exact cases. The engine limits the length of a query. Each store sets its own analyser or text
     configuration to match and limits the number of words it searches. Databases disagree about single
     characters, so the conformance suite asks the running store which characters split a word, as the SQLite tests
@@ -413,7 +415,7 @@ numbers, as every version does today, so no development store is ever read as sc
 
 A store with schema 6 or lower is not migrated. It is refused with its schema number and the advice to build
 again from the source, and it is never opened for writing. The recorded scores of the original code stay as
-expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter.
+expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter, for composed text.
 
 ## Outside 1.0.0
 
