@@ -71,6 +71,17 @@ class EvaluationSet:
     hybrid: Floor
     judgments: tuple[Judgment, ...]
 
+    def __post_init__(self) -> None:
+        if not self.test_only:
+            _require_above_0(self.vector, 'floors.vector')
+            _require_above_0(self.hybrid, 'floors.hybrid')
+
+
+def _require_above_0(floor: Floor, name: str) -> None:
+    for part, least in (('hit_at_5', floor.hit_at_5), ('mrr_at_10', floor.mrr_at_10)):
+        if not least:
+            raise EvaluationSetError(f'{name}.{part} must be above 0, or the set must be test_only')
+
 
 def load_set(path: Path) -> EvaluationSet:
     """Read a set from its file. An ``OSError`` if the file cannot be read."""
@@ -101,8 +112,8 @@ def read_set(content: bytes) -> EvaluationSet:
         model=_model(model),
         profile=_text(profile, 'profile'),
         ranking=_ranking(ranking),
-        vector=_floor(vector, 'floors.vector', may_be_zero=test_only is True),
-        hybrid=_floor(hybrid, 'floors.hybrid', may_be_zero=test_only is True),
+        vector=_floor(vector, 'floors.vector'),
+        hybrid=_floor(hybrid, 'floors.hybrid'),
         judgments=_judgments(queries, tuple(accepted)),
     )
 
@@ -206,13 +217,9 @@ def _ranking(value: object) -> str:
     return json.dumps(parts, sort_keys=True, separators=(',', ':'))
 
 
-def _floor(value: object, name: str, *, may_be_zero: bool) -> Floor:
+def _floor(value: object, name: str) -> Floor:
     hit, rank = _part(value, name, 'hit_at_5', 'mrr_at_10')
-    floor = Floor(hit_at_5=_fraction(hit, f'{name}.hit_at_5'), mrr_at_10=_fraction(rank, f'{name}.mrr_at_10'))
-    for part, least in (('hit_at_5', floor.hit_at_5), ('mrr_at_10', floor.mrr_at_10)):
-        if not (least or may_be_zero):
-            raise EvaluationSetError(f'{name}.{part} must be above 0, or the set must be test_only')
-    return floor
+    return Floor(hit_at_5=_fraction(hit, f'{name}.hit_at_5'), mrr_at_10=_fraction(rank, f'{name}.mrr_at_10'))
 
 
 def _fraction(value: object, name: str) -> float:

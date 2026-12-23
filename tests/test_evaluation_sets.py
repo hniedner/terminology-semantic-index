@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -184,6 +185,8 @@ def test_only_a_set_for_tests_may_have_a_floor_of_0(name: str) -> None:
     content = changed(('floors', 'vector', name), 0)
     assert read_set(content).test_only
 
+    with pytest.raises(EvaluationSetError, match=rf'floors\.vector\.{name} must be above 0'):
+        _ = replace(read_set(content), test_only=False)
     with pytest.raises(EvaluationSetError, match=rf'floors\.vector\.{name} must be above 0'):
         _ = read_set(content.replace(b'"test_only": true', b'"test_only": false'))
 

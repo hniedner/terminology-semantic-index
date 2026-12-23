@@ -144,12 +144,17 @@ class SemanticIndex:
             require_known_similarity(provider)
         self.store: Store = store
         self.provider: EmbeddingProvider | None = provider
-        self.ranking: Ranking = ranking
+        self._ranking: Ranking = ranking
         self._on_event: Callable[[str, dict[str, object]], None] | None = on_event
         self._collection: Collection = Collection(store, self._notify)
         # Builds whose rows this handle has counted, and events that it has reported once for a build.
         self._counted: set[str] = set()
         self._noted: set[str] = set()
+
+    @property
+    def ranking(self) -> Ranking:
+        """Fixed, because an admission and an evaluation are for one ranking. For another one open a second index."""
+        return self._ranking
 
     def _notify(self, event: str, details: dict[str, object]) -> None:
         if self._on_event is not None:

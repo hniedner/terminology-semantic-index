@@ -473,20 +473,38 @@ def test_a_ranking_that_only_looks_the_same_is_refused(name: str, value: object,
     assert json.dumps(differences) == json.dumps({f'ranking.{name}': difference})
 
 
-def test_a_ranking_that_changes_during_the_questions_gets_no_report() -> None:
-    model = Meanwhile()
-    index = memory(model)
+def test_a_server_that_ranks_otherwise_after_the_questions_gives_no_report() -> None:
+    class Upgraded(MemoryStore):
+        version = 'server=18'
+
+        @property
+        @override
+        def ranking(self) -> str:
+            return self.version
+
+    model, store = Meanwhile(), Upgraded(Database('m'))
+    index = opened(store, model)
     build_id = twelve(index)
     given = passing(index)
 
     def change() -> None:
-        index.ranking = Ranking(lexical_weight=0.3, vector_weight=0.7)
+        store.version = 'server=19'
 
     model.pending = change
     with pytest.raises(IndexStateError, match='ranking'):
         _ = index.evaluate(build_id, given)
 
     assert reports(index, build_id) == {}
+
+
+def test_the_ranking_of_an_index_cannot_be_changed_so_one_evaluation_measures_one_ranking() -> None:
+    index = memory()
+    fixed: Any = index
+
+    with pytest.raises(AttributeError):
+        fixed.ranking = Ranking(lexical_weight=0.3, vector_weight=0.7)
+
+    assert index.ranking == Ranking()
 
 
 def test_the_list_shows_the_report_that_admits_a_build_after_a_later_one_failed() -> None:
