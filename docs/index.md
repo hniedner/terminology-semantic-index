@@ -62,7 +62,7 @@ provider's identity with every build and compares it:
 | --- | --- | --- |
 | `name` | The kind of provider, such as `sentence-transformers` | |
 | `model` | The public name of the model | A path, address or cache it was loaded from |
-| `revision` | Everything else that changes a vector: the weights, pooling, normalisation, maximum length, precision, a text prefix added by the provider | The place it was loaded from |
+| `revision` | Everything else that changes a vector: the weights, pooling, normalisation, maximum length, precision, a prefix or instruction for records or for queries | The place it was loaded from |
 
 - **Same model from another place:** a mirror, a directory or a hub give the same identity if the
   content is the same. A provider that reports the revision of a known copy must first compare
@@ -77,8 +77,10 @@ provider's identity with every build and compares it:
   cannot pass an evaluation, so it cannot serve a production build.
 - **Batches:** a build passes all texts of 64 records in one call. A provider whose service takes
   fewer texts splits them itself.
-- **Queries:** records and queries go through the same `embed`. A model that needs another prefix
-  for queries than for records is not supported.
+- **Queries:** a build passes records to `embed`, and a search passes its query to `embed_query`. By
+  default that method calls `embed`. Override it for a model that needs another prefix or
+  instruction for queries. A change of it is a change of `revision`, so it needs a new build and
+  a new calibration.
 
 A search with another name, model or revision than the build's is refused, and so is a query
 vector with another number of dimensions. A build that stores no revision is served, and the
