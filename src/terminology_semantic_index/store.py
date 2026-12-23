@@ -9,6 +9,14 @@ A store raises ``BuildGoneError`` for a build that it does not hold, ``CatalogCo
 its build or raises. What a read gives before ``finish`` is not defined; the engine reads only builds that the catalog
 calls complete. Across operations a build can be removed meanwhile; the engine notices that by reading the version of
 the catalog again at the end.
+
+Texts, words, names, keys, sources and the names and values of attributes are data. A store binds or quotes them, so
+that no character in them has a meaning. No error names a credential.
+
+The engine keeps to these rules, and what a store does otherwise is not defined: the collection exists before a build is
+created; a build id is never used again after ``remove``; a record is written once and has at least one field with a
+vector; vectors have the dimensions of the build; words and names are not empty; filters use attributes of the build;
+and a thread reads an iterator to its end or closes it before it calls the store again.
 """
 
 from __future__ import annotations
@@ -43,7 +51,7 @@ class CatalogConflictError(IndexStateError):
 
 
 class BuildGoneError(IndexStateError):
-    """The store holds no rows for this build."""
+    """The store holds no such build: it was never created, or it was removed."""
 
 
 def composed(text: str) -> str:
@@ -101,8 +109,8 @@ class RecordRow:
 class Filter:
     """Conditions on attributes, which must all hold.
 
-    A record passes ``any_of`` if it has one of the listed values, and ``none_of`` if it has none of them. Names and
-    values are data, whatever characters they hold.
+    A record passes ``any_of`` if it has one of the listed values, and ``none_of`` if it has none of them. So nothing
+    passes an empty ``any_of``, and everything an empty ``none_of``. Values are compared exactly, letter case included.
     """
 
     any_of: Mapping[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
@@ -165,7 +173,8 @@ class Store(Protocol):
     def replace_catalog(self, document: str, expected: str | None) -> str:
         """Store the document if the version is still ``expected`` and return the new version.
 
-        With None the collection must not exist yet, and is created.
+        With None the collection must not exist yet, and is created. Any other text than the current version is a lost
+        race.
         """
         ...
 
@@ -181,15 +190,18 @@ class Store(Protocol):
         ...
 
     def create(self, build_id: str, layout: Layout) -> None:
-        """Prepare an empty build."""
+        """Prepare an empty build. ``IndexStateError`` if it exists already, and nothing changes."""
         ...
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
-        """Add records. If it raises, some may be missing, and the build must be removed: ``finish`` refuses it."""
+        """Add records. ``IndexStateError`` after ``finish``.
+
+        If it raises, some records may be missing, and the build must be removed: ``finish`` refuses it.
+        """
         ...
 
     def finish(self, build_id: str) -> None:
-        """Make every row visible to every reader and build the search structures. No ``write`` follows."""
+        """Make every row visible to every reader and build the search structures."""
         ...
 
     def counts(self, build_id: str) -> Counts:
@@ -215,13 +227,18 @@ class Store(Protocol):
         ...
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
-        """The records with a field of this name, and the first kind in the order of priority that has it."""
+        """The records with a field of this name, and the first kind in the order of priority that has it.
+
+        All of them, also in a store with a window.
+        """
         ...
 
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
         """The fields that hold one of the words, in any order: the record, the kind and the lexical score.
 
-        The words are ``composed`` already. They are data: ``OR`` or ``NEAR`` is a word like any other.
+        The words are ``composed`` already, and the engine passes at most 64; all are searched. A larger score is
+        better. With all else equal, a field scores higher if it holds the word more often, and in most databases if
+        fewer fields hold it. A filter does not change the score of a field.
 
         It is separate from ``candidates`` so that word search needs no NumPy.
         """
@@ -236,5 +253,8 @@ class Store(Protocol):
         ...
 
     def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
-        """The number of records that pass the filter and, unless both are None, hold a word or the name."""
+        """The number of records that pass the filter and, unless both are None, hold a word or the name.
+
+        It is exact, also in a store with a window, and uses the words as ``words`` does.
+        """
         ...

@@ -213,13 +213,13 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    text (rule 10). With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page beyond the window is refused.
-10. A word is a run of letters and digits, compared without case and without stemming, as SQLite does
-    today. For this comparison, text and query are first brought to composed characters (NFC); the stored and the
-    embedded text stay as supplied. This finds decomposed text that today is missed. Then a single accent on a Latin letter is
-    ignored; other accents, and letters such as `ø`, `ł` and `ß`, count. The conformance suite holds the exact cases. The engine limits the length of a query. Each store sets its own analyser or text
-    configuration to match and limits the number of words it searches. Databases disagree about single
-    characters, so the conformance suite asks the running store which characters split a word, as the SQLite tests
-    do today.
+10. A word is a run of letters and digits, compared without case and without stemming, as SQLite does today. For this
+    comparison, text and query are first brought to composed characters (NFC); the stored and the embedded text stay
+    as supplied. This finds decomposed text that today is missed. Then a single accent on a Latin letter is ignored;
+    other accents, and letters such as `ø`, `ł` and `ß`, count. The engine limits the length of a query and passes at
+    most 64 words, all of which are searched. Each store sets its own analyser or text configuration to match.
+    Databases disagree about single characters, so the conformance suite asks the running store whether it finds the
+    words that the engine makes of a text, as the SQLite tests do today.
 
 ### What belongs to a store
 

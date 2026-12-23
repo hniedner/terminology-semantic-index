@@ -126,9 +126,16 @@ def layout(similarity: Similarity = 'cosine') -> Layout:
     return Layout(attributes=ATTRIBUTES, dimensions=3, similarity=similarity)
 
 
+def collection(store: Store) -> Store:
+    """The store with a catalog, which the engine writes before it creates the first build."""
+    if store.catalog_version() is None:
+        _ = store.replace_catalog('{}', None)
+    return store
+
+
 def built(store: Store, rows: Sequence[RecordRow], build: str = BUILD, similarity: Similarity = 'cosine') -> None:
     """A finished build. The rows are written against their order, so that no store passes by keeping it."""
-    store.create(build, layout(similarity))
+    collection(store).create(build, layout(similarity))
     store.write(build, list(reversed(rows)))
     store.finish(build)
 
@@ -337,7 +344,7 @@ def every_handle_reads_a_finished_build(subject: Subject) -> None:
 @check
 def several_writes_make_one_build(subject: Subject) -> None:
     store = subject.open()
-    store.create(BUILD, layout())
+    collection(store).create(BUILD, layout())
 
     for key in ('K2', 'K3', 'K1'):
         store.write(BUILD, [record(key)])
@@ -369,7 +376,8 @@ def counts_notices_a_lost_record(subject: Subject) -> None:
 
     lose(BUILD, rid('K2'))
 
-    assert subject.open().counts(BUILD) == Counts(records=1, fields=2, vectors=1)
+    with contextlib.suppress(IndexStorageError):  # a store may also see that its rows do not match each other
+        assert subject.open().counts(BUILD) == Counts(records=1, fields=2, vectors=1)
 
 
 def cannot_finish(store: Store) -> None:
@@ -381,7 +389,7 @@ def cannot_finish(store: Store) -> None:
 def a_failed_write_never_leads_to_a_finished_build(subject: Subject) -> None:
     fail = require(subject.fail_next_write, 'fail a write')
     builder = subject.open()
-    builder.create(BUILD, layout())
+    collection(builder).create(BUILD, layout())
     builder.write(BUILD, SAMPLE)
 
     fail()
@@ -419,7 +427,7 @@ def a_refused_write_leaves_nothing_for_a_later_build(subject: Subject) -> None:
         with pytest.raises(BuildGoneError):
             store.finish(build)
 
-        store.create(build, layout())
+        collection(store).create(build, layout())
         store.finish(build)
 
         for name, (read, nothing) in READS.items():
@@ -470,7 +478,7 @@ def builds_do_not_see_each_others_rows(subject: Subject) -> None:
 def two_collections_do_not_share_builds(subject: Subject) -> None:
     built(subject.open(), [record('K1', payload='1')])
     with pytest.raises(BuildGoneError):
-        _ = list(subject.other().scan(BUILD))
+        _ = list(collection(subject.other()).scan(BUILD))
     built(subject.other(), [record('K2', payload='2')])
     subject.other().remove(BUILD)
 
@@ -1295,7 +1303,7 @@ def a_lease_that_ended_without_finish_leaves_an_abandoned_build(subject: Subject
     builder = subject.open()
 
     with pytest.raises(KeyboardInterrupt), builder.lease(BUILD):
-        builder.create(BUILD, layout())
+        collection(builder).create(BUILD, layout())
         raise KeyboardInterrupt
 
     expected = True if subject.tells_abandoned else None
