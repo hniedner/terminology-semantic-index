@@ -1,0 +1,39 @@
+name: Probe OpenSearch
+on:
+  push:
+    branches: [probe/opensearch]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['2.19.0', '2.19.9', '3.10.1']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start servers
+        env:
+          IMAGE: docker.io/opensearchproject/opensearch:${{ matrix.version }}
+        run: |
+          sudo sysctl -w vm.max_map_count=262144
+          docker network create n
+          run() { name=$1 port=$2; shift 2; docker run -d --name "$name" --network n -p "$port:9200" -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms1g -Xmx1g' "$@" "$IMAGE"; }
+          run single 9200 -e discovery.type=single-node
+          run one 9201 -e node.name=one -e cluster.name=two -e discovery.seed_hosts=one,two -e cluster.initial_cluster_manager_nodes=one,two
+          run two 9202 -e node.name=two -e cluster.name=two -e discovery.seed_hosts=one,two -e cluster.initial_cluster_manager_nodes=one,two
+          run small 9203 -e discovery.type=single-node -e thread_pool.write.queue_size=1 -e thread_pool.write.size=1
+          for p in 9200 9201 9202 9203; do timeout 180 bash -c "until curl -sf localhost:$p/_cluster/health; do sleep 2; done"; done
+          timeout 60 bash -c 'until curl -sf "localhost:9201/_cluster/health?wait_for_nodes=2&timeout=10s"; do sleep 2; done'
+      - name: One node
+        run: python3 probe/probe.py http://127.0.0.1:9200
+      - name: Two nodes and a full queue
+        if: always()
+        run: python3 probe/probe2.py http://127.0.0.1:9201 http://127.0.0.1:9202 http://127.0.0.1:9203
+      - name: Logs
+        if: failure()
+        run: for c in single one two small; do docker logs "$c" 2>&1 | tail -40; done
