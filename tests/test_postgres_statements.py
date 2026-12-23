@@ -97,7 +97,7 @@ def server(**answers: list[list[Any]]) -> Pretended:
     usual: dict[str, list[list[Any]]] = {
         'pg_is_in_recovery': [[(False,)]],
         'to_regclass': [[(True,)]],
-        'FOR UPDATE': [[('open', 0, 'cosine')]],
+        'FOR UPDATE': [[('open', 2, 'cosine')]],
         'SELECT totals': [[(json.dumps(totals),)]],
         'WITH held': [[(json.dumps(totals),)]],
         'SELECT similarity': [[('cosine', 3)]],

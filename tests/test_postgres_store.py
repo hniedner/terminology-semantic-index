@@ -703,13 +703,21 @@ def test_counts_notices_what_a_search_would_miss_without_an_error(
         _ = store.counts(BUILD)
 
 
-@pytest.mark.parametrize('table', ['fields', 'vectors'])
-def test_a_build_that_lost_a_row_before_its_end_is_not_finished(made: Server, store: PostgresStore, table: str) -> None:
+@pytest.mark.parametrize(
+    'lost',
+    [
+        'DELETE FROM {schema}.fields_{build} WHERE record = 0 AND position = 1',
+        'DELETE FROM {schema}.vectors_{build} WHERE record = 0 AND position = 1',
+        'DELETE FROM {schema}.records_{build} WHERE number = 0',
+    ],
+    ids=['field', 'vector', 'record'],
+)
+def test_a_build_that_lost_a_row_before_its_end_is_not_finished(made: Server, store: PostgresStore, lost: str) -> None:
     """The totals for ``counts`` are taken at the end, so they would not show the loss."""
     _ = store.replace_catalog('{}', None)
     store.create(BUILD, layout())
     store.write(BUILD, SAMPLE)
-    _ = sql(made, f'DELETE FROM {{schema}}.{table}_{{build}} WHERE record = 0 AND position = 1')
+    _ = sql(made, lost)
 
     with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows before it was finished$'):
         store.finish(BUILD)

@@ -350,14 +350,15 @@ class PostgresStore:
 
     def finish(self, build_id: str) -> None:
         with self._build(build_id, WRITE) as run:
-            state, _, _ = _locked(run, build_id)
+            state, written, _ = _locked(run, build_id)
             if state == 'finished':
                 return
             self._require_open(build_id, state)
             for statement in _FINISH:
                 _ = run.run(statement)
             totals = _totals(run)
-            if totals['written'] != totals['fields']:  # the records know how many fields they were given
+            # The build knows how many records it was given, and each record how many fields.
+            if (totals['records'], totals['fields']) != (written, totals['written']):
                 raise IndexStorageError(f'Build {build_id} has lost rows before it was finished')
             _ = run.run(_FINISHED, json.dumps(totals), build_id)
 
