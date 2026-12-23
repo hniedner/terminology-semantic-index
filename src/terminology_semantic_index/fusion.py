@@ -57,12 +57,13 @@ class Ranking:
 
         Canonical JSON: equal settings give equal text.
         """
+        # The sum makes a float of a whole number, and 0 of minus 0.
         parts = {
             'store': store,
             'fusion': _VERSION,
             'words': ANALYSER,
-            'lexical_weight': float(self.lexical_weight),
-            'vector_weight': float(self.vector_weight),
+            'lexical_weight': self.lexical_weight + 0.0,
+            'vector_weight': self.vector_weight + 0.0,
         }
         return json.dumps(parts, sort_keys=True, separators=(',', ':'))
 
