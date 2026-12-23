@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from typing import TypeGuard
 from typing import cast
 
-from .scoring import require_bounded
+from .ranking import require_bounded
 
 if TYPE_CHECKING:
     from pathlib import Path

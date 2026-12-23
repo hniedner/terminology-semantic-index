@@ -1,17 +1,17 @@
-"""Exact field scoring with one vector scan and compact per-query numeric arrays."""
+"""Candidate fields of a SQLite store: one vector scan and compact per-query numeric arrays."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-import heapq
-from importlib import import_module
 import re
 from typing import TYPE_CHECKING
-from typing import NamedTuple
 
-from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStorageError
+from .ranking import Candidates
+from .ranking import LexicalScores
+from .ranking import load_numpy
+from .ranking import rank_fields
+from .ranking import rank_words
 from .storage import FIELD_KINDS
 from .storage import fts_table
 from .storage import name_key
@@ -23,92 +23,22 @@ if TYPE_CHECKING:
 
     import numpy as np
 
+    from .ranking import Array
+    from .ranking import FieldScore
+    from .ranking import PageQuery
     from .records import IndexManifest
-
-    type _Array[Scalar: np.generic] = np.ndarray[tuple[int], np.dtype[Scalar]]
 
 CHUNK_SIZE = 2048
 _VECTOR_BATCH_SIZE = 256
 _PRIORITY = {kind: number for number, kind in enumerate(FIELD_KINDS)}
 _ORDINALS = bytes(_PRIORITY.values())
-_WEIGHTS = {'bm25': (1.0, 0.0), 'vector': (0.0, 1.0), 'hybrid': (0.55, 0.45)}
-SEARCH_MODES = tuple(_WEIGHTS)
 _BM25_INSERT = 'INSERT INTO query_bm25 SELECT rowid, -bm25({table}) FROM {table} WHERE {table} MATCH ?'
 
 # The owner-approved 64-token prefix bounds SQLite OR-expression work, not vector input.
 # Review real query workloads and SQLite expression cost before increasing this ceiling.
 MAX_LEXICAL_TOKENS = 64
-# Holds for every way two tokenizers can disagree on what one token is.
-MAX_QUERY_LENGTH = 10_000
 # The characters that Python counts as part of a word and FTS5's unicode61 as a separator.
 _WORD = re.compile(r'[^\W_\u19b0-\u19c0\u19c8\u19c9\u1cf2\u1cf3]+')
-
-
-class FieldScore(NamedTuple):
-    score: float
-    bm25: float
-    vector: float
-    kind: str
-
-
-def require_bounded(query: str) -> None:
-    if len(query) > MAX_QUERY_LENGTH:
-        raise ValueError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
-
-
-@dataclass(frozen=True, slots=True)
-class PageQuery:
-    """A ranked page with a positive limit, nonnegative offset and supported scoring mode.
-
-    With a ``status``, only records whose stored status equals it are ranked and counted.
-    """
-
-    query: str
-    limit: int
-    mode: str
-    offset: int = 0
-    status: str | None = None
-
-    def __post_init__(self) -> None:
-        require_bounded(self.query)
-        if self.limit < 1:
-            raise ValueError('Page limit must be positive')
-        if self.offset < 0:
-            raise ValueError('Page offset must be nonnegative')
-        if self.mode not in _WEIGHTS:
-            raise ValueError(f'Search mode must be one of: {", ".join(_WEIGHTS)}')
-
-
-@dataclass(frozen=True, slots=True)
-class _LexicalMatches:
-    limits: tuple[float, float]
-    exact: set[str]
-
-
-@dataclass(frozen=True, slots=True)
-class _VectorFields:
-    cosines: _Array[np.float32]
-    concepts: _Array[np.int32]
-    kinds: _Array[np.int8]
-    bm25: _Array[np.float64]
-
-
-# Use the real NumPy stubs while loading the optional module only for vector scoring.
-if TYPE_CHECKING:
-
-    def _numpy():
-        return np
-
-else:
-
-    def _numpy():
-        try:
-            return import_module('numpy')
-        except ImportError:
-            raise IndexCapabilityError(
-                "Exact indexed search needs NumPy. Install the 'index' extra and retry.",
-                capability='semantic/hybrid index scoring',
-            ) from None
 
 
 def _lexical_match(query: str) -> str:
@@ -135,7 +65,7 @@ def _bm25_rows(
     conn: sqlite3.Connection,
     build: str,
     status: str | None,
-) -> Iterator[tuple[str, str, float]]:
+) -> Iterator[tuple[str, int, float]]:
     rows = conn.execute(
         'SELECT f.code, f.kind, b.score AS bm25 FROM fields f '
         'JOIN query_bm25 b ON b.id = f.id '
@@ -145,7 +75,14 @@ def _bm25_rows(
     )
     while chunk := rows.fetchmany(CHUNK_SIZE):
         batch: list[tuple[str, str, float]] = chunk
-        yield from batch
+        for code, kind, score in batch:
+            yield code, _ordinal(kind), score
+
+
+def _ordinal(kind: str) -> int:
+    if kind not in _PRIORITY:
+        raise IndexStorageError('Stored fields contain an unknown field kind')
+    return _PRIORITY[kind]
 
 
 def _vector_row(row: tuple[str, object, object], width: int) -> tuple[str, bytes, bytes]:
@@ -157,8 +94,8 @@ def _vector_row(row: tuple[str, object, object], width: int) -> tuple[str, bytes
     return code, kinds, vector
 
 
-def _cosines(blobs: bytes, query: _Array[np.float32]) -> _Array[np.float32]:
-    numpy = _numpy()
+def _cosines(blobs: bytes, query: Array[np.float32]) -> Array[np.float32]:
+    numpy = load_numpy()
     width = len(query)
     float32_le = numpy.dtype(numpy.float32).newbyteorder('<')
     matrix = numpy.frombuffer(blobs, dtype=float32_le).reshape(-1, width)
@@ -172,19 +109,14 @@ def _cosines(blobs: bytes, query: _Array[np.float32]) -> _Array[np.float32]:
     return scores
 
 
-def _query(values: Sequence[float]) -> _Array[np.float32]:
-    numpy = _numpy()
+def _query(values: Sequence[float]) -> Array[np.float32]:
+    numpy = load_numpy()
     float32_le = numpy.dtype(numpy.float32).newbyteorder('<')
     query = numpy.asarray(values, dtype=float32_le)
     if not numpy.isfinite(query).all():
         raise IndexCompatibilityError('The query embedding contains non-finite values')
     norm = numpy.linalg.norm(query)
     return query / norm if norm else query
-
-
-def _normal(value: float, limits: tuple[float, float]) -> float:
-    low, high = limits
-    return (value - low) / (high - low) if high != low else 1.0
 
 
 def _exact(conn: sqlite3.Connection, build: str, query: str, status: str | None) -> set[str]:
@@ -204,10 +136,11 @@ def _scan(
     conn: sqlite3.Connection,
     manifest: IndexManifest,
     status: str | None,
-    query: _Array[np.float32],
-    codes: dict[str, int],
-) -> _VectorFields:
-    numpy = _numpy()
+    query: Array[np.float32],
+) -> Candidates:
+    numpy = load_numpy()
+    keys = _eligible_codes(conn, manifest.build_id, status)
+    codes = dict(zip(keys, range(len(keys)), strict=True))
     scanned = (
         'FROM concept_vectors WHERE build_id = ? AND (? IS NULL OR code IN '
         '(SELECT code FROM concepts WHERE build_id = ? AND status = ?))'
@@ -237,7 +170,7 @@ def _scan(
         offset = end
     lexical_rows = conn.execute('SELECT f.code, f.position, b.score FROM query_bm25 b JOIN fields f ON f.id = b.id')
     _scatter_bm25(lexical_rows, bm25, slots)
-    return _VectorFields(cosines, concepts, kinds, bm25)
+    return Candidates(keys, concepts, kinds, cosines, bm25)
 
 
 def _vector_batches(cursor: sqlite3.Cursor, width: int) -> Iterator[tuple[list[str], list[bytes], list[bytes]]]:
@@ -254,7 +187,7 @@ def _vector_batches(cursor: sqlite3.Cursor, width: int) -> Iterator[tuple[list[s
         yield codes, kinds, vectors
 
 
-def _scatter_bm25(rows: Iterator[tuple[str, int, float]], bm25: _Array[np.float64], slots: dict[str, range]) -> None:
+def _scatter_bm25(rows: Iterator[tuple[str, int, float]], bm25: Array[np.float64], slots: dict[str, range]) -> None:
     for code, position, score in rows:
         if code in slots:
             bm25[_slot(slots[code], position)] = score
@@ -267,45 +200,6 @@ def _slot(slots: range, position: object) -> int:
     return slots[position]
 
 
-def _normal_array(values: _Array[np.float32] | _Array[np.float64], limits: tuple[float, float]) -> _Array[np.float64]:
-    numpy = _numpy()
-    low, high = limits
-    if low == high:
-        return numpy.ones(len(values), dtype=numpy.float64)
-    return (values.astype(numpy.float64) - low) / (high - low)
-
-
-def _winners(
-    scores: _Array[np.float64], fields: _VectorFields, count: int
-) -> tuple[_Array[np.float64], _Array[np.int64]]:
-    numpy = _numpy()
-    concepts, kinds = fields.concepts, fields.kinds
-    best = numpy.full(count, -numpy.inf, dtype=numpy.float64)
-    numpy.maximum.at(best, concepts, scores)
-    matches = numpy.equal(scores, best[concepts])
-    best_kind = numpy.full(count, len(_PRIORITY), dtype=numpy.int8)
-    numpy.minimum.at(best_kind, concepts[matches], kinds[matches])
-    _ = numpy.logical_and(matches, numpy.equal(kinds, best_kind[concepts]), out=matches)
-    winning = numpy.full(count, len(scores), dtype=numpy.int64)
-    numpy.minimum.at(winning, concepts[matches], numpy.flatnonzero(matches))
-    return best, winning
-
-
-def _page_indices(scores: _Array[np.float64], exact: _Array[np.bool_], offset: int, limit: int) -> _Array[np.intp]:
-    numpy = _numpy()
-    count = min(offset + limit, len(scores))
-    partition = numpy.argpartition(scores, len(scores) - count)[-count:]
-    threshold = scores[partition].min()
-    above = numpy.flatnonzero(scores > threshold)
-    # argpartition alone picks arbitrary equal scores. Resolve the entire boundary
-    # tie using the already lexicographically ordered concept indices.
-    tied = numpy.equal(scores, threshold)
-    boundary = numpy.concatenate((numpy.flatnonzero(tied & exact), numpy.flatnonzero(tied & ~exact)))
-    selected = numpy.concatenate((above, boundary[: count - len(above)]))
-    order = numpy.lexsort((selected, ~exact[selected], -scores[selected]))
-    return selected[order][offset:]
-
-
 def _eligible_codes(conn: sqlite3.Connection, build: str, status: str | None) -> list[str]:
     # The primary key also orders this query today; make the page tie-break explicit.
     rows = conn.execute(
@@ -315,68 +209,6 @@ def _eligible_codes(conn: sqlite3.Connection, build: str, status: str | None) ->
     return list(_concept_codes(rows))
 
 
-def _vector_page(
-    conn: sqlite3.Connection,
-    manifest: IndexManifest,
-    values: Sequence[float],
-    page: PageQuery,
-    lexical: _LexicalMatches,
-) -> tuple[list[tuple[str, FieldScore]], int]:
-    numpy = _numpy()
-    vector = _query(values)
-    codes = _eligible_codes(conn, manifest.build_id, page.status)
-    fields = _scan(conn, manifest, page.status, vector, dict(zip(codes, range(len(codes)), strict=True)))
-    raw, bm25 = fields.cosines, fields.bm25
-    if not len(raw):
-        return [], 0
-    normalized = _normal_array(raw, (float(raw.min()), float(raw.max())))
-    matched = numpy.not_equal(bm25, 0)
-    bm25[matched] = _normal_array(bm25[matched], lexical.limits)
-    bm25_weight, vector_weight = _WEIGHTS[page.mode]
-    scores = bm25_weight * bm25 + vector_weight * normalized
-    best, winning = _winners(scores, fields, len(codes))
-    exact_mask = numpy.fromiter((code in lexical.exact for code in codes), dtype=numpy.bool_)
-    best[exact_mask] = 1.0
-    selected = _page_indices(best, exact_mask, page.offset, page.limit)
-    names = tuple(_PRIORITY)
-    results: list[tuple[str, FieldScore]] = []
-    for index in selected:
-        field = winning.item(index)
-        score = FieldScore(best.item(index), bm25.item(field), normalized.item(field), names[fields.kinds.item(field)])
-        if exact_mask[index]:
-            score = FieldScore(1.0, float(page.mode != 'vector'), 1.0, 'name')
-        results.append((codes[index], score))
-    return results, len(codes)
-
-
-def _require_kind(kind: str) -> None:
-    if kind not in _PRIORITY:
-        raise IndexStorageError('Stored fields contain an unknown field kind')
-
-
-def _bm25_page(
-    conn: sqlite3.Connection,
-    manifest: IndexManifest,
-    page: PageQuery,
-    lexical: _LexicalMatches,
-) -> tuple[list[tuple[str, FieldScore]], int]:
-    best: dict[str, FieldScore] = {}
-    for code, kind, value in _bm25_rows(conn, manifest.build_id, page.status):
-        _require_kind(kind)
-        score = _normal(value, lexical.limits)
-        candidate = FieldScore(score, score, 0.0, kind)
-        previous = best.get(code, FieldScore(float('-inf'), 0.0, 0.0, 'definition'))
-        if (-score, _PRIORITY[candidate.kind]) < (-previous.score, _PRIORITY[previous.kind]):
-            best[code] = candidate
-    best.update({code: FieldScore(1.0, 1.0, 0.0, 'name') for code in lexical.exact})
-    selected = heapq.nsmallest(
-        page.offset + page.limit,
-        iter(best),
-        key=lambda code: (-best[code].score, code not in lexical.exact, code),
-    )
-    return [(code, best[code]) for code in selected[page.offset :]], len(best)
-
-
 def rank_page(
     conn: sqlite3.Connection,
     manifest: IndexManifest,
@@ -384,10 +216,10 @@ def rank_page(
     vector: Sequence[float] | None,
 ) -> tuple[list[tuple[str, FieldScore]], int]:
     """Keep numeric field scores, never the full vector matrix or a sorted full ranking."""
-    lexical = _LexicalMatches(
+    words = LexicalScores(
         _bm25(conn, manifest.build_id, page.query, page.mode),
         _exact(conn, manifest.build_id, page.query, page.status),
     )
     if vector is None:
-        return _bm25_page(conn, manifest, page, lexical)
-    return _vector_page(conn, manifest, vector, page, lexical)
+        return rank_words(_bm25_rows(conn, manifest.build_id, page.status), words, page, FIELD_KINDS)
+    return rank_fields(_scan(conn, manifest, page.status, _query(vector)), words, page, FIELD_KINDS)
