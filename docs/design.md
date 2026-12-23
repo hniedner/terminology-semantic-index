@@ -479,6 +479,8 @@ the index is opened:
 | `rebuild` | build id | Manifest |
 | `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |
 | `evaluate` | build id, evaluation set | Report |
+| `read_vectors` | build id | Every embedded text with its vector |
+| `export_vectors` | build id, a new folder | Manifest |
 | `activate` | build id, keep | Manifest, and the builds that are not yet removed |
 | `rollback` | build id to leave | The same |
 | `discard_build` | build id | Nothing |
@@ -522,6 +524,7 @@ search and an evaluation need NumPy.
 | `sample` | `--records`, `--release` and `--retrieved` as for `build` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
 | `rebuild` | build id | Connection, provider | The new build with its id |
 | `evaluate` | build id | Connection, provider | The report, also if it did not pass |
+| `export` | build id, `--to FOLDER` | Connection | The folder and the manifest |
 
 ```toml
 format = 1

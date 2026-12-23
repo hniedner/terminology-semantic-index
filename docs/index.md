@@ -256,6 +256,27 @@ query vector with another number of dimensions. A build that stores no revision 
 `index_model_revision_unknown` once. To change the model, build again, or `rebuild` with an index that has the new
 provider, and activate the result.
 
+## Vectors for other programs
+
+Embedding a terminology takes long, so another program can take the vectors of a build instead of making them again:
+
+- **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
+  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end.
+- **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, which appears only when it is complete:
+
+| File | Holds |
+| --- | --- |
+| `vectors.npy` | One row for each text, in NumPy's file format. `numpy.load(path, mmap_mode='r')` reads it without loading all of it |
+| `texts.jsonl` | For each row one line of JSON with `key`, `source`, `kind` and `text` |
+| `manifest.json` | `format`, `normalised`, and the manifest, which names the model, its revision and the releases |
+
+- **Length:** if the similarity of the model is `cosine`, every vector has the length 1 and `normalised` is `true`, whatever the store. A vector of
+  zeros stays one. For `dot` the vectors are as the model gave them. Two stores agree to the precision of 32-bit numbers, not to the last bit.
+- **Use them only with the same model:** a query, or a text of the other program, needs the model, revision and parameters that the manifest names.
+- **Size:** 930,000 vectors of 768 numbers take 2.9 GB.
+
+It needs NumPy, but not the model.
+
 ## Where a store can live
 
 **SQLite:** a local file system of the host or container. On AWS that is EBS, instance store
