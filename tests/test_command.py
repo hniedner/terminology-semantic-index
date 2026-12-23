@@ -11,6 +11,7 @@ from importlib import import_module
 from importlib.metadata import entry_points
 import json
 import os
+from pathlib import Path
 import sqlite3
 import subprocess
 import sys
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 from typing import Any
 import uuid
 
+import numpy as np
 import pytest
 
 from operator_site import PROVIDER
@@ -36,8 +38,6 @@ from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
 from terminology_semantic_index.sqlite_store import SqliteStore
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from operator_site import Tsi
 
 SENTINEL = 'SENTINEL-do-not-repeat'
@@ -468,6 +468,64 @@ def test_check_imports_the_provider_that_the_file_names(site: Site, tsi: Tsi) ->
     assert mark.exists()
 
 
+# The vectors of a build
+
+
+def test_export_writes_a_new_folder_and_prints_it_with_the_manifest_without_loading_the_model(
+    site: Site, tsi: Tsi
+) -> None:
+    build_id = site.built()
+    provider, mark = broken_model(site)
+
+    result = tsi('export', site.deployment(provider=provider), build_id, '--to', 'out').succeeded()
+
+    assert result.keys() == {'folder', 'manifest'}
+    assert Path(result['folder']).resolve() == (site.work / 'out').resolve()
+    assert result['manifest'] == site.listed()[build_id]['manifest']
+    lines = (site.work / 'out' / 'texts.jsonl').read_text(encoding='utf-8').splitlines()
+    assert [json.loads(line)['text'] for line in lines] == ['blue', 'green', 'red']  # in the order of the keys
+    held = np.array(HashingEmbeddingProvider().embed(['blue', 'green', 'red']), dtype=np.float32)
+    np.testing.assert_allclose(np.load(site.work / 'out' / 'vectors.npy'), held, atol=1e-6, rtol=0)
+    assert not mark.exists()
+
+
+# The folder that is asked for, what is made there before, and the reason in the words of the system.
+NO_NEW_FOLDER = {
+    'folder-there': ('out', 'out/', 'exist'),
+    'file-there': ('out', 'out', 'exist'),
+    'no-parent': ('absent/out', None, 'No such file'),
+    'parent-is-a-file': ('file/out', 'file', 'Not a directory'),
+    'parent-is-locked': ('locked/out', 'locked/', 'denied'),
+}
+
+
+@pytest.mark.parametrize(('folder', 'there', 'reason'), NO_NEW_FOLDER.values(), ids=NO_NEW_FOLDER)
+def test_export_to_a_folder_that_cannot_be_made_ends_with_2_and_says_why(
+    site: Site, tsi: Tsi, folder: str, there: str | None, reason: str
+) -> None:
+    build_id = site.built()
+    file = site.deployment()
+    if there is not None and there.endswith('/'):
+        (site.work / there).mkdir()
+    elif there is not None:
+        _ = (site.work / there).write_text('kept')
+    locked = site.work / 'locked'
+    if locked.exists():
+        locked.chmod(0o500)
+    before = sorted(site.work.rglob('*'))
+
+    run = tsi('export', file, build_id, '--to', folder)
+
+    if locked.exists():
+        locked.chmod(0o700)
+    assert (run.code, run.out) == (2, ''), run.err
+    error = run.events[-1]
+    said = ' '.join([error['message'], *map(str, error['details'].values())])
+    assert error['event'] == 'error' and folder in said and reason.lower() in said.lower(), said
+    assert sorted(site.work.rglob('*')) == before
+    assert there is None or there.endswith('/') or (site.work / there).read_text() == 'kept'
+
+
 # What goes to which stream
 
 
@@ -803,6 +861,11 @@ def _unknown_build(site: Site) -> list[str]:
     return ['rebuild', site.deployment(), '0' * 32]
 
 
+def _export_of_unknown_build(site: Site) -> list[str]:
+    _ = site.built()
+    return ['export', site.deployment(), '0' * 32, '--to', 'out']
+
+
 def _sample_over_production(site: Site) -> list[str]:
     _ = site.built(kind='production', activate=True)
     return ['sample', site.deployment(), *FILE]
@@ -835,6 +898,7 @@ REFUSALS = {
     'no_active_build': _nothing_active,
     'build_state': _active_discarded,
     'build_state-unknown': _unknown_build,
+    'build_state-export': _export_of_unknown_build,
     'evaluation_required-sample': _sample_over_production,
     'invalid_record': _record_without_name,
     'invalid_page': _page_without_total,

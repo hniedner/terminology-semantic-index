@@ -232,6 +232,12 @@ class MemoryStore:
         rows = self._rows(build_id)
         return (replace(row, fields=tuple(replace(one, words=None, vector=None) for one in row.fields)) for row in rows)
 
+    def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
+        rows = self._rows(build_id)
+        return (
+            (row.id, one.kind, one.text, one.vector) for row in rows for one in row.fields if one.vector is not None
+        )
+
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         found: dict[RecordId, int] = {}
         for row in self._passing(build_id, condition):
