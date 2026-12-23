@@ -412,7 +412,8 @@ data:
 | `ConfigurationError` | A source file is wrong, or lacks what a step needs. Also a `ValueError` |
 | `IngestError` | A record or a page of a source does not fit. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
-| `IndexStorageError` | The store cannot be used, is locked or is damaged. `location` names it; `public_message` has no path |
+| `StoreLockedError` | Another connection locks the store. An `IndexStorageError`; the same call can succeed when the lock is gone |
+| `IndexStorageError` | The store cannot be used or is damaged. `location` names it; `public_message` has no path |
 
 Other errors are not of this class: those of your provider and of your records arrive unchanged, a wrong value in your code, such
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.

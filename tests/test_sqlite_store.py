@@ -1060,8 +1060,9 @@ def test_others_read_and_only_wait_to_write_while_a_build_is_written(tmp_path: P
 
     def use_the_store() -> None:
         seen.append(other.counts(BUILD))
-        with pytest.raises(IndexStorageError, match='locked'):
+        with pytest.raises(IndexStorageError, match='locked') as refused:
             _ = other.replace_catalog('new', version)
+        assert refused.value.code == 'store_locked'
 
     rows = Rows(SAMPLE)
     rows.action = use_the_store
@@ -1120,8 +1121,9 @@ def test_a_failure_that_the_file_could_not_keep_is_not_forgotten(tmp_path: Path)
     store.create(OTHER_BUILD, layout())
     with closing(sqlite3.connect(store.path)) as other:
         _ = other.execute('BEGIN IMMEDIATE')
-        with pytest.raises(IndexStorageError, match='locked'):
+        with pytest.raises(IndexStorageError, match='locked') as refused:
             store.write(OTHER_BUILD, SAMPLE)
+        assert refused.value.code == 'store_locked'
 
     with pytest.raises(IndexStateError, match='exists already'):
         store.create(OTHER_BUILD, layout())

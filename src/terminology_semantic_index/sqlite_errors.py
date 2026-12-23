@@ -9,16 +9,16 @@ from typing import TYPE_CHECKING
 
 from .errors import IndexCapabilityError
 from .errors import IndexStorageError
+from .errors import StoreLockedError
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 # SQLite result codes of the database file itself. Other codes (SQL usage, constraints) are bugs, except a missing
 # table: the engine creates every table it reads, so only damage removes one.
-_STORAGE_ERROR_CODES = frozenset(
+_LOCKED = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+_STORAGE_ERROR_CODES = _LOCKED | frozenset(
     {
-        sqlite3.SQLITE_BUSY,
-        sqlite3.SQLITE_LOCKED,
         sqlite3.SQLITE_IOERR,
         sqlite3.SQLITE_CANTOPEN,
         sqlite3.SQLITE_NOTADB,
@@ -46,12 +46,22 @@ _LOST = ('no such table: ', 'no such index: ', 'vtable constructor failed: ', 'i
 _UNDECODABLE = 'The store holds text that is not valid UTF-8'
 
 
+def _result_code(error: sqlite3.Error) -> int:
+    """The primary result code, which is the low byte; the rest names the sub-case.
+
+    An error of the module itself has none, such as a value it cannot bind or a text it cannot decode.
+    """
+    return (getattr(error, 'sqlite_errorcode', None) or 0) & 0xFF
+
+
+def _kind(error: sqlite3.Error) -> type[IndexStorageError]:
+    return StoreLockedError if _result_code(error) in _LOCKED else IndexStorageError
+
+
 def _storage_failure(error: sqlite3.Error) -> str | None:
     """What a database error says about the store, or nothing if it is a bug."""
     message = str(error)
-    # The primary result code is the low byte; the rest names the sub-case.
-    # An error of the module itself has none, such as a value it cannot bind or a text it cannot decode.
-    if (getattr(error, 'sqlite_errorcode', None) or 0) & 0xFF in _STORAGE_ERROR_CODES:
+    if _result_code(error) in _STORAGE_ERROR_CODES:
         return message
     if message.startswith('Could not decode to UTF-8'):
         return _UNDECODABLE
@@ -75,4 +85,4 @@ def storage_errors(path: Path) -> Generator[None]:
         message = _storage_failure(error)
         if message is None:
             raise
-        raise IndexStorageError(message, location=str(path)) from _cause(error, message)
+        raise _kind(error)(message, location=str(path)) from _cause(error, message)

@@ -124,7 +124,7 @@ The next build removes both. A process that is killed just before it lists its b
 delete it when no build is running.
 
 **Locks:** a write that finds the store locked by another connection waits 60 seconds, then raises
-`IndexStorageError` with `database is locked`. Repeat it later. In WAL mode searches do not wait for
+`StoreLockedError` with the code `store_locked`. Repeat it later. In WAL mode searches do not wait for
 a writer.
 
 ## Remove a collection
