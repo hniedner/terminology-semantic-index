@@ -16,7 +16,7 @@ from terminology_semantic_index.words import split_words
         ('Alpha BETA 2', ['alpha', 'beta', '2']),
         ('(alpha), x-beta_c "d".', ['alpha', 'x', 'beta', 'c', 'd']),
         ('alpha\u2019s a\u2e42b a\ue000b', ['alpha', 's', 'a', 'b', 'a', 'b']),
-        ('Café naïve Åkesson', ['cafe', 'naive', 'akesson']),
+        ('Café naïve Åkesson Ạỹ', ['cafe', 'naive', 'akesson', 'ay']),
         ('bjørn łódź straße', ['bjørn', 'łodz', 'straße']),
         ('ΆΛΦΑ йод việt', ['άλφα', 'йод', 'việt']),
         ('İstanbul', ['istanbul']),
