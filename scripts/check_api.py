@@ -20,6 +20,8 @@ the squash commit's subject and contributor footers do not reach its empty body.
 than a break needs is refused even when the commits were not checked.
 """
 
+from __future__ import annotations
+
 import argparse
 from collections.abc import Iterator
 import os

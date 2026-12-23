@@ -5,6 +5,8 @@ and the tag does not exist yet. Otherwise stdout is empty. Stderr explains the r
 candidate's version, changelog and publication state before reporting it. Only the owner can create the tag.
 """
 
+from __future__ import annotations
+
 import argparse
 import re
 import subprocess

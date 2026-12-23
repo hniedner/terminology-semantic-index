@@ -6,6 +6,8 @@ read by Vulture, not executed. Remove an entry when its consumer moves in.
 
 # pyright: reportUndefinedVariable=false, reportUnusedExpression=false
 
+from __future__ import annotations
+
 HashingEmbeddingProvider  # MCP container_entry.py:63 derives the default hashing model name.
 public_message  # MCP invocation.py:142 projects a storage error without its local path.
 get_active_manifest  # MCP index_adapter.py:118 reads the serving snapshot.

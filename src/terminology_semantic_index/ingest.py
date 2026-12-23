@@ -1,5 +1,7 @@
 """Source records at the index ingestion boundary, before storage projection."""
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterator

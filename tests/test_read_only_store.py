@@ -1,5 +1,7 @@
 """The copy that docs/operations.md prescribes serves searches from storage the process cannot write to."""
 
+from __future__ import annotations
+
 from collections.abc import Iterator
 import os
 from pathlib import Path

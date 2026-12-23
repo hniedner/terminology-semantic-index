@@ -632,7 +632,7 @@ class LocalIndex:
         compatible: IndexManifest | None,
     ) -> tuple[int, int]:
         count = dimensions = 0
-        for number, chunk in enumerate(batched(entries, 64, strict=False), 1):
+        for number, chunk in enumerate(batched(entries, 64), 1):
             batch = list(chunk)
             vectors = _embed(provider, [text for entry in batch for _, text in entry.fields])
             width = len(vectors[0])
@@ -999,7 +999,7 @@ def _require_report_identity(manifest: IndexManifest, report: dict[str, object])
 def _manifest(row: sqlite3.Row) -> IndexManifest:
     try:
         payload = cast('object', json.loads(cast('str', row['payload'])))
-    except TypeError, ValueError, RecursionError:
+    except (TypeError, ValueError, RecursionError):
         payload = None  # refused below, without the stored text that the error quotes
     if not is_manifest(payload) or payload['build_id'] != row['build_id']:
         raise IndexStorageError(f'A stored build manifest is damaged: {row["build_id"]}')
@@ -1110,7 +1110,7 @@ def _stored_dimensions(conn: sqlite3.Connection, manifest: IndexManifest | None)
 
 def _stored_records(conn: sqlite3.Connection, manifest: IndexManifest, codes: list[str]) -> dict[str, StoredRecord]:
     result: dict[str, StoredRecord] = {}
-    for chunk in batched(codes, _SQL_CHUNK, strict=False):
+    for chunk in batched(codes, _SQL_CHUNK):
         rows = conn.execute(
             'SELECT code, payload FROM concepts WHERE build_id = ? '  # noqa: S608
             f'AND code IN ({",".join("?" for _ in chunk)})',

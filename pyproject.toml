@@ -8,7 +8,7 @@ description = "Semantic index for terminology records"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
-requires-python = ">=3.14"
+requires-python = ">=3.12"
 dynamic = ["version"]
 dependencies = []
 
@@ -67,7 +67,7 @@ addopts = "-ra --strict-markers"
 
 [tool.ruff]
 line-length = 120
-target-version = "py314"
+target-version = "py312"
 src = ["src", "tests", "scripts"]
 
 [tool.ruff.format]
@@ -105,10 +105,12 @@ exempt-modules = ["typing", "typing_extensions", "collections.abc"]
 force-single-line = true
 force-sort-within-sections = true
 known-first-party = ["terminology_semantic_index"]
+# Python 3.12 and 3.13 evaluate annotations at once, and many of them name imports for the type checker only.
+required-imports = ["from __future__ import annotations"]
 
 [tool.basedpyright]
 include = ["src", "tests", "scripts"]
-pythonVersion = "3.14"
+pythonVersion = "3.12"
 typeCheckingMode = "standard"
 failOnWarnings = true
 reportCallInDefaultInitializer = "warning"

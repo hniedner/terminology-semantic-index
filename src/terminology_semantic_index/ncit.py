@@ -3,6 +3,8 @@
 The engine does not import this module; a caller that indexes NCIt does.
 """
 
+from __future__ import annotations
+
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import field

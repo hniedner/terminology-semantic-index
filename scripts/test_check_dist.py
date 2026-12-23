@@ -35,7 +35,7 @@ OPTIONAL = [
 ]
 METADATA = (
     f'Name: terminology-semantic-index\nVersion: {VERSION}\nLicense-Expression: Apache-2.0\n'
-    'Requires-Python: >=3.14\n'
+    'Requires-Python: >=3.12\n'
     + ''.join(f'Requires-Dist: {requirement}\n' for requirement in [*PROJECT['dependencies'], *OPTIONAL])
 ).encode()
 PACKAGE = git('ls-files', '-z', f'src/{NAME}').decode().rstrip('\0').split('\0')
@@ -151,7 +151,7 @@ def test_missing_wheel_members_fail(member: str, tmp_path: Path, capsys: pytest.
     [
         (b'Name: terminology-semantic-index', b'Name: other', 'states Name other, not terminology-semantic-index'),
         (f'Version: {VERSION}'.encode(), b'Version: 9.9.9', f'states Version 9.9.9, not {VERSION}'),
-        (b'Requires-Python: >=3.14', b'Requires-Python: >=3.11', 'states Requires-Python >=3.11, not >=3.14'),
+        (b'Requires-Python: >=3.12', b'Requires-Python: >=3.11', 'states Requires-Python >=3.11, not >=3.12'),
         (
             b'License-Expression: Apache-2.0',
             b'License-Expression: MIT',

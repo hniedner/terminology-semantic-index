@@ -39,6 +39,8 @@ An unreadable PRD, tests or ``--xfail-dirs`` directory is a usage error (exit st
 Usage: trace_check.py [--prd docs/PRD.md] [--tests tests] [--xfail-dirs scripts] [--enforce ID ...]
 """
 
+from __future__ import annotations
+
 import argparse
 import ast
 from collections import Counter
