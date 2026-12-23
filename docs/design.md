@@ -433,8 +433,9 @@ the index is opened:
 | `activate` | build id, keep | Manifest, and the builds that are not yet removed |
 | `rollback` | build id to leave | The same |
 | `discard_build` | build id | Nothing |
-| `load_source`, `read_pages`, `read_lines` | A configuration, and a request function or a file | Release and records |
-| `load_set` | A file | Evaluation set |
+| `load_source` | A path | Source configuration with its profile |
+| `read_pages`, `read_lines` | A source configuration, and a request function or a file | Release and records |
+| `load_set` | A path | Evaluation set |
 
 **Rollback** names the build to leave, so that a repeated call is harmless:
 
@@ -466,7 +467,7 @@ search and an evaluation need NumPy.
 | `check` | `--mode MODE`, `--without-provider` | Connection; the provider if the file names one | The active build, its counts and the modes it can serve. Without `--mode` word search is enough |
 | `activate` | build id, `--keep N` | Connection | The active build, and builds that are not yet removed |
 | `rollback` | id of the build to leave | Connection | The same |
-| `discard` | build id | Connection | The discarded build |
+| `discard` | build id | Connection | `null` |
 | `build` | `--sample`; for files `--records SOURCE=FILE`, `--release SOURCE=VERSION` and `--retrieved SOURCE=TIME` | Connection, provider; the request function for each source without a file | The new build with its id, for the next steps |
 | `sample` | `--records`, `--release` and `--retrieved` as for `build` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
 | `rebuild` | build id | Connection, provider | The new build with its id |
@@ -492,14 +493,15 @@ vector_weight = 0.45
 - **Only what a step needs is imported.** `list`, `activate`, `rollback` and `discard` never import the module of the
   provider, so they work in an incident in which the model cannot be loaded; `check --without-provider` does too. The
   provider therefore needs a module of its own: a file that names the same module for `provider` and another function
-  is refused.
+  is refused. The command cannot see what a module imports in turn: the module of the connection, and the package
+  around it, must not import the model either.
 - **Functions:** a name such as `package.module:function` is imported and called without arguments; it returns the
   provider, the connection function or the request function. The module must be installed. The command does not add
   the current directory to the import path, so a file that lies there cannot become code.
 - **Remote stores** have `kind = "postgresql"` with `schema`, or `kind = "opensearch"` with `prefix`, and a
   `connection` function instead of `path`.
-- **Ranking:** the application must open the index with the ranking of the file, or it refuses the build that was
-  activated here. After a change of ranking, evaluate the kept builds under it as well, before the new one is
+- **Ranking:** the activation checks the ranking of the file. An application with another ranking serves the build only
+  if it is admitted under that one too. After a change of ranking, evaluate the kept builds under it as well, before the new one is
   activated; otherwise a rollback is refused.
 - **Sources in arguments:** the part `SOURCE=` can be left out if the file names one source.
 - **Paths** in the file are relative to the file, and paths in arguments to the current directory.
