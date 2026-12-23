@@ -479,12 +479,13 @@ the index is opened:
 | `rebuild` | build id | Manifest |
 | `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |
 | `evaluate` | build id, evaluation set | Report |
+| `compare` | build id, questions, `final` | Report on other rankings; nothing is stored |
 | `activate` | build id, keep | Manifest, and the builds that are not yet removed |
 | `rollback` | build id to leave | The same |
 | `discard_build` | build id | Nothing |
 | `load_source` | A path | Source configuration with its profile |
 | `read_pages`, `read_lines` | A source configuration, and the function `fetch`, or a file with its release version and, if known, its retrieval time | Release and records |
-| `load_set` | A path | Evaluation set |
+| `load_set`, `load_questions` | A path | Evaluation set, questions |
 
 **Rollback** names the build to leave, so that a repeated call is harmless:
 
@@ -522,6 +523,7 @@ search and an evaluation need NumPy.
 | `sample` | `--records`, `--release` and `--retrieved` as for `build` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
 | `rebuild` | build id | Connection, provider | The new build with its id |
 | `evaluate` | build id | Connection, provider | The report, also if it did not pass |
+| `compare` | build id, `--questions FILE`, `--final` | Connection, provider | The report on other rankings |
 
 ```toml
 format = 1

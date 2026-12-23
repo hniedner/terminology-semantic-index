@@ -44,7 +44,7 @@ vector_weight = 0.45
 - **PostgreSQL:** `kind = "postgresql"`, `schema = "..."` and `connect = "package.module:function"`, without `path`.
 - **OpenSearch:** `kind = "opensearch"`, `prefix = "..."` and `send = "package.module:function"`, without `path`.
 - **No secrets:** the functions get their own credentials. An unknown key is refused by its name, without its value.
-- **The model stays out of an incident:** only `check`, `build`, `sample`, `rebuild` and `evaluate` import the module of the provider.
+- **The model stays out of an incident:** only `check`, `build`, `sample`, `rebuild`, `evaluate` and `compare` import the module of the provider.
   So it needs a module of its own, with no other function of the file in it or below it, and the module of `connect` or
   `send` must not import the model.
 - **The file is as trusted as code**, because it names functions that are run.
@@ -70,6 +70,7 @@ used as they are, like the arguments of the same name in Python.
 | `build` | `--sample`, and the records as below | The new build, which is not active |
 | `binding` | build id | The model, profile and ranking that an evaluation set for the build has to name |
 | `evaluate` | build id | The report |
+| `compare` | build id, `--questions FILE`, `--final` | Other rankings on the build, [measured with your questions](index.md#comparing-rankings) |
 | `activate` | build id, `--keep N` | The active build, and builds that are not yet removed |
 | `rollback` | build id of the build to leave | The same |
 | `discard` | build id | `null` |

@@ -72,7 +72,7 @@ def keys_of(prefix: str, set_aside: bool, count: int, source: str = SOURCE) -> l
     return [key for key in found if is_set_aside(key, source) is set_aside][:count]
 
 
-def asked(query: str, *expected: object, category: str = 'any') -> dict[str, object]:
+def asked(query: str, *expected: object, category: str = 'any') -> dict[str, Any]:
     return {'query': query, 'category': category, 'expected': list(expected)}
 
 
@@ -143,10 +143,10 @@ def best_scores(store: MemoryStore, build_id: str, model: Model, query: str) -> 
     found: Candidates = store.candidates(build_id, query.split(), struct.pack(f'<{len(vector)}f', *vector), Filter())
     lists: tuple[dict[str, float], ...] = ({}, {})
     for scores, best in zip((found.lexical, found.similarity), lists, strict=True):
-        for at, score in zip(found.record, scores, strict=True):
+        for at, score in zip(found.record.tolist(), scores.tolist(), strict=True):
             key = found.records[at].key
             if not math.isnan(score):
-                best[key] = max(float(score), best.get(key, -math.inf))
+                best[key] = max(score, best.get(key, -math.inf))
     return lists
 
 
@@ -605,7 +605,7 @@ def test_the_order_of_the_questions_and_of_their_records_does_not_change_the_par
     index, build_id = small()
     queries = [asked(f'name {a}', a, b, category=a) for a, b in zip(FIRST, ASIDE, strict=True)]
     queries += [asked(f'name {b}', b, a, category=b) for a, b in zip(FIRST, ASIDE, strict=True)]
-    turned = [{**one, 'expected': list(reversed(one['expected']))} for one in reversed(queries)]  # pyright: ignore[reportArgumentType]
+    turned = [{**one, 'expected': one['expected'][::-1]} for one in reversed(queries)]
 
     one: Any = index.compare(build_id, questions_of(queries))
     two: Any = index.compare(build_id, questions_of(turned))

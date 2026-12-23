@@ -77,7 +77,7 @@ def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> R
     """The report. The rankings are compared on the first part. The second is not searched unless ``final`` is true."""
     held = index.store.read(index.manifest.build_id, expected_records(questions.judgments))
     there = [one for one in questions.judgments if not held.keys().isdisjoint(one.expected)]
-    measured = [one for one in there if not index.search(one).exact()]
+    measured = index.without_exact(there)
     parts = _parts(measured)
     _require_questions(parts, final=final)
     report = {
@@ -110,6 +110,10 @@ class Measured:
     def search(self, judgment: Judgment) -> Search:
         query = Query(text=judgment.query.strip(), limit=DEPTH, mode='hybrid', offset=0, condition=Filter())
         return Search(self.store, self.manifest, query)
+
+    def without_exact(self, judgments: Iterable[Judgment]) -> list[Judgment]:
+        """The questions that equal no name. Every ranking puts the same records first for the others."""
+        return [one for one in judgments if not self.search(one).exact()]
 
     def described(self) -> Result:
         return {
@@ -332,11 +336,20 @@ def difference(
 def _scored(report: Mapping[str, object], ranking: str, part: str) -> dict[str, tuple[RecordId, int | None]]:
     """The record and the rank of each question in this part, by the text of the question."""
     name = cast('str', report['chosen']) if ranking == 'chosen' else ranking
-    answers = [one for one in cast('list[Result]', report['answers']) if one['part'] == part]
-    scored = {cast('str', one['query']): (_expected(one), _ranks(one)[name]) for one in answers if name in _ranks(one)}
-    if not scored:
+    answers = _answers_of(report, part)
+    scored = {cast('str', one['query']): (_expected(one), _ranks(one).get(name)) for one in answers}
+    if name not in _names(answers):
         raise IndexEvaluationError(f'A report has no ranks of {name!r} for the part {part!r}', code='not_scored')
     return scored
+
+
+def _answers_of(report: Mapping[str, object], part: str) -> list[Result]:
+    return [one for one in cast('list[Result]', report['answers']) if one['part'] == part]
+
+
+def _names(answers: Sequence[Result]) -> Collection[str]:
+    """The rankings of a part. Each of its answers has all of them."""
+    return _ranks(answers[0]) if answers else ()
 
 
 def _ranks(answer: Result) -> dict[str, int | None]:
