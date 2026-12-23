@@ -50,7 +50,7 @@ if TYPE_CHECKING:
     from .engine import SemanticIndex
     from .ingest import SourceRecord
     from .profile import Profile
-    from .reading import Request
+    from .reading import Fetch
     from .reading import Source
 
 __all__ = ['main']
@@ -255,14 +255,14 @@ def _supplied(deployment: Deployment, given: _Given) -> Generator[_Supplied]:
     profile = profile_of(sources)
     with ExitStack() as opened:
         parts = _parts(sources, given, opened)
-        request = _request(deployment, parts)
+        fetch = _fetch(deployment, parts)
         index = _embedding(deployment)
-        read = [_read(part, request, opened) for part in parts]
+        read = [_read(part, fetch, opened) for part in parts]
         yield index, chain.from_iterable(records for _, records in read), [release for release, _ in read], profile
 
 
-def _request(deployment: Deployment, parts: list[_Part]) -> Request | None:
-    return None if all(part.lines for part in parts) else deployment.load_request()
+def _fetch(deployment: Deployment, parts: list[_Part]) -> Fetch | None:
+    return None if all(part.lines for part in parts) else deployment.load_fetch()
 
 
 def _parts(sources: list[Source], given: _Given, opened: ExitStack) -> list[_Part]:
@@ -336,19 +336,19 @@ def _split(value: str, names: list[str]) -> tuple[str, str]:
 type _Read = tuple[SourceRelease, Iterator[SourceRecord]]
 
 
-def _read(part: _Part, request: Request | None, opened: ExitStack) -> _Read:
+def _read(part: _Part, fetch: Fetch | None, opened: ExitStack) -> _Read:
     if part.lines is not None and part.release is not None:
         return part.release, part.source.read_lines(part.lines, part.release)
-    return _read_pages(part.source, part.release, cast('Request', request), opened)
+    return _read_pages(part.source, part.release, cast('Fetch', fetch), opened)
 
 
-def _read_pages(source: Source, stated: SourceRelease | None, request: Request, opened: ExitStack) -> _Read:
-    release = source.latest_release(request) if stated is None else replace(stated, retrieved_at=utc_now())
+def _read_pages(source: Source, stated: SourceRelease | None, fetch: Fetch, opened: ExitStack) -> _Read:
+    release = source.latest_release(fetch) if stated is None else replace(stated, retrieved_at=utc_now())
 
     def progress(pages: int, records: int, total: int) -> None:
         _say('source_read', {'source': source.name, 'pages': pages, 'records': records, 'total': total})
 
-    return release, opened.enter_context(source.read_pages(release, request, progress=progress))
+    return release, opened.enter_context(source.read_pages(release, fetch, progress=progress))
 
 
 _STEPS: dict[str, tuple[Callable[[Deployment, _Given], _Result], str]] = {

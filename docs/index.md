@@ -113,8 +113,8 @@ with Path('colours.jsonl').open('rb') as lines:
   with `address`, `version` and `date`. `{release}`, `{offset}` and `{size}` are filled in. An address has no user name, password or fragment.
   `{release}` in the address or `release` in `[must_equal]` is needed, because only one of them shows a release that
   changes while its pages are read.
-  `source.latest_release(request)` gives the release, and `with source.read_pages(release, request) as records` the records.
-  `request` is your function: it gets an address and returns the bytes, so proxies, credentials, certificates, time limits
+  `source.latest_release(fetch)` gives the release, and `with source.read_pages(release, fetch) as records` the records.
+  `fetch` is your function: it gets an address and returns the bytes, so proxies, credentials, certificates, time limits
   and retries are yours.
 - **What does not fit is refused:** a mistake in the file with `ConfigurationError`, which names the key, and a record or page with
   `IngestError`, which names the path and the record.

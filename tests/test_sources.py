@@ -116,14 +116,14 @@ def paged(records: list[dict[str, object]], *lengths: int) -> tuple[Callable[[st
     asked: list[str] = []
     wanted = iter(lengths)
 
-    def request(address: str) -> bytes:
+    def fetch(address: str) -> bytes:
         query = parse_qs(urlsplit(address).query)
         begin = int(query['from'][0])
         end = begin + next(wanted, int(query['size'][0]))
         asked.append(address)
         return json.dumps({'found': {'total': len(records), 'items': records[begin:end]}}).encode()
 
-    return request, asked
+    return fetch, asked
 
 
 def unexpected(address: str) -> bytes:
@@ -592,14 +592,14 @@ def test_the_latest_release_is_asked_once_and_has_the_time_before_the_request(
     asked: list[str] = []
     during: list[datetime] = []
 
-    def request(address: str) -> bytes:
+    def fetch(address: str) -> bytes:
         asked.append(address)
         during.append(datetime.now(UTC))
         return json.dumps([entry]).encode()
 
     before = datetime.now(UTC).replace(microsecond=0)
 
-    release = source_of().latest_release(request)
+    release = source_of().latest_release(fetch)
 
     assert asked == ['https://source.test/releases?latest=true']
     assert (release.source, release.version, release.date) == ('vocab', '26.1', date)
@@ -637,13 +637,13 @@ def test_a_release_response_without_exactly_one_version_is_refused(document: obj
 
 def test_pages_are_all_read_before_the_first_record_from_addresses_with_encoded_values() -> None:
     documents = [raw(f'C{number}', version='a/b c?&') for number in range(1, 6)]
-    request, asked = paged(documents)
+    fetch, asked = paged(documents)
     updates: list[tuple[int, int, int]] = []
 
     def progress(pages: int, size: int, total: int) -> None:
         updates.append((pages, size, total))
 
-    with source_of().read_pages(SourceRelease('vocab', 'a/b c?&'), request, progress=progress) as found:
+    with source_of().read_pages(SourceRelease('vocab', 'a/b c?&'), fetch, progress=progress) as found:
         assert asked == [
             f'https://source.test/a%2Fb%20c%3F%26/items?size=2&from={offset}&keep={{other}}' for offset in (0, 2, 4)
         ]
@@ -655,20 +655,20 @@ def test_pages_are_all_read_before_the_first_record_from_addresses_with_encoded_
 
 @pytest.mark.parametrize('lengths', [(1,), (3,), (2, 1)], ids=['short', 'long', 'short-later'])
 def test_a_page_with_another_number_of_records_than_it_must_have_stops_the_release(lengths: tuple[int, ...]) -> None:
-    request, _ = paged(records(5), *lengths)
+    fetch, _ = paged(records(5), *lengths)
 
-    with pytest.raises(IngestError), source_of().read_pages(RELEASE, request):
+    with pytest.raises(IngestError), source_of().read_pages(RELEASE, fetch):
         pytest.fail('records of an incomplete page were given')
 
 
 def test_a_total_that_changes_between_pages_stops_the_release() -> None:
     totals = iter([4, 5])
 
-    def request(address: str) -> bytes:
+    def fetch(address: str) -> bytes:
         begin = int(parse_qs(urlsplit(address).query)['from'][0])
         return json.dumps({'found': {'total': next(totals), 'items': records(4)[begin : begin + 2]}}).encode()
 
-    with pytest.raises(IngestError), source_of().read_pages(RELEASE, request):
+    with pytest.raises(IngestError), source_of().read_pages(RELEASE, fetch):
         pytest.fail('records were given although the total changed')
 
 
@@ -680,9 +680,9 @@ def test_a_total_that_changes_between_pages_stops_the_release() -> None:
 def test_a_refused_record_of_a_later_page_stops_the_release(more: dict[str, object], path: str, record: object) -> None:
     documents = records(5)
     documents[3] |= more | {'note': SENTINEL}
-    request, _ = paged(documents)
+    fetch, _ = paged(documents)
 
-    with pytest.raises(IngestError) as refusal, source_of().read_pages(RELEASE, request):
+    with pytest.raises(IngestError) as refusal, source_of().read_pages(RELEASE, fetch):
         pytest.fail('records were given although one is refused')
 
     _refused(refusal.value, path, record)
@@ -721,20 +721,20 @@ class OfflineError(ValueError):
 
 
 @pytest.mark.parametrize('way', ['release', 'first-page', 'later-page'])
-def test_an_error_of_the_request_function_passes_through(way: str) -> None:
+def test_an_error_of_the_function_that_fetches_passes_through(way: str) -> None:
     error = OfflineError('offline')
     served, _ = paged(records(3))
 
-    def request(address: str) -> bytes:
+    def fetch(address: str) -> bytes:
         if way == 'later-page' and 'from=0' in address:
             return served(address)
         raise error
 
     with pytest.raises(OfflineError) as raised:
         if way == 'release':
-            _ = source_of().latest_release(request)
+            _ = source_of().latest_release(fetch)
         else:
-            with source_of().read_pages(RELEASE, request):
+            with source_of().read_pages(RELEASE, fetch):
                 pytest.fail('records were given')
 
     assert raised.value is error
@@ -753,10 +753,10 @@ def test_records_can_be_at_a_path_with_a_step_into_a_list_and_a_date_need_not_be
     config = (
         changed('size = 2', 'size = 1').replace('"found.items"', '"found.items[]"').replace('date = "[].date"\n', '')
     )
-    request, asked = paged(records(2))
+    fetch, asked = paged(records(2))
     source = source_of(config)
 
-    with source.read_pages(RELEASE, request) as found:
+    with source.read_pages(RELEASE, fetch) as found:
         assert [record.key for record in found] == ['C1', 'C2']
 
     assert len(asked) == 2
@@ -801,21 +801,21 @@ def test_a_line_with_a_list_is_no_record_whatever_the_paths_are() -> None:
 
 
 def test_pages_whose_address_has_no_release_need_it_in_the_records() -> None:
-    request, _ = paged(records(1))
+    fetch, _ = paged(records(1))
 
-    with source_of(changed('{release}/', '')).read_pages(RELEASE, request) as found:
+    with source_of(changed('{release}/', '')).read_pages(RELEASE, fetch) as found:
         assert [record.key for record in found] == ['C1']
     with (
         pytest.raises(IngestError),
-        source_of(changed('{release}/', '')).read_pages(SourceRelease('vocab', '2'), request),
+        source_of(changed('{release}/', '')).read_pages(SourceRelease('vocab', '2'), fetch),
     ):
         pytest.fail('records of another release were given')
 
 
 def test_pages_can_be_read_without_a_release_section() -> None:
-    request, _ = paged(records(1))
+    fetch, _ = paged(records(1))
 
-    with source_of(changed(LATEST, '')).read_pages(RELEASE, request) as found:
+    with source_of(changed(LATEST, '')).read_pages(RELEASE, fetch) as found:
         assert [record.key for record in found] == ['C1']
 
 
@@ -828,7 +828,7 @@ def evs(version_of_last: str = '26.09d') -> tuple[Callable[[str], bytes], list[s
     concepts[-1] = concepts[-1] | {'version': version_of_last}
     asked: list[str] = []
 
-    def request(address: str) -> bytes:
+    def fetch(address: str) -> bytes:
         asked.append(address)
         if '/metadata/' in address:
             return json.dumps([{'version': '26.09d', 'date': '2026-09-28'}]).encode()
@@ -836,7 +836,7 @@ def evs(version_of_last: str = '26.09d') -> tuple[Callable[[str], bytes], list[s
         begin, size = int(query['fromRecord'][0]), int(query['pageSize'][0])
         return json.dumps({'total': len(concepts), 'concepts': concepts[begin : begin + size]}).encode()
 
-    return request, asked
+    return fetch, asked
 
 
 def answers(index: SemanticIndex, build_id: str) -> list[object]:
@@ -854,11 +854,11 @@ def answers(index: SemanticIndex, build_id: str) -> list[object]:
 
 def test_the_recorded_pages_become_a_build_with_the_recorded_scores(tmp_path: Path) -> None:
     source = load_source(EXAMPLE)
-    request, asked = evs()
+    fetch, asked = evs()
     index = SemanticIndex(SqliteStore(tmp_path / 'index.sqlite3'), RecordedModel())
 
-    release = source.latest_release(request)
-    with source.read_pages(release, request) as found:
+    release = source.latest_release(fetch)
+    with source.read_pages(release, fetch) as found:
         read = list(found)
     built = index.build(read, [release], profile_of([source]), kind='production')
 
@@ -879,11 +879,11 @@ def test_the_recorded_pages_become_a_build_with_the_recorded_scores(tmp_path: Pa
 
 def test_a_recorded_page_with_a_concept_of_another_release_stops_the_build(tmp_path: Path) -> None:
     source = load_source(EXAMPLE)
-    request, _ = evs(version_of_last='26.10a')
+    fetch, _ = evs(version_of_last='26.10a')
     index = SemanticIndex(SqliteStore(tmp_path / 'index.sqlite3'), RecordedModel())
-    release = source.latest_release(request)
+    release = source.latest_release(fetch)
 
-    with pytest.raises(IngestError) as refusal, source.read_pages(release, request) as found:
+    with pytest.raises(IngestError) as refusal, source.read_pages(release, fetch) as found:
         _ = index.build(found, [release], profile_of([source]))
 
     assert (refusal.value.code, refusal.value.details['record']) == ('invalid_record', SAMPLE['records'][-1]['code'])

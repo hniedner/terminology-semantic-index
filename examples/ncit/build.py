@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from urllib.request import Request
 
     from terminology_semantic_index.catalog import Manifest
-    from terminology_semantic_index.reading import Request as Ask
+    from terminology_semantic_index.reading import Fetch
 
 SOURCE = Path(__file__).with_name('ncit.toml')
 
@@ -42,16 +42,16 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def request(address: str) -> bytes:
+def fetch(address: str) -> bytes:
     """The answer to an address of the source. Proxies, retries and other certificates would be set here."""
     with build_opener(NoRedirect).open(address, timeout=60) as answer:
         return answer.read()
 
 
-def build(index: SemanticIndex, ask: Ask = request) -> Manifest:
+def build(index: SemanticIndex, fetch_: Fetch = fetch) -> Manifest:
     source = load_source(SOURCE)
-    release = source.latest_release(ask)
-    with source.read_pages(release, ask, progress=print) as records:
+    release = source.latest_release(fetch_)
+    with source.read_pages(release, fetch_, progress=print) as records:
         return index.build(records, [release], profile_of([source]), kind='production')
 
 

@@ -75,7 +75,7 @@ def postgresql_place(operator: Operator) -> Iterator[Place]:
     schema = made.schema()
     connection = operator.function('database', CONNECTION)
     try:
-        table = f'kind = "postgresql"\nschema = "{schema}"\nconnection = "{connection}"'
+        table = f'kind = "postgresql"\nschema = "{schema}"\nconnect = "{connection}"'
         yield Place(table, partial(PostgresStore, made.connect, schema))
     finally:
         made.close()

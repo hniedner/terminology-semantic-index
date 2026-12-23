@@ -65,7 +65,7 @@ class Operator:
         *,
         provider: str | None = '',
         sources: Sequence[str] | None = ('colours.toml',),
-        request: str | None = None,
+        fetch: str | None = None,
         evaluation: str | None = None,
         keep: str | None = None,
         ranking: tuple[float, float] | None = None,
@@ -78,7 +78,7 @@ class Operator:
             lines.append(f'sources = {json.dumps(list(sources))}')
         named = {
             'provider': self.provider() if provider == '' else provider,
-            'request': request,
+            'fetch': fetch,
             'evaluation': evaluation,
         }
         lines += [f'{key} = {json.dumps(value)}' for key, value in named.items() if value is not None]
@@ -128,13 +128,13 @@ class Run:
         return self.result
 
     def failed(self, exit_code: int, code: str) -> str:
-        """No result, and the error line last. It gives the message."""
+        """No result, and the error line last. It gives the message with the details."""
         assert (self.code, self.out) == (exit_code, ''), self.err
         line = json.loads(self.err.splitlines()[-1])
         assert line.keys() == {'event', 'code', 'message', 'details'}
         assert (line['event'], line['code']) == ('error', code), line
         assert isinstance(line['details'], dict)
-        return str(line['message'])
+        return ' '.join([line['message'], *map(str, line['details'].values())])
 
 
 type Tsi = Callable[..., Run]
