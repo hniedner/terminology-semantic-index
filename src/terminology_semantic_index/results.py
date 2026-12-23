@@ -76,7 +76,8 @@ class Activation:
 class BuildStatus:
     """A build in the list.
 
-    ``activation`` is the number of its last activation, and ``reports`` its latest evaluation by ranking. ``admitted``
+    ``activation`` is the number of its last activation. ``reports`` are its latest evaluations by ranking, and
+    ``evidence`` the ones that it passed and that admit it since its activation. ``admitted``
     says whether this index may serve it with its ranking. ``abandoned`` is known only for a build that is building, and
     only in some stores: whether its builder is dead.
     """
@@ -88,4 +89,5 @@ class BuildStatus:
     withdrawn: bool
     admitted: bool
     reports: Mapping[str, Report]
+    evidence: Mapping[str, Report]
     abandoned: bool | None

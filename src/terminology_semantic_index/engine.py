@@ -27,6 +27,7 @@ from .catalog import complete_and_activate
 from .catalog import discard
 from .catalog import find_complete
 from .catalog import is_admitted
+from .catalog import record_report
 from .catalog import rollback
 from .catalog import start
 from .collection import Collection
@@ -37,6 +38,11 @@ from .errors import IndexCompatibilityError
 from .errors import IndexEvaluationError
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .evaluation import DEPTH
+from .evaluation import binding
+from .evaluation import expected_records
+from .evaluation import report_of
+from .evaluation import require_same_binding
 from .fusion import MODES
 from .fusion import Ranking
 from .results import Activation
@@ -51,6 +57,7 @@ from .spool import spooled
 from .spool import stored_entries
 from .store import BuildGoneError
 from .store import Filter
+from .store import RecordId
 from .words import is_storable
 
 if TYPE_CHECKING:
@@ -63,13 +70,14 @@ if TYPE_CHECKING:
 
     from .catalog import Build
     from .catalog import BuildKind
+    from .catalog import Report
     from .embeddings import EmbeddingProvider
     from .entries import Entry
+    from .evaluation_sets import EvaluationSet
     from .fusion import Mode
     from .ingest import SourceRecord
     from .ingest import SourceRelease
     from .profile import Profile
-    from .store import RecordId
     from .store import Store
 
 __all__ = ['IndexReader', 'SemanticIndex']
@@ -281,6 +289,7 @@ class SemanticIndex:
             withdrawn=build.withdrawn,
             admitted=is_admitted(build, ranking),
             reports=deepcopy(dict(build.latest)),
+            evidence=deepcopy(dict(build.passing)),
             abandoned=abandoned.get(build_id) if build.state == 'building' else None,
         )
 
@@ -375,11 +384,53 @@ class SemanticIndex:
             raise _other_vectors(base.build_id)
         return replace(manifest, releases=_merged(base.releases, manifest.releases))
 
+    def evaluation_binding(self, build_id: str) -> dict[str, object]:
+        """What a set has to name to be valid for this build with the ranking of this index.
+
+        The keys ``model``, ``profile`` and ``ranking``, as plain data in the form of the file of a set.
+        """
+        return binding(find_complete(self._collection.read(), build_id).manifest, self._identity)
+
+    def evaluate(self, build_id: str, judged: EvaluationSet) -> Report:
+        """Ask a complete build every question of the set in every mode, and store the report. It activates nothing.
+
+        The build passes if vector and hybrid search each reach their floors and every expected record is in the build.
+        A failed report is stored too. It never takes away an admission that the build got by an activation, but it is
+        announced as ``index_evaluation_regressed``.
+
+        ``IndexEvaluationError`` if the set names other releases, another model, profile or ranking, with the code
+        ``calibration_mismatch`` and every difference in the details; nothing is stored then. A set that is
+        ``test_only`` measures a production build, but the report does not pass and is only returned, not stored.
+        """
+        _ = self._require_provider()
+        _ = load_numpy()
+        build, ranking = find_complete(self._collection.read(), build_id), self._identity
+        self._require_model_of(build.manifest)
+        require_same_binding(judged, build.manifest, ranking)
+        held = self._read(build, lambda: self.store.read(build_id, expected_records(judged)))
+        report = report_of(judged, build.manifest, ranking, held, partial(self._answered, build_id))
+        if self._identity != ranking:
+            raise IndexStateError('The ranking changed during the evaluation; repeat it')
+        if judged.test_only and build.manifest.kind == 'production':
+            return report
+        return self._recorded(build_id, ranking, report, judged.version)
+
+    def _answered(self, build_id: str, mode: Mode, query: str) -> list[RecordId]:
+        page = self.search_build(build_id, query, limit=DEPTH, mode=mode)
+        return [RecordId(hit.record.key, hit.record.source) for hit in page.hits]
+
+    def _recorded(self, build_id: str, ranking: str, report: Report, version: str) -> Report:
+        _, after = self._collection.step(partial(record_report, build_id=build_id, ranking=ranking, report=report))
+        build = after.builds[build_id]
+        if ranking in build.passing and not report['passed']:
+            self._notify('index_evaluation_regressed', {'build_id': build_id, 'version': version})
+        return deepcopy(build.latest[ranking])
+
     def activate(self, build_id: str, *, keep: int = 1) -> Activation:
         """Serve a build from now on, and keep the ``keep`` builds that were active last for a rollback.
 
-        A production build needs a passing evaluation with the ranking of this index. Every other complete build is
-        superseded, and its rows are deleted.
+        A production build needs a passing evaluation with the ranking of this index. A sample is refused while a
+        production build is active. Every other complete build is superseded, and its rows are deleted.
         """
 
         def change(catalog: Catalog) -> Catalog:

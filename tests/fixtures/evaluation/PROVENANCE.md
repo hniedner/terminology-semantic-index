@@ -7,8 +7,8 @@
 | `ncit-26.11e-sapbert-v1-report.json` | Byte copy of `docs/evaluation/ncit-26.11e-sapbert-v1.json` at the pinned source. It is measured full-corpus evidence for the floors of the measured set, not output of the deterministic sample. |
 
 The recorded sample retains the donor's full evaluation report except the generated `build_id`
-and `evaluated_at` fields. The tests compare the ranked records of every question; the new evaluation (#50) has to give
-the remaining report exactly, with the judgments of `test-only-v1.json`. The fixture's retrieval timestamp is fixed for reproducibility;
+and `evaluated_at` fields. A test evaluates the same records with the judgments of `test-only-v1.json` and compares all metrics, floors and ranks
+exactly. The fixture's retrieval timestamp is fixed for reproducibility;
 it is not a recorded upstream retrieval time. No real-model weights or vectors are included.
 
 ## The measured NCIt sets

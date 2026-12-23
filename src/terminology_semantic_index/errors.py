@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import override
 
 __all__ = [
+    'EvaluationSetError',
     'IndexBuildError',
     'IndexCapabilityError',
     'IndexCompatibilityError',
@@ -51,6 +52,12 @@ class IndexQueryError(SemanticIndexError, ValueError):  # pyright: ignore[report
     """A search that cannot be answered as it is asked, such as one with an undeclared attribute."""
 
     code: str = 'invalid_query'
+
+
+class EvaluationSetError(SemanticIndexError, ValueError):  # pyright: ignore[reportUnsafeMultipleInheritance]
+    """The file of an evaluation set is not complete and correct."""
+
+    code: str = 'invalid_evaluation_set'
 
 
 class IndexCompatibilityError(SemanticIndexError):

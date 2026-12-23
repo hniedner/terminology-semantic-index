@@ -1,0 +1,169 @@
+"""What an evaluation compares, measures and reports. The engine asks the questions and stores the report."""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import UTC
+from datetime import datetime
+from functools import partial
+import json
+from typing import TYPE_CHECKING
+from typing import cast
+
+from .errors import IndexEvaluationError
+from .fusion import MODES
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from collections.abc import Collection
+    from collections.abc import Iterable
+    from collections.abc import Mapping
+    from collections.abc import Sequence
+
+    from .catalog import Manifest
+    from .evaluation_sets import EvaluationSet
+    from .evaluation_sets import Floor
+    from .evaluation_sets import Judgment
+    from .fusion import Mode
+    from .store import RecordId
+
+__all__ = ['DEPTH', 'binding', 'expected_records', 'report_of', 'require_same_binding']
+
+# The hits of a query that count.
+DEPTH = 10
+_CUTOFF = 5
+# How many missing records a report names.
+_NAMED = 100
+
+type Result = dict[str, object]
+
+
+def binding(manifest: Manifest, ranking: str) -> Result:
+    """The model, the profile and the ranking of a build, in the form of the file of a set."""
+    return {
+        'model': None if manifest.embedding is None else asdict(manifest.embedding),
+        'profile': manifest.profile.digest,
+        'ranking': cast('Result', json.loads(ranking)),
+    }
+
+
+def require_same_binding(judged: EvaluationSet, manifest: Manifest, ranking: str) -> None:
+    differences = _differences(judged, manifest, ranking)
+    if differences:
+        raise IndexEvaluationError(
+            f'Evaluation set {judged.version} was not measured for build {manifest.build_id}; '
+            f'these differ: {", ".join(differences)}',
+            code='calibration_mismatch',
+            differences=differences,
+        )
+
+
+def _differences(judged: EvaluationSet, manifest: Manifest, ranking: str) -> dict[str, dict[str, object]]:
+    """What differs, with the value of each side that has one."""
+    stated: Result = {'model': asdict(judged.model), 'profile': judged.profile, 'ranking': json.loads(judged.ranking)}
+    sides = {'set': _flat(stated), 'build': _flat(binding(manifest, ranking))}
+    differences = {
+        name: {side: parts[name] for side, parts in sides.items() if name in parts}
+        for name in sorted({*sides['set'], *sides['build']})
+        if not _is_same(name, sides['set'], sides['build'])
+    }
+    return differences | _other_releases(judged, manifest)
+
+
+def _is_same(name: str, one: Result, other: Result) -> bool:
+    """Whether both have it with the same value and type. For Python alone, 1, 1.0 and true are equal."""
+    return name in one and name in other and json.dumps(one[name]) == json.dumps(other[name])
+
+
+def _other_releases(judged: EvaluationSet, manifest: Manifest) -> dict[str, dict[str, object]]:
+    versions = _versions(manifest)
+    if _accepts(judged.releases, versions):
+        return {}
+    stated = {source: named and list(named) for source, named in judged.releases.items()}
+    return {'releases': {'set': stated, 'build': versions}}
+
+
+def _accepts(releases: Mapping[str, tuple[str, ...] | None], versions: Mapping[str, str]) -> bool:
+    if versions.keys() != releases.keys():
+        return False
+    return all(named is None or versions[source] in named for source, named in releases.items())
+
+
+def _flat(parts: Result) -> Result:
+    """The members of the objects under dotted names, such as ``model.revision``."""
+    flat: Result = {}
+    for name, value in parts.items():
+        members = cast('Result', value) if isinstance(value, dict) else {'': value}
+        flat.update({f'{name}.{member}' if member else name: one for member, one in members.items()})
+    return flat
+
+
+def _versions(manifest: Manifest) -> dict[str, str]:
+    return {release.source: release.version for release in manifest.releases}
+
+
+def expected_records(judged: EvaluationSet) -> list[RecordId]:
+    return sorted({record for judgment in judged.judgments for record in judgment.expected})
+
+
+def report_of(
+    judged: EvaluationSet,
+    manifest: Manifest,
+    ranking: str,
+    held: Collection[RecordId],
+    ask: Callable[[Mode, str], Sequence[RecordId]],
+) -> Result:
+    """Ask every question in every mode. ``held`` are those of the expected records that the build has."""
+    missing = [record for record in expected_records(judged) if record not in held]
+    results: dict[Mode, Result] = {mode: _measured(judged.judgments, partial(ask, mode)) for mode in MODES}
+    return {
+        'build_id': manifest.build_id,
+        'set': {'version': judged.version, 'digest': judged.digest, 'test_only': judged.test_only},
+        'releases': _versions(manifest),
+        **binding(manifest, ranking),
+        'floors': {'vector': asdict(judged.vector), 'hybrid': asdict(judged.hybrid)},
+        'evaluated_at': datetime.now(UTC).isoformat().replace('+00:00', 'Z'),
+        'passed': _is_passed(judged, manifest, results) and not missing,
+        'score': min(cast('float', results['vector']['mrr_at_10']), cast('float', results['hybrid']['mrr_at_10'])),
+        'missing': {'count': len(missing), 'records': _plain(missing[:_NAMED])},
+        'results': results,
+    }
+
+
+def _plain(records: Iterable[RecordId]) -> list[dict[str, str]]:
+    return [{'source': record.source, 'key': record.key} for record in records]
+
+
+def _is_passed(judged: EvaluationSet, manifest: Manifest, results: Mapping[Mode, Result]) -> bool:
+    if judged.test_only and manifest.kind == 'production':
+        return False
+    return _reaches(results['vector'], judged.vector) and _reaches(results['hybrid'], judged.hybrid)
+
+
+def _reaches(result: Result, floor: Floor) -> bool:
+    return cast('float', result['hit_at_5']) >= floor.hit_at_5 and cast('float', result['mrr_at_10']) >= floor.mrr_at_10
+
+
+def _measured(judgments: Sequence[Judgment], ask: Callable[[str], Sequence[RecordId]]) -> Result:
+    answers = [_answered(judgment, ask(judgment.query.strip())) for judgment in judgments]
+    ranks = [cast('int | None', answer['first_expected_rank']) for answer in answers]
+    # A question without an answer counts as 0 and stays in the denominator.
+    found = list(filter(None, ranks))
+    return {
+        'query_count': len(ranks),
+        'hit_at_1': ranks.count(1) / len(ranks),
+        'hit_at_5': sum(rank <= _CUTOFF for rank in found) / len(ranks),
+        'mrr_at_10': sum(1 / rank for rank in found) / len(ranks),
+        'queries': answers,
+    }
+
+
+def _answered(judgment: Judgment, ranked: Sequence[RecordId]) -> Result:
+    ranks = (rank for rank, record in enumerate(ranked, 1) if record in judgment.expected)
+    return {
+        'query': judgment.query,
+        'category': judgment.category,
+        'expected': _plain(judgment.expected),
+        'ranked': _plain(ranked),
+        'first_expected_rank': next(ranks, None),
+    }

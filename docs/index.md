@@ -12,9 +12,7 @@ records by words, by meaning, or by both, and every answer names the release tha
 
 Search by words needs no other package. Search by meaning needs NumPy, which the extra `index` installs.
 
-> **Not finished:** this is the state on the way to version 1.0.0. The
-> [evaluation](https://github.com/hniedner/terminology-semantic-index/issues/50) is being written anew, and until then
-> a production build cannot be activated. Samples can. The [design](design.md) says what 1.0.0 will be.
+> **Not finished:** this is the state on the way to version 1.0.0. The [design](design.md) says what 1.0.0 will be.
 
 ## Example
 
@@ -90,12 +88,60 @@ and a payload that comes back unchanged with every hit.
 **An activation deletes every complete build that it does not keep**, also one that was never activated and one that waits for its
 evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one.
 
-A build is a `sample` or for `production`. A production build needs an evaluation that it passed with the ranking in use. A
-sample needs none, so `activate` can also put a sample in the place of a production build; `upsert_records` cannot. Keep samples
-in a collection of their own.
+A build is a `sample` or for `production`. A production build needs an [evaluation](#evaluation) that it passed with the ranking
+in use. A sample needs none, so it never takes the place of a production build: `activate` and `upsert_records` refuse it, and
+a rollback from a production build does not go to a sample. Keep samples in a collection of their own.
 
 All builds of a collection hold the same set of sources. Builds and changes can come from several processes: only one of two
 competing changes wins, and the other one is checked again.
+
+## Evaluation
+
+An evaluation asks a build questions of which you know the answers, and compares the result with floors that you measured before.
+It guards against a model, a text or a ranking that got worse without anybody noticing.
+
+`index.evaluate(build_id, load_set(path))`, with `load_set` from `terminology_semantic_index.evaluation_sets`, asks every question in all three modes, stores the report, and returns it. The build
+passes if vector and hybrid search both reach their floors and every expected record is in the build. It activates nothing.
+
+```json
+{
+  "format": 1,
+  "version": "colours-1",
+  "test_only": false,
+  "releases": {"colours": ["2026-01"]},
+  "model": {
+    "provider": "hashing", "model": "hashing-128", "revision": "hashing-v1", "dimensions": 128, "similarity": "cosine"
+  },
+  "profile": "4bd3...",
+  "ranking": {
+    "fusion": 1, "lexical_weight": 0.55, "store": "sqlite/1 search=exact", "vector_weight": 0.45, "words": "words-1"
+  },
+  "floors": {
+    "vector": {"hit_at_5": 0.8, "mrr_at_10": 0.7},
+    "hybrid": {"hit_at_5": 0.9, "mrr_at_10": 0.8}
+  },
+  "queries": [{"query": "colour of grass", "category": "definition", "expected": ["G"]}]
+}
+```
+
+- **To write one:** build, and take `model`, `profile` and `ranking` from `index.evaluation_binding(build_id)`. Set `test_only` to
+  `true` and the floors to 0, and evaluate. That measures and cannot admit a production build. Read `hit_at_5` and `mrr_at_10`
+  under `results` for `vector` and `hybrid`, set the floors a little below them, set `test_only` to `false`, and evaluate again.
+- **`releases`:** the versions of each source for which the set is valid, or `null` for any. With `null`, a new release needs no new
+  set, but it is evaluated like every build. The report names expected records that a release no longer has.
+- **`expected`:** the keys of the records that answer the question; the first one in the ranking counts. If the set has several
+  sources, each is an object with `source` and `key`.
+- **A set is valid for one ranking.** Another store, other weights or a new major version of PostgreSQL give other scores, so they
+  need a set of their own with floors that were measured there.
+- **`test_only`:** such a set measures every build, but for a production build the report does not pass and is not stored.
+  Without it, a floor must be above 0.
+- **What admits a build** is in `list_builds`: `reports` holds the latest report for each ranking, and `evidence` the ones that
+  the active build and the kept ones were admitted with.
+- **Later evaluations:** a failed one does not withdraw a build that was activated, so a rollback to it stays possible. The index
+  reports `index_evaluation_regressed`. A build that was never activated needs its latest evaluation to pass.
+
+Floors are your engineering judgement against regressions. They do not prove that the answers are right for a clinical or any
+other purpose.
 
 ## Search
 
@@ -184,7 +230,8 @@ data:
 | `NoActiveIndexError` | No build is active. Before the first build there is no collection, which is an `IndexStorageError` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, or the file has another schema |
-| `IndexEvaluationError` | The build has not passed an evaluation, or `upsert_records` would replace a production build |
+| `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build |
+| `EvaluationSetError` | The file of an evaluation set is wrong. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
 | `IndexStorageError` | The store cannot be used, is locked or is damaged. `location` names it; `public_message` has no path |
 
@@ -192,6 +239,6 @@ Other errors are not of this class: those of your provider and of your records a
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
 `on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`,
-`index_build_unfinished`, `index_build_removal_pending` and `index_model_revision_unknown`.
+`index_build_unfinished`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
 
 A damaged store is not repaired. Restore it from a copy, or build again from the source.

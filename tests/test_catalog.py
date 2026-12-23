@@ -436,7 +436,7 @@ def test_a_passing_report_after_the_activation_admits_under_its_ranking_for_good
 
 def test_activating_an_older_build_again_keeps_the_reports_that_passed_meanwhile() -> None:
     catalog = activate(judged((R1, True)), A, R1)
-    catalog = activate(completed(catalog, B), B, R1)
+    catalog = activate(judged_production(catalog, B), B, R1)
 
     catalog = record_report(catalog, A, R2, report(A, True))
     catalog = record_report(catalog, A, R2, report(A, False))
@@ -684,8 +684,18 @@ def test_rollback_refuses_to_leave_a_build_that_is_neither_active_nor_withdrawn(
         lambda: completed(active(), B),
         lambda: started(active(), B),
         lambda: rollback(activated(Catalog(), B, A), A, R1),
+        lambda: completed(activate(judged_production(Catalog(), A), A, R1), B, 'production'),
+        lambda: completed(activate(judged_production(Catalog(), A), A, R1), B),
     ],
-    ids=['only-build', 'already-active', 'never-activated', 'building', 'only-a-withdrawn-one'],
+    ids=[
+        'only-build',
+        'already-active',
+        'never-activated',
+        'building',
+        'only-a-withdrawn-one',
+        'production-never-activated',
+        'sample-never-activated',
+    ],
 )
 def test_rollback_is_refused_without_an_earlier_activated_build(before: Callable[[], Catalog]) -> None:
     catalog = before()
@@ -710,10 +720,56 @@ def test_rollback_does_not_skip_a_target_that_is_not_admitted() -> None:
 
 def test_rollback_returns_to_a_target_whose_later_evaluation_failed() -> None:
     catalog = activate(judged((R1, True)), A, R1)
-    catalog = activated(catalog, B)
+    catalog = activate(judged_production(catalog, B), B, R1)
     catalog = record_report(catalog, A, R1, report(A, False))
 
     assert rollback(catalog, B, R1).active == A
+
+
+# --- a sample never replaces a production build -------------------------------------------------------------------------
+
+
+def judged_production(catalog: Catalog, build_id: str, releases: Mapping[str, str] | None = None) -> Catalog:
+    return record_report(completed(catalog, build_id, 'production', releases), build_id, R1, report(build_id))
+
+
+def over_a_sample(keep: int = 1) -> Catalog:
+    """The sample ``A`` was active, and the first production build ``B`` is."""
+    return activate(judged_production(activated(Catalog(), A), B), B, R1, keep=keep)
+
+
+@pytest.mark.parametrize(
+    'step',
+    [
+        lambda: activate(completed(over_a_sample(), C), C, R1),
+        lambda: activate(over_a_sample(), A, R1),
+        lambda: rollback(over_a_sample(), B, R1),
+        lambda: rollback(over_a_sample(keep=5), B, R1),
+    ],
+    ids=['another-sample', 'the-earlier-sample', 'rollback', 'rollback-after-keeping-more'],
+)
+def test_a_sample_does_not_replace_a_production_build(step: Callable[[], Catalog]) -> None:
+    with pytest.raises(IndexEvaluationError) as refusal:
+        _ = step()
+
+    assert refusal.value.code == 'evaluation_required'
+
+
+def test_the_sample_behind_the_first_production_build_stays_until_it_is_discarded() -> None:
+    catalog = over_a_sample()
+
+    assert (catalog.active, states(catalog)) == (B, {A: 'complete', B: 'complete'})
+    assert decode(encode(catalog)) == catalog
+    discarded_sample = discard(catalog, A)
+    assert states(discarded_sample) == {A: 'discarded', B: 'complete'}
+    assert decode(encode(discarded_sample)) == discarded_sample
+
+
+def test_the_next_activation_removes_the_sample_and_production_builds_roll_back_as_before() -> None:
+    after = activate(judged_production(over_a_sample(keep=5), C), C, R1, keep=5)
+
+    assert states(after) == {A: 'superseded', B: 'complete', C: 'complete'}
+    assert rollback(after, C, R1).active == B
 
 
 # --- discard and remove ----------------------------------------------------------------------------------------------
@@ -958,14 +1014,14 @@ def rich_catalog() -> Catalog:
     catalog = activate(catalog, A, R1)
     catalog = record_report(catalog, A, R1, report(A, False, score=0.25))
     for build_id in (B, C):
-        catalog = activate(completed(catalog, build_id, releases=releases), build_id, R1, keep=2)
+        catalog = activate(judged_production(catalog, build_id, releases), build_id, R1, keep=2)
     catalog = rollback(catalog, C, R1)
     catalog = completed(catalog, D, releases=releases)
     return discard(started(started(catalog, E, releases=releases), bid(0x20), releases=releases), E)
 
 
 def superseding(catalog: Catalog) -> Catalog:
-    return activate(completed(catalog, bid(0x30), releases={'ncit': '3', 'médical-ñ': '3'}), bid(0x30), R1)
+    return activate(judged_production(catalog, bid(0x30), {'ncit': '3', 'médical-ñ': '3'}), bid(0x30), R1)
 
 
 @pytest.mark.parametrize(

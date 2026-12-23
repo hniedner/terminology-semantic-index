@@ -50,7 +50,7 @@ nobody else replaced it since it was read. Every step of a build's life is one s
 | Start | Adds the build as `building` | The build would hold other sources than the builds in the list, not counting `superseded` and `discarded` ones. A collection without builds has no sources yet |
 | Complete | `building` becomes `complete`, with the counts and the model | The build was discarded meanwhile, or anything else in its manifest changed |
 | Record an evaluation | Stores the report as the latest one for its ranking | The build is gone, or the report names another build |
-| Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today. | The build is not complete or not admitted |
+| Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today. | The build is not complete or not admitted, or it is a sample and a production build is active |
 | Roll back | Marks the active build as withdrawn and names the build activated last among those that are complete and not withdrawn | The build to leave is neither active nor already withdrawn, there is no such build, or that build is not admitted |
 | Discard | A build that is `building`, withdrawn, or complete and not kept, becomes `discarded` | The build is active or kept for rollback |
 | Remove | Drops a `superseded` or `discarded` build from the list | Its rows are not deleted yet |
@@ -75,7 +75,10 @@ So a store needs no transaction over several documents, and the lifecycle rules 
    read transaction that SQLite has today. A search of the active build is safe from one activation, because the
    predecessor stays.
 4. **Only one of two competing changes wins.** The other one is checked again or raises.
-5. **Pages are stable.** The same query on the same build with the same ranking gives the same pages. A pin with the
+5. **What is active after a production build has passed an evaluation too.** An activation refuses a sample while a production
+   build is active, and a rollback from a production build does not go to a sample. The sample that was active before the first
+   production build is no longer kept from then on; the next activation removes it. Pages that were begun on it can be finished.
+6. **Pages are stable.** The same query on the same build with the same ranking gives the same pages. A pin with the
    build id keeps the following pages on that build, or raises.
 
 **Cost for each search:** two reads of the catalog's version, a few bytes. The parsed catalog is kept in
@@ -413,10 +416,14 @@ none, it raises. A build that was never activated is reachable only through `sea
 
 ## Calibration
 
-A set binds the sources, provider, model, revision, width, similarity, text policy with its digest, and ranking
-identity. For
+A set binds the sources, provider, model, revision, width, similarity, the digest of the profile with its text policies, and the
+ranking. For
 releases it either lists them or accepts any. In both cases every production build is evaluated against
-the floors and needs all expected records before it can be activated.
+the floors and needs all expected records before it can be activated. The [overview](index.md#evaluation) describes the file. A
+report holds the binding, the SHA-256 of the file and the rank of every query.
+
+A set is valid for one ranking on purpose: floors of one store say nothing about another one, and a new major version of a
+database service can change scores. Each needs its own file with its own floors.
 
 ## Public API
 

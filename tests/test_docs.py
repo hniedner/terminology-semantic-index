@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
 import tomllib
 from typing import TYPE_CHECKING
+from typing import Any
+
+from terminology_semantic_index.evaluation_sets import read_set
 
 if TYPE_CHECKING:
     import pytest
@@ -38,13 +42,31 @@ def test_pages_build_uses_the_same_address_as_the_distribution_and_a_real_overvi
     assert (ROOT / site['docs_dir'] / 'index.md').is_file()
 
 
+def example_of(language: str) -> str:
+    overview = (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8')
+    (example,) = re.findall(rf'^```{language}\n(.*?)^```\n', overview, re.MULTILINE | re.DOTALL)
+    return example
+
+
 def test_the_example_of_the_overview_prints_what_it_says(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    overview = (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8')
-    (example, said) = re.findall(r'^```python\n(.*?)^```\n\nIt prints `(.*?)`', overview, re.MULTILINE | re.DOTALL)[0]
     monkeypatch.chdir(tmp_path)
 
-    exec(compile(example, 'docs/index.md', 'exec'), {})  # noqa: S102 - our own page
+    exec(compile(example_of('python'), 'docs/index.md', 'exec'), {})  # noqa: S102 - our own page
 
-    assert capsys.readouterr().out == f'{said}\n'
+    assert f'It prints `{capsys.readouterr().out.strip()}`' in (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8')
+
+
+def test_the_evaluation_set_of_the_overview_fits_the_example_except_for_the_shortened_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    example: dict[str, Any] = {}
+    exec(compile(example_of('python'), 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
+    index, build_id = example['index'], example['build'].build_id
+    written = json.loads(example_of('json')) | {'profile': index.evaluation_binding(build_id)['profile']}
+
+    report = index.evaluate(build_id, read_set(json.dumps(written).encode()))
+
+    assert report['missing'] == {'count': 0, 'records': []}

@@ -34,8 +34,7 @@ Not released yet. The [design for 1.0.0](docs/design.md) says what the first rel
 
 | Part | State |
 | --- | --- |
-| Builds, activation, rollback, search | In place on SQLite and PostgreSQL |
-| Evaluation | [Being written anew](https://github.com/hniedner/terminology-semantic-index/issues/50). Until then `main` cannot activate a production build |
+| Builds, evaluation, activation, rollback, search | In place on SQLite and PostgreSQL |
 | Source configurations, the command `tsi`, OpenSearch | Planned for 1.0.0 |
 
 ## Develop

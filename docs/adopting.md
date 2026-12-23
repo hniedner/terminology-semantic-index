@@ -76,4 +76,8 @@ anew; the rest of the application should not notice.
 - **Next steps:** messages name no commands of the server.
 - **A model from a directory:** the provider of the server reports the path as `model` and a hash of the files as `revision`.
   It should report the public name, and the original revision only after the check in step 2 above.
-- **Evaluation:** it is being written anew, see [issue 50](https://github.com/hniedner/terminology-semantic-index/issues/50).
+- **Evaluation:** a set names the model, the profile and the ranking that it was measured with, in a
+  [new format](index.md#evaluation). The two NCIt sets of the server have to be written in it; their floors stay valid on SQLite
+  for the same model and the same texts, because the scores are the same.
+- **Samples:** `activate` refuses a sample while a production build is active, and a rollback never goes from a production build
+  to a sample. Keep samples in a collection of their own.

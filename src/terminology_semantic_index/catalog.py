@@ -232,13 +232,21 @@ def _own(report: Report) -> Report:
 
 
 def _frozen(build: Build) -> Build:
-    """Keep the reports that passed, so that a later one that fails does not withdraw the admission."""
+    """Keep the reports that passed, so that a later one that fails does not withdraw the admission.
+
+    A sample needs no admission.
+    """
+    if build.manifest.kind == 'sample':
+        return build
     passed = {ranking: report for ranking, report in build.latest.items() if _passed(report)}
     return replace(build, passing={**build.passing, **passed})
 
 
 def activate(catalog: Catalog, build_id: str, ranking: str, *, keep: int = 1) -> Catalog:
-    """Name the active build, keep the builds that were active last, and supersede the other complete ones."""
+    """Name the active build, keep the builds that were active last, and supersede the other complete ones.
+
+    What is active after a production build has passed an evaluation too: a sample is refused then.
+    """
     if keep < 1:
         raise ValueError('An activation keeps at least one earlier build')
     return _activated(catalog, _admitted(catalog, build_id, ranking), keep)
@@ -249,7 +257,21 @@ def _activated(catalog: Catalog, build: Build, keep: int) -> Catalog:
     if build_id == catalog.active:
         return catalog
     kept = {build_id, *_earlier(catalog, build_id)[:keep]}
-    return _switched(_superseding(catalog, kept), build)
+    remaining = _superseding(catalog, kept)
+    if build.manifest.kind == 'sample':
+        _require_no_production(catalog)
+        return _switched(remaining, build)
+    return _switched(_leaving_samples(remaining), build)
+
+
+def _leaving_samples(catalog: Catalog) -> Catalog:
+    """From the first production build on, no rollback goes to a sample. Pages begun on one can be finished."""
+    left = {
+        key: replace(build, withdrawn=True)
+        for key, build in catalog.builds.items()
+        if _served(build) and build.manifest.kind == 'sample'
+    }
+    return replace(catalog, builds={**catalog.builds, **left})
 
 
 def _superseding(catalog: Catalog, kept: set[str]) -> Catalog:
@@ -298,7 +320,7 @@ def _admitted(catalog: Catalog, build_id: str, ranking: str) -> Build:
 def complete_and_activate(catalog: Catalog, manifest: Manifest, *, expected: str | None) -> Catalog:
     """Publish a sample in one step, unless another build than ``expected`` is active.
 
-    An update of a sample never replaces a production build; only ``activate`` can do that.
+    Like every sample, it never replaces a production build.
     """
     if manifest.kind != 'sample':
         raise IndexBuildError('Only a sample is activated together with its completion')
@@ -309,7 +331,6 @@ def complete_and_activate(catalog: Catalog, manifest: Manifest, *, expected: str
     # A number means that this step succeeded before, and that a rollback or another activation followed.
     if catalog.active != expected or build.activation is not None:
         raise IndexStateError('The active build changed meanwhile; retry the update of the sample')
-    _require_no_production(catalog)
     return _activated(completed, build, keep=1)
 
 
@@ -327,9 +348,20 @@ def rollback(catalog: Catalog, leaving: str, ranking: str) -> Catalog:
         raise IndexStateError(f'Build {leaving} is not active, so a rollback cannot leave it')
     earlier = _earlier(catalog, leaving)
     if not earlier:
-        raise IndexStateError('No earlier build is kept to return to')
+        raise _nowhere_to_return(catalog, leaving)
     target = _admitted(catalog, earlier[0], ranking)
     return _switched(_with(catalog, replace(build, withdrawn=True)), target)
+
+
+def _nowhere_to_return(catalog: Catalog, leaving: str) -> IndexStateError | IndexEvaluationError:
+    is_production = catalog.builds[leaving].manifest.kind == 'production'
+    if is_production and any(map(_was_active_sample, catalog.builds.values())):
+        return IndexEvaluationError('Only a sample was active before, and a sample never replaces a production build')
+    return IndexStateError('No earlier build is kept to return to')
+
+
+def _was_active_sample(build: Build) -> bool:
+    return (build.manifest.kind, build.state) == ('sample', 'complete') and build.activation is not None
 
 
 def discard(catalog: Catalog, build_id: str) -> Catalog:
