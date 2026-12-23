@@ -7,21 +7,33 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ['pgvector/pgvector:1.0.0-pg19', 'pgvector/pgvector:0.8.0-pg15']
     services:
       postgres:
-        image: docker.io/pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        image: docker.io/${{ matrix.image }}
         env: { POSTGRES_USER: tsi, POSTGRES_PASSWORD: only-for-the-tests }
         ports: ['5432:5432']
-        options: --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s --health-retries 30 --shm-size 1g
+        options: --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s --health-retries 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Plans
+      - name: Tests
         env:
           TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
         run: |
-          pip install -q . numpy 'psycopg[binary]'
-          python -c "import os, psycopg; psycopg.connect(os.environ['TSI_TEST_POSTGRES'], autocommit=True).execute('CREATE EXTENSION IF NOT EXISTS vector')"
-          python probe/pg.py
+          pip install -q uv
+          uv run --frozen pytest -q tests/test_postgres_store.py -k computes_a_value 2>&1 | tail -40 | cut -c1-900
+          echo "== with the fix"
+          python - <<'P'
+          p = 'src/terminology_semantic_index/postgres_store.py'
+          t = open(p).read()
+          n = t.replace("l2_normalize(%s::vector))", "(SELECT l2_normalize(%s::vector)))")
+          assert n != t
+          open(p, 'w').write(n)
+          P
+          uv run --frozen pytest -q tests/test_postgres_store.py 2>&1 | tail -30 | cut -c1-900
