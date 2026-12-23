@@ -34,3 +34,4 @@ index_path  # MCP reads IndexManifest.to_dict(), including this field; the engin
 record_report  # The public API of 1.0.0, and what issues 60 and 50 add next calls the rest.
 discard_build
 admitted
+pending
