@@ -59,7 +59,7 @@ class Collection:
             return held.catalog
         stored = self.store.read_catalog()
         if stored is None:
-            raise self.damage('The collection does not exist')
+            raise self._absent()
         return self._parsed(stored)
 
     def _parsed(self, stored: StoredCatalog) -> Catalog:
@@ -80,6 +80,10 @@ class Collection:
             raise self.damage('The collection has disappeared')
         return found is None
 
+    def _absent(self) -> IndexStorageError:
+        """Before the first build, or at a wrong place. It has a code of its own, because nothing is damaged."""
+        return IndexStorageError('The collection does not exist', location=self.store.location, code='no_collection')
+
     def damage(self, message: str) -> IndexStorageError:
         return IndexStorageError(message, location=self.store.location)
 
@@ -99,7 +103,7 @@ class Collection:
     def _stored(self, may_be_missing: bool) -> StoredCatalog | None:
         stored = self.store.read_catalog()
         if self._is_missing(stored) and not may_be_missing:
-            raise self.damage('The collection does not exist')
+            raise self._absent()
         return stored
 
     def _is_replaced(self, catalog: Catalog, stored: StoredCatalog | None) -> bool:

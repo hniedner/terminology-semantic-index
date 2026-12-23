@@ -110,6 +110,8 @@ with Path('colours.jsonl').open('rb') as lines:
   entries that have this text there. What is absent, null or blank gives no text; a value of another type is refused, also where a text is compared.
 - **Optional keys:** `key_pattern` is a regular expression for the whole key. `[must_equal]` has the paths `source` and
   `release`, whose values must be those of the build.
+- **Records in memory** take the same way, so that the paths and the digest of the profile stay those of the file:
+  `source.read_lines((json.dumps(one).encode() for one in concepts), release)`.
 - **Pages over HTTPS** need `[pages]` with `address`, `size`, `total` and `records`, and to ask for the newest release `[release]`
   with `address`, `version` and `date`. `{release}`, `{offset}` and `{size}` are filled in. An address has no user name, password or fragment.
   `{release}` in the address or `release` in `[must_equal]` is needed, because only one of them shows a release that
@@ -232,7 +234,7 @@ these questions are no longer new. A question belongs to a half by its expected 
 - **`answers`** holds the rank of each question. A question has only the answers that your file names, so the numbers are too low if other
   records are right too.
 
-**Two models or stores:** make a build with each, compare both with the same file, and give the two reports to
+**Two models or stores:** a file of questions is bound to no model, so it also measures a sample or a model that has no evaluation set yet. Make a build with each, compare both with the same file, and give the two reports to
 `difference` from `terminology_semantic_index.comparison`. It returns the difference with its interval. Choosing between them on the half that was set
 aside is a look at it too: `part='chosen_on'` keeps it for later. `left_out` counts the questions that only one report measured. For two profiles
 this number can be large, and then the difference says little: a question that equals a name under one of them is `exact` there, and drops out.
@@ -247,7 +249,9 @@ nothing until its end, so try it with a few questions first.
 - **Condition:** a `Filter` with values of which a record needs one (`any_of`) and values that it must not have (`none_of`), for
   each attribute.
 - **Pin:** `Pin(build_id=...)` keeps the next pages on the build of the first one. `Pin(releases={'source': 'version'})` asks for
-  a release that is still kept. If the build is gone, the search raises instead of answering from another one.
+  a release that is still kept. An earlier build that is kept for a rollback answers both, so that pages which a user has begun do
+  not break off. An application that accepts only the active build searches without a pin and compares the `manifest` of the page with
+  the build that it expects. If the build is gone, the search raises instead of answering from another one.
 - **`get_record_snapshot`** gives one record. **`verify_active`** checks the build that serves without computing a vector, for
   a readiness probe, and names the modes that can be served.
 - **Order:** exact matches come first, then the score, then key and source. The same query on the same build gives the same
@@ -393,7 +397,7 @@ data:
 | --- | --- |
 | `IndexQueryError` | The search cannot be answered as it is asked. Also a `ValueError` |
 | `IndexCapabilityError` | Something is missing here: the provider, NumPy, or a newer SQLite |
-| `NoActiveIndexError` | No build is active. Before the first build there is no collection, which is an `IndexStorageError` |
+| `NoActiveIndexError` | No build is active. Before the first build there is no collection, which is an `IndexStorageError` with the code `no_collection` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |
 | `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build. From a comparison: too few questions, or two reports that do not fit together |

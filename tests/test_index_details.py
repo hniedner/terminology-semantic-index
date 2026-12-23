@@ -244,13 +244,18 @@ def test_the_earlier_of_two_retrieval_times_is_found_across_time_zones() -> None
     assert updated.releases[0].retrieved_at == early
 
 
-@pytest.mark.parametrize('step', ['activate', 'rollback', 'discard_build'])
-def test_a_step_on_a_collection_that_does_not_exist_is_a_storage_error_and_creates_nothing(step: str) -> None:
+@pytest.mark.parametrize(
+    'step', ['activate', 'rollback', 'discard_build', 'search_page', 'verify_active', 'list_builds']
+)
+def test_a_collection_that_does_not_exist_has_a_code_of_its_own_and_is_not_created(step: str) -> None:
+    """So that an application can tell the time before the first build from a damaged store."""
     store = MemoryStore(Database('m'))
+    arguments = () if step in {'verify_active', 'list_builds'} else ('0' * 32,)
 
-    with pytest.raises(IndexStorageError, match='does not exist'):
-        _ = getattr(SemanticIndex(store), step)('0' * 32)
+    with pytest.raises(IndexStorageError, match='does not exist') as refused:
+        _ = getattr(SemanticIndex(store), step)(*arguments)
 
+    assert refused.value.code == 'no_collection'
     assert store.read_catalog() is None
 
 
