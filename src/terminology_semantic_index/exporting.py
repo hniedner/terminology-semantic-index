@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import errno
 import hashlib
 import json
 from pathlib import Path
@@ -85,14 +86,19 @@ def write_vectors(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText
     ``FileExistsError`` if the folder is there.
     """
     if folder.exists():
-        raise FileExistsError(f'{folder} exists already')
+        raise FileExistsError(errno.EEXIST, 'File exists', str(folder))
     with TemporaryDirectory(dir=folder.parent, prefix=f'.{folder.name}-') as holder:
         begun = Path(holder) / 'begun'
         begun.mkdir()
         _write_rows(begun, manifest, texts)
         about = _described(manifest) | {'sha256': {name: _digest(begun / name) for name in _FILES}}
         _ = (begun / 'manifest.json').write_text(json.dumps(about, indent=2) + '\n', encoding='utf-8')
-        _ = begun.rename(folder)
+        try:
+            _ = begun.rename(folder)
+        except OSError as error:  # another one was faster
+            if folder.exists():
+                raise FileExistsError(errno.EEXIST, 'File exists', str(folder)) from error
+            raise
 
 
 def _described(manifest: Manifest) -> dict[str, object]:
@@ -123,4 +129,4 @@ def _write_rows(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText])
         for one in texts:
             _ = vectors.write(one.vector.astype('<f4').tobytes())
             line = {'key': one.key, 'source': one.source, 'kind': one.kind, 'text': one.text}
-            _ = lines.write(json.dumps(line, ensure_ascii=False) + '\n')
+            _ = lines.write(json.dumps(line) + '\n')

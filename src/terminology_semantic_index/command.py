@@ -228,7 +228,7 @@ def _export(deployment: Deployment, given: _Given) -> _Result:
     try:
         manifest = index.export_vectors(given.build_id, given.to)
     except OSError as error:
-        raise _CallError(f'The folder cannot be written: {error}') from error
+        raise _CallError(f'{given.to} cannot be written: {error.strerror}') from error
     return _Result({'folder': str(given.to), 'manifest': manifest.to_dict()})
 
 
