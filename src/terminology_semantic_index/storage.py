@@ -60,7 +60,7 @@ def vector_bytes(vector: Sequence[float]) -> bytes:
         raise IndexCompatibilityError('An embedding contains non-finite values')
     try:
         return struct.pack(f'<{len(vector)}f', *vector)
-    except OverflowError, struct.error:
+    except (OverflowError, struct.error):
         raise IndexCompatibilityError('An embedding value cannot be stored as float32') from None
 
 

@@ -3,6 +3,8 @@
 Each test imports ``ncit`` itself, so that a missing module fails that test and not the collection of the file.
 """
 
+from __future__ import annotations
+
 from hashlib import sha256
 from importlib.resources import as_file
 from importlib.resources import files

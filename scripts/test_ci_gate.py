@@ -1,5 +1,7 @@
 """Adapted donor invariants: gate waits for all jobs, CI limits runtimes, and releases restore no cache."""
 
+from __future__ import annotations
+
 from pathlib import Path
 import re
 

@@ -1,5 +1,7 @@
 """The engine names no source, server or command: that policy is in the ``ncit`` adapter and in the caller."""
 
+from __future__ import annotations
+
 from pathlib import Path
 import re
 import tomllib

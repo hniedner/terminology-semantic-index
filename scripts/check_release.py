@@ -33,6 +33,8 @@ The checks, each finding a line on stderr that names the condition and the fix, 
   a release, not even of a pre-release of that tag's version.
 """
 
+from __future__ import annotations
+
 import argparse
 import datetime
 from http import HTTPStatus

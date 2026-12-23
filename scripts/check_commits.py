@@ -21,6 +21,8 @@ becomes the squash commit's subject.
 Findings go to stderr, one line each, with exit status 1.
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 from pathlib import Path

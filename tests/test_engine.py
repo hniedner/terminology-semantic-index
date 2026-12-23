@@ -1,5 +1,7 @@
 """Portable engine parity against a database written by pinned MCP source, no service calls."""
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator

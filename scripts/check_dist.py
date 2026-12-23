@@ -32,6 +32,8 @@ case ignored.
 Findings go to stderr, one line each, with exit status 1. Run it from anywhere inside the checkout.
 """
 
+from __future__ import annotations
+
 import argparse
 from collections import Counter
 import email

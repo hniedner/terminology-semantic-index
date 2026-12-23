@@ -166,7 +166,7 @@ def _scan(
         concepts[offset:end] = numpy.fromiter(map(codes.__getitem__, row_codes), dtype=numpy.int32).repeat(lengths)
         kinds[offset:end] = numpy.frombuffer(b''.join(encoded_kinds), dtype=numpy.int8)
         ends = numpy.cumsum(lengths, dtype=numpy.intp).reshape(-1) + offset
-        slots.update(zip(row_codes, map(range, ends - lengths, ends, strict=True), strict=True))
+        slots.update(zip(row_codes, map(range, ends - lengths, ends), strict=True))
         offset = end
     lexical_rows = conn.execute('SELECT f.code, f.position, b.score FROM query_bm25 b JOIN fields f ON f.id = b.id')
     _scatter_bm25(lexical_rows, bm25, slots)

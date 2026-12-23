@@ -46,7 +46,7 @@ flowchart TD
 
 ## Develop
 
-Use Python 3.14 or newer and uv. Install the locked environment and commit hooks:
+Use Python 3.12 or newer and uv. Install the locked environment and commit hooks:
 
 ```bash
 uv sync --locked

@@ -1,5 +1,7 @@
 """The generic versioned-set parser and value contract; the NCIt calibrations are in test_ncit.py."""
 
+from __future__ import annotations
+
 from dataclasses import replace
 from importlib.resources import files
 import json

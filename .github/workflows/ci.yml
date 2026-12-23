@@ -70,7 +70,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.14', '3.15']
+        python: ['3.12', '3.13', '3.14', '3.15']
     env:
       UV_PYTHON: ${{ matrix.python }}
     steps:
@@ -223,7 +223,7 @@ jobs:
       - name: Import the library with no other packages installed
         working-directory: ${{ runner.temp }}
         run: |
-          uv venv -q -p 3.14 own
+          uv venv -q -p 3.12 own
           uv pip install -q -p own --no-index dist/*.whl
           own/bin/python -I - <<'EOF'
           from importlib.metadata import distributions
@@ -329,7 +329,7 @@ jobs:
           DIST: ${{ github.workspace }}/dist
         run: |
           wheel=$(ls "$DIST"/*.whl)
-          uv venv -q -p 3.14 clean
+          uv venv -q -p 3.12 clean
           uv pip install -q -p clean "$wheel"
           WHEEL="$wheel" clean/bin/python - <<'EOF'
           from importlib.metadata import version
@@ -354,7 +354,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      - run: uv venv -p 3.14 .venv-min
+      - run: uv venv -p 3.12 .venv-min
       - run: uv pip install -p .venv-min -e . --group dev --group release
       - run: uv pip check -p .venv-min
       - name: Check the minimum interpreter and zero base runtime dependencies
@@ -365,8 +365,8 @@ jobs:
           import sys
 
           installed = metadata('terminology-semantic-index')
-          assert installed['Requires-Python'] == '>=3.14'
-          assert sys.version_info[:2] == (3, 14), sys.version
+          assert installed['Requires-Python'] == '>=3.12'
+          assert sys.version_info[:2] == (3, 12), sys.version
           requires = installed.get_all('Requires-Dist') or []
           assert all(re.search(r";\s*extra\s*==\s*['\"]index['\"]$", req) for req in requires), requires
           EOF

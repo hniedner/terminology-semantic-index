@@ -1,5 +1,7 @@
 """Offline contracts for embedding providers, the caller's and the hashing one, and for vector storage."""
 
+from __future__ import annotations
+
 from array import array
 from collections.abc import Iterable
 from collections.abc import Sequence

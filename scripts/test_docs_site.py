@@ -1,5 +1,7 @@
 """The strict site build stages the site's configured pages and points other links at GitHub."""
 
+from __future__ import annotations
+
 from pathlib import Path
 import subprocess
 import tomllib
