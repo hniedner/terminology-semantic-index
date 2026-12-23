@@ -353,10 +353,9 @@ class SemanticIndex:
         return deepcopy(after.builds[manifest.build_id].manifest)
 
     def _stored(self, build: Build) -> Generator[Entry]:
-        """The records of the build, and at the end the check that the build was there all the time."""
-        self._collection.require_rows(build.manifest)
-        yield from stored_entries(self.store, build.manifest)
-        self._require_kept(build.manifest.build_id)
+        with self._reading(build):
+            self._collection.require_rows(build.manifest)
+            yield from stored_entries(self.store, build.manifest)
 
     def upsert_records(
         self, records: Iterable[SourceRecord], releases: Sequence[SourceRelease], profile: Profile
@@ -417,7 +416,7 @@ class SemanticIndex:
             yield from embedded_texts_of(self.store, build.manifest)
 
     def export_vectors(self, build_id: str, folder: Path) -> Manifest:
-        """Write what ``read_vectors`` gives into a new folder, which appears only when it is complete."""
+        """Write what ``read_vectors`` gives into a new folder, whose files appear all at once."""
         manifest = deepcopy(find_complete(self._collection.read(), build_id).manifest)
         with closing(self.read_vectors(build_id)) as texts:
             write_vectors(folder, manifest, texts)

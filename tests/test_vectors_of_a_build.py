@@ -39,6 +39,7 @@ from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.store import RecordId
+from terminology_semantic_index.store import RecordRow
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -361,30 +362,47 @@ def test_of_two_exports_to_one_folder_at_the_same_time_one_writes_it_and_the_oth
 
 
 class Gone(MemoryStore):
-    """The rows of the build are gone when its vectors are asked for, after they were counted."""
+    """The rows of the build are gone when all of them are asked for, after they were counted."""
 
     def __init__(self, database: Database, *, listed: bool) -> None:
         super().__init__(database)
         self.listed: bool = listed
 
-    @override
-    def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
+    def _vanish(self, build_id: str) -> None:
         if not self.listed:
             SemanticIndex(MemoryStore(self._db)).discard_build(build_id)
         else:
             MemoryStore(self._db).remove(build_id)
+
+    @override
+    def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
+        self._vanish(build_id)
         return super().embedded(build_id)
 
+    @override
+    def scan(self, build_id: str) -> Generator[RecordRow]:
+        self._vanish(build_id)
+        return super().scan(build_id)
 
+
+def read_all(index: SemanticIndex, build_id: str) -> None:
+    _ = list(index.read_vectors(build_id))
+
+
+def rebuild(index: SemanticIndex, build_id: str) -> None:
+    _ = index.rebuild(build_id)
+
+
+@pytest.mark.parametrize('read', [read_all, rebuild])
 @pytest.mark.parametrize(('listed', 'error'), [(True, IndexStorageError), (False, IndexStateError)])
 def test_rows_that_vanish_are_damage_if_the_build_is_still_listed(
-    listed: bool, error: type[SemanticIndexError]
+    listed: bool, error: type[SemanticIndexError], read: Callable[[SemanticIndex, str], None]
 ) -> None:
     database = Database('m')
     build_id = build_of(database).build_id
 
     with pytest.raises(SemanticIndexError) as raised:
-        _ = list(SemanticIndex(Gone(database, listed=listed)).read_vectors(build_id))
+        read(opened(Gone(database, listed=listed), Table()), build_id)
 
     assert (type(raised.value), raised.value.code) == (error, error.code)
 
@@ -414,3 +432,20 @@ def test_an_empty_folder_that_somebody_makes_during_an_export_is_not_replaced(tm
         _ = SemanticIndex(store).export_vectors(build_id, out)
 
     assert list(tmp_path.iterdir()) == [out] and list(out.iterdir()) == []
+
+
+def test_an_interrupt_at_the_last_step_of_an_export_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = Database('m')
+    build_id = build_of(database).build_id
+
+    def interrupted(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr('pathlib.Path.rename', interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        _ = SemanticIndex(MemoryStore(database)).export_vectors(build_id, tmp_path / 'out')
+
+    assert list(tmp_path.iterdir()) == []

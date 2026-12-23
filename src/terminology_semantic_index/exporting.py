@@ -86,7 +86,7 @@ def _of_length_1(vector: Array[np.float32]) -> Array[np.float32]:
 
 
 def write_vectors(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText]) -> None:
-    """Write three files into a new folder, which has its name only once they are complete.
+    """Write three files, which appear in the new folder all at once when they are complete.
 
     Row i of ``vectors.npy`` belongs to line i of ``texts.jsonl``. ``manifest.json`` says what they are, with the
     SHA-256 of both. The rows are written one by one as the store gives them.
@@ -112,8 +112,8 @@ def _publish(begun: Path, folder: Path) -> None:
     folder.mkdir()
     try:
         _ = begun.rename(folder)
-    except OSError:
-        with suppress(OSError):  # somebody has put files into it
+    except BaseException:
+        with suppress(OSError):  # somebody has put files into it, which is why the rename failed
             folder.rmdir()
         raise
 
