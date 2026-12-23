@@ -45,14 +45,12 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
 
     Refused are: a blank key; a source or an attribute that the profile does not have; an unknown kind; a missing text
     of a required kind; a second text of a single kind, also an equal one; a record without a text that is embedded; a
-    NUL or a lone surrogate in a key, a text or the value of an attribute; a payload that is not JSON; and a ``status``,
-    which belongs to the attributes. The error names the record.
+    NUL or a lone surrogate in a key, a text or the value of an attribute; and a payload that is not JSON. The
+    error names the record.
     """
     record_id = _record_id(record, profile)
     if record_id.source not in profile.policies:
         raise _refused(record, 'names a source that the build does not have')
-    if record.status is not None:
-        raise _refused(record, 'has a status, which belongs to its attributes')
     attributes = {name: _values(record, profile, name) for name in record.attributes}
     return Entry(record_id, _payload(record), _texts(record, profile), attributes)
 

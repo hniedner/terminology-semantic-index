@@ -19,7 +19,6 @@ COMPATIBILITY = (errors.IndexCompatibilityError, RuntimeError)
 ERRORS: list[tuple[Exception, str, tuple[type[Exception], ...]]] = [
     (errors.SemanticIndexError('m'), 'index_failure', (RuntimeError,)),
     (errors.IndexCompatibilityError('m'), 'incompatible', (RuntimeError,)),
-    (errors.IndexIdentityError('m'), 'identity_mismatch', COMPATIBILITY),
     (errors.IndexModelRevisionError('m'), 'model_revision_mismatch', COMPATIBILITY),
     (errors.IndexBuildError('m'), 'invalid_build', (RuntimeError,)),
     (errors.IndexEvaluationError('m'), 'evaluation_required', BUILD),
@@ -27,7 +26,7 @@ ERRORS: list[tuple[Exception, str, tuple[type[Exception], ...]]] = [
     (errors.NoActiveIndexError('m'), 'no_active_build', (RuntimeError,)),
     (errors.IndexStorageError('m', location=str(Path('index.sqlite3'))), 'storage', (RuntimeError,)),
     (errors.IndexCapabilityError('m', capability='c'), 'missing_capability', (RuntimeError,)),
-    (errors.IndexReleaseError('1', '2'), 'other_release', (RuntimeError,)),
+    (errors.IndexReleaseError({'s': '1'}, {'s': '2'}), 'other_release', (RuntimeError,)),
     (errors.IndexCursorError({'s': '1'}, {'s': '2'}, build_id='b'), 'build_replaced', (RuntimeError,)),
     (errors.IndexQueryError('m'), 'invalid_query', (RuntimeError, ValueError)),
     (store.CatalogConflictError('m'), 'catalog_conflict', STATE),
@@ -62,14 +61,25 @@ def test_every_error_of_the_two_modules_is_listed_here_and_exported() -> None:
     ('error', 'details'),
     [
         (errors.IndexCapabilityError('m', capability='c'), {'capability': 'c'}),
-        (errors.IndexReleaseError('1', '2'), {'requested': '1', 'served': ['2'], 'source': 'index'}),
-        (errors.IndexCursorError('1', '2', build_id='b'), {'requested': '1', 'served': '2', 'build_id': 'b'}),
+        (errors.IndexReleaseError({'s': '1'}, {'s': '2'}), {'requested': {'s': '1'}, 'served': {'s': '2'}}),
+        (
+            errors.IndexCursorError({'s': '1'}, {'s': '2'}, build_id='b'),
+            {'requested': {'s': '1'}, 'served': {'s': '2'}, 'build_id': 'b'},
+        ),
     ],
     ids=['capability', 'release', 'cursor'],
 )
 def test_the_constructors_keep_their_details(error: Exception, details: dict[str, object]) -> None:
     assert isinstance(error, errors.SemanticIndexError)
     assert error.details == details
+
+
+def test_a_storage_error_has_a_public_message_without_the_location() -> None:
+    error = errors.IndexStorageError('disk gone', location='/srv/secret/index.sqlite3')
+
+    assert str(error) == 'disk gone (/srv/secret/index.sqlite3)'
+    assert error.public_message == 'Index storage is unavailable.'
+    assert str(errors.IndexStorageError('no file is known')) == 'no file is known'
 
 
 def test_one_error_can_carry_a_more_precise_code() -> None:

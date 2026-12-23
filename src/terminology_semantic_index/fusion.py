@@ -15,7 +15,7 @@ from typing import Literal
 from typing import NamedTuple
 from typing import cast
 
-from .ranking import load_numpy
+from .arrays import load_numpy
 from .words import ANALYSER
 
 if TYPE_CHECKING:
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
     import numpy as np
 
-    from .ranking import Array
+    from .arrays import Array
     from .store import Candidates
     from .store import RecordId
 

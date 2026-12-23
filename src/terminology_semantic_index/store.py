@@ -30,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
+import re
 from typing import TYPE_CHECKING
 from typing import NamedTuple
 from typing import Protocol
@@ -44,9 +45,14 @@ if TYPE_CHECKING:
 
     import numpy as np
 
+    from .arrays import Array
     from .catalog import Counts
     from .embeddings import Similarity
-    from .ranking import Array
+
+
+def is_build_id(value: object) -> bool:
+    """Whether it is the text of 32 lowercase hexadecimal characters that the engine gives a build."""
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value) is not None
 
 
 class CatalogConflictError(IndexStateError):

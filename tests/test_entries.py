@@ -112,7 +112,6 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
         replace(record(), attributes=cast('dict[str, tuple[str, ...]]', {'status': 'live'})),
         "has a text for the attribute 'status' instead of a tuple of texts",
     ),
-    'status-beside-the-attributes': (replace(record(), status='live'), 'has a status, which belongs to its attributes'),
     'payload-no-json-type': (replace(record(), payload={'a': {1, 2}}), 'has a payload that is not JSON'),
     'payload-not-a-number': (replace(record(), payload={'a': float('nan')}), 'has a payload that is not JSON'),
     'blank-key': (record(key=' \t'), 'has no key'),

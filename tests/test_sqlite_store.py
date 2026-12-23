@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
 from functools import partial
+import gzip
 import math
 import multiprocessing
 import os
@@ -28,6 +29,13 @@ from typing import override
 
 import pytest
 
+from index_subject import PROFILE
+from index_subject import RELEASE
+from index_subject import Model
+from index_subject import built as indexed
+from index_subject import opened
+from index_subject import records
+from index_subject import served
 from store_contract import ALL
 from store_contract import BUILD
 from store_contract import OTHER_BUILD
@@ -40,15 +48,11 @@ from store_contract import layout
 from store_contract import pack
 from store_contract import record
 from store_contract import table
-from stores import ncit_index
 from terminology_semantic_index.catalog import Counts
-from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
-from terminology_semantic_index.ingest import SourceRecord
-from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import CatalogConflictError
@@ -172,11 +176,11 @@ def test_a_file_without_tables_is_a_missing_collection_that_the_first_catalog_cr
 
 
 def older_store(directory: Path) -> Path:
-    """A store of schema 6, as the engine before this one writes it."""
-    index = ncit_index(directory / 'old')
-    records = [SourceRecord('C1', (('name', 'alpha'),))]
-    _ = index.build(records, SourceRelease('demo', '1'), HashingEmbeddingProvider(16))
-    return index.db_path
+    """The file that the original code wrote, of schema 6."""
+    path = directory / 'old.sqlite3'
+    recorded = Path(__file__).parent / 'fixtures' / 'engine' / 'schema6.sqlite3.gz'
+    _ = path.write_bytes(gzip.decompress(recorded.read_bytes()))
+    return path
 
 
 def newer_store(directory: Path) -> Path:
@@ -659,7 +663,7 @@ def documented_copy(source: Path, target: Path) -> None:
     documented = OPERATIONS_DOC.read_text('utf-8')
     (command,) = re.findall(r'^ *python (-m sqlite3 .*VACUUM INTO.*)$', documented, re.MULTILINE)
     arguments = shlex.split(command)
-    paths = {'/build/nci_si.sqlite3': str(source), '/release/new/nci_si.sqlite3': str(target)}
+    paths = {'/build/index.sqlite3': str(source), '/release/new/index.sqlite3': str(target)}
     for old, new in paths.items():
         assert any(old in argument for argument in arguments), old
         arguments = [argument.replace(old, new) for argument in arguments]
@@ -1260,3 +1264,79 @@ def test_removing_an_abandoned_build_removes_its_lease_file(tmp_path: Path) -> N
     store.remove(BUILD)
 
     assert not left.exists()
+
+
+# The index on a file.
+
+
+@needs_permissions
+def test_the_index_searches_a_read_only_copy_and_every_change_there_is_a_storage_error(
+    tmp_path: Path, restored: Path
+) -> None:
+    built_index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    first, second = served(built_index).build_id, served(built_index).build_id
+    waiting = indexed(built_index).build_id
+    copy = restored / 'data' / 'index.sqlite3'
+    copy.parent.mkdir()
+    documented_copy(tmp_path / 'index.sqlite3', copy)
+    copy.chmod(0o444)
+    copy.parent.chmod(0o555)
+    before = copy.read_bytes()
+    model = Model()
+    index = opened(SqliteStore(copy), model)
+
+    for mode in ('lexical', 'vector', 'hybrid'):
+        assert index.search_page('alpha', mode=mode) == built_index.search_page('alpha', mode=mode)
+    assert index.verify_active() == built_index.verify_active()
+    assert index.get_record_snapshot('C1') == built_index.get_record_snapshot('C1')
+    assert len(index.list_builds()) == 3
+    assert index.activate(second).manifest.build_id == second  # which changes nothing
+    asked = model.calls
+    changes: list[Callable[[], object]] = [
+        lambda: indexed(index),
+        lambda: index.rebuild(first),
+        lambda: index.upsert_records(records(), [RELEASE], PROFILE),
+        lambda: index.activate(waiting),
+        lambda: index.rollback(second),
+        lambda: index.discard_build(waiting),
+    ]
+    for change in changes:
+        with pytest.raises(IndexStorageError) as refused:
+            _ = change()
+        assert refused.value.location == str(copy)
+
+    assert model.calls == asked
+    assert list(copy.parent.iterdir()) == [copy]
+    assert copy.read_bytes() == before
+
+
+@needs_permissions
+def test_a_plain_copy_of_the_file_is_refused_without_write_permission(tmp_path: Path, restored: Path) -> None:
+    # The file is in WAL mode, so SQLite needs its two extra files also for reading.
+    _ = served(opened(SqliteStore(tmp_path / 'index.sqlite3')))
+    copy = restored / 'data' / 'index.sqlite3'
+    copy.parent.mkdir()
+    _ = copy.write_bytes((tmp_path / 'index.sqlite3').read_bytes())
+    copy.chmod(0o444)
+    copy.parent.chmod(0o555)
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = opened(SqliteStore(copy)).verify_active()
+
+    assert refused.value.location == str(copy)
+
+
+@pytest.mark.parametrize('name', ['what? a #1 %41', 'relative'])
+def test_an_index_is_created_and_served_under_any_directory_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    directory = Path(name) if name == 'relative' else tmp_path / name
+    index = opened(SqliteStore(directory / 'index.sqlite3'))
+    monkeypatch.chdir(tmp_path.parent)  # the store holds the place where it was made
+
+    _ = served(index)
+
+    assert index.search_page('alpha').total == 4
+    assert [path.name for path in tmp_path.iterdir()] == [name]
+    assert (tmp_path / name / 'index.sqlite3').is_file()

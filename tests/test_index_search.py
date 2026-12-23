@@ -43,6 +43,7 @@ from terminology_semantic_index.errors import NoActiveIndexError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.fusion import Ranking
+from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import Profile
 from terminology_semantic_index.profile import TextPolicy
@@ -83,6 +84,7 @@ def recorded_rows(page: Page) -> list[list[object]]:
 
 
 def test_sqlite_pages_keep_the_recorded_scores_to_the_last_bit(tmp_path: Path) -> None:
+    # PRD-P4: the scores of the original implementation, to the last bit.
     index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
     build = served(index).build_id
 
@@ -497,3 +499,84 @@ def test_one_activation_during_a_search_leaves_the_page_of_the_predecessor() -> 
 
     assert (page.manifest, page.total) == (first, 4)
     assert keys(index.search_page('alpha')) == ['C9']
+
+
+def test_a_search_without_a_mode_is_a_hybrid_search() -> None:
+    index = opened(MemoryStore(Database('first')))
+    build = served(index).build_id
+
+    hybrid = index.search_page('alpha delta', mode='hybrid')
+
+    assert index.search_page('alpha delta') == hybrid
+    assert index.search_build(build, 'alpha delta') == hybrid
+    assert hybrid.hits != index.search_page('alpha delta', mode='vector').hits
+    assert hybrid.hits != index.search_page('alpha delta', mode='lexical').hits
+
+
+@pytest.mark.parametrize('operation', ['search_build', 'rebuild'])
+def test_a_build_id_that_names_no_complete_build_is_refused_before_anything_is_embedded(operation: str) -> None:
+    database = Database('first')
+    model = Model()
+    index = opened(MemoryStore(database), model)
+    _ = served(index)
+    unfinished = 'cd' * 16
+    started = catalog.Manifest(
+        build_id=unfinished,
+        kind='sample',
+        releases=(SourceRelease(SOURCE, VERSION),),
+        started_at='2026-01-01T00:00:00Z',
+        profile=PROFILE,
+    )
+    edit(database, lambda held: catalog.start(held, started))
+    calls = model.calls
+
+    for build_id in ('0' * 32, 'no id at all', unfinished):
+        with pytest.raises(IndexStateError):
+            _ = index.search_build(build_id, 'alpha') if operation == 'search_build' else index.rebuild(build_id)
+
+    assert model.calls == calls
+
+
+def test_every_field_of_a_build_larger_than_one_scan_batch_is_scored(tmp_path: Path) -> None:
+    # SQLite gives vectors 256 records at a time and word hits 2048 at a time. The needles are in the first, middle and
+    # last place of the first batch of records, and in the second batch.
+    def many(number: int) -> SourceRecord:
+        synonyms = [f'filler {number} {place}' for place in range(16)]
+        if number in {0, 150, 255, 257}:
+            synonyms[-1] = 'needle'
+        fields = (('name', f'name {number}'), *(('synonym', text) for text in synonyms))
+        return SourceRecord(f'K{number:04}', fields)
+
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    _ = served(index, [many(number) for number in range(258)])
+
+    hits = index.search_page('needle', limit=4)
+
+    assert hits.total == 258
+    assert [(hit.record.key, hit.matched_on, hit.lexical, hit.vector) for hit in hits.hits] == [
+        (key, 'synonym', 1.0, 1.0) for key in ('K0000', 'K0150', 'K0255', 'K0257')
+    ]
+    assert index.search_page('filler', mode='lexical').total == 258
+
+
+@pytest.mark.parametrize(('retired', 'scores'), [(True, {'C3': 1.0, 'C4': 0.0}), (False, {'C3': 1.0})])
+def test_word_scores_are_scaled_over_the_records_that_pass_the_filter(
+    tmp_path: Path, retired: bool, scores: dict[str, float]
+) -> None:
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    _ = served(index)
+    condition = Filter() if retired else Filter(none_of={'status': ('Retired',)})
+
+    page = index.search_page('alpha', mode='lexical', condition=condition)
+
+    assert {hit.record.key: hit.score for hit in page.hits if hit.record.key in {'C3', 'C4'}} == scores
+
+
+def test_the_weakest_match_gets_the_score_0_among_those_that_pass_the_filter(tmp_path: Path) -> None:
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    texts = {'A1': 'red', 'A2': 'red blue', 'A3': 'red blue green', 'A4': 'red blue green white'}
+    _ = served(index, [record(key, f'{key} {text}', status=key) for key, text in texts.items()])
+
+    page = index.search_page('red', mode='lexical', condition=Filter(none_of={'status': ('A4',)}))
+
+    assert [(hit.record.key, hit.score) for hit in page.hits][::2] == [('A1', 1.0), ('A3', 0.0)]

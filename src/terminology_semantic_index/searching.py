@@ -8,6 +8,7 @@ from itertools import chain
 from typing import TYPE_CHECKING
 from typing import cast
 
+from .arrays import load_numpy
 from .decoding import read_json
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
@@ -17,7 +18,6 @@ from .fusion import MODES
 from .fusion import Span
 from .fusion import rank_candidates
 from .fusion import rank_matches
-from .ranking import load_numpy
 from .results import Hit
 from .results import Record
 from .store import RecordId

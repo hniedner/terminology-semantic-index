@@ -60,19 +60,25 @@ class Collection:
         stored = self.store.read_catalog()
         if stored is None:
             raise self.damage('The collection does not exist')
-        catalog = self._decoded(stored)
-        self._held = _Held(stored.version, catalog)
-        return catalog
+        return self._parsed(stored)
 
-    def _decoded(self, stored: StoredCatalog) -> Catalog:
+    def _parsed(self, stored: StoredCatalog) -> Catalog:
         try:
-            return decode(stored.document)
+            catalog = decode(stored.document)
         except IndexStorageError as error:
             error.location = self.store.location
             raise
+        self._held = _Held(stored.version, catalog)
+        return catalog
 
     def exists(self) -> bool:
-        return self.store.catalog_version() is not None
+        return not self._is_missing(self.store.catalog_version())
+
+    def _is_missing(self, found: object) -> bool:
+        """Raise if it was there before: a lost collection is not begun anew without a word."""
+        if found is None and self._held is not None:
+            raise self.damage('The collection has disappeared')
+        return found is None
 
     def damage(self, message: str) -> IndexStorageError:
         return IndexStorageError(message, location=self.store.location)
@@ -84,7 +90,7 @@ class Collection:
         """
         for _ in range(_ATTEMPTS):
             stored = self._stored(creates)
-            before = Catalog() if stored is None else self._decoded(stored)
+            before = Catalog() if stored is None else self._parsed(stored)
             after = change(before)
             if after == before or self._is_replaced(after, stored):
                 return before, after
@@ -92,7 +98,7 @@ class Collection:
 
     def _stored(self, may_be_missing: bool) -> StoredCatalog | None:
         stored = self.store.read_catalog()
-        if stored is None and not may_be_missing:
+        if self._is_missing(stored) and not may_be_missing:
             raise self.damage('The collection does not exist')
         return stored
 

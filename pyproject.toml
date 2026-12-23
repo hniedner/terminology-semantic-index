@@ -187,9 +187,10 @@ source_modules = ["terminology_semantic_index"]
 forbidden_modules = ["nci_sip_mcp", "mcp"]
 
 [[tool.importlinter.contracts]]
-name = "The engine does not import a source adapter"
+name = "Only the SQLite store depends on SQLite"
 type = "forbidden"
 source_modules = [
+    "terminology_semantic_index.arrays",
     "terminology_semantic_index.building",
     "terminology_semantic_index.catalog",
     "terminology_semantic_index.collection",
@@ -198,46 +199,13 @@ source_modules = [
     "terminology_semantic_index.engine",
     "terminology_semantic_index.entries",
     "terminology_semantic_index.errors",
-    "terminology_semantic_index.evaluation",
     "terminology_semantic_index.evaluation_sets",
     "terminology_semantic_index.fusion",
-    "terminology_semantic_index.identity",
-    "terminology_semantic_index.index",
     "terminology_semantic_index.ingest",
     "terminology_semantic_index.postgres_connection",
     "terminology_semantic_index.postgres_scan",
     "terminology_semantic_index.postgres_store",
     "terminology_semantic_index.profile",
-    "terminology_semantic_index.ranking",
-    "terminology_semantic_index.records",
-    "terminology_semantic_index.results",
-    "terminology_semantic_index.scoring",
-    "terminology_semantic_index.searching",
-    "terminology_semantic_index.sources",
-    "terminology_semantic_index.spool",
-    "terminology_semantic_index.sqlite_errors",
-    "terminology_semantic_index.sqlite_scan",
-    "terminology_semantic_index.sqlite_store",
-    "terminology_semantic_index.storage",
-    "terminology_semantic_index.store",
-    "terminology_semantic_index.vectors",
-    "terminology_semantic_index.words",
-]
-forbidden_modules = ["terminology_semantic_index.ncit"]
-
-[[tool.importlinter.contracts]]
-name = "The rules of the engine and the store interface do not depend on SQLite"
-type = "forbidden"
-source_modules = [
-    "terminology_semantic_index.building",
-    "terminology_semantic_index.catalog",
-    "terminology_semantic_index.collection",
-    "terminology_semantic_index.decoding",
-    "terminology_semantic_index.engine",
-    "terminology_semantic_index.entries",
-    "terminology_semantic_index.fusion",
-    "terminology_semantic_index.profile",
-    "terminology_semantic_index.ranking",
     "terminology_semantic_index.results",
     "terminology_semantic_index.searching",
     "terminology_semantic_index.spool",
@@ -245,7 +213,7 @@ source_modules = [
     "terminology_semantic_index.vectors",
     "terminology_semantic_index.words",
 ]
-forbidden_modules = ["sqlite3", "terminology_semantic_index.storage"]
+forbidden_modules = ["sqlite3"]
 
 [[tool.importlinter.contracts]]
 name = "The package imports no PostgreSQL client: the caller supplies the connection"

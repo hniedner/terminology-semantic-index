@@ -20,7 +20,6 @@ from .catalog import Counts
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
-from .records import is_build_id
 from .sqlite_errors import require_sqlite
 from .sqlite_errors import storage_errors
 from .sqlite_scan import NO_SLOT
@@ -32,6 +31,7 @@ from .store import FieldRow
 from .store import RecordId
 from .store import RecordRow
 from .store import StoredCatalog
+from .store import is_build_id
 
 if TYPE_CHECKING:
     from collections.abc import Iterable

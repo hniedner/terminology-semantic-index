@@ -11,8 +11,8 @@ import sys
 from typing import TYPE_CHECKING
 from typing import cast
 
+from .arrays import load_numpy
 from .errors import IndexStorageError
-from .ranking import load_numpy
 from .store import Candidates
 from .store import RecordId
 
@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 
     import numpy as np
 
+    from .arrays import Array
     from .postgres_connection import Statements
-    from .ranking import Array
 
 __all__ = ['Part', 'scan']
 

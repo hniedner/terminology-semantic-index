@@ -24,7 +24,8 @@ def test_staging_uses_the_root_config_and_existing_home_page(tmp_path: Path) -> 
     nav = [page for entry in project['nav'] for page in entry.values()]
     staged = out / project['docs_dir']
     assert sorted(p.name for p in staged.iterdir()) == sorted(nav)
-    assert (staged / 'index.md').read_bytes() == (ROOT / 'docs' / 'index.md').read_bytes()
+    home = (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8')
+    assert (staged / 'index.md').read_text(encoding='utf-8') == docs_site.rewrite(home, 'docs/index.md', 'v1.0.0')
 
 
 def test_links_use_the_site_for_published_pages_and_the_ref_for_other_files() -> None:

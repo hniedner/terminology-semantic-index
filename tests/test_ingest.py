@@ -16,7 +16,7 @@ from terminology_semantic_index.ingest import reconcile_pages
 
 RELEASE = SourceRelease('another-vocabulary', 'bundle/26+rev:1')
 FIRST = SourceRecord('item/a.1', (('alias', 'First'), ('annotation', 'Details')), payload={'rank': 7})
-SECOND = SourceRecord('b:opaque', (('translation', 'Second'),), status='current')
+SECOND = SourceRecord('b:opaque', (('translation', 'Second'),))
 CURSOR = 'opaque/next+1'
 
 

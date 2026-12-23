@@ -1,8 +1,9 @@
 # Design for 1.0.0
 
-This page fixes the design of version 1.0.0 before the code is written. It describes what will be
-built, not what the current release does. The issues of the milestone
-[Production grade](https://github.com/hniedner/terminology-semantic-index/milestone/1) track it.
+This page fixes the design of version 1.0.0. The engine and the stores for SQLite and PostgreSQL exist; the issues of
+the milestone [Production grade](https://github.com/hniedner/terminology-semantic-index/milestone/1) track the rest.
+"Today" and "as today" mean the first engine, which `nci-sip-mcp` uses at its pinned commit and which this package no
+longer contains.
 
 The goal: any embedding model, any store and any terminology, ontology or registry, with the same
 rules for identity, evaluation and activation everywhere.
@@ -39,7 +40,7 @@ The API is synchronous in 1.0.0. An asynchronous caller runs a call in a thread.
   for a while. The reports go when the build is removed. Sample builds need no admission.
 
 The first build creates the collection. Opening a collection creates nothing, and a read from one that does not
-exist raises `IndexStorageError`.
+exist raises `IndexStorageError`. So does a build if the collection was there when the same index read it before.
 
 The catalog is the only thing that changes in place, and it has one write operation: replace it if
 nobody else replaced it since it was read. Every step of a build's life is one such replacement:
@@ -58,7 +59,7 @@ nobody else replaced it since it was read. Every step of a build's life is one s
   then it raises.
 - **A lost answer:** a step whose result is already in the catalog counts as done.
 - **A sample update** (`upsert_records`) builds as usual. Its last replacement completes and activates the build
-  in one step, and is refused if another build became active meanwhile.
+  in one step, and is refused if another build is active then.
 
 So a store needs no transaction over several documents, and the lifecycle rules exist once.
 
@@ -447,7 +448,7 @@ the index is opened:
   still names the requested and the served one. Only a value that is wrong in the caller's code, such as a profile
   without kinds, raises a plain `ValueError`.
 - `IndexStorageError.index_file` becomes `location`: a path, or a description without credentials.
-- `concept_count`, `terminology` and `index_path` in the manifest become `record_count`, `releases` and nothing;
+- `concept_count`, `terminology` and `index_path` in the manifest become `counts`, `releases` and nothing;
   the index knows its location.
 
 | Operation | Arguments | Result |
