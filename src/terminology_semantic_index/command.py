@@ -133,6 +133,7 @@ class _Given(Namespace):
     step: str = ''
     deployment: Path = Path()
     build_id: str = ''
+    to: Path = Path()
     keep: int | None = None
     mode: str = ''
     without_provider: bool = False
@@ -151,11 +152,14 @@ def _parser() -> ArgumentParser:
     }
     for added in parsers.values():
         _ = added.add_argument('deployment', type=Path, help='the deployment file')
-    for name in ('activate', 'rollback', 'discard', 'binding', 'evaluate', 'rebuild'):
+    for name in ('activate', 'rollback', 'discard', 'binding', 'evaluate', 'rebuild', 'export'):
         _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')
     check = parsers['check']
     _ = check.add_argument('--mode', choices=MODES, default='lexical', help='the mode that is needed')
     _ = check.add_argument('--without-provider', action='store_true', help='do not load the model')
+    _ = parsers['export'].add_argument(
+        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
+    )
     _ = parsers['activate'].add_argument('--keep', type=int, help='how many earlier builds stay for a rollback')
     _ = parsers['build'].add_argument('--sample', action='store_true', help='a sample, which needs no evaluation')
     _add_records(parsers['build'])
@@ -217,6 +221,15 @@ def _evaluate(deployment: Deployment, given: _Given) -> _Result:
     judged = deployment.read_evaluation_set()
     report = _embedding(deployment).evaluate(given.build_id, judged)
     return _Result(report, good=report['passed'] is True)
+
+
+def _export(deployment: Deployment, given: _Given) -> _Result:
+    index = _opened(deployment)
+    try:
+        manifest = index.export_vectors(given.build_id, given.to)
+    except OSError as error:
+        raise _CallError(f'The folder cannot be written: {error}') from error
+    return _Result({'folder': str(given.to), 'manifest': manifest.to_dict()})
 
 
 def _rebuild(deployment: Deployment, given: _Given) -> _Result:
@@ -361,5 +374,6 @@ _STEPS: dict[str, tuple[Callable[[Deployment, _Given], _Result], str]] = {
     'rollback': (_rollback, 'Leave the active build, which is named, for the one before it.'),
     'discard': (_discard, 'Delete a build that is neither active nor kept.'),
     'rebuild': (_rebuild, 'Embed the stored records of a build again.'),
+    'export': (_export, 'Write the embedded texts of a build with their vectors into a new folder.'),
     'sample': (_sample, 'Add records to the active sample, and activate it.'),
 }

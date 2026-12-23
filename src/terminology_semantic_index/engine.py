@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
@@ -42,6 +43,8 @@ from .evaluation import binding
 from .evaluation import expected_records
 from .evaluation import report_of
 from .evaluation import require_same_binding
+from .exporting import embedded_texts_of
+from .exporting import write_vectors
 from .fusion import MODES
 from .fusion import Ranking
 from .ingest import utc_now
@@ -67,6 +70,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from collections.abc import Mapping
     from collections.abc import Sequence
+    from pathlib import Path
 
     from .catalog import Build
     from .catalog import BuildKind
@@ -74,6 +78,7 @@ if TYPE_CHECKING:
     from .embeddings import EmbeddingProvider
     from .entries import Entry
     from .evaluation_sets import EvaluationSet
+    from .exporting import EmbeddedText
     from .fusion import Mode
     from .ingest import SourceRecord
     from .ingest import SourceRelease
@@ -388,6 +393,26 @@ class SemanticIndex:
         if base.embedding is not None and base.embedding.revision != self._require_provider().revision:
             raise _other_vectors(base.build_id)
         return replace(manifest, releases=_merged(base.releases, manifest.releases))
+
+    def read_vectors(self, build_id: str) -> Generator[EmbeddedText]:
+        """Every embedded text of a complete build with its vector, in the order of key and source, and then as written.
+
+        In a build for the cosine each vector has the length 1, or 0 if the model gave zeros; one for the dot product
+        is as the model gave it. Needs NumPy, but no model. The generator raises at its end if the build was removed or
+        has lost a vector meanwhile, so wait for the end before you rely on what it gave.
+        """
+        _ = load_numpy()
+        build = find_complete(self._collection.read(), build_id)
+        self._collection.require_rows(build.manifest)
+        yield from embedded_texts_of(self.store, build.manifest)
+        self._require_kept(build_id)
+
+    def export_vectors(self, build_id: str, folder: Path) -> Manifest:
+        """Write what ``read_vectors`` gives into a new folder, which appears only when it is complete."""
+        manifest = deepcopy(find_complete(self._collection.read(), build_id).manifest)
+        with closing(self.read_vectors(build_id)) as texts:
+            write_vectors(folder, manifest, texts)
+        return manifest
 
     def evaluation_binding(self, build_id: str) -> dict[str, object]:
         """What a set has to name to be valid for this build with the ranking of this index.
