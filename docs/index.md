@@ -87,7 +87,7 @@ and a payload that comes back unchanged with every hit.
 | `discard_build` | Deletes a build that is neither active nor kept |
 | `list_builds` | Every build with its state and evaluations, and whether this index may serve it |
 
-**An activation deletes every other complete build**, also one that was never activated and one that waits for its
+**An activation deletes every complete build that it does not keep**, also one that was never activated and one that waits for its
 evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one.
 
 A build is a `sample` or for `production`. A production build needs an evaluation that it passed with the ranking in use. A
@@ -189,7 +189,7 @@ data:
 | `IndexStorageError` | The store cannot be used, is locked or is damaged. `location` names it; `public_message` has no path |
 
 Other errors are not of this class: those of your provider and of your records arrive unchanged, a wrong value in your code, such
-as a profile without kinds, is a plain `ValueError`, and a missing temporary directory is an `OSError`.
+as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
 `on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`,
 `index_build_unfinished`, `index_build_removal_pending` and `index_model_revision_unknown`.

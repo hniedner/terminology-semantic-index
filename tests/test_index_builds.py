@@ -629,3 +629,21 @@ def test_a_collection_that_disappeared_is_not_silently_begun_anew(tmp_path: Path
         _ = getattr(index, operation)(records(), [RELEASE], PROFILE)
 
     assert not path.exists()
+
+
+def test_a_collection_that_disappears_at_the_start_of_a_build_is_not_begun_anew() -> None:
+    database = Database('m')
+    store = Hooked(database)
+    index = opened(store)
+    _ = served(index)
+    leave_a_build(database)
+    edit(database, lambda held: catalog.discard(held, LEFT))
+
+    def lose() -> None:
+        database.catalog = None
+
+    store.actions['remove'] = lose  # after the look at the other builds, before this one is listed
+    with pytest.raises(IndexStorageError, match='has disappeared'):
+        _ = built(index)
+
+    assert database.catalog is None

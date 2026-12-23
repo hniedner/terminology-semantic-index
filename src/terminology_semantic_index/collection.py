@@ -72,11 +72,13 @@ class Collection:
             raise
 
     def exists(self) -> bool:
-        """``IndexStorageError`` if it was there before: a lost collection is not begun anew without a word."""
-        found = self.store.catalog_version() is not None
-        if not found and self._held is not None:
+        return not self._is_missing(self.store.catalog_version())
+
+    def _is_missing(self, found: object) -> bool:
+        """Raise if it was there before: a lost collection is not begun anew without a word."""
+        if found is None and self._held is not None:
             raise self.damage('The collection has disappeared')
-        return found
+        return found is None
 
     def damage(self, message: str) -> IndexStorageError:
         return IndexStorageError(message, location=self.store.location)
@@ -96,7 +98,7 @@ class Collection:
 
     def _stored(self, may_be_missing: bool) -> StoredCatalog | None:
         stored = self.store.read_catalog()
-        if stored is None and not may_be_missing:
+        if self._is_missing(stored) and not may_be_missing:
             raise self.damage('The collection does not exist')
         return stored
 
