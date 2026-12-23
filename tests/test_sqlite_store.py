@@ -656,7 +656,7 @@ def documented_copy(source: Path, target: Path) -> None:
     documented = OPERATIONS_DOC.read_text('utf-8')
     (command,) = re.findall(r'^ *python (-m sqlite3 .*VACUUM INTO.*)$', documented, re.MULTILINE)
     arguments = shlex.split(command)
-    paths = {'/build/nci_si.sqlite3': str(source), '/release/new/nci_si.sqlite3': str(target)}
+    paths = {'/build/index.sqlite3': str(source), '/release/new/index.sqlite3': str(target)}
     for old, new in paths.items():
         assert any(old in argument for argument in arguments), old
         arguments = [argument.replace(old, new) for argument in arguments]
