@@ -22,6 +22,7 @@ import struct
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 from typing import override
 
 import pytest
@@ -1062,3 +1063,18 @@ def test_the_records_of_a_build_are_read_through_only_once() -> None:
     _ = index.compare(build_id, questions_of([named(key) for key in SMALL]), final=True)
 
     assert store.scans == 1
+
+
+def test_the_same_ranks_have_one_interval_in_every_order_and_in_both_ways() -> None:
+    records, queries = scattered()
+    index = memory(Model(8))
+    build_id = built(index, records).build_id
+
+    report, turned = (index.compare(build_id, questions_of(asks), final=True) for asks in (queries, queries[::-1]))
+
+    of: Any = [
+        {one['name']: one['difference'] for one in each['final']['rankings']} for each in cast('Any', (report, turned))
+    ]
+    assert of[0] == of[1]
+    apart = difference(report, report, ranking='chosen')
+    assert {key: apart[key] for key in ('mrr_at_10', 'low', 'high')} == of[0][cast('Any', report)['chosen']]
