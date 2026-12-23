@@ -25,13 +25,13 @@ from .sqlite_errors import storage_errors
 from .sqlite_scan import NO_SLOT
 from .sqlite_scan import Selection
 from .sqlite_scan import scan
-from .store import BuildGoneError
 from .store import CatalogConflictError
 from .store import FieldRow
 from .store import RecordId
 from .store import RecordRow
 from .store import StoredCatalog
-from .store import is_build_id
+from .store import gone
+from .store import require_build_id
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -530,14 +530,13 @@ def _row(
 def _number(conn: sqlite3.Connection, build_id: str) -> int:
     found = _row(conn, 'SELECT id FROM builds WHERE name = ?', (build_id,))
     if found is None:
-        raise BuildGoneError(f'The store holds no build {build_id}')
+        raise gone(build_id)
     return cast('int', found[0])
 
 
 def _words(build_id: str) -> str:
-    """The name of a table. Only a hexadecimal id can become part of a statement."""
-    if not is_build_id(build_id):
-        raise ValueError('A build id has 32 lowercase hexadecimal characters')
+    """The name of a table."""
+    require_build_id(build_id)
     return f'fts_{build_id}'
 
 

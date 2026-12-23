@@ -42,10 +42,11 @@ vector_weight = 0.45
 - **Paths** are relative to this file. `sources` are [source files](index.md#source-files), `evaluation` is an
   [evaluation set](index.md#evaluation).
 - **PostgreSQL:** `kind = "postgresql"`, `schema = "..."` and `connect = "package.module:function"`, without `path`.
+- **OpenSearch:** `kind = "opensearch"`, `prefix = "..."` and `send = "package.module:function"`, without `path`.
 - **No secrets:** the functions get their own credentials. An unknown key is refused by its name, without its value.
 - **The model stays out of an incident:** only `check`, `build`, `sample`, `rebuild` and `evaluate` import the module of the provider.
-  So it needs a module of its own, with no other function of the file in it or below it, and the module of `connect`
-  must not import the model.
+  So it needs a module of its own, with no other function of the file in it or below it, and the module of `connect` or
+  `send` must not import the model.
 - **The file is as trusted as code**, because it names functions that are run.
 
 **Your functions** are written `package.module:function`, and their module must be installed:
@@ -55,8 +56,9 @@ vector_weight = 0.45
 | `provider` | Nothing | Once in a step that needs the model | The [embedding provider](index.md#embedding-provider) |
 | `fetch` | The address of a page or of the newest release | Once for each address | The answer as `bytes` |
 | `connect`, in `[store]` | Nothing | Once for each transaction. The store closes the connection at the end. A pool can lend it only if `close()` gives it back, as in SQLAlchemy, or in psycopg_pool with `close_returns=True`, and not in the pools of psycopg2 | A DB-API connection to PostgreSQL |
+| `send`, in `[store]` | A method, a path and a body, which is `bytes` or `None` | Once for each request | The status and the body as `bytes`, also of a refusal such as 404. It raises an `OSError` if there is no answer |
 
-`provider` makes something that the step then uses, because loading a model takes long and happens once. `fetch` and `connect` are
+`provider` makes something that the step then uses, because loading a model takes long and happens once. `fetch`, `connect` and `send` are
 used as they are, like the arguments of the same name in Python.
 
 ## Steps
