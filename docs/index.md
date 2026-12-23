@@ -220,7 +220,7 @@ fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciproc
 half is set aside, and nothing is ranked or embedded for it. With `final=True` it says how much the chosen ranking differs from that of the index,
 with a 95 % interval, and `better` is true only if the whole interval is above 0. **Look at it once.** After you changed something because of it,
 these questions are no longer new. Questions that share an expected record are always in the same half, and the smallest record by key and source of
-such a group decides in which. So the halves are the same in every run and for every build.
+such a group decides in which. So the halves are the same in every run and for every build, but a record can be in the other half with another file: do not choose with one file and confirm with another.
 
 **How to read the report:**
 
@@ -237,7 +237,9 @@ such a group decides in which. So the halves are the same in every run and for e
 aside is a look at it too: `part='chosen_on'` keeps it for later. `left_out` counts the questions that only one report measured. For two profiles
 this number can be large, and then the difference says little: a question that equals a name under one of them is `exact` there, and drops out.
 
-**Before you start:** a few hundred questions are needed before an interval says much. A run searches the store for each question and keeps
+**Before you start:** questions about a few hundred different records are needed before an interval says much. `groups` counts what is independent in each half: questions
+that share a record are one group. With fewer than 10 groups `better` is always false, because such an interval is too narrow. A record that very many questions name makes one large group and
+unequal halves. A run searches the store for each question and keeps
 nothing until its end, so try it with a few questions first.
 
 ## Search
