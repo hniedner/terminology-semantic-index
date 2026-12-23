@@ -5,6 +5,10 @@ local checks. Open a pull request against `main` with a Conventional Commit titl
 contributor commits and the title that becomes the squash subject. When the API changes
 incompatibly, include `!` in the title (for example `fix(api)!: ...`); the squash body is blank.
 
+Code that reads input from outside has property-based tests, in `tests/test_*_properties.py`.
+[`tests/conftest.py`](tests/conftest.py) says how they run and how to run them with random inputs. If
+one finds a defect, keep the reduced input as a regression test.
+
 ## Tests of the PostgreSQL store
 
 The tests of the PostgreSQL store need a server with pgvector and are skipped without one. CI runs them on the lowest

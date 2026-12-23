@@ -14,21 +14,26 @@ LONGEST_WORD = 255
 _WORD = re.compile(r'[^\W_]+')
 
 
-def _fold(letter: str) -> str:
-    """The letter that a word holds for this one in lower case."""
+def _form(letter: str) -> str:
+    """The usual form of a letter in lower case, such as the first of the two small sigmas."""
     folded = letter.casefold()
-    parts = unicodedata.normalize('NFD', folded)
-    if len(parts) == 2 and parts[0].isascii() and unicodedata.combining(parts[1]):  # noqa: PLR2004 - letter and accent
-        return parts[0]
-    return folded if len(folded) == 1 else letter
+    return folded if len(folded) == 1 and not unicodedata.combining(letter) else letter
 
 
+def _plain(letter: str) -> str:
+    """The letter without its accent, if it is a Latin one with a single accent."""
+    parts = unicodedata.normalize('NFD', letter)
+    return parts[0] if len(parts) == 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
+
+
+# `lower` is enough for the letters from U+2000 on.
+_LETTERS = [chr(code) for code in range(0x80, 0x2000)]
+_FORMS = str.maketrans({letter: _form(letter) for letter in _LETTERS})
 # The blocks of combining accents. After composing, only accents that have no composed letter are left.
 _ACCENTS = itertools.chain(
     range(0x300, 0x370), range(0x1AB0, 0x1B00), range(0x1DC0, 0x1E00), range(0x20D0, 0x2100), range(0xFE20, 0xFE30)
 )
-# `lower` is enough for the letters from U+2000 on.
-_FOLDED = {code: _fold(chr(code)) for code in range(0x80, 0x2000)} | dict.fromkeys(_ACCENTS)
+_PLAIN = str.maketrans({letter: _plain(letter) for letter in _LETTERS}) | dict.fromkeys(_ACCENTS)
 
 
 def split_words(text: str) -> tuple[str, ...]:
@@ -38,5 +43,7 @@ def split_words(text: str) -> tuple[str, ...]:
     are the same. A single accent on a Latin letter is ignored, and so is an accent that no composed letter has. Other
     accents, and letters such as ``ø``, count. A run longer than ``LONGEST_WORD`` is left out.
     """
-    words: list[str] = _WORD.findall(unicodedata.normalize('NFC', text).lower().translate(_FOLDED))
+    composed = unicodedata.normalize('NFC', text.lower().translate(_FORMS))
+    # A dropped accent can have kept two parts of a letter apart.
+    words: list[str] = _WORD.findall(unicodedata.normalize('NFC', composed.translate(_PLAIN)))
     return tuple(word for word in words if len(word) <= LONGEST_WORD)

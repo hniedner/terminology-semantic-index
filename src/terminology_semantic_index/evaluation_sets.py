@@ -223,5 +223,8 @@ def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 def load_set(path: Path, *, code_pattern: re.Pattern[str] | None = None) -> EvaluationSet:
     """Load an explicitly versioned set; malformed JSON never becomes an empty evaluation."""
-    raw = cast('object', json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_keys))
+    try:
+        raw = cast('object', json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_keys))
+    except RecursionError:
+        raise ValueError('The evaluation set is nested too deeply') from None
     return parse_set(raw, code_pattern=code_pattern)

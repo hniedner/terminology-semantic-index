@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Mapping
@@ -10,7 +9,6 @@ from contextlib import contextmanager
 import copy
 from dataclasses import replace
 import json
-import random
 import traceback
 from typing import Literal
 from typing import cast
@@ -1087,6 +1085,7 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         (('active',), A),  # B was activated later
         (('active',), None),
         (('builds', A, 'activation'), 4),  # the number of B after the rollback
+        (('builds', A, 'activation'), 3),  # the number of C, which is not the last one
         (('builds', A, 'passing', R1, 'passed'), False),
         (('builds', B, 'manifest', 'counts'), None),
         (('builds', B, 'manifest', 'embedding'), None),
@@ -1114,7 +1113,8 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         'number-zero',
         'active-is-not-the-last',
         'nothing-active',
-        'number-twice',
+        'last-number-twice',
+        'earlier-number-twice',
         'passing-report-that-failed',
         'complete-without-counts',
         'complete-without-embedding',
@@ -1264,102 +1264,3 @@ def test_a_refusal_says_what_is_wrong(step: Callable[[], object], message: str) 
         _ = step()
 
     assert str(refusal.value) == message
-
-
-# --- every order of steps --------------------------------------------------------------------------------------------
-
-
-def random_step(chance: random.Random, catalog: Catalog, next_id: int) -> tuple[str, Callable[[], Catalog]]:
-    listed = sorted(catalog.builds)
-    ready = [build_id for build_id in listed if catalog.builds[build_id].state == 'complete']
-    pool = ready if ready and chance.random() < 0.6 else [*listed, UNKNOWN]
-    target = chance.choice(pool)
-    # The catalog stays small, so that the walk meets each build often and runs fast.
-    fresh = bid(0x1000 + next_id) if len(listed) < 10 else target
-    ranking = chance.choice([R1, R2])
-    known = catalog.builds.get(target)
-    done = known.manifest if known else manifest(target)
-    if done.counts is None:
-        done = finished(done)
-    current = catalog.active or UNKNOWN
-    leaving = chance.choice([current, current, target])
-    expected = chance.choice([catalog.active, catalog.active, target])
-    begun = manifest(
-        chance.choice([fresh, fresh, fresh, target]),
-        chance.choice(['sample', 'sample', 'production']),
-        {'ncit': chance.choice('12')} if chance.random() < 0.95 else {'mondo': '1'},
-    )
-    verdict = report(chance.choice([target, target, target, UNKNOWN]), chance.random() < 0.75)
-    keep = chance.choice([0, 1, 1, 2, 3])
-    steps: dict[str, Callable[[], Catalog]] = {
-        'start': lambda: start(catalog, begun),
-        'complete': lambda: complete(catalog, done),
-        'record_report': lambda: record_report(catalog, target, ranking, verdict),
-        'activate': lambda: activate(catalog, target, ranking, keep=keep),
-        'complete_and_activate': lambda: complete_and_activate(catalog, done, expected=expected),
-        'rollback': lambda: rollback(catalog, leaving, ranking),
-        'discard': lambda: discard(catalog, target),
-        'remove': lambda: remove(catalog, target),
-    }
-    name = chance.choices(list(steps), weights=[5, 5, 4, 5, 6, 4, 2, 3])[0]
-    return name, steps[name]
-
-
-def held(catalog: Catalog) -> list[Build]:
-    return [build for build_id, build in catalog.builds.items() if build_id not in removable(catalog)]
-
-
-def assert_active(before: Catalog, after: Catalog) -> None:
-    if after.active is None:
-        assert before.active is None
-        return
-    active = after.builds[after.active]
-    assert (active.state, active.withdrawn) == ('complete', False)
-    assert active.activation == max(build.activation or 0 for build in after.builds.values())
-
-
-def assert_history(before: Build, after: Build) -> None:
-    assert before.passing.keys() <= after.passing.keys()
-    if before.state in ('superseded', 'discarded'):
-        assert after.state == before.state
-
-
-def assert_invariants(before: Catalog, after: Catalog) -> None:
-    assert_active(before, after)
-    numbers = [build.activation for build in after.builds.values() if build.activation is not None]
-    assert len(numbers) == len(set(numbers))
-    for build_id in before.builds.keys() & after.builds.keys():
-        assert_history(before.builds[build_id], after.builds[build_id])
-    for build_id, build in after.builds.items():
-        if build.state == 'complete' and build.activation is not None:
-            assert choose(after, Pin(build_id=build_id)) == build
-            assert build.manifest.kind == 'sample' or build.passing
-    assert len({release.source for build in held(after) for release in build.manifest.releases}) <= 1
-    assert decode(encode(after)) == after
-
-
-def test_no_order_of_steps_breaks_the_catalog() -> None:
-    chance = random.Random(20261222)  # noqa: S311 - a fixed seed, so every run takes the same walk
-    catalog = Catalog()
-    done: Counter[str] = Counter()
-    refusals: Counter[str] = Counter()
-
-    for number in range(4000):
-        if number % 100 == 0:
-            catalog = Catalog()  # a new walk, because an active production build ends the updates of samples
-        name, step = random_step(chance, catalog, number)
-        before = snapshot(catalog)
-        try:
-            after = step()
-        except (IndexBuildError, ValueError):
-            refusals[name] += 1
-            after = catalog
-        else:
-            done[name] += after != catalog
-        assert snapshot(catalog) == before, f'step {number}: {name} changed its input'
-        assert_invariants(catalog, after)
-        catalog = after
-
-    names = {'start', 'complete', 'record_report', 'activate', 'complete_and_activate', 'rollback', 'discard', 'remove'}
-    assert min(done[name] for name in names) >= 30, done
-    assert min(refusals[name] for name in names) >= 50, refusals
