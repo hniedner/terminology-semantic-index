@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from dataclasses import dataclass
+from fractions import Fraction
 import heapq
 import json
 import math
@@ -145,16 +146,35 @@ def rank_by_places(fields: Candidates, constant: int, limit: int) -> list[Record
     score share the best place, as in 1, 1, 3. A record that is in neither list is left out.
     """
     numpy = load_numpy()
-    total = numpy.zeros(len(fields.records), dtype=numpy.float64)
-    for values in (fields.lexical, fields.similarity):
-        there = ~numpy.isnan(values)
-        best = numpy.full(len(total), -numpy.inf, dtype=numpy.float64)
-        numpy.maximum.at(best, fields.record[there], values[there])
-        listed = numpy.isfinite(best)
-        falling = -best[listed]
-        total[listed] += 1 / (constant + 1 + numpy.searchsorted(numpy.sort(falling), falling))
-    total[numpy.equal(total, 0)] = -numpy.inf
-    return [fields.records[index] for index in _best_first(total, Span(0, limit))]
+    words, vectors = _places(fields, fields.lexical), _places(fields, fields.similarity)
+    rough: Array[np.float64] = numpy.where(words > 0, 1 / (constant + words), 0) + numpy.where(
+        vectors > 0, 1 / (constant + vectors), 0
+    )
+    listed = rough[rough > 0]
+    if not len(listed):
+        return []
+    # Binary numbers give equal sums of other places different last bits, so what is close to the last one on the list
+    # and all before it are compared exactly.
+    last = max(len(listed) - limit, 0)
+    least = numpy.partition(listed, last).item(last) * (1 - 1e-12)
+    near = numpy.flatnonzero(rough >= least).tolist()
+    exact = {index: _reciprocal(constant, words.item(index), vectors.item(index)) for index in near}
+    return [fields.records[index] for index in sorted(exact, key=lambda index: (-exact[index], index))[:limit]]
+
+
+def _reciprocal(constant: int, *places: int) -> Fraction:
+    return sum((Fraction(1, constant + place) for place in places if place), Fraction(0))
+
+
+def _places(fields: Candidates, values: Array[np.float32] | Array[np.float64]) -> Array[np.int64]:
+    """The place of each record by its best value, from 1, and 0 for one without a value."""
+    numpy = load_numpy()
+    there = ~numpy.isnan(values)
+    best = numpy.full(len(fields.records), -numpy.inf, dtype=numpy.float64)
+    numpy.maximum.at(best, fields.record[there], values[there])
+    falling = -best
+    places = 1 + numpy.searchsorted(numpy.sort(falling), falling)
+    return numpy.where(numpy.isfinite(best), places, 0)
 
 
 def _winners(scores: Array[np.float64], fields: Candidates) -> tuple[Array[np.float64], Array[np.int64]]:
