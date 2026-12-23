@@ -297,6 +297,7 @@ class SemanticIndex:
         A build that fails or is interrupted is discarded. After an interrupt in the very last moment the list can hold
         it as complete; the next activation removes it, like every other build that is not activated.
         """
+        _ = self._require_provider()
         manifest = _new_manifest(releases, profile, kind)
         entries = _nonempty(prepare(record, manifest.profile) for record in records)
         _, after = self._build(manifest, entries, complete)

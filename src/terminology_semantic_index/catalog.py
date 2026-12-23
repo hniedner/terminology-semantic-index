@@ -12,12 +12,12 @@ from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
 import json
-import math
 from typing import Literal
 from typing import cast
 
 from .decoding import read_choice
 from .decoding import read_flag
+from .decoding import read_json
 from .decoding import read_list
 from .decoding import read_number
 from .decoding import read_object
@@ -422,18 +422,10 @@ def encode(catalog: Catalog) -> str:
 def decode(document: str) -> Catalog:
     """Read a stored catalog. The error for a damaged one does not repeat its text."""
     try:
-        return _catalog(cast('object', json.loads(document, parse_constant=_finite, parse_float=_finite)))
+        return _catalog(read_json(document))
     except (TypeError, ValueError, RecursionError):
         damaged = IndexStorageError('The stored catalog is damaged')
     raise damaged  # outside the handler, whose error quotes the text
-
-
-def _finite(text: str) -> float:
-    """Python also reads NaN and Infinity, and a number that is too large as infinity."""
-    number = float(text)
-    if not math.isfinite(number):
-        raise ValueError
-    return number
 
 
 def _catalog(value: object) -> Catalog:

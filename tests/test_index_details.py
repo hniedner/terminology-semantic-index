@@ -188,7 +188,7 @@ def test_a_payload_that_is_no_object_is_damage_and_its_text_is_not_shown() -> No
     index = opened(MemoryStore(database))
     build_id = served(index, [record('C1', 'alpha')]).build_id
     rows = database.builds[build_id].rows
-    for damaged in ('SENTINEL', '["SENTINEL"]'):
+    for damaged in ('SENTINEL', '["SENTINEL"]', '{"n": NaN}', '{"n": 1e999}'):
         rows[RecordId('C1', SOURCE)] = replace(rows[RecordId('C1', SOURCE)], payload=damaged)
 
         with pytest.raises(IndexStorageError, match=r'^A stored payload is damaged \(memory://m\)$'):
@@ -493,3 +493,12 @@ def test_a_damaged_catalog_is_reported_with_its_collection(operation: Callable[[
 
     with pytest.raises(IndexStorageError, match=r'^The stored catalog is damaged \(memory://m\)$'):
         _ = operation(SemanticIndex(store))
+
+
+def test_a_build_without_a_model_is_refused_before_any_record_is_read() -> None:
+    unread = iter([record('C1', 'alpha')])
+
+    with pytest.raises(IndexCapabilityError):
+        _ = built(SemanticIndex(MemoryStore(Database('m'))), unread)
+
+    assert len(list(unread)) == 1

@@ -5,10 +5,10 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass
 from itertools import chain
-import json
 from typing import TYPE_CHECKING
 from typing import cast
 
+from .decoding import read_json
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexQueryError
@@ -207,7 +207,7 @@ def _records(store: Store, manifest: Manifest, wanted: list[RecordId]) -> dict[R
 
 def _payload(store: Store, document: str) -> dict[str, object]:
     try:
-        payload = cast('object', json.loads(document))
+        payload = read_json(document)
     except (ValueError, RecursionError):
         payload = None
     if not isinstance(payload, dict):  # outside the handler, whose error quotes the text
