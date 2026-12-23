@@ -17,7 +17,6 @@ from .engine import SemanticIndex
 from .errors import ConfigurationError
 from .errors import IndexStorageError
 from .errors import SemanticIndexError
-from .evaluation_sets import load_questions
 from .evaluation_sets import load_set
 from .fusion import Ranking
 from .opensearch_store import OpenSearchStore
@@ -37,7 +36,6 @@ if TYPE_CHECKING:
 
     from .embeddings import Similarity
     from .evaluation_sets import EvaluationSet
-    from .evaluation_sets import Questions
     from .opensearch_requests import Send
     from .postgres_connection import Connection
     from .reading import Fetch
@@ -81,10 +79,6 @@ class Deployment:
         if self.evaluation is None:
             raise ConfigurationError('evaluation is missing, and this step needs it')
         return _read(self.evaluation, load_set)
-
-    @staticmethod
-    def read_questions(path: pathlib.Path) -> Questions:
-        return _read(path, load_questions)
 
     def load_fetch(self) -> Fetch:
         if self.fetch is None:

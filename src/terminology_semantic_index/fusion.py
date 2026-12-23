@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from .store import Candidates
     from .store import RecordId
 
-__all__ = ['MODES', 'Mode', 'Ranked', 'Ranking', 'Span', 'rank_by_places', 'rank_candidates', 'rank_matches']
+__all__ = ['MODES', 'Mode', 'Ranked', 'Ranking', 'Span', 'rank_candidates', 'rank_matches']
 
 type Mode = Literal['lexical', 'vector', 'hybrid']
 
@@ -136,25 +136,6 @@ def rank_candidates(
             )
         )
     return page
-
-
-def rank_by_places(fields: Candidates, constant: int, limit: int) -> list[RecordId]:
-    """The first records by reciprocal rank fusion: the sum of 1 / (``constant`` + place) over two lists.
-
-    One list orders the records by their best lexical score and one by their best similarity. Records with the same
-    score share the best place, as in 1, 1, 3. A record that is in neither list is left out.
-    """
-    numpy = load_numpy()
-    total = numpy.zeros(len(fields.records), dtype=numpy.float64)
-    for values in (fields.lexical, fields.similarity):
-        there = ~numpy.isnan(values)
-        best = numpy.full(len(total), -numpy.inf, dtype=numpy.float64)
-        numpy.maximum.at(best, fields.record[there], values[there])
-        listed = numpy.isfinite(best)
-        falling = -best[listed]
-        total[listed] += 1 / (constant + 1 + numpy.searchsorted(numpy.sort(falling), falling))
-    total[numpy.equal(total, 0)] = -numpy.inf
-    return [fields.records[index] for index in _best_first(total, Span(0, limit))]
 
 
 def _winners(scores: Array[np.float64], fields: Candidates) -> tuple[Array[np.float64], Array[np.int64]]:

@@ -133,8 +133,7 @@ class _Given(Namespace):
     step: str = ''
     deployment: Path = Path()
     build_id: str = ''
-    questions: Path = Path()
-    final: bool = False
+    to: Path = Path()
     keep: int | None = None
     mode: str = ''
     without_provider: bool = False
@@ -153,16 +152,14 @@ def _parser() -> ArgumentParser:
     }
     for added in parsers.values():
         _ = added.add_argument('deployment', type=Path, help='the deployment file')
-    for name in ('activate', 'rollback', 'discard', 'binding', 'evaluate', 'compare', 'rebuild'):
+    for name in ('activate', 'rollback', 'discard', 'binding', 'evaluate', 'rebuild', 'export'):
         _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')
     check = parsers['check']
     _ = check.add_argument('--mode', choices=MODES, default='lexical', help='the mode that is needed')
     _ = check.add_argument('--without-provider', action='store_true', help='do not load the model')
-    compare = parsers['compare']
-    _ = compare.add_argument(
-        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
+    _ = parsers['export'].add_argument(
+        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
     )
-    _ = compare.add_argument('--final', action='store_true', help='also score the half that was set aside')
     _ = parsers['activate'].add_argument('--keep', type=int, help='how many earlier builds stay for a rollback')
     _ = parsers['build'].add_argument('--sample', action='store_true', help='a sample, which needs no evaluation')
     _add_records(parsers['build'])
@@ -226,9 +223,13 @@ def _evaluate(deployment: Deployment, given: _Given) -> _Result:
     return _Result(report, good=report['passed'] is True)
 
 
-def _compare(deployment: Deployment, given: _Given) -> _Result:
-    questions = deployment.read_questions(given.questions)
-    return _Result(_embedding(deployment).compare(given.build_id, questions, final=given.final))
+def _export(deployment: Deployment, given: _Given) -> _Result:
+    index = _opened(deployment)
+    try:
+        manifest = index.export_vectors(given.build_id, given.to)
+    except OSError as error:
+        raise _CallError(f'{given.to} cannot be written: {error.strerror}') from error
+    return _Result({'folder': str(given.to), 'manifest': manifest.to_dict()})
 
 
 def _rebuild(deployment: Deployment, given: _Given) -> _Result:
@@ -369,10 +370,10 @@ _STEPS: dict[str, tuple[Callable[[Deployment, _Given], _Result], str]] = {
     'build': (_build, 'Build from all sources. The new build is not active.'),
     'binding': (_binding, 'Show what an evaluation set for a build has to name.'),
     'evaluate': (_evaluate, 'Evaluate a build with the set of the deployment.'),
-    'compare': (_compare, 'Compare rankings on a build with your questions.'),
     'activate': (_activate, 'Serve a build from now on.'),
     'rollback': (_rollback, 'Leave the active build, which is named, for the one before it.'),
     'discard': (_discard, 'Delete a build that is neither active nor kept.'),
     'rebuild': (_rebuild, 'Embed the stored records of a build again.'),
+    'export': (_export, 'Write the embedded texts of a build with their vectors into a new folder.'),
     'sample': (_sample, 'Add records to the active sample, and activate it.'),
 }

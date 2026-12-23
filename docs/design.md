@@ -139,6 +139,7 @@ A store implements these operations and nothing else:
 | `counts(build)` | Records, fields and vectors as a search would find them |
 | `read(build, ids)` | The stored records, without the missing ones |
 | `scan(build)` | Every record with its fields in the order of key and source, without words and vectors, for a rebuild |
+| `embedded(build)` | Every field that has a vector, with it, in the same order, for other programs |
 | `exact(build, name, filter)` | Records with a field that equals the name, and the kind of that field |
 | `words(build, words, filter)` | For lexical mode, which needs no NumPy: record, kind and lexical score of the fields that hold a word |
 | `candidates(build, words, vector, filter)` | For vector and hybrid mode, as arrays, not objects: record, kind, lexical score and similarity of every field of the candidate records |
@@ -479,13 +480,14 @@ the index is opened:
 | `rebuild` | build id | Manifest |
 | `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |
 | `evaluate` | build id, evaluation set | Report |
-| `compare` | build id, questions, `final` | Report on other rankings; nothing is stored |
+| `read_vectors` | build id | Every embedded text with its vector |
+| `export_vectors` | build id, a new folder | Manifest |
 | `activate` | build id, keep | Manifest, and the builds that are not yet removed |
 | `rollback` | build id to leave | The same |
 | `discard_build` | build id | Nothing |
 | `load_source` | A path | Source configuration with its profile |
 | `read_pages`, `read_lines` | A source configuration, and the function `fetch`, or a file with its release version and, if known, its retrieval time | Release and records |
-| `load_set`, `load_questions` | A path | Evaluation set, questions |
+| `load_set` | A path | Evaluation set |
 
 **Rollback** names the build to leave, so that a repeated call is harmless:
 
@@ -509,7 +511,7 @@ sample update keeps the earlier of the two times, or none if one is missing.
 `python -P -m terminology_semantic_index` does the same where the command is not on the path; without `-P`, Python itself adds the current directory to the import
 path. The command contains no rules: each step is one call of the public API; `build`, `sample` and `evaluate` first
 read their files or pages with it. It uses only the standard library; vector
-search, an evaluation and a comparison need NumPy.
+search and an evaluation need NumPy.
 
 | Step | Further arguments | Uses | Result |
 | --- | --- | --- | --- |
@@ -523,7 +525,7 @@ search, an evaluation and a comparison need NumPy.
 | `sample` | `--records`, `--release` and `--retrieved` as for `build` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
 | `rebuild` | build id | Connection, provider | The new build with its id |
 | `evaluate` | build id | Connection, provider | The report, also if it did not pass |
-| `compare` | build id, `--questions FILE`, `--final` | Connection, provider | The report on other rankings |
+| `export` | build id, `--to FOLDER` | Connection | The folder and the manifest |
 
 ```toml
 format = 1
@@ -579,7 +581,7 @@ vector_weight = 0.45
 | --- | --- |
 | 0 | Success, also if superseded builds are not yet removed |
 | 1 | An unexpected error |
-| 2 | A wrong call, deployment file, source file, evaluation set or file of questions |
+| 2 | A wrong call, deployment file, source file or evaluation set |
 | 3 | A store that is missing, locked, damaged or of an unsupported schema, or a change that lost the race ten times |
 | 4 | A failure in a function of the operator |
 | 5 | A refusal by a rule, also of a record or page that does not fit, if no build is active, an evaluation did not pass or a mode cannot be served |
