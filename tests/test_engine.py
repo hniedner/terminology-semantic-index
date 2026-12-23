@@ -423,7 +423,7 @@ def test_public_storage_error_does_not_expose_the_file_path(tmp_path: Path) -> N
     _ = path.write_text('not a SQLite database')
     with pytest.raises(IndexStorageError) as rejected:
         _ = ncit_index(tmp_path)
-    assert rejected.value.index_file == path
+    assert rejected.value.location == str(path)
     assert rejected.value.public_message == 'Index storage is unavailable.'
     assert str(path) in str(rejected.value)
     assert str(path) not in rejected.value.public_message
@@ -803,7 +803,7 @@ def test_unknown_stored_field_ordinal_is_a_storage_error(
             _ = store.search('zeta', provider, mode=mode)
         else:
             _ = store.search_build(built.build_id, 'zeta', provider, mode=mode)
-    assert refused.value.index_file == store.db_path
+    assert refused.value.location == str(store.db_path)
 
 
 def test_unknown_stored_field_kind_is_a_storage_error_in_bm25_search(tmp_path: Path) -> None:
@@ -815,7 +815,7 @@ def test_unknown_stored_field_kind_is_a_storage_error_in_bm25_search(tmp_path: P
 
     with pytest.raises(IndexStorageError, match=r'^Stored fields contain an unknown field kind') as refused:
         _ = store.search_build(built.build_id, 'alpha', provider, mode='bm25')
-    assert refused.value.index_file == store.db_path
+    assert refused.value.location == str(store.db_path)
 
 
 @pytest.mark.parametrize(

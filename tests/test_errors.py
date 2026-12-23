@@ -24,7 +24,7 @@ ERRORS: list[tuple[Exception, str, tuple[type[Exception], ...]]] = [
     (errors.IndexEvaluationError('m'), 'evaluation_required', BUILD),
     (errors.IndexStateError('m'), 'build_state', BUILD),
     (errors.NoActiveIndexError('m'), 'no_active_build', (RuntimeError,)),
-    (errors.IndexStorageError('m', index_file=Path('index.sqlite3')), 'storage', (RuntimeError,)),
+    (errors.IndexStorageError('m', location=str(Path('index.sqlite3'))), 'storage', (RuntimeError,)),
     (errors.IndexCapabilityError('m', capability='c'), 'missing_capability', (RuntimeError,)),
     (errors.IndexReleaseError('1', '2'), 'other_release', (RuntimeError,)),
     (errors.IndexCursorError({'s': '1'}, {'s': '2'}, build_id='b'), 'build_replaced', (RuntimeError,)),

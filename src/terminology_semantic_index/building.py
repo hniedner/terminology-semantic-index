@@ -1,0 +1,161 @@
+"""How the records of a build are embedded and written, in batches and outside every transaction."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from dataclasses import replace
+from itertools import batched
+from itertools import chain
+from itertools import islice
+from typing import TYPE_CHECKING
+
+from .catalog import Counts
+from .catalog import Embedding
+from .embeddings import SIMILARITIES
+from .entries import embedded_texts
+from .entries import store_row
+from .errors import IndexBuildError
+from .errors import IndexCompatibilityError
+from .errors import IndexModelRevisionError
+from .errors import IndexStateError
+from .store import Layout
+from .vectors import vector_bytes
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
+    from collections.abc import Iterable
+    from collections.abc import Sequence
+
+    from .catalog import Manifest
+    from .collection import Collection
+    from .embeddings import EmbeddingProvider
+    from .entries import Entry
+    from .store import RecordId
+    from .store import RecordRow
+
+__all__ = ['require_same_model', 'without_repeated_keys', 'write_build']
+
+_BATCH = 64
+# A report of the progress after this many batches.
+_REPORT = 16
+
+
+def embedding_of(provider: EmbeddingProvider, dimensions: int) -> Embedding:
+    """The identity of the provider's model, with the width that its vectors have."""
+    if provider.similarity not in SIMILARITIES:
+        raise IndexCompatibilityError(
+            f'The similarity of a model must be one of: {", ".join(SIMILARITIES)}', code='unknown_similarity'
+        )
+    return Embedding(
+        provider=provider.name,
+        model=provider.model,
+        revision=provider.revision,
+        dimensions=dimensions,
+        similarity=provider.similarity,
+    )
+
+
+def require_same_model(provider: EmbeddingProvider, build_id: str, stored: Embedding) -> str | None:
+    """Refuse a model other than that of the build, and give its revision. A build can have an unknown revision."""
+    runtime = embedding_of(provider, stored.dimensions)
+    if replace(runtime, revision=stored.revision) != stored:
+        raise IndexCompatibilityError(f'Build {build_id} was embedded with another model than that of the provider')
+    if stored.revision not in {None, runtime.revision}:
+        raise IndexModelRevisionError(
+            f'Build {build_id} was embedded with revision {stored.revision} of the model, '
+            f'and the provider has {runtime.revision or "one that it does not know"}'
+        )
+    return runtime.revision
+
+
+def without_repeated_keys(entries: Iterable[Entry]) -> Generator[Entry]:
+    seen: set[RecordId] = set()
+    for entry in entries:
+        if entry.id in seen:
+            raise IndexBuildError(f'Record {entry.id.key!r} of {entry.id.source!r} was supplied twice')
+        seen.add(entry.id)
+        yield entry
+
+
+@dataclass(slots=True)
+class _Writer:
+    """A build while its rows are written, with what it holds so far."""
+
+    collection: Collection
+    provider: EmbeddingProvider
+    manifest: Manifest
+    embedding: Embedding | None = None
+    records: int = 0
+    fields: int = 0
+    vectors: int = 0
+    words_left_out: int = 0
+
+    def add(self, batch: Sequence[Entry]) -> None:
+        texts = [embedded_texts(entry, self.manifest.profile) for entry in batch]
+        vectors = _embed(self.provider, list(chain.from_iterable(texts)))
+        self._begin(embedding_of(self.provider, len(vectors[0])))
+        packed = iter([vector_bytes(vector) for vector in vectors])
+        rows = [self._row(entry, list(islice(packed, len(own)))) for entry, own in zip(batch, texts, strict=True)]
+        self.collection.store.write(self.manifest.build_id, rows)
+        self.records += len(rows)
+        self.fields += sum(len(row.fields) for row in rows)
+        self.vectors += len(vectors)
+
+    def _row(self, entry: Entry, vectors: Sequence[bytes]) -> RecordRow:
+        row, left_out = store_row(entry, self.manifest.profile, vectors)
+        self.words_left_out += left_out
+        return row
+
+    def _begin(self, embedding: Embedding) -> None:
+        """Create the build with the width of the first vectors, and refuse another one after that."""
+        if self.embedding is None:
+            self.embedding = embedding
+            _create(self.collection, self.manifest, embedding)
+        elif self.embedding != embedding:
+            raise IndexCompatibilityError('The model or the width of its vectors changed during the build')
+
+    def finished(self) -> Manifest:
+        return replace(
+            self.manifest,
+            counts=Counts(records=self.records, fields=self.fields, vectors=self.vectors),
+            embedding=self.embedding,
+            words_left_out=self.words_left_out,
+        )
+
+
+def write_build(
+    collection: Collection, provider: EmbeddingProvider, manifest: Manifest, entries: Iterable[Entry]
+) -> Manifest:
+    """Write at least one entry as the rows of a build that the catalog lists as building, and give its final manifest.
+
+    The rows are finished and counted, but the build is not complete before the catalog says so.
+    """
+    writer = _Writer(collection, provider, manifest)
+    for number, batch in enumerate(batched(entries, _BATCH), 1):
+        writer.add(batch)
+        if number % _REPORT == 0:
+            collection.notify('index_embedding_progress', {'build_id': manifest.build_id, 'records': writer.records})
+    collection.store.finish(manifest.build_id)
+    finished = writer.finished()
+    collection.require_rows(finished)
+    return finished
+
+
+def _create(collection: Collection, manifest: Manifest, embedding: Embedding) -> None:
+    layout = Layout(
+        attributes=manifest.profile.attributes, dimensions=embedding.dimensions, similarity=embedding.similarity
+    )
+    collection.store.create(manifest.build_id, layout)
+    # Whoever discarded the build before this moment removed nothing, so the builder has to notice it.
+    build = collection.read().builds.get(manifest.build_id)
+    if build is None or build.state != 'building':
+        raise IndexStateError(f'Build {manifest.build_id} was discarded while it began')
+
+
+def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[Sequence[float]]:
+    vectors = list(provider.embed(texts))
+    if len(vectors) != len(texts):
+        raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
+    if not len(vectors[0]) or len({len(vector) for vector in vectors}) != 1:
+        raise IndexCompatibilityError('Embedding provider returned inconsistent vector dimensions')
+    return vectors

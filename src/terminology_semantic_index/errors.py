@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 from typing import override
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 __all__ = [
     'IndexBuildError',
@@ -94,15 +90,15 @@ class IndexStorageError(SemanticIndexError):
 
     public_message: str = 'Index storage is unavailable.'
 
-    def __init__(self, message: str, *, index_file: Path | None = None) -> None:
+    def __init__(self, message: str, *, location: str | None = None) -> None:
         super().__init__(message)
         # The connection that raises it names the opened file, where the code that found the damage does not know it.
-        self.index_file: Path | None = index_file
+        self.location: str | None = location
 
     @override
     def __str__(self) -> str:
         message = super().__str__()
-        return message if self.index_file is None else f'{message} ({self.index_file})'
+        return message if self.location is None else f'{message} ({self.location})'
 
 
 class IndexCapabilityError(SemanticIndexError):

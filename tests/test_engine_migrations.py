@@ -451,7 +451,7 @@ def test_unusable_stale_lease_reports_the_file_and_leaves_existing_builds(stale_
     before = _contents(store.db_path)
     with pytest.raises(IndexStorageError) as refused:
         _ = store.build(*supplied([_record('replacement')]), HashingEmbeddingProvider(2))
-    assert refused.value.index_file == lease
+    assert refused.value.location == str(lease)
     assert 'unable to open database file' in str(refused.value)
     assert _contents(store.db_path) == before
 

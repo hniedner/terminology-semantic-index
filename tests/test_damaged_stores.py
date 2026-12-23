@@ -83,7 +83,7 @@ def manifests(path: Path) -> list[tuple[object, ...]]:
 
 
 def assert_names(error: IndexStorageError, path: Path) -> None:
-    assert error.index_file == path
+    assert error.location == str(path)
     assert str(path) in str(error)
 
 
