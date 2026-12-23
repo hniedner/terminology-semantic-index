@@ -350,3 +350,9 @@ def test_two_equal_texts_of_one_kind_give_one_hit() -> None:
     page = rank_candidates(fields, {}, EVEN, 'vector', ALL)
 
     assert [(hit.record, hit.kind, hit.vector) for hit in page] == [(A, 1, 1.0), (B, 0, 0.5)]
+
+
+def test_a_weight_of_minus_zero_is_the_same_setting_as_zero() -> None:
+    assert Ranking(lexical_weight=-0.0, vector_weight=1).identity('s') == (
+        Ranking(lexical_weight=0.0, vector_weight=1.0).identity('s')
+    )
