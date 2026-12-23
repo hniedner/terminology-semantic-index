@@ -205,6 +205,15 @@ def test_start_repeated_with_the_same_manifest_changes_nothing() -> None:
     assert start(once, manifest(A)) == once
 
 
+@pytest.mark.parametrize('known', ['counts', 'embedding'])
+def test_start_refuses_a_manifest_that_already_holds_a_result(known: Literal['counts', 'embedding']) -> None:
+    done = finished(manifest(A))
+    begun = replace(manifest(A), counts=done.counts) if known == 'counts' else replace(done, counts=None)
+
+    with refused(IndexBuildError):
+        _ = start(Catalog(), begun)
+
+
 def test_start_refuses_a_listed_build_id_with_another_manifest() -> None:
     with refused(IndexStateError):
         _ = start(building(), manifest(A, started_at='2026-02-02T00:00:00Z'))
@@ -1081,6 +1090,7 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         (('builds', B, 'manifest', 'embedding'), None),
         (('builds', bid(0x20), 'state'), 'complete'),  # it was still building
         (('builds', D, 'state'), 'building'),  # it was complete
+        (('builds', E, 'manifest', 'counts'), {'records': 1, 'fields': 1, 'vectors': 1}),  # discarded while building
     ],
     ids=[
         'kind',
@@ -1096,6 +1106,7 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         'complete-without-embedding',
         'complete-without-both',
         'building-with-counts',
+        'discarded-with-counts-only',
     ],
 )
 def test_a_document_that_contradicts_itself_is_refused(path: Place, value: object) -> None:
