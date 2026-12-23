@@ -583,7 +583,7 @@ class TableProvider(HashingEmbeddingProvider):
     [('probe', [1.0, 0.0, 0.0]), ('void', [1.0, 1.0, 1.0])],
     ids=['zero-field-vector', 'zero-query-vector'],
 )
-def test_a_zero_vector_is_similar_to_nothing_and_the_scores_stay_numbers(
+def test_a_zero_field_vector_scores_nothing_and_a_zero_query_vector_scores_every_record_the_same(
     tmp_path: Path, text: str, expected: list[float]
 ) -> None:
     store = opened(tmp_path)
@@ -622,21 +622,24 @@ def test_a_status_filter_keeps_other_statuses_out_of_names_and_fields(tmp_path: 
     assert ([hit.record.key for hit in hits], total) == (['K2'], 1)
 
 
-def test_a_search_without_a_limit_returns_ten_hits(tmp_path: Path) -> None:
+def test_a_search_without_a_limit_or_mode_returns_the_first_ten_hybrid_hits(tmp_path: Path) -> None:
     store = opened(tmp_path)
     provider = HashingEmbeddingProvider()
     build = store.upsert_records(numbered(11), RELEASE, provider).build_id
 
-    assert len(store.search('alpha', provider)) == 10
-    assert len(store.search_build(build, 'alpha', provider)[0]) == 10
+    expected = store.search_page(PageQuery('alpha', 10, 'hybrid'), provider)[0]
+    assert len(expected) == 10
+    assert store.search('alpha', provider) == expected
+    assert store.search_build(build, 'alpha', provider)[0] == expected
 
 
 def test_every_field_of_a_store_larger_than_one_scan_batch_is_scored(tmp_path: Path) -> None:
     # 256 records are read at a time and 2048 vectors compared at a time. Seventeen fields a record make the first
-    # 256 records hold more than twice 2048 vectors; record 257 is in the second read.
+    # 256 records hold more than twice 2048 vectors. The needles are in the first, middle and last comparison of the
+    # first read, and in the second read.
     def many(number: int) -> SourceRecord:
         synonyms = [f'filler {number} {place}' for place in range(16)]
-        if number in {255, 257}:
+        if number in {0, 150, 255, 257}:
             synonyms[-1] = 'needle'
         fields = (('name', f'name {number}'), *(('synonym', text) for text in synonyms))
         return record(f'K{number:04}', fields=fields)
@@ -645,11 +648,11 @@ def test_every_field_of_a_store_larger_than_one_scan_batch_is_scored(tmp_path: P
     provider = HashingEmbeddingProvider()
     _ = store.upsert_records([many(number) for number in range(258)], RELEASE, provider)
 
-    hits, total, _ = store.search_page(PageQuery('needle', 2, 'hybrid'), provider)
+    hits, total, _ = store.search_page(PageQuery('needle', 4, 'hybrid'), provider)
 
     assert total == 258
     assert [(hit.record.key, hit.matched_on, hit.score_components) for hit in hits] == [
-        (key, 'synonym', {'bm25': 1.0, 'vector': 1.0}) for key in ('K0255', 'K0257')
+        (key, 'synonym', {'bm25': 1.0, 'vector': 1.0}) for key in ('K0000', 'K0150', 'K0255', 'K0257')
     ]
 
 
