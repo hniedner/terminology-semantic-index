@@ -9,7 +9,7 @@ records by words, by meaning, or by both, and every answer names the release tha
 | --- | --- | --- |
 | `SqliteStore(path)` | One file on a local disk | Nothing else |
 | `PostgresStore(connect, schema)` | A schema in PostgreSQL 15 or later with pgvector 0.8 or later | A function of yours that returns a DB-API connection |
-| `OpenSearchStore(send, prefix)` | Indexes in OpenSearch 2.19.0 or later with the k-NN plugin, also on Amazon OpenSearch Service | A function of yours that sends one HTTP request |
+| `OpenSearchStore(send, prefix)` | Indexes in OpenSearch 2.19.0 or later with the k-NN plugin | A function of yours that sends one HTTP request |
 
 Search by words needs no other package. Search by meaning needs NumPy, which the extra `index` installs.
 
@@ -268,8 +268,8 @@ made for read-only storage: see [Run a store safely](operations.md).
 **PostgreSQL:** the primary server, not a replica. The extension `vector` must be installed, and the database must use UTF8. The
 [design page](design.md#postgresql-format-1) lists the rights that a reader and a builder need.
 
-**OpenSearch:** a cluster of your own or a domain of Amazon OpenSearch Service, except with instances that use segment replication (OR1, OR2,
-OM2, OI2). Serverless is not supported. Only the first 1,000 records of a search can be paged. The [design page](design.md#opensearch-format-1) lists the
+**OpenSearch:** tested on single servers of versions 2.19.0 and 3.10.1. Amazon OpenSearch Service has not been tested yet. Its instances
+that use segment replication (OR1, OR2, OM2, OI2) are refused, and Serverless is not supported. Only the first 1,000 records of a search can be paged. The [design page](design.md#opensearch-format-1) lists the
 rights, and what `send` has to do:
 
 ```python
@@ -282,11 +282,14 @@ def send(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
         connection.request(method, path, body, {'Content-Type': 'application/json', 'Authorization': authorization()})
         answer = connection.getresponse()
         return answer.status, answer.read()
+    except http.client.HTTPException as error:  # such as an answer that breaks off
+        raise ConnectionError(type(error).__name__) from None
     finally:
         connection.close()
 ```
 
-`authorization` is yours, and so is a signature that AWS needs instead. An `OSError` means that no answer came. A client that raises other errors has to be wrapped.
+`authorization` is yours, and so is a signature that AWS needs instead. An `OSError` means that no
+complete answer came, and every other error counts as a defect of the function.
 
 ## Checks and errors
 

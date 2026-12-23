@@ -7,35 +7,20 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        part: [opensearch_requests, opensearch_search, opensearch_store-1, opensearch_store-2, opensearch_store-3, opensearch_store-4]
-    services:
-      opensearch:
-        image: docker.io/opensearchproject/opensearch:3.10.1
-        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms3g -Xmx3g }
-        ports: ['9200:9200']
-        options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
+        version: ['2.19.0', '3.10.1']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Mutants
+      - name: Rights
         env:
-          TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
-          PART: ${{ matrix.part }}
+          ADMIN_PASSWORD: For-a-throwaway-Server-7
         run: |
-          set +e
+          docker run -d --name os -p 9200:9200 -e discovery.type=single-node -e OPENSEARCH_INITIAL_ADMIN_PASSWORD="$ADMIN_PASSWORD" -e OPENSEARCH_JAVA_OPTS='-Xms2g -Xmx2g' "docker.io/opensearchproject/opensearch:${{ matrix.version }}" >/dev/null
+          timeout 180 bash -c 'until curl -skf -u "admin:$ADMIN_PASSWORD" https://127.0.0.1:9200/_cluster/health >/dev/null; do sleep 2; done'
           pip install -q uv
-          # A cluster takes 1,000 shards by default, and a mutant that is stopped leaves its indexes.
-          curl -s -X PUT localhost:9200/_cluster/settings -H 'Content-Type: application/json' -d '{"persistent":{"cluster.max_shards_per_node":20000}}'; echo
-          cat probe/mm.toml >> pyproject.toml
-          M="uv run --frozen --with mutmut==3.10.0 mutmut"
-          names() { python3 probe/names.py "$PART"; }
-          date
-          timeout 6600 $M run --max-children 4 $(names) > run.txt 2>&1; echo "exit $?"; date
-          tr '\r' '\n' < run.txt | tail -5 | cut -c1-300
-          $M results > results.txt 2>&1; grep -v ': not checked' results.txt | sed 's/.*: //' | sort | uniq -c
-          grep -E ': (survived|no tests|timeout|suspicious)' results.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
+          uv run --frozen python probe/rights.py https://127.0.0.1:9200

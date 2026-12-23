@@ -166,8 +166,9 @@ def test_no_request_holds_a_wildcard_or_leaves_the_prefix(made: Server, prefix: 
 def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
     made: Server, prefix: str, store: OpenSearchStore
 ) -> None:
-    """An index template of an operator asks for more of both."""
-    settings = {'number_of_shards': 3, 'number_of_replicas': 2}
+    """An index template of an operator asks for more of both, and for things that would change documents and scores."""
+    changing = {'default_pipeline': 'absent', 'final_pipeline': 'absent', 'search.default_pipeline': 'absent'}
+    settings = {'number_of_shards': 3, 'number_of_replicas': 2, 'similarity.default.type': 'boolean', **changing}
     template = {'index_patterns': [f'{prefix}-*'], 'priority': 500, 'template': {'settings': settings}}
     _ = made.ask('PUT', f'/_index_template/{prefix}', template)
     try:
@@ -176,6 +177,8 @@ def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
         index = f'{prefix}-{BUILD}'
         assert made.ask('GET', f'/{index}/_settings')[index]['settings']['index']['number_of_shards'] == '1'
         assert store.counts(BUILD) == COMPLETE
+        [score] = [score for _, _, score in hits(store, 'gamma')]
+        assert 0 < score != 1  # what the similarity `boolean` would give
     finally:
         _ = made.ask('DELETE', f'/_index_template/{prefix}')
 
@@ -467,7 +470,7 @@ def spoiling(made: Server, how: str, only: str = '') -> list[int]:
 @pytest.mark.parametrize(
     ('name', 'how'),
     [(name, 'failed_shard') for name in ('scan', 'exact', 'words', 'candidates', 'total')]
-    + [(name, 'timed_out') for name in ('scan', 'exact', 'words', 'candidates')],
+    + [(name, 'timed_out') for name in ('scan', 'exact', 'words', 'candidates', 'total')],
 )
 def test_a_search_with_a_partial_answer_raises(made: Server, store: OpenSearchStore, name: str, how: str) -> None:
     built(store, SAMPLE)

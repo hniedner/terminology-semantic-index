@@ -25,6 +25,7 @@ podman stop tsi-test-pg
 ```bash
 podman run --detach --rm --name tsi-test-os --publish 127.0.0.1:9200:9200 --env discovery.type=single-node \
   --env DISABLE_SECURITY_PLUGIN=true --env DISABLE_INSTALL_DEMO_CONFIG=true docker.io/opensearchproject/opensearch:3.10.1
+until curl --silent --fail http://127.0.0.1:9200/_cluster/health; do sleep 2; done
 export TSI_TEST_OPENSEARCH=http://tsi:only-for-the-tests@127.0.0.1:9200  # this server checks no password
 uv run --frozen pytest tests/test_opensearch_store.py tests/test_index_opensearch.py
 podman stop tsi-test-os

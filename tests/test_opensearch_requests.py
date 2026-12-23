@@ -28,6 +28,7 @@ import pytest
 
 from store_contract import ALIGNED
 from store_contract import BUILD
+from store_contract import OTHER_BUILD
 from store_contract import READS
 from store_contract import SAMPLE
 from store_contract import cell
@@ -39,6 +40,7 @@ from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
+from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import StoredCatalog
 
@@ -342,15 +344,59 @@ UNFIT: dict[str, tuple[dict[str, Any], str]] = {
 }
 
 
+def begin(store: OpenSearchStore, build: str = BUILD) -> None:
+    """What the engine does before it stores the first record. An earlier attempt may have left a catalog."""
+    if store.catalog_version() is None:
+        _ = store.replace_catalog('first', None)
+    store.create(build, layout())
+
+
 @pytest.mark.parametrize('unfit', UNFIT)
-def test_a_server_that_cannot_hold_a_collection_is_refused_with_the_reason(unfit: str) -> None:
+def test_a_server_that_cannot_hold_an_index_is_refused_with_the_reason(unfit: str) -> None:
     server, reason = UNFIT[unfit]
-    store = store_on(Pretended(**server))
 
     with pytest.raises(IndexCapabilityError, match=reason):
-        _ = store.replace_catalog('first', None)
+        begin(store_on(Pretended(**server)))
 
-    assert store.read_catalog() is None
+
+@pytest.mark.parametrize('arrives', [True, False], ids=['answer-lost', 'request-lost'])
+@pytest.mark.parametrize('unfit', UNFIT)
+def test_a_first_attempt_that_was_cut_off_does_not_hide_that_a_server_is_unfit(unfit: str, arrives: bool) -> None:
+    """At each request in turn."""
+    server, reason = UNFIT[unfit]
+    for number in itertools.count():
+        pretended = Pretended(**server)
+        store, lost = lost_at(pretended, number, arrives=arrives)
+        with pytest.raises((IndexStorageError, IndexCapabilityError)):
+            begin(store)
+
+        with pytest.raises(IndexCapabilityError, match=reason):
+            begin(store_on(pretended), OTHER_BUILD)
+
+        if not lost:
+            break
+
+
+@pytest.mark.parametrize('status', [400, 500])
+def test_both_ways_to_refuse_a_script_name_the_settings(status: int) -> None:
+    pretended = Pretended()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return failure(status, 'exception') if b'"script"' in (body or b'') else pretended.send(method, path, body)
+
+    with pytest.raises(IndexCapabilityError, match='allow_expensive_queries'):
+        begin(OpenSearchStore(send, 'terms'))
+
+
+def test_a_server_that_is_only_busy_is_not_called_unfit() -> None:
+    pretended = Pretended()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        busy = failure(429, 'circuit_breaking_exception')
+        return busy if b'"script"' in (body or b'') else pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError, match='429 circuit_breaking_exception'):
+        begin(OpenSearchStore(send, 'terms'))
 
 
 # A request without an answer, and errors of the caller's function.
@@ -416,6 +462,11 @@ UNUSABLE: dict[str, Answer] = {
     'unauthorized': (401, b'Unauthorized'),
     'unavailable': failure(503, 'cluster_block_exception'),
     'server-error': failure(500, 'null_pointer_exception'),
+    'another-object': (200, b'{"message": "ok"}'),
+    'an-error-with-success': (200, b'{"error": "no upstream"}'),
+    'an-error-of-another-form': (502, b'{"error": {"root_cause": ["bad"]}}'),
+    'not-found-by-a-proxy': (404, b'<html>default backend - 404</html>'),
+    'no-route-in-a-proxy': (404, b'{"message": "no Route matched"}'),
 }
 
 
@@ -488,6 +539,54 @@ def test_a_catalog_that_met_a_lost_connection_is_old_or_new_and_can_be_replaced(
             break
 
 
+def repeating(pretended: Pretended) -> OpenSearchStore:
+    """A store whose requests all reach the server twice, as after an answer that was lost."""
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        _ = pretended.send(method, path, body)
+        return pretended.send(method, path, body)
+
+    return OpenSearchStore(send, 'terms')
+
+
+def test_a_creation_or_replacement_that_reaches_the_server_twice_is_no_conflict() -> None:
+    pretended = Pretended()
+    store = repeating(pretended)
+
+    first = store.replace_catalog('first', None)
+    second = store.replace_catalog('second', first)
+    store.create(BUILD, layout())
+
+    assert store_on(pretended).read_catalog() == StoredCatalog(second, 'second')
+    with pytest.raises(CatalogConflictError):
+        _ = store.replace_catalog('third', first)
+    with pytest.raises(IndexStateError):
+        store.create(BUILD, layout())
+
+
+def test_a_catalog_without_its_alias_is_damage_and_no_lost_race() -> None:
+    pretended = Pretended()
+    version = store_on(pretended).replace_catalog('first', None)
+    pretended.aliases.clear()
+
+    with pytest.raises(IndexStorageError, match='terms-catalog-write'):
+        _ = store_on(pretended).replace_catalog('second', version)
+
+
+@pytest.mark.parametrize('operation', ['_block/write', 'DELETE'])
+def test_a_step_that_the_server_does_not_confirm_raises(operation: str) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        result = pretended.send(method, path, body)
+        return answer(200, {'acknowledged': False}) if operation in f'{method} {path}' else result
+
+    store = OpenSearchStore(send, 'terms')
+    with pytest.raises(IndexStorageError):
+        store.remove(BUILD) if operation == 'DELETE' else store.finish(BUILD)
+
+
 # Bulk requests.
 
 
@@ -525,6 +624,56 @@ def test_a_queue_that_stays_full_ends_in_an_error_after_a_limited_number_of_trie
     assert naps and all(nap > 0 for nap in naps)
     with pytest.raises((IndexStateError, IndexStorageError)):
         store.finish(BUILD)
+
+
+def test_a_request_that_is_refused_as_a_whole_for_lack_of_time_is_sent_again(naps: list[float]) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    refused: list[bytes] = []
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '_bulk' in path and body not in refused:
+            refused.append(body or b'')
+            return failure(429, 'rejected_execution_exception')
+        return pretended.send(method, path, body)
+
+    OpenSearchStore(send, 'terms').write(BUILD, SAMPLE)
+
+    assert refused == pretended.bulks()
+    assert len(naps) == len(refused)
+
+
+@pytest.mark.parametrize('whole', [False, True], ids=['items', 'request'])
+def test_a_full_disk_is_not_waited_for_and_is_named(naps: list[float], whole: bool) -> None:
+    """OpenSearch gives the block of a full disk the status of a full queue."""
+    pretended = Pretended()
+    _ = prepared(pretended)
+    pretended.refuse = lambda _id, _at: (429, 'cluster_block_exception')
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        full = whole and '_bulk' in path
+        return failure(429, 'cluster_block_exception') if full else pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError, match='429 cluster_block_exception') as failed:
+        OpenSearchStore(send, 'terms').write(BUILD, SAMPLE)
+
+    assert (failed.value.code, naps) == ('storage', [])
+
+
+def test_a_second_failure_does_not_hide_the_first(naps: list[float]) -> None:
+    """The store asks whether the build is still there, and the server does not answer that either."""
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '_bulk' in path or naps:
+            return failure(429, 'rejected_execution_exception')
+        return pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError) as failed:
+        OpenSearchStore(send, 'terms').write(BUILD, SAMPLE)
+
+    assert failed.value.code == 'store_overloaded'
 
 
 def test_an_item_that_exists_already_counts_as_written(naps: list[float]) -> None:
