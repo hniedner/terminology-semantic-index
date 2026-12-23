@@ -148,7 +148,7 @@ def read_questions(content: bytes) -> Questions:
     evaluation set, and ``sources`` lists the sources of their records.
     """
     version, sources, queries = _of_format_1(_document(content), 'version', 'sources', 'queries')
-    named = tuple(_text(source, 'A source') for source in _entries(sources, 'sources'))
+    named = tuple(_text(source, 'A name in sources') for source in _entries(sources, 'sources'))
     if len(set(named)) != len(named):
         raise EvaluationSetError('sources names a source twice')
     return Questions(
