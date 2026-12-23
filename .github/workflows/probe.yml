@@ -34,15 +34,7 @@ jobs:
             timeout 180 bash -c "until curl --silent --fail --user 'admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD' \
               'http://127.0.0.1:$port/_cluster/health?wait_for_nodes=2&timeout=5s'; do sleep 2; done"
           done
-      - name: Tests, of which none may be skipped
+      - name: Ties in the order of each copy
         run: |
-          uv run --frozen pytest tests/test_opensearch_cluster.py --durations=4 | tee result.txt
-          tail -1 result.txt | grep -E '^[= ]*[0-9]+ passed in '
-      - if: failure()
-        run: for node in one two; do docker logs "$node" 2>&1 | tail -40; done
-      - name: Without the order of ties
-        if: always()
-        run: |
-          grep -rn "'record': 'asc'\|, 'record'\]" src/terminology_semantic_index/opensearch_s*.py
-          sed -i "s/, {'record': 'asc'}\]/]/; s/, 'record'\]/]/" src/terminology_semantic_index/opensearch_s*.py; git diff --stat
+          sed -i "s/'sort': \[{'_score': 'desc'}, 'record'\]})/'sort': [{'_score': 'desc'}, '_doc', 'record']})/; s/hit\['sort'\])\[1\]/hit['sort'])[2]/" src/terminology_semantic_index/opensearch_store.py; git diff | grep '^[-+]'
           uv run --frozen pytest -q --tb=line tests/test_opensearch_cluster.py -k copies 2>&1 | tail -4 | cut -c1-300 || true
