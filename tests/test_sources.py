@@ -227,6 +227,8 @@ INVALID = {
     'policy-with-nul': (changed('text_policy = "vocab-1"', 'text_policy = "a\\u0000"'), 'text_policy'),
     'pattern-number': (changed('key_pattern = "C[0-9]+"', 'key_pattern = 1'), 'key_pattern'),
     'pattern-invalid': (changed('key_pattern = "C[0-9]+"', 'key_pattern = "C["'), 'key_pattern'),
+    'pattern-too-large': (changed('"C[0-9]+"', '"C{4294967296}"'), 'key_pattern'),
+    'pattern-too-deep': (changed('"C[0-9]+"', f'"{"(" * 5000}C{")" * 5000}"'), 'key_pattern'),
     'text-not-a-list': (HEAD + '\n[text]\nkind = "label"\npath = "label"\n', 'text'),
     'text-a-word': (HEAD.replace('key =', 'text = "label"\nkey ='), 'text'),
     'text-empty': (HEAD.replace('key =', 'text = []\nkey ='), 'text'),
@@ -772,6 +774,20 @@ def test_an_entry_of_a_page_that_is_no_record_is_refused_and_not_left_out(path: 
         pytest.fail('records were given although an entry is none')
 
     assert (refusal.value.code, refusal.value.details['record']) == ('invalid_record', 2)
+
+
+@pytest.mark.parametrize('items', [None, []], ids=['null', 'empty'])
+def test_a_page_whose_list_is_missing_is_refused_by_its_path_also_with_a_step_into_the_list(items: object) -> None:
+    content = json.dumps({'found': {'total': 1, 'items': items}}).encode()
+    source = source_of(changed('"found.items"', '"found.items[]"'))
+
+    with (
+        pytest.raises(IngestError, match=r'found\.items\[\]') as refusal,
+        source.read_pages(RELEASE, lambda _: content),
+    ):
+        pytest.fail('records of an invalid page were given')
+
+    assert refusal.value.code == 'invalid_page'
 
 
 def test_a_line_with_a_list_is_no_record_whatever_the_paths_are() -> None:

@@ -36,8 +36,10 @@ class Path:
     def every(self, document: object) -> list[object]:
         """As ``find``, with None for each entry of the list that has nothing there."""
         value = _follow(document, self.before)
-        if value is None or not self.entries:
+        if not self.entries:
             return [value]
+        if value is None:
+            return []
         return [_follow(entry, self.after) for entry in read_list(value) if self._takes(entry)]
 
     def _takes(self, entry: object) -> bool:

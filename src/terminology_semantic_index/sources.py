@@ -127,7 +127,7 @@ def _pattern(table: Mapping[str, object]) -> re.Pattern[str] | None:
         return None
     try:
         return re.compile(text_of(table, 'key_pattern'))
-    except re.error as error:
+    except (re.error, OverflowError, RecursionError) as error:
         raise ConfigurationError(f'key_pattern is not a regular expression: {error}') from error
 
 

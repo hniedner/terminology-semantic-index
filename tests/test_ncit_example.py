@@ -64,10 +64,12 @@ def test_the_script_follows_no_redirect(script: Any) -> None:
     with HTTPServer(('127.0.0.1', 0), Elsewhere) as server:
         answering = threading.Thread(target=server.serve_forever)
         answering.start()
-        with pytest.raises(HTTPError, match='302'):
-            script.request(f'http://127.0.0.1:{server.server_port}/first')
-        server.shutdown()
-        answering.join()
+        try:
+            with pytest.raises(HTTPError, match='302'):
+                script.request(f'http://127.0.0.1:{server.server_port}/first')
+        finally:
+            server.shutdown()
+            answering.join()
 
     assert asked == ['/first']
 
