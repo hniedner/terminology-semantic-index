@@ -30,14 +30,14 @@ for D, n in ((8, 2000), (16000, 20)):
             true[k] = t
         by = {'_script': {'type': 'number', 'order': 'desc', 'script': {'lang': 'painless', 'source': SOURCE, 'params': {'q': q}}}}
         s, a = send('POST', f'{I}/_search', {'size': 100, 'query': {'exists': {'field': 'vector'}}, 'sort': [by, 'record'], 'collapse': {'field': 'record'}, '_source': False})
-        if s != 200: print('step 1', json.dumps(a)[:900]); break
+        if s != 200: print('step 1', json.dumps([f['reason'].get('caused_by') for f in a['error']['failed_shards']])[:900]); break
         best = {}
         for (r, _), t in true.items(): best[r] = max(t, best.get(r, -math.inf))
         want = sorted((-t, r) for r, t in best.items())[:100]
         got = [(-h['sort'][0], h['sort'][1]) for h in a['hits']['hits']]
         if got != want: bad += 1; example = (got[:2], want[:2])
         s, a = send('POST', f'{I}/_search', {'size': 1000, 'query': {'bool': {'filter': [{'exists': {'field': 'vector'}}, {'terms': {'record': [r for _, r in want]}}]}}, 'sort': ['record', 'kind', by], '_source': False})
-        if s != 200: print('step 2', json.dumps(a)[:900]); break
+        if s != 200: print('step 2', json.dumps([f['reason'].get('caused_by') for f in a['error']['failed_shards']])[:900]); break
         seen += len(a['hits']['hits'])
         if any(h['sort'][2] != true[(h['sort'][0], h['sort'][1])] for h in a['hits']['hits']): bad += 1; example = [(h['sort'], true[(h['sort'][0], h['sort'][1])]) for h in a['hits']['hits']][:2]
     print(D, 'queries', turn + 1, 'fields', seen, 'answers that differ from Python in any bit:', bad, example if bad else '')
