@@ -37,7 +37,8 @@ places:
 
 - **Its own interface** with the read operations it needs, in its own types.
 - **One module** that implements it with this package, and no other import of the package outside the module for
-  operators.
+  operators. Results leave it as the application's own types. It also creates the embedding provider, so
+  removing the index removes the model as well.
 - **One table** that translates the errors of the package into those of the application.
 - **An implementation that is switched off**, chosen by a setting, which answers "not available" instead of failing to
   start.

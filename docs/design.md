@@ -191,7 +191,8 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    are joined by "or", in every store: so a record matches exactly if one of its fields does. In a store whose
    window is "all", the total equals the records that can be paged. A blank query in lexical mode has the total 0.
 6. **Similarity** is the plain cosine or dot product, larger for closer texts. A store converts what its database
-   returns: OpenSearch gives `(2 - d) / 2` for a cosine distance, and pgvector a distance or a negative product. A
+   returns. In OpenSearch the formula depends on the engine and the kind of query, and pgvector returns a distance or a
+   negative product. The conformance suite checks the conversion with known vectors. A
    zero vector has the similarity 0, as today; a store that cannot hold one keeps the field without a vector, and `counts`
    reports such fields separately. For a zero query vector every embedded field has the
    similarity 0. A store whose database refuses such a vector does not send it, and returns the first records by key
@@ -420,9 +421,21 @@ it never claims a later state than was read.
 
 ## Command for operators
 
-`terminology-index <step> deployment.toml` runs one step: `build`, `evaluate`, `activate`, `rollback`, `rebuild`,
-`sample`, `list`, `check` or `discard`. It uses only the standard library and contains no rules: each step is one call of
-the public API, and `rollback` activates the previous build of the catalog.
+`terminology-semantic-index <step> deployment.toml` runs one step. `python -m terminology_semantic_index` does the same
+where the command is not on the path. It uses only the standard library and contains no rules: each step is one
+call of the public API.
+
+| Step | Further arguments | Uses the functions for | Result |
+| --- | --- | --- | --- |
+| `list` | | Connection | All builds with state, releases and reports |
+| `check` | | Connection, and provider if the file names one | The active build and the modes it can serve |
+| `activate` | build id, `--keep N` | Connection | The active build, and builds that are not yet removed |
+| `rollback` | `--keep N` | Connection | The same; activates the build that was active before |
+| `discard` | build id | Connection | The discarded build |
+| `build` | `--sample` for a build that needs no evaluation | All | The new build with its id, for the next steps |
+| `sample` | a file with records as JSON Lines | Connection, provider | The active sample with these records added |
+| `rebuild` | build id | Connection, provider | The new build with its id |
+| `evaluate` | build id | Connection, provider | The report, and whether it passed |
 
 ```toml
 format = 1
@@ -442,6 +455,8 @@ lexical_weight = 0.55
 vector_weight = 0.45
 ```
 
+- **Only what a step needs is imported.** `list`, `activate`, `rollback` and `discard` never import the module of the
+  provider, so they work in an incident in which the model cannot be loaded.
 - **Functions:** a name such as `package.module:function` is imported and called without arguments; it returns the
   provider, the connection function or the request function. The module must be installed. The command does not add
   the current directory to the import path, so a file that lies there cannot become code.
