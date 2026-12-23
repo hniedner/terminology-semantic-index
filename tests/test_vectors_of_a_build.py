@@ -11,6 +11,7 @@ from dataclasses import replace
 import hashlib
 from importlib import import_module
 import json
+import math
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
@@ -357,3 +358,59 @@ def test_of_two_exports_to_one_folder_at_the_same_time_one_writes_it_and_the_oth
     assert [path.name for path in tmp_path.iterdir()] == ['out']
     _, texts, vectors = read_export(tmp_path / 'out')
     assert (len(texts), len(vectors)) == (len(EXPECTED), len(EXPECTED))
+
+
+class Gone(MemoryStore):
+    """The rows of the build are gone when its vectors are asked for, after they were counted."""
+
+    def __init__(self, database: Database, *, listed: bool) -> None:
+        super().__init__(database)
+        self.listed: bool = listed
+
+    @override
+    def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
+        if not self.listed:
+            SemanticIndex(MemoryStore(self._db)).discard_build(build_id)
+        else:
+            MemoryStore(self._db).remove(build_id)
+        return super().embedded(build_id)
+
+
+@pytest.mark.parametrize(('listed', 'error'), [(True, IndexStorageError), (False, IndexStateError)])
+def test_rows_that_vanish_are_damage_if_the_build_is_still_listed(
+    listed: bool, error: type[SemanticIndexError]
+) -> None:
+    database = Database('m')
+    build_id = build_of(database).build_id
+
+    with pytest.raises(SemanticIndexError) as raised:
+        _ = list(SemanticIndex(Gone(database, listed=listed)).read_vectors(build_id))
+
+    assert (type(raised.value), raised.value.code) == (error, error.code)
+
+
+@pytest.mark.parametrize('value', [math.nan, math.inf])
+def test_a_stored_vector_with_a_number_that_is_not_finite_is_damage(value: float) -> None:
+    class Damaged(MemoryStore):
+        @override
+        def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
+            for owner, kind, text, vector in super().embedded(build_id):
+                yield owner, kind, text, np.float32(value).tobytes() + vector[4:]
+
+    database = Database('m')
+    build_id = build_of(database).build_id
+
+    with pytest.raises(IndexStorageError):
+        _ = list(SemanticIndex(Damaged(database)).read_vectors(build_id))
+
+
+def test_an_empty_folder_that_somebody_makes_during_an_export_is_not_replaced(tmp_path: Path) -> None:
+    database = Database('m')
+    build_id = build_of(database).build_id
+    out = tmp_path / 'out'
+    store = Midway(database, out.mkdir)
+
+    with pytest.raises(FileExistsError):
+        _ = SemanticIndex(store).export_vectors(build_id, out)
+
+    assert list(tmp_path.iterdir()) == [out] and list(out.iterdir()) == []
