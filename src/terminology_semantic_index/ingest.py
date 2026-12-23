@@ -174,7 +174,7 @@ def _record_fields(record: SourceRecord) -> _RecordFields:
         'status': record.status,
         'payload': record.payload,
         'source': record.source,
-        'attributes': record.attributes,
+        'attributes': dict(record.attributes),
     }
 
 

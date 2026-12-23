@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from types import MappingProxyType
 from typing import cast
 
 import pytest
@@ -189,3 +190,10 @@ def test_a_text_in_place_of_the_values_of_an_attribute_is_refused_and_not_split(
 
     with pytest.raises(IngestError, match='status'), reconcile_pages(RELEASE, lambda _: page):
         pytest.fail('the page was accepted')
+
+
+def test_a_mapping_that_cannot_be_changed_is_taken_for_the_attributes() -> None:
+    page = SourcePage(RELEASE, (replace(FIRST, attributes=MappingProxyType({'status': ('live',)})),), 1)
+
+    with reconcile_pages(RELEASE, lambda _: page) as found:
+        assert [dict(record.attributes) for record in found] == [{'status': ('live',)}]
