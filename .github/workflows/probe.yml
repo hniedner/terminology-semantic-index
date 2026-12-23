@@ -7,33 +7,24 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        part: [one]
-        version: ['3.10.1']
+        version: ['2.19.0', '3.10.1']
     services:
       opensearch:
         image: docker.io/opensearchproject/opensearch:${{ matrix.version }}
-        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms3g -Xmx3g }
+        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms2g -Xmx2g }
         ports: ['9200:9200']
         options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Mutants
+      - name: Tests
         env:
           TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
-          PART: ${{ matrix.part }}
         run: |
-          set +e
           pip install -q uv
-          # A cluster takes 1,000 shards by default, and a mutant that is stopped leaves its indexes.
-          curl -s -X PUT localhost:9200/_cluster/settings -H 'Content-Type: application/json' -d '{"persistent":{"cluster.max_shards_per_node":20000}}'; echo
-          cat probe/mm.toml >> pyproject.toml
-          M="uv run --frozen --with mutmut==3.10.0 mutmut"
-          N='terminology_semantic_index.opensearch_requests.x__parsed__mutmut_17'
-          echo 'debug = true' >> pyproject.toml
-          date; $M run --max-children 1 "$N" > run.txt 2>&1; date; tr '\r' '\n' < run.txt | grep -vE "^\s*$|Generating|⠋|⠙" | tail -90 | cut -c1-400
+          uv run --frozen --with pytest-xdist pytest -q -n 4 --tb=short --durations=12 $(cat probe/files) 2>&1 | tail -150 | cut -c1-500
