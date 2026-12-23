@@ -81,14 +81,14 @@ def require_same_model(provider: EmbeddingProvider, build_id: str, stored: Embed
         raise IndexCompatibilityError(
             f'Build {build_id} was embedded with another model than that of the provider: {named}',
             build_id=build_id,
-            differs=differs,
+            differences=differs,
         )
     if stored.revision not in {None, runtime.revision}:
         raise IndexModelRevisionError(
             f'Build {build_id} was embedded with revision {stored.revision} of the model, '
             f'and the provider has {runtime.revision or "one that it does not know"}',
             build_id=build_id,
-            differs=differs,
+            differences=differs,
         )
     return runtime.revision
 

@@ -16,7 +16,8 @@ if TYPE_CHECKING:
 
 # SQLite result codes of the database file itself. Other codes (SQL usage, constraints) are bugs, except a missing
 # table: the engine creates every table it reads, so only damage removes one.
-_LOCKED = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED})
+# PROTOCOL means that a lock in the shared memory of the log was not to be had for seconds.
+_LOCKED = frozenset({sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_PROTOCOL})
 _STORAGE_ERROR_CODES = _LOCKED | frozenset(
     {
         sqlite3.SQLITE_IOERR,

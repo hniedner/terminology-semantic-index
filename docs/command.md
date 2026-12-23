@@ -101,5 +101,5 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
 - **5 with a result** means that the step was done and the result is not good enough: the evaluation did not pass, or the mode of
   `check` cannot be served.
 - **The `code` of the error** says more than the exit code. A lock (`store_locked`) and an unsupported schema
-  (`unsupported_schema`) both end with 3, and only the first is worth another try.
+  (`unsupported_format`) both end with 3, and only the first is worth another try.
 - **An interrupted `build`** leaves no build that is served. Repeat it.

@@ -323,7 +323,7 @@ def test_a_refused_model_is_named_with_the_build_and_what_differs(
     with pytest.raises(SemanticIndexError, match=rf'^Build {build_id} .*{message}') as refused:
         _ = opened(store, model).verify_active()
 
-    assert refused.value.details == {'build_id': build_id, 'differs': differs}
+    assert refused.value.details == {'build_id': build_id, 'differences': differs}
 
 
 class OneCursor(MemoryStore):
