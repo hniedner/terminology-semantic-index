@@ -74,6 +74,7 @@ used as they are, like the arguments of the same name in Python.
 | `activate` | build id, `--keep N` | The active build, and builds that are not yet removed |
 | `rollback` | build id of the build to leave | The same |
 | `discard` | build id | `null` |
+| `export` | build id, `--to FOLDER` | The folder with [the embedded texts and their vectors](index.md#vectors-for-other-programs), and the manifest |
 | `rebuild` | build id | The new build, with the same records and the model of the file |
 | `sample` | the records as below | The sample, which is active |
 
