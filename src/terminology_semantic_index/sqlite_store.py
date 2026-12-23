@@ -54,8 +54,9 @@ _PATIENCE = 60.0
 # Processes that create the same file at once can disturb each other, but one of them always comes through.
 _ATTEMPTS = 20
 
-# `build` is the number of a build in this file, which is never used again. Every table and index starts with it or can
-# be found by it, so that the rows of other builds cost nothing, and a removal finds the rows of a damaged build.
+# Numbers of builds and records are never used again, so rows that a lost one left are in nobody's way. `build` is the
+# number of a build in this file. Every table and index starts with it or can be found by it, so that the rows of other
+# builds cost nothing, and a removal finds the rows of a damaged build.
 _SCHEMA = (
     (
         'CREATE TABLE catalog (one INTEGER PRIMARY KEY CHECK (one = 1), collection TEXT NOT NULL, '
@@ -66,7 +67,7 @@ _SCHEMA = (
         "dimensions INTEGER NOT NULL, similarity TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', totals TEXT) STRICT"
     ),
     (
-        'CREATE TABLE records (id INTEGER PRIMARY KEY, build INTEGER NOT NULL, key TEXT NOT NULL, '
+        'CREATE TABLE records (id INTEGER PRIMARY KEY AUTOINCREMENT, build INTEGER NOT NULL, key TEXT NOT NULL, '
         'source TEXT NOT NULL, payload TEXT NOT NULL) STRICT'
     ),
     'CREATE UNIQUE INDEX records_identity ON records(build, key, source)',

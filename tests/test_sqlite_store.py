@@ -1153,6 +1153,15 @@ def test_a_new_build_never_takes_over_rows_that_a_lost_build_left(tmp_path: Path
     assert [row.id.key for row in store.scan(OTHER_BUILD)] == ['N1']
 
 
+def test_a_damaged_build_does_not_stop_the_next_one(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    execute(store.path, 'DELETE FROM records')
+
+    built(store, SAMPLE, OTHER_BUILD)
+
+    assert store.counts(OTHER_BUILD) == Counts(records=2, fields=3, vectors=2)
+
+
 def test_removing_a_damaged_build_leaves_nothing_in_the_way_of_the_next(tmp_path: Path) -> None:
     store = stored_store(tmp_path)
     execute(store.path, 'DELETE FROM records')
