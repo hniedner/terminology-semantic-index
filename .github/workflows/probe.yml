@@ -27,9 +27,4 @@ jobs:
           TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
         run: |
           pip install -q uv
-          sed -i "s/, 'filter': \[\], 'char_filter': \[\]//" src/terminology_semantic_index/opensearch_store.py; git diff --stat -- src
-          uv run --frozen pytest -q tests/test_opensearch_store.py -k one_primary_shard 2>&1 | grep -E "^E  |^FAILED|passed|failed" | cut -c1-200
-          git checkout -q -- src; sed -i "s/, 'similarity': 'BM25'//" src/terminology_semantic_index/opensearch_store.py; git diff --stat -- src
-          uv run --frozen pytest -q tests/test_opensearch_store.py -k one_primary_shard 2>&1 | grep -E "^E  |^FAILED|passed|failed" | cut -c1-200
-          git checkout -q -- src; sed -i "/_pipeline': '_none'/d" src/terminology_semantic_index/opensearch_store.py; git diff --stat -- src
-          uv run --frozen pytest -q tests/test_opensearch_store.py -k one_primary_shard 2>&1 | grep -E "^E  |^FAILED|passed|failed" | cut -c1-200
+          uv run --frozen --with pytest-xdist pytest -q -n 4 --tb=short --durations=12 $(cat probe/files) 2>&1 | tail -150 | cut -c1-500
