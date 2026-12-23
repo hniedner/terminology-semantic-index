@@ -28,13 +28,13 @@ from .postgres_connection import WRITE
 from .postgres_connection import transaction
 from .postgres_scan import Part
 from .postgres_scan import scan
-from .records import is_build_id
 from .store import BuildGoneError
 from .store import CatalogConflictError
 from .store import FieldRow
 from .store import RecordId
 from .store import RecordRow
 from .store import StoredCatalog
+from .store import is_build_id
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

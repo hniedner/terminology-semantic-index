@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING
 
 from .errors import IndexCapabilityError
 from .errors import IndexStorageError
-from .storage import is_from_caller
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -48,13 +47,8 @@ _UNDECODABLE = 'The store holds text that is not valid UTF-8'
 
 
 def _storage_failure(error: sqlite3.Error) -> str | None:
-    """What a database error says about the store, or nothing if it is a bug or not about this store."""
-    if is_from_caller(error):
-        return None
-    return _failure_message(error, str(error))
-
-
-def _failure_message(error: sqlite3.Error, message: str) -> str | None:
+    """What a database error says about the store, or nothing if it is a bug."""
+    message = str(error)
     # The primary result code is the low byte; the rest names the sub-case.
     # An error of the module itself has none, such as a value it cannot bind or a text it cannot decode.
     if (getattr(error, 'sqlite_errorcode', None) or 0) & 0xFF in _STORAGE_ERROR_CODES:

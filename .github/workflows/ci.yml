@@ -242,47 +242,35 @@ jobs:
           from importlib.metadata import distributions
           from pathlib import Path
           import terminology_semantic_index
-          from terminology_semantic_index.index import LocalIndex
-          from terminology_semantic_index.ncit import PROFILE, production_set
+          import terminology_semantic_index.engine
+          import terminology_semantic_index.postgres_store
+          import terminology_semantic_index.sqlite_store
 
           where = Path(terminology_semantic_index.__file__)
           assert 'site-packages' in where.parts, where
           assert {item.metadata['Name'] for item in distributions()} == {'terminology-semantic-index'}
-          assert LocalIndex(Path('empty-index'), profile=PROFILE).get_active_manifest() is None
-          assert production_set().version == 'ncit-26.11e-sapbert-v1'
           EOF
-      - name: Reproduce the recorded BM25 evaluation without NumPy
+      - name: Reproduce the recorded word search without NumPy
         working-directory: ${{ runner.temp }}
         run: |
-          own/bin/python -I - "$GITHUB_WORKSPACE/tests/fixtures/evaluation" <<'EOF'
-          import gzip
+          own/bin/python -I - "$GITHUB_WORKSPACE/tests" <<'EOF'
           from importlib.util import find_spec
-          import json
           from pathlib import Path
           import sys
 
-          from terminology_semantic_index.embeddings import HashingEmbeddingProvider
-          from terminology_semantic_index.evaluation import EvaluationOptions, evaluate_retrieval
-          from terminology_semantic_index.evaluation_sets import load_set
-          from terminology_semantic_index.index import LocalIndex
-          from terminology_semantic_index.ingest import SourceRelease
-          from terminology_semantic_index.ncit import PROFILE, Concept
+          sys.path.append(sys.argv[1])
+          from recorded_sample import SAMPLE, RecordedModel, recorded_build
+          from terminology_semantic_index.engine import SemanticIndex
+          from terminology_semantic_index.sqlite_store import SqliteStore
 
           assert find_spec('numpy') is None, 'NumPy is installed beside the base wheel'
-          fixtures = Path(sys.argv[1])
-          recorded = json.loads(gzip.decompress((fixtures / 'recorded-sample.json.gz').read_bytes()))
-          judgments = load_set(fixtures / 'test-only-v1.json')
-          provider = HashingEmbeddingProvider()
-          index = LocalIndex(Path('bm25-index'), profile=PROFILE)
-          concepts = [Concept(**row) for row in recorded['records']]
-          release = SourceRelease(concepts[0].terminology, concepts[0].release_version)
-          records = [concept.to_record() for concept in concepts]
-          build = index.build(records, release, provider, build_kind='production')
-          options = EvaluationOptions(('bm25',), build_id=build.build_id)
-          [result] = evaluate_retrieval(index, provider, judgments.queries, options=options)
-          [expected] = [row for row in recorded['report']['results'] if row['mode'] == 'bm25']
-          assert expected['per_query'], 'The recorded report holds no BM25 judgments'
-          assert result.to_dict() == expected, result.to_dict()
+          index = SemanticIndex(SqliteStore(Path('words.sqlite3')), RecordedModel())
+          build = recorded_build(index)
+          [expected] = [row for row in SAMPLE['report']['results'] if row['mode'] == 'bm25']
+          assert expected['per_query'], 'The recorded report holds no word search'
+          for asked in expected['per_query']:
+              page = index.search_build(build.build_id, asked['query'], mode='lexical')
+              assert [hit.record.key for hit in page.hits] == asked['ranked_codes'], asked
           EOF
 
   # Builds the sdist, and the wheel from that sdist, as a release does, and uploads both. A release publishes these

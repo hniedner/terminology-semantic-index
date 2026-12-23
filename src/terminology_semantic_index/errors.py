@@ -10,7 +10,6 @@ __all__ = [
     'IndexCompatibilityError',
     'IndexCursorError',
     'IndexEvaluationError',
-    'IndexIdentityError',
     'IndexModelRevisionError',
     'IndexQueryError',
     'IndexReleaseError',
@@ -58,12 +57,6 @@ class IndexCompatibilityError(SemanticIndexError):
     """A schema, release or embedding space is incompatible."""
 
     code: str = 'incompatible'
-
-
-class IndexIdentityError(IndexCompatibilityError):
-    """A serving snapshot or its records have an incompatible identity."""
-
-    code: str = 'identity_mismatch'
 
 
 class IndexModelRevisionError(IndexCompatibilityError):
@@ -121,28 +114,25 @@ class IndexCapabilityError(SemanticIndexError):
 
 
 class IndexReleaseError(SemanticIndexError):
-    """The index does not hold the requested release. Several sources are named by a mapping to their versions."""
+    """The index does not hold the requested release. Both are given as the versions of the sources."""
 
     code: str = 'other_release'
 
-    def __init__(self, requested: str | dict[str, str], served: str | dict[str, str]) -> None:
-        super().__init__('The index holds another release. Rebuild it for the requested release.')
-        self.details: dict[str, object] = {
-            'requested': requested,
-            'served': [served] if isinstance(served, str) else served,
-            'source': 'index',
-        }
+    def __init__(self, requested: dict[str, str], served: dict[str, str]) -> None:
+        super().__init__(
+            'The index holds another release. Rebuild it for the requested release.', requested=requested, served=served
+        )
 
 
 class IndexCursorError(SemanticIndexError):
-    """The build that a page belongs to is no longer served. Several sources are named as in IndexReleaseError."""
+    """The build that a page belongs to is no longer served. Sources are named as in IndexReleaseError."""
 
     code: str = 'build_replaced'
 
-    def __init__(
-        self, requested: str | dict[str, str], served: str | dict[str, str], *, build_id: str | None = None
-    ) -> None:
-        super().__init__('The active index build changed. Restart the search against the active build.')
-        self.details: dict[str, object] = {'requested': requested, 'served': served}
-        if build_id is not None:
-            self.details['build_id'] = build_id
+    def __init__(self, requested: dict[str, str], served: dict[str, str], *, build_id: str) -> None:
+        super().__init__(
+            'The active index build changed. Restart the search against the active build.',
+            requested=requested,
+            served=served,
+            build_id=build_id,
+        )

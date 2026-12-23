@@ -1,19 +1,19 @@
 # Run a store safely
 
-This page is for the operator of a service that builds or serves a store. The recommended setup has
+This page is for the operator of a service that builds or serves a store in SQLite. The recommended setup has
 two places: a store that is built on writable storage, and a copy that is served from read-only
-storage. File names here are the ones of the NCIt profile.
+storage. The file is called `index.sqlite3` here; the application chooses the name.
 
 ## Publish a store
 
 1. **Build:** run the build with `umask 077`. Build, evaluate and activate in the build store, and
-   note the `build_id` that `activate` returns.
+   note the build id in the manifest that `activate` returns.
 2. **Copy** the store into a new, empty directory with the Python that runs the package:
 
     ```bash
     umask 077
     mkdir /release/new
-    python -m sqlite3 /build/nci_si.sqlite3 "VACUUM INTO '/release/new/nci_si.sqlite3'"
+    python -m sqlite3 /build/index.sqlite3 "VACUUM INTO '/release/new/index.sqlite3'"
     ```
 
     If the command fails or is stopped, delete the new directory and start again. With an SQLite
@@ -24,15 +24,16 @@ storage. File names here are the ones of the NCIt profile.
 
     ```python
     from pathlib import Path
-    from terminology_semantic_index.index import LocalIndex
-    from terminology_semantic_index.ncit import PROFILE
+    from terminology_semantic_index.engine import SemanticIndex
+    from terminology_semantic_index.sqlite_store import SqliteStore
 
-    print(LocalIndex(Path('/release/new'), profile=PROFILE).verify_active(provider).build_id)
+    index = SemanticIndex(SqliteStore(Path('/release/new/index.sqlite3')), provider)
+    print(index.verify_active().manifest.build_id)
     ```
 
     If this fails or prints another id, delete the new directory, correct the path and start again.
 
-4. **Record** the SHA-256 of the copy (`sha256sum /release/new/nci_si.sqlite3`), and keep it where
+4. **Record** the SHA-256 of the copy (`sha256sum /release/new/index.sqlite3`), and keep it where
    nobody who can change the copy can change it.
 5. **Serve:** put the file into a new, empty directory on the server. The service account needs
    read permission on the file, and read and search permission (`r-x`) on the directory. It must
@@ -52,8 +53,8 @@ directory:
 
 ```bash
 cd /build2 &&
-python -m sqlite3 nci_si.sqlite3 "PRAGMA journal_mode = WAL" &&
-python -m sqlite3 nci_si.sqlite3 "PRAGMA journal_mode"
+python -m sqlite3 index.sqlite3 "PRAGMA journal_mode = WAL" &&
+python -m sqlite3 index.sqlite3 "PRAGMA journal_mode"
 ```
 
 Both must print `('wal',)`, and the directory must hold no other database: with a wrong file name,
@@ -79,15 +80,14 @@ the commands create an empty database and report no error. Then check the store 
   could not be opened.
 - **The check in step 3 is needed:** if the path of the build store is wrong, the copy command
   creates an empty file there, copies it and reports no error.
-- **The copy is only for searches.** On read-only storage, `build`, `rebuild`, `upsert_records` and
-  `activate` raise `IndexStorageError`. Change the build store and publish again.
+- **The copy is only for searches.** On read-only storage, every change raises `IndexStorageError`. Change the
+  build store and publish again.
 
 ## Who can change the results
 
 Whoever can write the store file or its directory controls the search results and the evaluation
-gate. In our test, a changed manifest let a build that was never evaluated be activated, and a
-changed record was served. The [stored checks](index.md#stored-checks) find builds that were mixed
-up and rows that were lost, not a deliberate change. For that, compare the SHA-256 before each
+gate: a changed catalog can admit a build that was never evaluated, and a
+changed record is served. The [checks](index.md#checks-and-errors) find rows that were lost, not a deliberate change. For that, compare the SHA-256 before each
 start, and give write permission to the build process only.
 
 The files get their permissions from the umask of the process: with `077`, only the account that
@@ -98,30 +98,32 @@ not encrypt the store.
 
 | Need | What to plan |
 | --- | --- |
-| Disk of the build store | More than four times the size of one build. The file grows to three builds (active, previous, new), plus one for each completed build that was not activated; the next activation removes those. It does not shrink, and during an activation the `-wal` file took the size of one more. This is a measurement with five builds of the same 5,000 records and no other reader, not a limit: while a search or another reader stays open, the `-wal` file keeps growing, in a test to many times the size of a build. Leave room, watch its size, and serve searches from the copy. |
+| Disk of the build store | More than four times the size of one build. The file grows to three builds (active, previous, new), plus one for each completed build that was not activated, and one for each further build that `activate` is asked to keep. It does not shrink. While a build is removed, the `-wal` file can take the size of one more, and it keeps growing while a search or another reader stays open. Leave room, watch its size, and serve searches from the copy. One build of 214,000 records with 909,000 vectors of 768 numbers takes 3.4 GB. |
 | Disk for the copy | The size of all builds in the store, usually two. |
-| Temporary space to serve | A search whose words match very many fields writes temporary files. Measured: up to 10 MB for one search that matched all 927,000 fields of a synthetic store. Searches that run at the same time add up. |
-| Temporary space to build and copy | Creating a store, every build and sample update, and the copy command need a temporary directory; 1 MB was enough to copy a store of 280 MB. `rebuild` and `reconcile_pages` write all their records to a temporary file. |
+| Temporary space to serve | SQLite may write temporary files for a search whose words match very many texts. Plan some 10 MB for each search that runs at the same time. |
+| Temporary space to build and copy | Builds and the copy command need a temporary directory. `rebuild`, `upsert_records` and `reconcile_pages` write all their records with their texts to a temporary file. |
 
 **Temporary directory:** set `TMPDIR` to a writable directory before the process starts. SQLite and
 Python both use it. On a read-only root file system, mount a small writable volume for it.
 
 - [SQLite](https://sqlite.org/tempfiles.html#temporary_file_storage_locations) takes the first
   writable directory of `SQLITE_TMPDIR`, `TMPDIR`, `/var/tmp`, `/usr/tmp`, `/tmp` and the current
-  directory. If there is none, large searches, every build and sample update, and the first opening
-  of a new store raise `IndexStorageError` with `disk I/O error`, and the copy command fails with
-  the same message. Small searches and activation still work.
-- [Python](https://docs.python.org/3/library/tempfile.html#tempfile.gettempdir), for `rebuild` and
-  `reconcile_pages`, takes `TMPDIR`, `TEMP`, `TMP`, `/tmp`, `/var/tmp`, `/usr/tmp` and the current
+  directory. If it needs one and there is none, the operation raises `IndexStorageError`, and the copy command
+  fails.
+- [Python](https://docs.python.org/3/library/tempfile.html#tempfile.gettempdir), for `rebuild`,
+  `upsert_records` and `reconcile_pages`, takes `TMPDIR`, `TEMP`, `TMP`, `/tmp`, `/var/tmp`, `/usr/tmp` and the current
   directory. If there is none, they raise `FileNotFoundError`.
 
 **Full disk:** a build stops with `IndexStorageError` and `database or disk is full`. The active
 build is not lost, but searches in the build store can fail too until there is space, because SQLite
-may have to create its `-shm` file. The unfinished build keeps its space until the next build or
-`rebuild` removes it, which can itself fail while the disk is full. Add space and build again. Empty
-files named `build-<id>.sqlite3` can stay; delete them when no build is running.
+may have to create its `-shm` file. The unfinished build is removed at once if that is possible, and otherwise by the next
+build or activation; the event `index_build_removal_pending` says so. Add space and build again.
 
-**Locks:** a write that finds the store locked by another connection waits 5 seconds, then raises
+**A process that is killed** during a build leaves its unfinished build and a file named `index.sqlite3.<build id>.lease`.
+The next build removes both. A process that is killed just before it lists its build can leave an empty file of this kind;
+delete it when no build is running.
+
+**Locks:** a write that finds the store locked by another connection waits 60 seconds, then raises
 `IndexStorageError` with `database is locked`. Repeat it later. In WAL mode searches do not wait for
 a writer.
 
@@ -134,8 +136,8 @@ python -c "import sqlite3; print(sqlite3.sqlite_version)"
 ```
 
 - **Minimum:** 3.37.2. An older version is refused when a store is opened.
-- **Tested:** the engine's tests pass with 3.37.2, 3.40.0 (Python 3.14 of Amazon Linux 2023), 3.46.1
-  (the `python:3.14-slim` image), 3.53.1 and 3.55.0. The CI job `tests` prints its version.
+- **Tested:** the tests of the store pass with 3.37.2 and 3.40.0 (Python 3.14 of Amazon Linux 2023), and in CI with the
+  version that the job `tests` prints.
 - **WAL-reset bug:** SQLite describes [a rare bug](https://sqlite.org/wal.html#the_wal_reset_bug)
   that can damage a database in WAL mode when two connections write or run a checkpoint at the same
   instant. It affects 3.7.0 to 3.51.2. It is fixed in 3.51.3 and later, and in 3.44.6 and 3.50.7.
@@ -145,14 +147,3 @@ python -c "import sqlite3; print(sqlite3.sqlite_version)"
   from one process and one thread at a time, and do not serve searches from it.
 
 Not tested: network file systems, also for the read-only copy, and Windows.
-
-## Limits on records
-
-SQLite versions differ in how they read these values, so the package does not support them:
-
-- **NUL characters** (`\0`) in a record key, a source or a version: a build refuses them with
-  `IndexBuildError`.
-- **Payloads nested deeper than 1,000 levels**, counting the payload itself as the first: the build
-  accepts them, and activation can then refuse it with `IndexStateError`. Python 3.12 and 3.13 refuse
-  much deeper ones, such as 20,000 levels, during the build with `RecursionError`. 3.40.0 accepts up to
-  2,000 levels, the other three versions 1,000.

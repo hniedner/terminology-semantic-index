@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from typing import TypeGuard
 from typing import cast
 
-from .ranking import require_bounded
+from .searching import MAX_QUERY_LENGTH
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -76,7 +76,8 @@ class GoldQuery:
     category: str = 'furnished'
 
     def __post_init__(self) -> None:
-        require_bounded(_text(self.query, 'query').strip())
+        if len(_text(self.query, 'query').strip()) > MAX_QUERY_LENGTH:
+            raise ValueError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
         _ = _distinct_codes(self.expected_codes)
         _ = _text(self.category, 'category')
 

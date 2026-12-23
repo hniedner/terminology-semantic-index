@@ -3,6 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 import re
 import tomllib
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,3 +36,15 @@ def test_pages_build_uses_the_same_address_as_the_distribution_and_a_real_overvi
     assert site['site_dir'] == 'site'
     assert site['nav'] == [{'Overview': 'index.md'}, {'Operations': 'operations.md'}, {'Adoption': 'adopting.md'}]
     assert (ROOT / site['docs_dir'] / 'index.md').is_file()
+
+
+def test_the_example_of_the_overview_prints_what_it_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    overview = (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8')
+    (example, said) = re.findall(r'^```python\n(.*?)^```\n\nIt prints `(.*?)`', overview, re.MULTILINE | re.DOTALL)[0]
+    monkeypatch.chdir(tmp_path)
+
+    exec(compile(example, 'docs/index.md', 'exec'), {})  # noqa: S102 - our own page
+
+    assert capsys.readouterr().out == f'{said}\n'

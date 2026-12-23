@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
 from functools import partial
+import gzip
 import math
 import multiprocessing
 import os
@@ -40,15 +41,11 @@ from store_contract import layout
 from store_contract import pack
 from store_contract import record
 from store_contract import table
-from stores import ncit_index
 from terminology_semantic_index.catalog import Counts
-from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
-from terminology_semantic_index.ingest import SourceRecord
-from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import CatalogConflictError
@@ -172,11 +169,11 @@ def test_a_file_without_tables_is_a_missing_collection_that_the_first_catalog_cr
 
 
 def older_store(directory: Path) -> Path:
-    """A store of schema 6, as the engine before this one writes it."""
-    index = ncit_index(directory / 'old')
-    records = [SourceRecord('C1', (('name', 'alpha'),))]
-    _ = index.build(records, SourceRelease('demo', '1'), HashingEmbeddingProvider(16))
-    return index.db_path
+    """The file that the original code wrote, of schema 6."""
+    path = directory / 'old.sqlite3'
+    recorded = Path(__file__).parent / 'fixtures' / 'engine' / 'schema6.sqlite3.gz'
+    _ = path.write_bytes(gzip.decompress(recorded.read_bytes()))
+    return path
 
 
 def newer_store(directory: Path) -> Path:

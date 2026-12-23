@@ -9,10 +9,9 @@ import sys
 from typing import TYPE_CHECKING
 from typing import cast
 
+from .arrays import load_numpy
+from .errors import IndexCompatibilityError
 from .errors import IndexStorageError
-from .ranking import load_numpy
-from .scoring import cosines
-from .scoring import unit_query
 from .store import Candidates
 from .store import RecordId
 
@@ -23,11 +22,13 @@ if TYPE_CHECKING:
 
     import numpy as np
 
-    from .ranking import Array
+    from .arrays import Array
 
 __all__ = ['NO_SLOT', 'Selection', 'scan']
 
 _ROWS = 256
+# Vectors of which the lengths are computed at once.
+_CHUNK = 2048
 # The slot of a field that has no vector.
 NO_SLOT = -1
 _PLAIN = [('record', 'i8'), ('field', 'i8'), ('kind', 'i1')]
@@ -144,7 +145,7 @@ def _compare(selection: Selection, places: _Places, plain: int, query: Array[np.
         starts=numpy.zeros(len(places.numbers), dtype=numpy.int64),
         sizes=numpy.zeros(len(places.numbers), dtype=numpy.int64),
     )
-    compared = unit_query(query) if similarity == 'cosine' else query
+    compared = _unit(query) if similarity == 'cosine' else query
     start = 0
     for numbers, kinds, blobs in _batches(selection.rows(f'SELECT v.record, v.kinds, v.vector {joined}'), len(query)):
         place = places.of(_whole(numbers))
@@ -163,7 +164,7 @@ def _compare(selection: Selection, places: _Places, plain: int, query: Array[np.
 
 def _similarities(blobs: bytes, query: Array[np.float32], similarity: str) -> Array[np.float32]:
     if similarity == 'cosine':
-        return cosines(blobs, query)
+        return _cosines(blobs, query)
     numpy = load_numpy()
     matrix = numpy.frombuffer(blobs, dtype='<f4').reshape(-1, len(query))
     if not numpy.isfinite(matrix).all():
@@ -198,3 +199,28 @@ def _lexical(
     last = _Places(plain, numpy.arange(len(lexical) - len(plain), len(lexical)))
     lexical[last.of(others['field'])] = others['score']
     return lexical
+
+
+def _cosines(blobs: bytes, query: Array[np.float32]) -> Array[np.float32]:
+    numpy = load_numpy()
+    width = len(query)
+    float32_le = numpy.dtype(numpy.float32).newbyteorder('<')
+    matrix = numpy.frombuffer(blobs, dtype=float32_le).reshape(-1, width)
+    if not numpy.isfinite(matrix).all():
+        raise IndexStorageError('Stored vectors contain non-finite values')
+    scores = numpy.zeros(len(matrix), dtype=numpy.float32)
+    for start in range(0, len(matrix), _CHUNK):
+        chunk = matrix[start : start + _CHUNK]
+        norms = numpy.linalg.norm(chunk, axis=1)
+        _ = numpy.divide(chunk @ query, norms, out=scores[start : start + len(chunk)], where=numpy.not_equal(norms, 0))
+    return scores
+
+
+def _unit(values: Sequence[float] | Array[np.float32]) -> Array[np.float32]:
+    numpy = load_numpy()
+    float32_le = numpy.dtype(numpy.float32).newbyteorder('<')
+    query = numpy.asarray(values, dtype=float32_le)
+    if not numpy.isfinite(query).all():
+        raise IndexCompatibilityError('The query embedding contains non-finite values')
+    norm = numpy.linalg.norm(query)
+    return query / norm if norm else query

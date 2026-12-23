@@ -6,43 +6,37 @@
 [![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https://raw.githubusercontent.com/hniedner/terminology-semantic-index/main/pyproject.toml)](pyproject.toml)
 [![Licence: Apache-2.0](https://img.shields.io/github/license/hniedner/terminology-semantic-index)](LICENSE)
 
-A general-purpose semantic index for versioned terminology records. The package includes page
-reconciliation, a SQLite engine and offline evaluation, none of which knows a particular source.
-What is specific to the NCI Thesaurus (NCIt) is in the `ncit` module: the source profile, the
-record shape and the measured calibrations. A reader for a source is separate work. See the
-[extraction plan](https://github.com/CBIIT/nci-sip-mcp/issues/1386).
+A search index for versioned records of any terminology, ontology or registry, with any embedding model. It finds records by
+words, by meaning, or by both, and every answer names the release that it comes from.
 
-## Index flow
+- **Stores:** one SQLite file, or a schema in PostgreSQL with pgvector.
+- **Your model:** the package loads none. You pass a function that turns texts into vectors.
+- **Safe releases:** a build is complete or not visible. A production build is served only after it passed an evaluation, and
+  one call goes back to the build before it.
+- **Exact and repeatable:** all vectors are compared, and the same query on the same build gives the same pages.
 
-A caller passes records of one release under the [record contract](docs/index.md#record-contract)
-and opens its store with a [source profile](docs/index.md#source-profile). Existing NCIt stores
-[stay usable](docs/index.md#schema-6-compatibility).
+Start with the [overview and example](docs/index.md).
 
 ```mermaid
 flowchart TD
-  S["Source plug-in · pinned release and record pages"] --> R["Reconcile pages · identity, counts and unique keys"]
-  R --> C["Caller supplies SourceRecord values for one release"]
-  C --> B["Build snapshot · pinned model revision"]
-  B --> E{"Does external evaluation pass?"}
-  E -->|Yes| A["Activate snapshot"]
-  A --> Q["Exact search · BM25 and vector scoring"]
-  Q --> P["Results · pinned release and deterministic paging"]
-  R -->|Invalid or incomplete pages| F["Report an explicit failure"]
-  B -->|Build fails| F
-  E -->|No| F
-  Q -->|Release or cursor mismatch| F
+  S["Your records of one release per source"] --> B["Build · your model computes the vectors"]
+  B --> E{"Evaluation passed?"}
+  E -->|Yes, or a sample| A["Activate"]
+  E -->|No| X["Not served"]
+  A --> Q["Search by words, vectors or both"]
+  A -->|Something is wrong| R["Roll back to the build before"]
 ```
 
 ## Status
 
-| Area | State | Detail |
-| --- | --- | --- |
-| Package scaffold | In place | [Python metadata and uv tooling](pyproject.toml), [locked dependencies](uv.lock), and [Apache-2.0](LICENSE). |
-| Quality gates | In place | [CI](.github/workflows/ci.yml) checks lint, tests and the built wheel. [Audit](.github/workflows/audit.yml), [dependency review](.github/workflows/dependency-review.yml) and [CodeQL](.github/workflows/codeql.yml) check dependencies and code. Scorecard is advisory. |
-| Release and docs path | In place | [Read-only tag report](.github/workflows/tag.yml) and [owner-tagged release](.github/workflows/release.yml) workflows. No PyPI release or Pages deployment yet. |
-| Snapshot build and exact search | In place | The [SQLite engine](docs/index.md) preserves schema-6 scores and paging. Callers supply the embedder. The `index` extra enables vector and hybrid scoring. |
-| Evaluation and calibration | In place | [Offline evaluation](docs/index.md#evaluation-and-calibration) with caller-supplied embeddings and versioned NCIt engineering calibrations. Production activation requires a passing report. |
-| Standalone NCIt source reader | Planned | [Read and verify EVS pages for one release](https://github.com/CBIIT/nci-sip-mcp/issues/1386#issuecomment-7929025323). |
+Not released yet. The [design for 1.0.0](docs/design.md) says what the first release will hold, and the
+[milestone](https://github.com/hniedner/terminology-semantic-index/milestone/1) what is left.
+
+| Part | State |
+| --- | --- |
+| Builds, activation, rollback, search | In place on SQLite and PostgreSQL |
+| Evaluation | [Being written anew](https://github.com/hniedner/terminology-semantic-index/issues/50). Until then `main` cannot activate a production build |
+| Source configurations, the command `tsi`, OpenSearch | Planned for 1.0.0 |
 
 ## Develop
 
@@ -69,5 +63,4 @@ wheel in a separate environment.
 - **Release:** The owner tags the SHA reported by [Tag](.github/workflows/tag.yml). The [release workflow](.github/workflows/release.yml) publishes after PyPI approval and deploys Pages for final releases. See [release steps](CONTRIBUTING.md#maintainer-settings).
 - **Operation:** [Run a store safely](docs/operations.md) describes how to copy, serve and replace a store.
 - **Adoption:** [Adopt this package](docs/adopting.md) lists what an application supplies and the current limits.
-- **Plan:** The [design for 1.0.0](docs/design.md) describes what the first production release will add.
 - **Security:** Report vulnerabilities privately through the [security policy](SECURITY.md), not in a public issue or PR.

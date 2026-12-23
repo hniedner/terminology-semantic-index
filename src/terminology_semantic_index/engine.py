@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
+from datetime import UTC
 from datetime import datetime
 from functools import partial
 from itertools import chain
@@ -11,6 +12,7 @@ from typing import TYPE_CHECKING
 from typing import Protocol
 from uuid import uuid4
 
+from .arrays import load_numpy
 from .building import require_known_similarity
 from .building import require_same_model
 from .building import without_repeated_keys
@@ -37,8 +39,6 @@ from .errors import IndexStateError
 from .errors import IndexStorageError
 from .fusion import MODES
 from .fusion import Ranking
-from .ranking import load_numpy
-from .records import utc_now_iso
 from .results import Activation
 from .results import BuildStatus
 from .results import Page
@@ -430,7 +430,11 @@ def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: Bui
     for release in releases:
         _require_release(release)
     return Manifest(
-        build_id=uuid4().hex, kind=kind, releases=tuple(releases), started_at=utc_now_iso(), profile=deepcopy(profile)
+        build_id=uuid4().hex,
+        kind=kind,
+        releases=tuple(releases),
+        started_at=datetime.now(UTC).isoformat().replace('+00:00', 'Z'),
+        profile=deepcopy(profile),
     )
 
 

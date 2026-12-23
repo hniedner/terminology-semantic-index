@@ -19,7 +19,6 @@ COMPATIBILITY = (errors.IndexCompatibilityError, RuntimeError)
 ERRORS: list[tuple[Exception, str, tuple[type[Exception], ...]]] = [
     (errors.SemanticIndexError('m'), 'index_failure', (RuntimeError,)),
     (errors.IndexCompatibilityError('m'), 'incompatible', (RuntimeError,)),
-    (errors.IndexIdentityError('m'), 'identity_mismatch', COMPATIBILITY),
     (errors.IndexModelRevisionError('m'), 'model_revision_mismatch', COMPATIBILITY),
     (errors.IndexBuildError('m'), 'invalid_build', (RuntimeError,)),
     (errors.IndexEvaluationError('m'), 'evaluation_required', BUILD),
@@ -27,7 +26,7 @@ ERRORS: list[tuple[Exception, str, tuple[type[Exception], ...]]] = [
     (errors.NoActiveIndexError('m'), 'no_active_build', (RuntimeError,)),
     (errors.IndexStorageError('m', location=str(Path('index.sqlite3'))), 'storage', (RuntimeError,)),
     (errors.IndexCapabilityError('m', capability='c'), 'missing_capability', (RuntimeError,)),
-    (errors.IndexReleaseError('1', '2'), 'other_release', (RuntimeError,)),
+    (errors.IndexReleaseError({'s': '1'}, {'s': '2'}), 'other_release', (RuntimeError,)),
     (errors.IndexCursorError({'s': '1'}, {'s': '2'}, build_id='b'), 'build_replaced', (RuntimeError,)),
     (errors.IndexQueryError('m'), 'invalid_query', (RuntimeError, ValueError)),
     (store.CatalogConflictError('m'), 'catalog_conflict', STATE),
@@ -62,8 +61,11 @@ def test_every_error_of_the_two_modules_is_listed_here_and_exported() -> None:
     ('error', 'details'),
     [
         (errors.IndexCapabilityError('m', capability='c'), {'capability': 'c'}),
-        (errors.IndexReleaseError('1', '2'), {'requested': '1', 'served': ['2'], 'source': 'index'}),
-        (errors.IndexCursorError('1', '2', build_id='b'), {'requested': '1', 'served': '2', 'build_id': 'b'}),
+        (errors.IndexReleaseError({'s': '1'}, {'s': '2'}), {'requested': {'s': '1'}, 'served': {'s': '2'}}),
+        (
+            errors.IndexCursorError({'s': '1'}, {'s': '2'}, build_id='b'),
+            {'requested': {'s': '1'}, 'served': {'s': '2'}, 'build_id': 'b'},
+        ),
     ],
     ids=['capability', 'release', 'cursor'],
 )

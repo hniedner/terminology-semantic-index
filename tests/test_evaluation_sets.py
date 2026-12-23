@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from importlib.resources import files
 import json
 import os
 from pathlib import Path
@@ -223,14 +222,14 @@ def test_load_set_applies_the_code_pattern(tmp_path: Path) -> None:
         load_set(path, code_pattern=_PATTERN)
 
 
-_PACKAGED = ['ncit-26.09d-sapbert-v1', 'ncit-26.11e-sapbert-v1']
+_MEASURED = ['ncit-26.09d-sapbert-v1', 'ncit-26.11e-sapbert-v1']
 
 
 @pytest.mark.parametrize(
     'present', [{}, {'terminology': 'mondo', 'embedding_revision': 'abc'}], ids=['absent', 'other']
 )
-@pytest.mark.parametrize('version', _PACKAGED)
-def test_the_generic_parser_takes_a_packaged_version_as_stated(version: str, present: dict[str, str]) -> None:
+@pytest.mark.parametrize('version', _MEASURED)
+def test_the_generic_parser_takes_a_measured_version_as_stated(version: str, present: dict[str, str]) -> None:
     result = parse_set(_sample_payload(version=version, **present))
     assert (result.terminology, result.embedding_revision) == (
         present.get('terminology'),
@@ -238,15 +237,14 @@ def test_the_generic_parser_takes_a_packaged_version_as_stated(version: str, pre
     )
 
 
-@pytest.mark.parametrize('version', _PACKAGED)
-def test_the_generic_loader_adds_no_binding_to_a_packaged_file(version: str) -> None:
-    packaged = files('terminology_semantic_index').joinpath('data', f'{version}.json')
-    result = load_set(Path(str(packaged)))
+@pytest.mark.parametrize('version', _MEASURED)
+def test_the_generic_loader_adds_no_binding_to_a_measured_file(version: str) -> None:
+    result = load_set(Path(__file__).parent / 'fixtures' / 'evaluation' / f'{version}.json')
     assert (result.version, result.terminology, result.embedding_revision) == (version, None, None)
 
 
-@pytest.mark.parametrize('version', _PACKAGED)
-def test_a_set_built_in_code_under_a_packaged_version_keeps_its_own_binding(version: str) -> None:
+@pytest.mark.parametrize('version', _MEASURED)
+def test_a_set_built_in_code_under_a_measured_version_keeps_its_own_binding(version: str) -> None:
     built = replace(_SET, version=version, terminology='mondo', embedding_revision='abc')
     assert (built.terminology, built.embedding_revision) == ('mondo', 'abc')
 

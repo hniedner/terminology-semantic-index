@@ -30,11 +30,12 @@ Reject duplicate or missing keys, stalled continuation, changed totals and incom
 
 #### PRD-P4
 
-SQLite snapshots must retain schema-6 field ordinals, packed vectors, source and release identity,
-and the embedding identity used to build them. Reopening must preserve exact ordered scores and pages.
-Candidate activation and rollback must retain their current build and evaluation checks.
+A build must retain its texts, vectors, the source and release of every record, and the identity of the
+model that embedded it. Reopening must preserve exact ordered scores and pages. A search without a filter in
+SQLite must give the scores of the original implementation to the last bit, for ordinary text.
+Activation and rollback must check the build and its evaluation.
 
-- **Reason:** The standalone engine must be interchangeable with the pinned source implementation.
+- **Reason:** Results must be repeatable, and an application must be able to move to this package without other results.
 - **Priority:** must
 
 #### PRD-P5
@@ -49,9 +50,8 @@ Preserve the versioned engineering judgments and measured floors without downloa
 
 #### PRD-P6
 
-The engine must hold no policy of a particular source, server or command. Record shape, field
-selection, status, extra identity keys, file name and calibrations of a source belong to its
-adapter or to the caller, and the engine must not import an adapter.
+The package must hold no policy of a particular source, model, server or command. The shape of records, the choice
+of texts and attributes, file names and evaluation sets belong to the caller or to a configuration outside of the package.
 
 - **Reason:** One engine serves any terminology, and a source's rules can change without it.
 - **Priority:** must
