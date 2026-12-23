@@ -15,6 +15,7 @@ import pytest
 from terminology_semantic_index.fusion import Ranked
 from terminology_semantic_index.fusion import Ranking
 from terminology_semantic_index.fusion import Span
+from terminology_semantic_index.fusion import rank_by_places
 from terminology_semantic_index.fusion import rank_candidates
 from terminology_semantic_index.fusion import rank_matches
 from terminology_semantic_index.store import Candidates
@@ -356,3 +357,22 @@ def test_a_weight_of_minus_zero_is_the_same_setting_as_zero() -> None:
     assert Ranking(lexical_weight=-0.0, vector_weight=1).identity('s') == (
         Ranking(lexical_weight=0.0, vector_weight=1.0).identity('s')
     )
+
+
+@pytest.mark.parametrize('swapped', [False, True])
+def test_places_with_exactly_the_same_sum_are_a_tie_that_the_key_decides(swapped: bool) -> None:
+    """1/66 + 1/99 and 1/72 + 1/88 are both 5/198, but not as sums of binary numbers."""
+    count, one, other = 40, (6, 39), (12, 28)
+    first, second = (other, one) if swapped else (one, other)
+    by_words = {first[0]: 'a', second[0]: 'b'}
+    by_vector = {first[1]: 'a', second[1]: 'b'}
+    keys = [f'k{number}' for number in range(count - 2)]
+    words = iter(keys)
+    vectors = iter(reversed(keys))
+    lexical = {by_words.get(place) or next(words): -float(place) for place in range(1, count + 1)}
+    similar = {by_vector.get(place) or next(vectors): -place / 64 for place in range(1, count + 1)}
+    fields = candidates({RecordId(key, 's'): [(0, lexical[key], similar[key])] for key in lexical})
+
+    order = [record.key for record in rank_by_places(fields, 60, count)]
+
+    assert order.index('b') == order.index('a') + 1
