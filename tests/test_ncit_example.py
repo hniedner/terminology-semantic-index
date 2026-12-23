@@ -66,7 +66,7 @@ def test_the_script_follows_no_redirect(script: Any) -> None:
         answering.start()
         try:
             with pytest.raises(HTTPError, match='302'):
-                script.request(f'http://127.0.0.1:{server.server_port}/first')
+                script.fetch(f'http://127.0.0.1:{server.server_port}/first')
         finally:
             server.shutdown()
             answering.join()
@@ -75,10 +75,10 @@ def test_the_script_follows_no_redirect(script: Any) -> None:
 
 
 def test_the_script_builds_the_newest_release_from_its_pages(tmp_path: Path, script: Any) -> None:
-    request, _ = evs()
+    fetch, _ = evs()
     index = SemanticIndex(SqliteStore(tmp_path / 'index.sqlite3'), RecordedModel())
 
-    built = script.build(index, request)
+    built = script.build(index, fetch)
 
     [status] = index.list_builds()
     assert status.manifest == built

@@ -25,7 +25,7 @@ format = 1
 sources = ["colours.toml"]             # all sources of the collection
 evaluation = "colours-set.json"
 provider = "colour_index.model:provider"
-request = "colour_index.http:request"
+fetch = "colour_index.http:fetch"
 keep = 1                               # earlier builds that an activation keeps
 
 [store]
@@ -41,15 +41,23 @@ vector_weight = 0.45
   default.
 - **Paths** are relative to this file. `sources` are [source files](index.md#source-files), `evaluation` is an
   [evaluation set](index.md#evaluation).
-- **Functions** are written `package.module:function`, called without arguments, and must be installed. `provider` returns the
-  [embedding provider](index.md#embedding-provider), `request` a function that takes an address and returns bytes, and `connection`
-  one that returns a database connection.
-- **PostgreSQL:** `kind = "postgresql"`, `schema = "..."` and `connection = "package.module:function"`, without `path`.
+- **PostgreSQL:** `kind = "postgresql"`, `schema = "..."` and `connect = "package.module:function"`, without `path`.
 - **No secrets:** the functions get their own credentials. An unknown key is refused by its name, without its value.
 - **The model stays out of an incident:** only `check`, `build`, `sample`, `rebuild` and `evaluate` import the module of the provider.
-  So it needs a module of its own, with no other function of the file in it or below it, and the module of the connection
+  So it needs a module of its own, with no other function of the file in it or below it, and the module of `connect`
   must not import the model.
 - **The file is as trusted as code**, because it names functions that are run.
+
+**Your functions** are written `package.module:function`, and their module must be installed:
+
+| Key | Called with | How often | Returns |
+| --- | --- | --- | --- |
+| `provider` | Nothing | Once in a step that needs the model | The [embedding provider](index.md#embedding-provider) |
+| `fetch` | The address of a page or of the newest release | Once for each address | The answer as `bytes` |
+| `connect`, in `[store]` | Nothing | Once for each transaction. The store closes the connection at the end. A pool can lend it only if `close()` gives it back, as in SQLAlchemy, or in psycopg_pool with `close_returns=True`, and not in the pools of psycopg2 | A DB-API connection to PostgreSQL |
+
+`provider` makes something that the step then uses, because loading a model takes long and happens once. `fetch` and `connect` are
+used as they are, like the arguments of the same name in Python.
 
 ## Steps
 
@@ -82,7 +90,7 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
 | 1 | An unexpected error, with a traceback before the last line |
 | 2 | A wrong call, deployment file, source file or evaluation set |
 | 3 | A store that is missing, locked, damaged or of an unsupported schema, or a change that lost the race ten times |
-| 4 | A failure in a function of yours. The message names the function and its error; for a connection only the type of the error, because its text can hold a password |
+| 4 | A failure in a function of yours. The message names the function and its error; for `connect` only the type of the error, because its text can hold a password. The details say how the function is called |
 | 5 | A refusal by a rule: no build is active, a build is not admitted, a record does not fit, and so on |
 | 130 | An interrupt from the keyboard |
 
