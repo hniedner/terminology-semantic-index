@@ -2,24 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import replace
-from importlib import import_module
 from itertools import groupby
 import json
-import math
 import sqlite3
-import struct
 from typing import TYPE_CHECKING
 from typing import Literal
-from typing import Protocol
 from typing import cast
-from typing import runtime_checkable
 from uuid import uuid4
 
 from .errors import IndexBuildError
@@ -28,53 +22,17 @@ from .errors import IndexCompatibilityError
 from .errors import IndexStorageError
 from .records import IndexManifest
 from .records import is_build_id
+from .vectors import vector_bytes
 from .words import name_key
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    from numpy import errstate
 
     from .ingest import SourceRecord
     from .sources import Projection
 
 SCHEMA_VERSION = 6
 FIELD_KINDS = ('name', 'synonym', 'definition')
-
-
-@runtime_checkable
-class _ArrayRow(Protocol):
-    def astype(self, _dtype: str, /) -> _ArrayRow: ...
-    def tobytes(self) -> bytes: ...
-
-
-class _FiniteMask(Protocol):
-    def all(self) -> bool: ...
-
-
-def vector_bytes(vector: Sequence[float]) -> bytes:
-    """Round all providers consistently to the stored little-endian float32 format."""
-    if isinstance(vector, _ArrayRow):  # NumPy row, not just a byte-exporting sequence
-        return _array_bytes(vector)
-    if not all(math.isfinite(value) for value in vector):
-        raise IndexCompatibilityError('An embedding contains non-finite values')
-    try:
-        return struct.pack(f'<{len(vector)}f', *vector)
-    except (OverflowError, struct.error):
-        raise IndexCompatibilityError('An embedding value cannot be stored as float32') from None
-
-
-def _array_bytes(vector: _ArrayRow) -> bytes:
-    np = import_module('numpy')  # an array exists only where NumPy is installed
-    isfinite: Callable[[_ArrayRow], _FiniteMask] = cast('Callable[[_ArrayRow], _FiniteMask]', np.isfinite)
-    suppress_overflow = cast('type[errstate]', np.errstate)
-    if not isfinite(vector).all():
-        raise IndexCompatibilityError('An embedding contains non-finite values')
-    with suppress_overflow(over='ignore'):
-        rounded = vector.astype('<f4')
-    if not isfinite(rounded).all():
-        raise IndexCompatibilityError('An embedding value cannot be stored as float32')
-    return rounded.tobytes()
 
 
 _CALLER_NOTE = 'Raised by code of the caller, not by the index store'
@@ -431,7 +389,7 @@ def _open_lease(path: Path) -> sqlite3.Connection:
             lock.close()
         if exc.sqlite_errorcode == sqlite3.SQLITE_BUSY:
             raise
-        raise IndexStorageError(str(exc), index_file=path) from exc
+        raise IndexStorageError(str(exc), location=str(path)) from exc
     return lock
 
 

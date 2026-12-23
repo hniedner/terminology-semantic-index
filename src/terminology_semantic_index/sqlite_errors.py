@@ -75,10 +75,10 @@ def storage_errors(path: Path) -> Generator[None]:
     try:
         yield
     except IndexStorageError as error:
-        error.index_file = error.index_file or path
+        error.location = error.location or str(path)
         raise
     except sqlite3.Error as error:
         message = _storage_failure(error)
         if message is None:
             raise
-        raise IndexStorageError(message, index_file=path) from _cause(error, message)
+        raise IndexStorageError(message, location=str(path)) from _cause(error, message)

@@ -1,0 +1,428 @@
+"""Making builds with ``SemanticIndex``: ``build``, ``rebuild``, ``upsert_records`` and what an interruption leaves."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from typing import TYPE_CHECKING
+
+import pytest
+
+from index_subject import KINDS
+from index_subject import PROFILE
+from index_subject import RELEASE
+from index_subject import SOURCE
+from index_subject import VERSION
+from index_subject import Events
+from index_subject import Hooked
+from index_subject import Model
+from index_subject import admit
+from index_subject import built
+from index_subject import edit
+from index_subject import fail
+from index_subject import opened
+from index_subject import read
+from index_subject import record
+from index_subject import records
+from index_subject import served
+from memory_store import Database
+from memory_store import MemoryStore
+from terminology_semantic_index import catalog
+from terminology_semantic_index.catalog import Counts
+from terminology_semantic_index.catalog import Embedding
+from terminology_semantic_index.catalog import Manifest
+from terminology_semantic_index.engine import SemanticIndex
+from terminology_semantic_index.errors import IndexBuildError
+from terminology_semantic_index.errors import IndexCapabilityError
+from terminology_semantic_index.errors import IndexEvaluationError
+from terminology_semantic_index.errors import IndexStateError
+from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.errors import SemanticIndexError
+from terminology_semantic_index.ingest import SourceRecord
+from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.profile import Profile
+from terminology_semantic_index.profile import TextPolicy
+from terminology_semantic_index.sqlite_store import SqliteStore
+from terminology_semantic_index.store import Filter
+from terminology_semantic_index.store import Layout
+from terminology_semantic_index.store import RecordId
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from terminology_semantic_index.catalog import BuildState
+
+LEFT = 'ab' * 16
+STARTED = Manifest(
+    build_id=LEFT, kind='sample', releases=(RELEASE,), started_at='2026-01-01T00:00:00Z', profile=PROFILE
+)
+EARLY, LATE = '2026-01-03T00:00:00Z', '2026-01-04T00:00:00+00:00'
+
+
+def listed(index: SemanticIndex) -> dict[str, str]:
+    return {status.manifest.build_id: status.state for status in index.list_builds()}
+
+
+def leave_a_build(database: Database) -> None:
+    """A build that is still building, as a builder that was killed leaves it."""
+    edit(database, lambda held: catalog.start(held, STARTED))
+    MemoryStore(database).create(LEFT, Layout(attributes=('status',), dimensions=128, similarity='cosine'))
+
+
+def test_a_build_is_complete_searchable_by_its_id_and_not_active() -> None:
+    index = opened(MemoryStore(Database('first')))
+
+    manifest = built(index)
+
+    assert (manifest.kind, manifest.releases, manifest.profile) == ('sample', (RELEASE,), PROFILE)
+    assert manifest.counts == Counts(records=4, fields=12, vectors=12)
+    assert manifest.embedding == Embedding(
+        provider='hashing', model='hashing-128', revision='hashing-v1', dimensions=128, similarity='cosine'
+    )
+    assert listed(index) == {manifest.build_id: 'complete'}
+    assert index.get_active_manifest() is None
+    assert index.search_build(manifest.build_id, 'alpha').manifest == manifest
+
+
+@pytest.mark.parametrize('retrieved', [EARLY, '2026-01-03T02:00:00+02:00', None])
+def test_a_build_keeps_the_retrieval_time_of_a_release_also_after_a_rebuild(retrieved: str | None) -> None:
+    index = opened(MemoryStore(Database('first')))
+    release = replace(RELEASE, retrieved_at=retrieved)
+
+    manifest = built(index, releases=(release,))
+
+    assert manifest.releases == index.rebuild(manifest.build_id).releases == (release,)
+
+
+@pytest.mark.parametrize(
+    ('supplied', 'release'),
+    [
+        (records(), SourceRelease('', VERSION)),
+        (records(), SourceRelease(SOURCE, ' ')),
+        (records(), replace(RELEASE, retrieved_at='yesterday')),
+        (records(), replace(RELEASE, retrieved_at='2026-01-03T00:00:00')),
+        ([], RELEASE),
+        ([record('C1', 'alpha'), record('C1', 'beta', source=SOURCE)], RELEASE),
+    ],
+    ids=['no source', 'no version', 'not a time', 'no time zone', 'no records', 'one key twice'],
+)
+def test_refused_input_leaves_no_build(supplied: list[SourceRecord], release: SourceRelease) -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    before = built(index).build_id
+
+    with pytest.raises(IndexBuildError):
+        _ = built(index, supplied, (release,))
+
+    assert listed(index) == {before: 'complete'}
+    assert list(database.builds) == [before]
+
+
+@pytest.mark.parametrize(
+    'error',
+    [IndexStorageError('disk full'), RuntimeError('model'), KeyboardInterrupt()],
+    ids=lambda e: type(e).__name__,
+)
+def test_an_interrupted_build_leaves_nothing_and_raises_what_interrupted_it(error: BaseException) -> None:
+    database = Database('first')
+    store = Hooked(database)
+    store.actions['finish'] = fail(error)
+    index = opened(store)
+
+    with pytest.raises(type(error)) as raised:
+        _ = built(index)
+
+    assert raised.value is error
+    assert listed(index) == {} and database.builds == {}
+
+
+def test_a_failed_clean_up_keeps_the_first_error_reports_the_build_and_the_next_build_removes_it() -> None:
+    database = Database('first')
+    store = Hooked(database)
+    error = RuntimeError('model')
+    store.actions = {'finish': fail(error), 'remove': fail(IndexStorageError('still down'))}
+    events = Events()
+    index = opened(store, on_event=events)
+
+    with pytest.raises(RuntimeError) as raised:
+        _ = built(index)
+
+    assert raised.value is error
+    (left,) = database.builds
+    assert [details['build_ids'] for details in events.named('index_build_removal_pending')] == [[left]]
+    store.actions = {}
+    after = built(index).build_id
+    assert listed(index) == {after: 'complete'} and list(database.builds) == [after]
+
+
+@pytest.mark.parametrize('operation', ['build', 'rebuild', 'upsert_records'])
+def test_without_a_model_nothing_is_built_or_written(operation: str) -> None:
+    database = Database('first')
+    build = served(opened(MemoryStore(database))).build_id
+    before = database.catalog
+    index = SemanticIndex(MemoryStore(database))
+    calls: dict[str, Callable[[], object]] = {
+        'build': lambda: built(index),
+        'rebuild': lambda: index.rebuild(build),
+        'upsert_records': lambda: index.upsert_records(records(), (RELEASE,), PROFILE),
+    }
+
+    with pytest.raises(IndexCapabilityError):
+        _ = calls[operation]()
+
+    assert database.catalog == before and list(database.builds) == [build]
+
+
+def test_a_rebuild_with_another_model_holds_the_same_records_under_a_new_id(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    supplied = [record(f'K{number:03}', f'name {number}', f'other {number}') for number in range(200)]
+    first = served(opened(store), supplied)
+    model = Model(64)
+    index = opened(store, model)
+
+    second = index.rebuild(first.build_id)
+
+    assert second.build_id != first.build_id
+    assert second.counts == first.counts == Counts(records=200, fields=400, vectors=400)
+    assert second.embedding is not None and (second.embedding.model, second.embedding.dimensions) == ('hashing-64', 64)
+    page = index.search_build(second.build_id, 'name 7', condition=Filter(any_of={'status': ('Active',)}))
+    assert (page.hits[0].record.key, page.hits[0].score, page.hits[0].record.payload['label']) == (
+        'K007',
+        1.0,
+        'name 7',
+    )
+    assert opened(store).get_active_manifest() == first
+
+
+def test_a_long_build_reports_its_progress_every_16_batches() -> None:
+    events = Events()
+    index = opened(MemoryStore(Database('first')), on_event=events)
+
+    build = built(index, (record(f'K{number}', f'name {number}') for number in range(2049))).build_id
+
+    assert events.named('index_embedding_progress') == [
+        {'build_id': build, 'records': 1024},
+        {'build_id': build, 'records': 2048},
+    ]
+
+
+@pytest.mark.parametrize('state', ['discarded', 'superseded'])
+def test_the_start_of_a_build_removes_builds_whose_removal_was_interrupted(state: BuildState) -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    old = built(index).build_id
+    edit(database, lambda held: replace(held, builds={old: replace(held.builds[old], state=state)}))
+
+    new = built(index).build_id
+
+    assert listed(index) == {new: 'complete'} and list(database.builds) == [new]
+
+
+def test_the_start_of_a_build_removes_what_a_dead_builder_left() -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    old = built(index).build_id
+    leave_a_build(database)
+
+    new = built(index).build_id
+
+    assert set(listed(index)) == set(database.builds) == {old, new}
+
+
+def test_the_start_of_a_build_leaves_one_whose_builder_runs() -> None:
+    database = Database('first')
+    events = Events()
+    index = opened(MemoryStore(database), on_event=events)
+    _ = built(index)
+    leave_a_build(database)
+
+    with MemoryStore(database).lease(LEFT):
+        _ = built(index)
+
+    assert listed(index)[LEFT] == 'building' and LEFT in database.builds
+    assert events.named('index_build_unfinished') == []
+
+
+def test_a_build_of_which_the_store_cannot_tell_is_reported_with_its_age_and_kept() -> None:
+    database = Database('first')
+    events = Events()
+    index = opened(MemoryStore(database, tells=False), on_event=events)
+    _ = built(index)
+    leave_a_build(database)
+
+    _ = built(index)
+
+    (details,) = events.named('index_build_unfinished')
+    assert (details['build_id'], details['started_at']) == (LEFT, STARTED.started_at)
+    age = details['age_seconds']
+    assert isinstance(age, int | float) and age > 0
+    assert listed(index)[LEFT] == 'building' and LEFT in database.builds
+
+
+def test_a_build_that_is_completed_at_the_moment_it_looks_dead_is_not_touched() -> None:
+    database = Database('first')
+
+    class Completing(MemoryStore):
+        def is_abandoned(self, build_id: str) -> bool | None:
+            if build_id == LEFT:
+                done = replace(
+                    STARTED,
+                    counts=Counts(records=0, fields=0, vectors=0),
+                    embedding=Embedding(
+                        provider='hashing', model='hashing-128', revision=None, dimensions=128, similarity='cosine'
+                    ),
+                    words_left_out=0,
+                )
+                edit(database, lambda held: catalog.complete(held, done))
+            return True
+
+    index = opened(Completing(database))
+    _ = built(index)
+    leave_a_build(database)
+
+    _ = built(index)
+
+    assert listed(index)[LEFT] == 'complete' and LEFT in database.builds
+
+
+def test_a_build_that_is_discarded_while_it_runs_raises_and_leaves_nothing() -> None:
+    database = Database('first')
+    store = Hooked(database)
+
+    def discard() -> None:
+        (build,) = read(MemoryStore(database)).builds
+        edit(database, lambda held: catalog.discard(held, build))
+
+    store.actions['finish'] = discard
+    index = opened(store)
+
+    with pytest.raises(IndexStateError):
+        _ = built(index)
+
+    assert listed(index) == {} and database.builds == {}
+
+
+def test_a_build_whose_rows_the_store_lost_is_not_completed() -> None:
+    database = Database('first')
+    store = Hooked(database)
+
+    def lose() -> None:
+        (build,) = database.builds
+        database.lose_record(build, RecordId('C4', SOURCE))
+
+    store.actions['finish'] = lose
+    index = opened(store)
+
+    with pytest.raises(IndexStorageError):
+        _ = built(index)
+
+    assert listed(index) == {} and database.builds == {}
+
+
+def labels(index: SemanticIndex, *keys: str) -> list[object]:
+    found = [index.get_record_snapshot(key).record for key in keys]
+    return [None if one is None else one.payload['label'] for one in found]
+
+
+def upsert(index: SemanticIndex, supplied: list[SourceRecord], release: SourceRelease = RELEASE) -> Manifest:
+    return index.upsert_records(supplied, (release,), PROFILE)
+
+
+def test_a_first_sample_update_activates_a_new_sample() -> None:
+    index = opened(MemoryStore(Database('first')))
+    _ = built(index)
+
+    manifest = upsert(index, [record('C9', 'nine')])
+
+    assert manifest.kind == 'sample' and index.get_active_manifest() == manifest
+    assert index.search_page('nine').total == 1
+
+
+def test_a_sample_update_adds_and_replaces_records_and_the_last_of_one_key_counts() -> None:
+    index = opened(MemoryStore(Database('first')))
+    base = served(index)
+
+    manifest = upsert(index, [record('C1', 'draft'), record('C9', 'nine'), record('C1', 'final')])
+
+    assert manifest.build_id != base.build_id and index.get_active_manifest() == manifest
+    assert manifest.counts is not None and manifest.counts.records == 5
+    assert labels(index, 'C1', 'C3', 'C9') == ['final', 'beta', 'nine']
+    assert index.rollback(manifest.build_id).manifest == base
+
+
+def test_a_sample_update_of_another_version_starts_a_new_sample() -> None:
+    index = opened(MemoryStore(Database('first')))
+    _ = served(index)
+
+    manifest = upsert(index, [record('C9', 'nine')], SourceRelease(SOURCE, 'release/b'))
+
+    assert manifest.counts is not None and manifest.counts.records == 1
+    assert labels(index, 'C1', 'C9') == [None, 'nine']
+
+
+@pytest.mark.parametrize(
+    ('held', 'given', 'kept'),
+    [(EARLY, LATE, EARLY), (LATE, EARLY, EARLY), (None, EARLY, None), (EARLY, None, None)],
+    ids=['held earlier', 'given earlier', 'held missing', 'given missing'],
+)
+def test_a_sample_update_keeps_the_earlier_retrieval_time_or_none(
+    held: str | None, given: str | None, kept: str | None
+) -> None:
+    index = opened(MemoryStore(Database('first')))
+    _ = served(index, releases=(replace(RELEASE, retrieved_at=held),))
+
+    manifest = upsert(index, [record('C9', 'nine')], replace(RELEASE, retrieved_at=given))
+
+    assert [release.retrieved_at for release in manifest.releases] == [kept]
+
+
+@pytest.mark.parametrize(
+    ('model', 'profile'),
+    [
+        (Model(), Profile(kinds=KINDS, policies={SOURCE: TextPolicy(name='reference-2')}, attributes=('status',))),
+        (Model(model='other'), PROFILE),
+        (Model(64, model='hashing-128'), PROFILE),
+    ],
+    ids=['another profile', 'another model', 'another width'],
+)
+def test_a_sample_update_that_does_not_fit_the_active_sample_is_refused(model: Model, profile: Profile) -> None:
+    database = Database('first')
+    base = served(opened(MemoryStore(database)))
+    index = opened(MemoryStore(database), model)
+
+    with pytest.raises(SemanticIndexError):
+        _ = index.upsert_records([record('C9', 'nine')], (RELEASE,), profile)
+
+    assert listed(index) == {base.build_id: 'complete'} and list(database.builds) == [base.build_id]
+
+
+def test_a_sample_update_never_replaces_a_production_build() -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    production = built(index, kind='production').build_id
+    admit(database, production)
+    _ = index.activate(production)
+
+    with pytest.raises(IndexEvaluationError):
+        _ = upsert(index, [record('C9', 'nine')])
+
+    assert listed(index) == {production: 'complete'} and list(database.builds) == [production]
+
+
+def test_a_sample_update_that_meets_another_activation_raises_and_disappears() -> None:
+    database = Database('first')
+    other = opened(MemoryStore(database))
+    base = served(other)
+    competing = built(other).build_id
+    store = Hooked(database)
+
+    def activate_the_other() -> None:
+        _ = other.activate(competing)
+
+    store.actions['finish'] = activate_the_other
+
+    with pytest.raises(IndexStateError):
+        _ = upsert(opened(store), [record('C9', 'nine')])
+
+    assert set(listed(other)) == set(database.builds) == {base.build_id, competing}
+    assert read(store).active == competing

@@ -20,7 +20,7 @@ must change to use it.
    can choose the model, they must also be able to supply its calibration: without one, a production
    build cannot be activated.
 4. **Error handling:** `IndexStorageError` means that the store cannot be used, or that another
-   connection locks it at the moment. Its `index_file` names the file. Its message can hold a path;
+   connection locks it at the moment. Its `location` names the file. Its message can hold a path;
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md) gives the measured worst
    case. A search that runs cannot be cancelled, so a timeout does not stop its work.
