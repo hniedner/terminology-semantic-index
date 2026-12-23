@@ -647,3 +647,14 @@ def test_a_collection_that_disappears_at_the_start_of_a_build_is_not_begun_anew(
         _ = built(index)
 
     assert database.catalog is None
+
+
+def test_a_collection_that_an_activation_has_seen_is_not_begun_anew_either() -> None:
+    database = Database('m')
+    build_id = served(opened(MemoryStore(database))).build_id
+    index = opened(MemoryStore(database))
+    _ = index.activate(build_id)
+    database.catalog = None
+
+    with pytest.raises(IndexStorageError, match='has disappeared'):
+        _ = built(index)

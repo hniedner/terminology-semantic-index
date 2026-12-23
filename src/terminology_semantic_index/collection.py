@@ -60,16 +60,16 @@ class Collection:
         stored = self.store.read_catalog()
         if stored is None:
             raise self.damage('The collection does not exist')
-        catalog = self._decoded(stored)
-        self._held = _Held(stored.version, catalog)
-        return catalog
+        return self._parsed(stored)
 
-    def _decoded(self, stored: StoredCatalog) -> Catalog:
+    def _parsed(self, stored: StoredCatalog) -> Catalog:
         try:
-            return decode(stored.document)
+            catalog = decode(stored.document)
         except IndexStorageError as error:
             error.location = self.store.location
             raise
+        self._held = _Held(stored.version, catalog)
+        return catalog
 
     def exists(self) -> bool:
         return not self._is_missing(self.store.catalog_version())
@@ -90,7 +90,7 @@ class Collection:
         """
         for _ in range(_ATTEMPTS):
             stored = self._stored(creates)
-            before = Catalog() if stored is None else self._decoded(stored)
+            before = Catalog() if stored is None else self._parsed(stored)
             after = change(before)
             if after == before or self._is_replaced(after, stored):
                 return before, after
