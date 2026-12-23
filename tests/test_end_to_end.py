@@ -4,7 +4,8 @@ Three collections with invented vocabularies: a registry with composite keys, tw
 of the embedding model. An operator runs each step with ``tsi``; an application searches the same store through
 ``SemanticIndex`` with the same provider.
 
-``STORES`` is the table of stores. PostgreSQL is skipped unless ``TSI_TEST_POSTGRES`` names a server.
+``STORES`` is the table of stores. PostgreSQL is skipped unless ``TSI_TEST_POSTGRES`` names a server, and OpenSearch
+unless ``TSI_TEST_OPENSEARCH`` does.
 """
 
 from __future__ import annotations
@@ -18,12 +19,15 @@ from typing import Any
 
 import pytest
 
+from opensearch_subject import Server as OpenSearchServer
+from opensearch_subject import server as opensearch_server
 from operator_site import Operator
 from operator_site import installed
 from postgres_subject import Server
 from postgres_subject import server
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.fusion import MODES
+from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import Filter
@@ -81,9 +85,32 @@ def postgresql_place(operator: Operator) -> Iterator[Place]:
         made.close()
 
 
+SEND = """
+import os
+
+from opensearch_client import send as request
+
+def send(method, path, body):
+    return request(os.environ['TSI_TEST_OPENSEARCH'], method, path, body)
+"""
+
+
+@contextmanager
+def opensearch_place(operator: Operator) -> Iterator[Place]:
+    made = OpenSearchServer(opensearch_server())
+    prefix = made.prefix()
+    send = operator.function('database', SEND, 'send')
+    try:
+        table = f'kind = "opensearch"\nprefix = "{prefix}"\nsend = "{send}"'
+        yield Place(table, partial(OpenSearchStore, made.send, prefix))
+    finally:
+        made.close()
+
+
 STORES: dict[str, Callable[[Operator], AbstractContextManager[Place]]] = {
     'sqlite': sqlite_place,
     'postgresql': postgresql_place,
+    'opensearch': opensearch_place,
 }
 
 # The operator and the application

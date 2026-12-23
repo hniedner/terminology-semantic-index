@@ -7,27 +7,24 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        image: ['pgvector/pgvector:1.0.0-pg19', 'pgvector/pgvector:0.8.0-pg15']
+        version: ['2.19.0', '3.10.1']
     services:
-      postgres:
-        image: docker.io/${{ matrix.image }}
-        env: { POSTGRES_USER: tsi, POSTGRES_PASSWORD: only-for-the-tests }
-        ports: ['5432:5432']
-        options: --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s --health-retries 30
+      opensearch:
+        image: docker.io/opensearchproject/opensearch:${{ matrix.version }}
+        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms2g -Xmx2g }
+        ports: ['9200:9200']
+        options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Tests
         env:
-          TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
+          TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
         run: |
           pip install -q uv
-          uv run --frozen pytest -q tests/test_postgres_store.py -k planned_for 2>&1 | grep -E "^FAILED|passed|failed|rror" | cut -c1-200
-          echo "== with the fix"
-          cp probe/fixed.py src/terminology_semantic_index/postgres_store.py
-          uv run --frozen --with pytest-xdist pytest -q -n 4 tests/test_postgres_store.py 2>&1 | tail -15 | cut -c1-600
+          uv run --frozen --with pytest-xdist pytest -q -n 4 --tb=short --durations=12 $(cat probe/files) 2>&1 | tail -150 | cut -c1-500

@@ -19,6 +19,7 @@ from .errors import IndexStorageError
 from .errors import SemanticIndexError
 from .evaluation_sets import load_set
 from .fusion import Ranking
+from .opensearch_store import OpenSearchStore
 from .postgres_connection import is_from_driver
 from .postgres_store import PostgresStore
 from .sources import load_source
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
 
     from .embeddings import Similarity
     from .evaluation_sets import EvaluationSet
+    from .opensearch_requests import Send
     from .postgres_connection import Connection
     from .reading import Fetch
     from .reading import Source
@@ -151,6 +153,27 @@ class _Named(NamedTuple):
 
         return call
 
+    def sending(self, function: Callable[..., object]) -> Send:
+        """As ``connecting``, but an ``OSError`` passes: it means that no answer came, which the store reports."""
+
+        def call(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
+            try:
+                return _answer(function(method, path, body))
+            except OSError:
+                raise
+            except (Exception, SystemExit) as error:
+                raise self.failed(type(error).__name__) from None
+
+        return call
+
+
+def _answer(value: object) -> tuple[int, bytes]:
+    match value:
+        case (int(status), bytes(content)):
+            return status, content
+        case _:
+            raise TypeError
+
 
 class _Provider(EmbeddingProvider):
     """The provider of the operator. Its identity is taken again after each call, because the index compares it."""
@@ -205,13 +228,15 @@ def _deployment(content: bytes, folder: pathlib.Path) -> Deployment:
     table = read_format_1(
         content, needed=('store',), optional=('sources', 'evaluation', 'provider', 'fetch', 'keep', 'ranking')
     )
-    store = read_table(table['store'], 'store.', needed=('kind',), optional=('path', 'schema', 'connect'))
+    store = read_table(
+        table['store'], 'store.', needed=('kind',), optional=('path', 'schema', 'connect', 'prefix', 'send')
+    )
     provider, fetch = _function(table, 'provider'), _function(table, 'fetch')
-    connect = _function(store, 'connect', 'store.')
-    _require_own_module(provider, (fetch, connect))
+    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'store.')
+    _require_own_module(provider, (fetch, connect, send))
     evaluation = _optional_text(table, 'evaluation')
     return Deployment(
-        store=_store(store, connect, folder),
+        store=_store(store, connect or send, folder),
         ranking=_ranking(table.get('ranking')),
         keep=_keep(table.get('keep', 1)),
         sources=tuple(folder / name for name in _names(table.get('sources', []))),
@@ -266,15 +291,16 @@ def _ranking(value: object) -> Ranking:
         raise ConfigurationError(f'ranking: {error}') from error
 
 
-def _store(table: Mapping[str, object], connect: str | None, folder: pathlib.Path) -> Callable[[], Store]:
+def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Path) -> Callable[[], Store]:
     kind = text_of(table, 'kind', 'store.')
     if kind == 'sqlite':
         [path] = _exactly(table, 'path')
         return partial(SqliteStore, folder / path)
-    if kind == 'postgresql' and connect is not None:
-        schema, _ = _exactly(table, 'schema', 'connect')
-        return _postgres(connect, schema)
-    raise ConfigurationError('store.kind must be sqlite, or postgresql with connect')
+    if kind not in _REMOTE:
+        raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
+    name, key, opened = _REMOTE[kind]
+    chosen, _ = _exactly(table, name, key)
+    return opened(cast('str', function), chosen)
 
 
 def _exactly(table: Mapping[str, object], *keys: str) -> list[str]:
@@ -301,3 +327,18 @@ def _connection(function: Callable[[], object]) -> Connection:
     if not hasattr(made, 'cursor'):
         raise TypeError
     return cast('Connection', made)
+
+
+def _opensearch(send: str, prefix: str) -> Callable[[], Store]:
+    named = _Named(
+        send, 'store.send must name a function that takes a method, a path and a body and returns a status and bytes'
+    )
+    try:
+        _ = OpenSearchStore(lambda _method, _path, _body: (0, b''), prefix)  # which sends nothing
+    except ValueError as error:
+        raise ConfigurationError(f'store.prefix: {error}') from error
+    return lambda: OpenSearchStore(named.sending(named.connecting(named.load)()), prefix)
+
+
+# The kinds of store on a server: the key for the name of the collection, the key for the function, and what opens it.
+_REMOTE = {'postgresql': ('schema', 'connect', _postgres), 'opensearch': ('prefix', 'send', _opensearch)}

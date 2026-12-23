@@ -1,0 +1,594 @@
+"""The OpenSearch store: every check of the conformance suite, and what only this store promises.
+
+Needs a server, see ``opensearch_subject``. Damage is made with requests of an operator. What can be shown without a
+server is in ``test_opensearch_requests``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from collections.abc import Iterator
+from contextlib import suppress
+import itertools
+import json
+from pathlib import Path
+import subprocess
+import sys
+import time
+from typing import Any
+from urllib.parse import quote
+
+import numpy as np
+import pytest
+
+from opensearch_subject import Answer
+from opensearch_subject import Server
+from opensearch_subject import opensearch_subject
+from opensearch_subject import server
+from store_contract import ALL
+from store_contract import BUILD
+from store_contract import CHECKS
+from store_contract import NOT_BUILT
+from store_contract import READS
+from store_contract import SAMPLE
+from store_contract import built
+from store_contract import cell
+from store_contract import collection
+from store_contract import hits
+from store_contract import layout
+from store_contract import pack
+from store_contract import record
+from store_contract import rid
+from store_contract import table
+from terminology_semantic_index.catalog import Counts
+from terminology_semantic_index.errors import IndexCompatibilityError
+from terminology_semantic_index.errors import IndexStateError
+from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.opensearch_store import OpenSearchStore
+from terminology_semantic_index.store import BuildGoneError
+
+type Sent = Callable[[bytes | None], Answer]
+
+COMPLETE = Counts(records=2, fields=3, vectors=2)
+
+
+@pytest.fixture
+def made() -> Iterator[Server]:
+    some = Server(server())
+    try:
+        yield some
+    finally:
+        some.close()
+
+
+@pytest.fixture
+def prefix(made: Server) -> str:
+    return made.prefix()
+
+
+@pytest.fixture
+def store(made: Server, prefix: str) -> OpenSearchStore:
+    return OpenSearchStore(made.send, prefix)
+
+
+def lose(made: Server, number: int, *, arrives: bool) -> list[str]:
+    """The connection is lost at one request, counted from 0. The list holds its path once that happened."""
+    seen: list[str] = []
+    lost: list[str] = []
+
+    def instead(_method: str, path: str, body: bytes | None, on: Sent) -> Answer:
+        seen.append(path)
+        if len(seen) <= number:
+            return on(body)
+        made.instead = None
+        lost.append(path)
+        if arrives:
+            _ = on(body)
+        raise ConnectionResetError('the connection was lost')
+
+    made.instead = instead
+    return lost
+
+
+def documents(made: Server, index: str, key: str) -> list[str]:
+    """The ids of the documents of a record, as another program would find them."""
+    _ = made.ask('POST', f'/{index}/_refresh')
+    query = {'query': {'term': {'record': f'{key}\0s'}}, 'size': 100}
+    return sorted(one['_id'] for one in made.ask('POST', f'/{index}/_search', query)['hits']['hits'])
+
+
+def delete_document(made: Server, index: str, document: str) -> None:
+    _ = made.ask('DELETE', f'/{index}/_doc/{quote(document, safe="")}?refresh=true')
+
+
+# The conformance suite.
+
+
+@pytest.mark.parametrize('check', CHECKS)
+def test_the_store_keeps_its_promise(check: str) -> None:
+    made = opensearch_subject()
+    try:
+        CHECKS[check](made)
+    finally:
+        made.close()
+
+
+# Indexes and names.
+
+
+def test_reading_and_removing_in_a_missing_collection_make_no_index(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    assert store.catalog_version() is None
+    assert store.read_catalog() is None
+    store.remove(BUILD)
+
+    assert made.indexes(prefix) == []
+
+
+def test_a_collection_has_one_index_for_its_catalog_and_one_for_each_build(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    built(store, SAMPLE)
+
+    assert made.indexes(prefix) == [f'{prefix}-{BUILD}', f'{prefix}-catalog']
+    aliases = made.ask('GET', f'/{prefix}-{BUILD}/_alias')[f'{prefix}-{BUILD}']['aliases']
+    assert list(aliases) == [f'{prefix}-{BUILD}-write']
+
+    store.remove(BUILD)
+
+    assert made.indexes(prefix) == [f'{prefix}-catalog']
+
+
+def test_no_request_holds_a_wildcard_or_leaves_the_prefix(made: Server, prefix: str, store: OpenSearchStore) -> None:
+    """Every request of every operation, because all of them go through ``send``."""
+    sent: list[tuple[str, str]] = []
+
+    def watch(method: str, path: str, body: bytes | None, on: Sent) -> Answer:
+        sent.append((method, path))
+        return on(body)
+
+    made.instead = watch
+    built(store, SAMPLE)
+    _ = store.read_catalog(), store.ranking
+    for read, _nothing in READS.values():
+        _ = read(store, BUILD)
+    store.remove(BUILD)
+
+    assert sent
+    for method, path in sent:
+        assert (method + path).isascii() and path.startswith('/'), (method, path)
+        assert '*' not in path and '%2a' not in path.lower(), path
+        first = path.split('?')[0].split('/')[1]
+        assert first in ('', '_bulk') or first.startswith(f'{prefix}-'), path
+
+
+def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    """An index template of an operator asks for more of both."""
+    settings = {'number_of_shards': 3, 'number_of_replicas': 2}
+    template = {'index_patterns': [f'{prefix}-*'], 'priority': 500, 'template': {'settings': settings}}
+    _ = made.ask('PUT', f'/_index_template/{prefix}', template)
+    try:
+        built(store, SAMPLE)
+
+        index = f'{prefix}-{BUILD}'
+        assert made.ask('GET', f'/{index}/_settings')[index]['settings']['index']['number_of_shards'] == '1'
+        assert store.counts(BUILD) == COMPLETE
+    finally:
+        _ = made.ask('DELETE', f'/_index_template/{prefix}')
+
+
+def test_a_version_does_not_come_back_when_the_catalog_index_was_deleted(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    before = [store.replace_catalog('first', None)]
+    before.append(store.replace_catalog('second', before[0]))
+    _ = made.ask('DELETE', f'/{prefix}-catalog')
+
+    after = [store.replace_catalog('third', None)]
+    after.append(store.replace_catalog('fourth', after[0]))
+
+    assert len({*before, *after}) == 4
+
+
+def of_format(value: Any, number: int) -> Any:
+    """The same data with this number in every ``format``."""
+    if not isinstance(value, dict):
+        return value
+    return {name: number if name == 'format' else of_format(held, number) for name, held in value.items()}
+
+
+def change_meta(made: Server, index: str) -> bool:
+    """Set another format in ``_meta`` of the index, and say whether it held one."""
+    meta = made.ask('GET', f'/{index}/_mapping')[index]['mappings'].get('_meta', {})
+    if of_format(meta, 999) == meta:
+        return False
+    _ = made.ask('PUT', f'/{index}/_mapping', {'_meta': of_format(meta, 999)})
+    return True
+
+
+def change_documents(made: Server, index: str) -> int:
+    """Set another format in every document that holds one, and count them."""
+    changed = 0
+    for found in made.ask('POST', f'/{index}/_search', {'size': 100})['hits']['hits']:
+        if of_format(found['_source'], 999) != found['_source']:
+            address = f'/{index}/_doc/{quote(found["_id"], safe="")}?refresh=true'
+            _ = made.ask('PUT', address, of_format(found['_source'], 999))
+            changed += 1
+    return changed
+
+
+def test_a_catalog_of_another_format_is_refused(made: Server, prefix: str, store: OpenSearchStore) -> None:
+    _ = store.replace_catalog('first', None)
+    catalog = f'{prefix}-catalog'
+    _ = made.ask('POST', f'/{catalog}/_refresh')
+    _ = change_meta(made, catalog)
+    assert change_documents(made, catalog), 'the catalog document holds no format'
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = OpenSearchStore(made.send, prefix).read_catalog()
+
+    assert refused.value.code == 'unsupported_format'
+
+
+def test_a_build_of_another_format_is_refused(made: Server, prefix: str, store: OpenSearchStore) -> None:
+    built(store, SAMPLE)
+    assert change_meta(made, f'{prefix}-{BUILD}'), 'the index of the build holds no format in _meta'
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = OpenSearchStore(made.send, prefix).counts(BUILD)
+
+    assert refused.value.code == 'unsupported_format'
+
+
+# Writing and finishing.
+
+
+def test_a_request_that_reaches_the_server_twice_adds_nothing(made: Server, store: OpenSearchStore) -> None:
+    collection(store).create(BUILD, layout())
+    replayed: list[str] = []
+
+    def twice(_method: str, path: str, body: bytes | None, on: Sent) -> Answer:
+        if '_bulk' not in path:
+            return on(body)
+        replayed.append(path)
+        _ = on(body)
+        return on(body)
+
+    made.instead = twice
+    store.write(BUILD, SAMPLE)
+    made.instead = None
+    store.finish(BUILD)
+
+    assert replayed
+    assert store.counts(BUILD) == COMPLETE
+
+
+@pytest.mark.parametrize('which', [0, 1])
+def test_a_build_that_lost_a_document_before_its_end_is_not_finished(
+    made: Server, prefix: str, store: OpenSearchStore, which: int
+) -> None:
+    """``K2`` has one field, so one document is that of the field and the other that of the record."""
+    collection(store).create(BUILD, layout())
+    store.write(BUILD, SAMPLE)
+    index = f'{prefix}-{BUILD}'
+    delete_document(made, index, documents(made, index, 'K2')[which])
+
+    with pytest.raises(IndexStorageError):
+        store.finish(BUILD)
+
+
+@pytest.mark.parametrize('which', [0, 1])
+def test_counts_notices_one_lost_document_of_a_finished_build(
+    made: Server, prefix: str, store: OpenSearchStore, which: int
+) -> None:
+    built(store, SAMPLE)
+    index = f'{prefix}-{BUILD}'
+    assert store.counts(BUILD) == COMPLETE
+    _ = made.ask('PUT', f'/{index}/_settings', {'index.blocks.write': None})
+    delete_document(made, index, documents(made, index, 'K2')[which])
+
+    with pytest.raises(IndexStorageError):
+        _ = store.counts(BUILD)
+
+
+def wrote(store: OpenSearchStore, key: str) -> bool:
+    try:
+        store.write(BUILD, [record(key)])
+    except (IndexStateError, IndexStorageError):
+        return False
+    return True
+
+
+def test_a_write_that_arrives_while_a_build_is_finished_is_refused_or_noticed(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    """Another host writes just before the request that blocks writes."""
+    collection(store).create(BUILD, layout())
+    store.write(BUILD, SAMPLE)
+    late: list[bool] = []
+
+    def before_the_block(method: str, path: str, body: bytes | None, on: Sent) -> Answer:
+        if method == 'PUT' and '_block/write' in path:
+            made.instead = None
+            late.append(wrote(OpenSearchStore(made.send, prefix), 'K3'))
+        return on(body)
+
+    made.instead = before_the_block
+    store.finish(BUILD)
+
+    assert late, 'no request blocked the writes'
+    if late == [True]:
+        with pytest.raises(IndexStorageError):
+            _ = store.counts(BUILD)
+    else:
+        assert store.counts(BUILD) == COMPLETE
+
+
+@pytest.mark.parametrize('arrives', [True, False], ids=['answer-lost', 'request-lost'])
+def test_a_write_that_lost_the_connection_is_complete_or_never_finished(
+    made: Server, store: OpenSearchStore, arrives: bool
+) -> None:
+    """At each request of the write in turn."""
+    _ = collection(store)
+    for number in itertools.count():
+        assert number < 50, 'a write of two records makes too many requests'
+        build = f'{number + 16:032x}'
+        store.create(build, layout())
+        lost = lose(made, number, arrives=arrives)
+        with suppress(IndexStorageError):
+            store.write(build, SAMPLE)
+        made.instead = None
+        try:
+            store.finish(build)
+        except (IndexStateError, IndexStorageError):
+            assert lost, 'a build whose write met no failure was refused'
+        else:
+            assert store.counts(build) == COMPLETE, (number, lost)
+        if not lost:
+            break
+
+
+@pytest.mark.parametrize('arrives', [True, False], ids=['answer-lost', 'request-lost'])
+def test_a_finish_that_lost_the_connection_can_be_repeated_by_another_host(
+    made: Server, prefix: str, store: OpenSearchStore, arrives: bool
+) -> None:
+    """At each request of ``finish`` in turn. A second ``finish`` may only refuse or give the whole build."""
+    _ = collection(store)
+    for number in itertools.count():
+        assert number < 50, 'finish makes too many requests'
+        build = f'{number + 16:032x}'
+        store.create(build, layout())
+        store.write(build, SAMPLE)
+        lost = lose(made, number, arrives=arrives)
+        with suppress(IndexStorageError):
+            store.finish(build)
+        made.instead = None
+        other = OpenSearchStore(made.send, prefix)
+        try:
+            other.finish(build)
+        except IndexStateError:
+            pass
+        else:
+            assert other.counts(build) == COMPLETE, (number, lost)
+            assert {found.key for found, _, _ in hits(other, 'alpha', build=build)} == {'K1', 'K2'}
+        if not lost:
+            break
+
+
+def test_items_that_the_server_keeps_refusing_end_in_an_unfinished_build(
+    made: Server, prefix: str, store: OpenSearchStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The server gets the first item of each bulk request. A full queue refuses the others."""
+    naps: list[float] = []
+    monkeypatch.setattr(time, 'sleep', naps.append)
+    collection(store).create(BUILD, layout())
+
+    def overloaded(_method: str, path: str, body: bytes | None, on: Sent) -> Answer:
+        lines = (body or b'').splitlines(keepends=True)
+        if '_bulk' not in path or len(lines) <= 2:
+            return on(body)
+        status, answer = on(b''.join(lines[:2]))
+        refused = {'status': 429, 'error': {'type': 'es_rejected_execution_exception', 'reason': 'queue is full'}}
+        items = json.loads(answer)['items'] + [{'create': refused}] * (len(lines) // 2 - 1)
+        return status, json.dumps({'took': 1, 'errors': True, 'items': items}).encode()
+
+    made.instead = overloaded
+    with pytest.raises(IndexStorageError) as failed:
+        store.write(BUILD, [record(f'K{one}') for one in range(8)])
+    made.instead = None
+
+    assert failed.value.code == 'store_overloaded'
+    assert naps
+    for handle in (store, OpenSearchStore(made.send, prefix)):
+        with pytest.raises((IndexStateError, IndexStorageError)):
+            handle.finish(BUILD)
+
+
+@pytest.mark.parametrize('operation', ['write', 'finish'])
+def test_a_refused_operation_on_a_removed_build_makes_no_index(
+    made: Server, prefix: str, store: OpenSearchStore, operation: str
+) -> None:
+    """A server creates an index that a write names, unless the write requires an alias."""
+    built(store, SAMPLE)
+    store.remove(BUILD)
+
+    for build in (BUILD, NOT_BUILT):
+        with pytest.raises(BuildGoneError):
+            _ = store.write(build, SAMPLE) if operation == 'write' else store.finish(build)
+
+    assert made.indexes(prefix) == [f'{prefix}-catalog']
+
+
+def test_a_build_that_another_host_removes_during_a_write_stays_removed(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    collection(store).create(BUILD, layout())
+
+    def remove_first(_method: str, path: str, body: bytes | None, on: Sent) -> Answer:
+        if '_bulk' in path:
+            made.instead = None
+            OpenSearchStore(made.send, prefix).remove(BUILD)
+        return on(body)
+
+    made.instead = remove_first
+    with pytest.raises(BuildGoneError):
+        store.write(BUILD, SAMPLE)
+
+    assert made.indexes(prefix) == [f'{prefix}-catalog']
+
+
+def test_a_write_of_more_than_one_request_is_stored_whole(store: OpenSearchStore) -> None:
+    payloads = {rid(f'K{one:02}'): json.dumps({'at': one, 'text': 'x' * 400_000}) for one in range(32)}
+
+    built(store, [record(one.key, payload=payload) for one, payload in payloads.items()])
+
+    assert store.counts(BUILD) == Counts(records=32, fields=32, vectors=32)
+    assert dict(store.read(BUILD, list(payloads))) == payloads
+
+
+# Answers that are not whole.
+
+
+def spoil(value: Any, how: str) -> int:
+    """Mark every part of an answer as partial that can say so, and count them."""
+    if isinstance(value, list):
+        return sum(spoil(one, how) for one in value)
+    if not isinstance(value, dict):
+        return 0
+    found = sum(spoil(one, how) for one in value.values())
+    if how == 'timed_out' and 'timed_out' in value:
+        value['timed_out'] = True
+        return found + 1
+    if how == 'failed_shard' and '_shards' in value:
+        value['_shards'] = {**value['_shards'], 'failed': 1}
+        return found + 1
+    return found
+
+
+def spoiling(made: Server, how: str, only: str = '') -> list[int]:
+    """From now on the answers of the server say that they are partial. The list counts the places."""
+    spoiled: list[int] = []
+
+    def instead(_method: str, path: str, body: bytes | None, on: Sent) -> Answer:
+        status, answer = on(body)
+        if status != 200 or not answer or only not in path:
+            return status, answer
+        data = json.loads(answer)
+        spoiled.extend([1] * spoil(data, how))
+        return status, json.dumps(data).encode()
+
+    made.instead = instead
+    return spoiled
+
+
+@pytest.mark.parametrize(
+    ('name', 'how'),
+    [(name, 'failed_shard') for name in ('scan', 'exact', 'words', 'candidates', 'total')]
+    + [(name, 'timed_out') for name in ('scan', 'exact', 'words', 'candidates')],
+)
+def test_a_search_with_a_partial_answer_raises(made: Server, store: OpenSearchStore, name: str, how: str) -> None:
+    built(store, SAMPLE)
+    spoiled = spoiling(made, how)
+
+    with pytest.raises(IndexStorageError):
+        _ = READS[name][0](store, BUILD)
+
+    assert spoiled
+
+
+def test_a_refresh_with_a_failed_copy_does_not_finish_the_build(made: Server, store: OpenSearchStore) -> None:
+    collection(store).create(BUILD, layout())
+    store.write(BUILD, SAMPLE)
+    spoiled = spoiling(made, 'failed_shard', only='_refresh')
+
+    with pytest.raises(IndexStorageError):
+        store.finish(BUILD)
+
+    assert spoiled
+
+
+@pytest.mark.parametrize('name', READS)
+def test_a_closed_index_is_a_storage_error_and_not_an_empty_or_missing_build(
+    made: Server, prefix: str, store: OpenSearchStore, name: str
+) -> None:
+    built(store, SAMPLE)
+    _ = made.ask('POST', f'/{prefix}-{BUILD}/_close')
+
+    with pytest.raises(IndexStorageError):
+        _ = READS[name][0](store, BUILD)
+
+
+# Scores and large results.
+
+
+def test_dot_products_of_any_size_and_sign_come_back(store: OpenSearchStore) -> None:
+    """A score of the server cannot be negative and has 32 bits."""
+    vectors = ((1000.0, 2.0, 0.0), (-1000.0, 0.0, 0.0), (0.001, 0.0, 0.0), (-0.001, 0.0, 0.0), (0.0, 1.0, 0.0))
+    query = (3.0, 0.5, 0.0)
+    built(store, [record(f'K{at}', cell(vector=one)) for at, one in enumerate(vectors)], similarity='dot')
+
+    found = [row[3] for row in table(store, query=query)]
+
+    for similarity, vector in zip(found, vectors, strict=True):
+        expected = float(np.array(query, dtype='<f4').astype(float) @ np.array(vector, dtype='<f4').astype(float))
+        assert similarity == pytest.approx(expected, abs=2e-7 * max(1.0, abs(expected)), rel=0)
+
+
+def test_more_fields_than_one_answer_holds_are_all_scored(store: OpenSearchStore) -> None:
+    """A server gives at most 10,000 hits to one request. These records have 11,000 fields."""
+    fields = [cell('apple', kind=kind) for kind in range(11)]
+    built(store, [record(f'K{one:05}', *fields) for one in range(1000)])
+
+    found = table(store, ['apple'])
+
+    assert len(found) == 11_000
+    assert all(lexical is not None and similarity == 1.0 for _, _, lexical, similarity in found)
+    assert len(store.candidates(BUILD, ['apple'], pack((1.0, 0.0, 0.0)), ALL).records) == 1000
+    assert len(hits(store, 'apple')) == 11_000
+
+
+def test_scores_stay_the_same_after_the_segments_are_merged(made: Server, prefix: str, store: OpenSearchStore) -> None:
+    index = f'{prefix}-{BUILD}'
+    collection(store).create(BUILD, layout())
+    for part in range(4):
+        store.write(BUILD, [record(f'K{part}{one}', cell('alpha ' + 'beta ' * one)) for one in range(5)])
+        _ = made.ask('POST', f'/{index}/_refresh')
+    store.finish(BUILD)
+    before = hits(store, 'alpha', 'beta'), table(store, ['alpha', 'beta'])
+
+    _ = made.ask('POST', f'/{index}/_forcemerge?max_num_segments=1')
+    _ = made.ask('POST', f'/{index}/_refresh')
+
+    assert (hits(store, 'alpha', 'beta'), table(store, ['alpha', 'beta'])) == before
+
+
+# NumPy.
+
+
+def test_word_search_and_counts_do_not_load_numpy(made: Server, prefix: str, store: OpenSearchStore) -> None:
+    built(store, SAMPLE)
+    code = """
+import sys
+from opensearch_client import send
+from terminology_semantic_index.opensearch_store import OpenSearchStore
+from terminology_semantic_index.store import Filter
+address, prefix, build = sys.argv[1:]
+store = OpenSearchStore(lambda *request: send(address, *request), prefix)
+assert store.counts(build).records == 2
+assert len(list(store.words(build, ['alpha'], Filter()))) == 2
+assert 'numpy' not in sys.modules
+"""
+
+    done = subprocess.run(  # noqa: S603 - fixed code
+        [sys.executable, '-c', code, made.address, prefix, BUILD],
+        cwd=Path(__file__).parent,  # for the import of the client
+        capture_output=True,
+        check=False,
+        text=True,
+        timeout=60,
+    )
+
+    assert done.returncode == 0, done.stderr
