@@ -137,10 +137,13 @@ def start(catalog: Catalog, manifest: Manifest) -> Catalog:
     return _with(catalog, Build(manifest=manifest))
 
 
+def _held(catalog: Catalog) -> list[Build]:
+    return [build for build in catalog.builds.values() if build.state not in _REMOVABLE]
+
+
 def _require_sources(catalog: Catalog, sources: set[str]) -> None:
-    for build in catalog.builds.values():
-        held = _sources(build.manifest)
-        if build.state not in _REMOVABLE and held != sources:
+    for held in (_sources(build.manifest) for build in _held(catalog)):
+        if held != sources:
             raise IndexStateError(
                 f'The collection holds {_named(held)}, and a build of {_named(sources)} needs another'
             )
@@ -404,6 +407,8 @@ def _catalog(value: object) -> Catalog:
         builds={key: _build(key, build) for key, build in _object(builds).items()}, active=_optional(_text, active)
     )
     _require_order(catalog)
+    if len({frozenset(_sources(build.manifest)) for build in _held(catalog)}) > 1:
+        raise ValueError
     return catalog
 
 
@@ -431,7 +436,18 @@ def _build(key: str, value: object) -> Build:
     if not all(map(_passed, build.passing.values())):
         raise ValueError
     _require_finished(build)
+    _require_history(build)
     return build
+
+
+def _require_history(build: Build) -> None:
+    """Only an activation keeps a passing report, and a production build is not activated without one."""
+    if build.activation is None:
+        contradiction = build.withdrawn or bool(build.passing)
+    else:
+        contradiction = build.manifest.kind == 'production' and not build.passing
+    if contradiction:
+        raise ValueError
 
 
 def _require_finished(build: Build) -> None:

@@ -1095,6 +1095,13 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         (('builds', bid(0x20), 'activation'), 9),  # it is still building
         (('builds', E, 'activation'), 9),  # discarded while building
         (('builds', A, 'manifest', 'releases'), []),
+        (
+            ('builds', D, 'manifest', 'releases'),
+            [{'source': 'ncit', 'version': '1', 'date': None, 'retrieved_at': None}],
+        ),
+        (('builds', D, 'passing'), {R1: {'build_id': D, 'passed': True}}),  # D was never activated
+        (('builds', D, 'withdrawn'), True),
+        (('builds', A, 'passing'), {}),  # a production build
         (('builds', E, 'manifest', 'counts'), {'records': 1, 'fields': 1, 'vectors': 1}),  # discarded while building
     ],
     ids=[
@@ -1116,6 +1123,10 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         'building-with-a-number',
         'discarded-unfinished-with-a-number',
         'no-releases',
+        'other-sources',
+        'passing-report-before-activation',
+        'withdrawn-before-activation',
+        'production-activated-without-report',
         'discarded-with-counts-only',
     ],
 )
