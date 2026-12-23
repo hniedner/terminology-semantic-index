@@ -1,0 +1,39 @@
+format = 1
+source = "ncit"
+key = "code"
+key_pattern = "C[1-9][0-9]*"
+text_policy = "ncit-fields-1"
+
+[[text]]                      # in order of priority
+kind = "name"
+path = "name"
+required = true
+single = true
+exact = true
+
+[[text]]
+kind = "synonym"
+path = "synonyms[].name"
+
+[[text]]
+kind = "definition"
+path = "definitions[].definition"
+
+[attributes]
+status = "conceptStatus"
+semantic_type = "properties[type=Semantic_Type].value"
+
+[must_equal]                  # refused if a record holds another value or none
+source = "terminology"
+release = "version"
+
+[release]                     # only for pages over HTTP
+address = "https://api-evsrest.nci.nih.gov/api/v1/metadata/terminologies?terminology=ncit&latest=true&tag=monthly"
+version = "[].version"
+date = "[].date"
+
+[pages]
+address = "https://api-evsrest.nci.nih.gov/api/v1/concept/ncit_{release}/search?include=summary,definitions,synonyms,properties&pageSize={size}&fromRecord={offset}"
+size = 1000
+total = "total"
+records = "concepts"

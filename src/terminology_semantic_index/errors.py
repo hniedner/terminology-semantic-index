@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import override
 
 __all__ = [
+    'ConfigurationError',
     'EvaluationSetError',
     'IndexBuildError',
     'IndexCapabilityError',
@@ -58,6 +59,12 @@ class EvaluationSetError(SemanticIndexError, ValueError):  # pyright: ignore[rep
     """The file of an evaluation set is not complete and correct."""
 
     code: str = 'invalid_evaluation_set'
+
+
+class ConfigurationError(SemanticIndexError, ValueError):  # pyright: ignore[reportUnsafeMultipleInheritance]
+    """A TOML file of the operator is not complete and correct, or lacks what a step needs."""
+
+    code: str = 'invalid_configuration'
 
 
 class IndexCompatibilityError(SemanticIndexError):

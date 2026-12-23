@@ -197,3 +197,13 @@ def test_a_mapping_that_cannot_be_changed_is_taken_for_the_attributes() -> None:
 
     with reconcile_pages(RELEASE, lambda _: page) as found:
         assert [dict(record.attributes) for record in found] == [{'status': ('live',)}]
+
+
+def test_a_payload_that_is_nested_too_deeply_for_the_temporary_file_is_refused() -> None:
+    payload: dict[str, object] = {}
+    for _ in range(100_000):
+        payload = {'inner': payload}
+    page = SourcePage(RELEASE, (SourceRecord('C1', (), payload),), 1)
+
+    with pytest.raises(IngestError, match='C1'), reconcile_pages(RELEASE, lambda _cursor: page):
+        pytest.fail('records were given')

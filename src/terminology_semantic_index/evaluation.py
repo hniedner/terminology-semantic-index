@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import asdict
-from datetime import UTC
-from datetime import datetime
 from functools import partial
 import json
 from typing import TYPE_CHECKING
@@ -12,6 +10,7 @@ from typing import cast
 
 from .errors import IndexEvaluationError
 from .fusion import MODES
+from .ingest import utc_now
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -122,7 +121,7 @@ def report_of(
         'releases': _versions(manifest),
         **binding(manifest, ranking),
         'floors': {'vector': asdict(judged.vector), 'hybrid': asdict(judged.hybrid)},
-        'evaluated_at': datetime.now(UTC).isoformat().replace('+00:00', 'Z'),
+        'evaluated_at': utc_now(),
         'passed': _is_passed(judged, manifest, results) and not missing,
         'score': min(cast('float', results['vector']['mrr_at_10']), cast('float', results['hybrid']['mrr_at_10'])),
         'missing': {'count': len(missing), 'records': _plain(missing[:_NAMED])},

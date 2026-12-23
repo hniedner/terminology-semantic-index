@@ -7,7 +7,13 @@ import tomllib
 from typing import TYPE_CHECKING
 from typing import Any
 
+from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.evaluation_sets import read_set
+from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.sources import load_source
+from terminology_semantic_index.sources import profile_of
+from terminology_semantic_index.sqlite_store import SqliteStore
 
 if TYPE_CHECKING:
     import pytest
@@ -42,8 +48,8 @@ def test_pages_build_uses_the_same_address_as_the_distribution_and_a_real_overvi
     assert (ROOT / site['docs_dir'] / 'index.md').is_file()
 
 
-def example_of(language: str) -> str:
-    overview = (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8')
+def example_of(language: str, section: str) -> str:
+    overview = (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8').split(f'\n## {section}\n')[1].split('\n## ')[0]
     (example,) = re.findall(rf'^```{language}\n(.*?)^```\n', overview, re.MULTILINE | re.DOTALL)
     return example
 
@@ -53,7 +59,7 @@ def test_the_example_of_the_overview_prints_what_it_says(
 ) -> None:
     monkeypatch.chdir(tmp_path)
 
-    exec(compile(example_of('python'), 'docs/index.md', 'exec'), {})  # noqa: S102 - our own page
+    exec(compile(example_of('python', 'Example'), 'docs/index.md', 'exec'), {})  # noqa: S102 - our own page
 
     assert f'It prints `{capsys.readouterr().out.strip()}`' in (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8')
 
@@ -63,10 +69,34 @@ def test_the_evaluation_set_of_the_overview_fits_the_example_except_for_the_shor
 ) -> None:
     monkeypatch.chdir(tmp_path)
     example: dict[str, Any] = {}
-    exec(compile(example_of('python'), 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
+    exec(compile(example_of('python', 'Example'), 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
     index, build_id = example['index'], example['build'].build_id
-    written = json.loads(example_of('json')) | {'profile': index.evaluation_binding(build_id)['profile']}
+    written = json.loads(example_of('json', 'Evaluation')) | {'profile': index.evaluation_binding(build_id)['profile']}
 
     report = index.evaluate(build_id, read_set(json.dumps(written).encode()))
 
     assert report['missing'] == {'count': 0, 'records': []}
+
+
+def test_the_source_file_of_the_overview_reads_records_as_it_says(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    _ = Path('colours.toml').write_text(example_of('toml', 'Source files'), encoding='utf-8')
+    names = [{'type': 'synonym', 'text': 'crimson'}, {'type': 'code', 'text': 'x9'}]
+    raw = {'id': 'R', 'label': 'red', 'names': names, 'state': 'active'}
+    _ = Path('colours.jsonl').write_text(json.dumps(raw) + '\n', encoding='utf-8')
+    index = SemanticIndex(SqliteStore(Path('colours.sqlite3')), HashingEmbeddingProvider())
+    known = {
+        'index': index,
+        'load_source': load_source,
+        'profile_of': profile_of,
+        'Path': Path,
+        'SourceRelease': SourceRelease,
+    }
+
+    exec(compile(example_of('python', 'Source files'), 'docs/index.md', 'exec'), known)  # noqa: S102 - our own page
+
+    [build] = index.list_builds()
+    crimson, code = (index.search_build(build.manifest.build_id, text, mode='lexical') for text in ('crimson', 'x9'))
+    assert ([hit.record.payload for hit in crimson.hits], code.total) == ([raw], 0)

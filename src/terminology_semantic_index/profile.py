@@ -20,7 +20,7 @@ from .words import is_storable
 
 __all__ = ['Profile', 'TextKind', 'TextPolicy', 'read_profile']
 
-_ATTRIBUTE = re.compile(r'[A-Za-z0-9_-]{1,64}')
+ATTRIBUTE = re.compile(r'[A-Za-z0-9_-]{1,64}')
 # A store keeps the position of a kind in one signed byte.
 _MOST_KINDS = 127
 
@@ -82,7 +82,7 @@ class Profile:
             raise ValueError('A profile needs a text policy for each source')
         for source in self.policies:
             _require_name(source, 'source')
-        if not all(map(_ATTRIBUTE.fullmatch, self.attributes)):
+        if not all(map(ATTRIBUTE.fullmatch, self.attributes)):
             raise ValueError('The name of an attribute has 1 to 64 ASCII letters, digits, "-" and "_"')
         _require_different(self.attributes, 'attribute')
 

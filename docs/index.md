@@ -73,6 +73,55 @@ and a payload that comes back unchanged with every hit.
 
 `reconcile_pages` turns pages of a source into records and gives them only after all pages fit to one release.
 
+## Source files
+
+If a source offers its records as JSON, a TOML file can describe them, and you write no code for it. The
+[NCIt example](https://github.com/hniedner/terminology-semantic-index/tree/main/examples/ncit) is a complete one.
+
+```toml
+format = 1
+source = "colours"
+key = "id"
+text_policy = "colours-1"       # change this name when you change which texts are used
+
+[[text]]                        # in the order of priority, with the keys of a kind
+kind = "name"
+path = "label"
+required = true
+exact = true
+
+[[text]]
+kind = "synonym"
+path = "names[type=synonym].text"
+
+[attributes]
+status = "state"
+```
+
+```python
+source = load_source(Path('colours.toml'))
+release = SourceRelease('colours', '2026-01')
+with Path('colours.jsonl').open('rb') as lines:
+    build = index.build(source.read_lines(lines, release), [release], profile_of([source]))
+```
+
+- **Paths** are keys joined by dots. One of them can be followed by `[]` for every entry of a list, or by `[key=text]` for the
+  entries that have this text there. What is absent, null or blank gives no text; a value of another type is refused, also where a text is compared.
+- **Optional keys:** `key_pattern` is a regular expression for the whole key. `[must_equal]` has the paths `source` and
+  `release`, whose values must be those of the build.
+- **Pages over HTTPS** need `[pages]` with `address`, `size`, `total` and `records`, and to ask for the newest release `[release]`
+  with `address`, `version` and `date`. `{release}`, `{offset}` and `{size}` are filled in.
+  `{release}` in the address or `release` in `[must_equal]` is needed, because only one of them shows a release that
+  changes while its pages are read.
+  `source.latest_release(request)` gives the release, and `with source.read_pages(release, request) as records` the records.
+  `request` is your function: it gets an address and returns the bytes, so proxies, credentials, certificates, time limits
+  and retries are yours.
+- **What does not fit is refused:** a mistake in the file with `ConfigurationError`, which names the key, and a record or page with
+  `IngestError`, which names the path and the record.
+- **A file is as trusted as code**, because it names addresses. Never take it from a user of the search.
+- **Lines have no end mark:** a file that was cut off between two lines looks complete. Compare its digest or the number of
+  records with what the source states.
+
 ## Builds
 
 | Operation | What it does |
@@ -235,6 +284,8 @@ data:
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |
 | `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build |
 | `EvaluationSetError` | The file of an evaluation set is wrong. Also a `ValueError` |
+| `ConfigurationError` | A source file is wrong, or lacks what a step needs. Also a `ValueError` |
+| `IngestError` | A record or a page of a source does not fit. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
 | `IndexStorageError` | The store cannot be used, is locked or is damaged. `location` names it; `public_message` has no path |
 

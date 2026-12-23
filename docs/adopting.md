@@ -6,7 +6,8 @@ must change to use it.
 ## What the application supplies
 
 1. **Records:** `SourceRecord` values, the `SourceRelease` that they come from, and a
-   [profile](index.md#profile-and-records) that says how their texts are used.
+   [profile](index.md#profile-and-records) that says how their texts are used. A [source file](index.md#source-files)
+   can supply all three.
 2. **An embedding provider** that reports its identity as the
    [contract](index.md#embedding-provider) says. Set the model, its source and its parameters there:
     - Set pooling, normalisation, maximum length and any prefix for records or queries explicitly. A
@@ -77,7 +78,7 @@ anew; the rest of the application should not notice.
 - **A model from a directory:** the provider of the server reports the path as `model` and a hash of the files as `revision`.
   It should report the public name, and the original revision only after the check in step 2 above.
 - **Evaluation:** a set names the model, the profile and the ranking that it was measured with, in a
-  [new format](index.md#evaluation). The two NCIt sets of the server have to be written in it; their floors stay valid on SQLite
+  [new format](index.md#evaluation). The two NCIt sets of the server are in it in [`examples/ncit`](https://github.com/hniedner/terminology-semantic-index/tree/main/examples/ncit), for the source file there; their floors stay valid on SQLite
   for the same model and the same texts, because the scores are the same.
 - **Samples:** `activate` refuses a sample while a production build is active, and a rollback never goes from a production build
   to a sample. Keep samples in a collection of their own.

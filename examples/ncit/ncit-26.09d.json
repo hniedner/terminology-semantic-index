@@ -1,0 +1,122 @@
+{
+  "format": 1,
+  "version": "ncit-26.09d-sapbert-v1",
+  "test_only": false,
+  "releases": {
+    "ncit": [
+      "26.09d"
+    ]
+  },
+  "model": {
+    "provider": "sentence-transformers",
+    "model": "cambridgeltl/SapBERT-from-PubMedBERT-fulltext",
+    "revision": "090663c3ae57bf35ffe4d0d468a2a88d03051a4d",
+    "dimensions": 768,
+    "similarity": "cosine"
+  },
+  "profile": "7cd3aa4e3cb75d928cb8f428f4a2395267ccb19431f9af4e790ff6272722b044",
+  "ranking": {
+    "fusion": 1,
+    "lexical_weight": 0.55,
+    "store": "sqlite/1 search=exact",
+    "vector_weight": 0.45,
+    "words": "words-1"
+  },
+  "floors": {
+    "vector": {
+      "hit_at_5": 0.8333333333333334,
+      "mrr_at_10": 0.8354166666666666
+    },
+    "hybrid": {
+      "hit_at_5": 0.9166666666666666,
+      "mrr_at_10": 0.9083333333333333
+    }
+  },
+  "queries": [
+    {
+      "query": "kinase inhibition",
+      "category": "furnished",
+      "expected": [
+        "C40704",
+        "C116938"
+      ]
+    },
+    {
+      "query": "tumor",
+      "category": "furnished",
+      "expected": [
+        "C3262"
+      ]
+    },
+    {
+      "query": "neoplasm",
+      "category": "furnished",
+      "expected": [
+        "C3262"
+      ]
+    },
+    {
+      "query": "Ewing Sarcoma",
+      "category": "preferred-name",
+      "expected": [
+        "C4817"
+      ]
+    },
+    {
+      "query": "Disease or Disorder",
+      "category": "preferred-name",
+      "expected": [
+        "C2991"
+      ]
+    },
+    {
+      "query": "Anemia",
+      "category": "preferred-name",
+      "expected": [
+        "C2869"
+      ]
+    },
+    {
+      "query": "Fever",
+      "category": "preferred-name",
+      "expected": [
+        "C3038"
+      ]
+    },
+    {
+      "query": "CDK4/6 Inhibition",
+      "category": "preferred-name",
+      "expected": [
+        "C116938"
+      ]
+    },
+    {
+      "query": "Ewing tumor",
+      "category": "synonym",
+      "expected": [
+        "C4817"
+      ]
+    },
+    {
+      "query": "Decreased blood erythrocyte volume",
+      "category": "synonym",
+      "expected": [
+        "C2869"
+      ]
+    },
+    {
+      "query": "Pyrexia",
+      "category": "synonym",
+      "expected": [
+        "C3038"
+      ]
+    },
+    {
+      "query": "Tyrosine Kinase Receptor Inhibition",
+      "category": "synonym",
+      "expected": [
+        "C40704"
+      ]
+    }
+  ]
+}

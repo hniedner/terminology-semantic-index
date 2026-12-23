@@ -10,6 +10,8 @@ from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import field
+from datetime import UTC
+from datetime import datetime
 import json
 from reprlib import recursive_repr
 from tempfile import TemporaryFile
@@ -28,6 +30,11 @@ __all__ = [
     'SourceRelease',
     'reconcile_pages',
 ]
+
+
+def utc_now() -> str:
+    """The time in UTC, as a manifest and a release state it."""
+    return datetime.now(UTC).isoformat().replace('+00:00', 'Z')
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,7 +105,14 @@ def _append(records: tuple[SourceRecord, ...], seen: set[str], spool: TextIO) ->
             raise DuplicateKeyError('index pages contain a duplicate record key')
         _require_tuples(record)
         seen.add(record.key)
-        _ = spool.write(json.dumps(_record_fields(record)) + '\n')
+        _ = spool.write(_line(record) + '\n')
+
+
+def _line(record: SourceRecord) -> str:
+    try:
+        return json.dumps(_record_fields(record))
+    except RecursionError:
+        raise IngestError(f'The payload of record {record.key!r} is nested too deeply') from None
 
 
 def _require_tuples(record: SourceRecord) -> None:
