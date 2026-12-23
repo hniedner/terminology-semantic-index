@@ -31,6 +31,8 @@ def stored_entries(store: Store, manifest: Manifest) -> Generator[Entry]:
     """The records of a build as they were prepared for it."""
     with closing(store.scan(manifest.build_id)) as rows:
         for row in rows:
+            if row.id.source not in manifest.profile.policies:
+                raise IndexStorageError('Stored records have an unknown source', location=store.location)
             texts = tuple((field.kind, field.text) for field in row.fields)
             if not all(0 <= kind < len(manifest.profile.kinds) for kind, _ in texts):
                 raise IndexStorageError('Stored fields have an unknown kind', location=store.location)

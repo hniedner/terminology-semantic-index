@@ -502,3 +502,16 @@ def test_a_build_without_a_model_is_refused_before_any_record_is_read() -> None:
         _ = built(SemanticIndex(MemoryStore(Database('m'))), unread)
 
     assert len(list(unread)) == 1
+
+
+def test_a_record_of_a_source_that_the_build_does_not_have_is_damage() -> None:
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    build_id = served(index, [record('C1', 'alpha')]).build_id
+    rows = database.builds[build_id].rows
+    foreign = RecordId('C1', OTHER)
+    rows[foreign] = replace(rows.pop(RecordId('C1', SOURCE)), id=foreign)
+
+    for operation in (lambda: index.search_page('alpha'), lambda: index.rebuild(build_id)):
+        with pytest.raises(IndexStorageError, match=r'^Stored records have an unknown source \(memory://m\)$'):
+            _ = operation()

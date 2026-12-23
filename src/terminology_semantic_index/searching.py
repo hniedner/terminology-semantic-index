@@ -197,6 +197,8 @@ def _source(manifest: Manifest, named: str | None) -> str:
 
 def _records(store: Store, manifest: Manifest, wanted: list[RecordId]) -> dict[RecordId, Record]:
     releases = {release.source: release.version for release in manifest.releases}
+    if not releases.keys() >= {record.source for record in wanted}:
+        raise IndexStorageError('Stored records have an unknown source', location=store.location)
     return {
         record: Record(
             key=record.key, source=record.source, release=releases[record.source], payload=_payload(store, payload)
