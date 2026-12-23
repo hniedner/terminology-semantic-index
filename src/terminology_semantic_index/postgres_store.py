@@ -156,8 +156,8 @@ class PostgresStore:
     """A collection in the schema ``schema``, which the first catalog creates if it does not exist.
 
     ``connect`` returns a DB-API connection to the primary server whose driver takes ``%s`` parameters, outside of
-    autocommit mode and with rows as sequences. Each operation takes one, uses it alone and closes it, so ``close`` can
-    give it back to a pool. Time limits are settings of the connection, and so is the search path, on which the type
+    autocommit mode and with rows as sequences. Each operation takes one, uses it alone and closes it, so a pool
+    can lend it if ``close`` gives it back. Time limits are settings of the connection, and so is the search path, on which the type
     ``vector`` has to be.
 
     A removal waits for the reads of that build that already began.

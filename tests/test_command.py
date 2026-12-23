@@ -1156,6 +1156,37 @@ def test_a_failing_connection_is_told_by_its_type_and_never_by_its_message(  # n
     assert SENTINEL not in run.out + run.err
 
 
+def test_the_named_function_opens_a_connection_that_the_store_closes(site: Site, tsi: Tsi) -> None:
+    connection = """
+opened, closed = [], []
+
+class DatabaseError(Exception):
+    pass
+
+class Connection:
+    def rollback(self):
+        pass
+
+    def cursor(self):
+        raise DatabaseError('the server went away')
+
+    def close(self):
+        closed.append(self)
+
+def make():
+    opened.append(Connection())
+    return opened[-1]
+"""
+    name = site.function('database', connection)
+    store = f'kind = "postgresql"\nschema = "terms"\nconnect = "{name}"'
+
+    message = tsi('list', site.deployment(store=store, provider=None)).failed(3, 'storage')
+
+    module = import_module(name.partition(':')[0])
+    assert 'PostgreSQL schema terms' in message
+    assert module.closed == module.opened != []
+
+
 # An interrupt, and what nobody expected
 
 INTERRUPTED_EMBED = """
