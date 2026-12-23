@@ -20,8 +20,9 @@ no stop words. So a query matches the same fields in every store. No operation a
 The engine keeps to these rules, and what a store does otherwise is not defined: the collection exists before a build is
 created; one builder creates, writes and finishes a build, one call after another; a build id is never used again after
 ``remove``; a record is written once and has at least one field with a vector; vectors have the dimensions of the build;
-no single word and no name is an empty text; no text of any kind holds a NUL, which PostgreSQL cannot store; filters use
-attributes of the build; and a thread reads an iterator to its end or closes it before it calls the store again.
+no single word and no name is an empty text; no text of any kind holds a NUL or a lone surrogate, which PostgreSQL
+cannot store; filters use attributes of the build; and a thread reads an iterator to its end or closes it before it
+calls the store again.
 """
 
 from __future__ import annotations
@@ -123,7 +124,7 @@ class Candidates:
 
     ``records`` are in the order of ``RecordId``: for an exact store all that pass the filter, for a store with a window
     only those in play. ``record`` holds positions in ``records``. A field has the lexical score NaN if it holds no word
-    of the query, and the similarity NaN if it has no vector.
+    of the query, and the similarity NaN if it has no vector. The same query always gives the fields in the same order.
     """
 
     records: Sequence[RecordId]
@@ -148,7 +149,10 @@ class Store(Protocol):
 
     @property
     def ranking(self) -> str:
-        """The identity of everything in this store that decides scores and their order."""
+        """The identity of everything in this store that decides scores and their order.
+
+        It may ask the server for its version, and then raise ``IndexStorageError``.
+        """
         ...
 
     @property
@@ -197,7 +201,7 @@ class Store(Protocol):
         """Add records. ``IndexStateError`` after ``finish``.
 
         If the database fails, some records may be missing, and the build must be removed: ``finish`` refuses it with
-        ``IndexStateError`` or ``IndexStorageError``.
+        ``IndexStateError`` or ``IndexStorageError``, or the build is complete, because only the answer was lost.
         """
         ...
 
@@ -216,7 +220,10 @@ class Store(Protocol):
         ...
 
     def remove(self, build_id: str) -> None:
-        """Delete a build with all its rows. A build that is not there is no error."""
+        """Delete a build with all its rows. A build that is not there is no error.
+
+        It may wait for reads of the build that have begun.
+        """
         ...
 
     def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
@@ -243,8 +250,8 @@ class Store(Protocol):
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
         """The fields that hold one of the words, in any order: the record, the kind and the lexical score.
 
-        The engine passes at most 64 words; all are searched. A larger score is
-        better. With all else equal, a field scores higher if it holds the word more often, and in most databases if
+        The engine passes at most 64 words; all are searched, and one that is asked twice counts twice. A larger score
+        is better. With all else equal, a field scores higher if it holds the word more often, and in most databases if
         fewer fields hold it. A filter does not change the score of a field.
 
         It is separate from ``candidates`` so that word search needs no NumPy.

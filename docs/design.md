@@ -87,11 +87,11 @@ does not settle; the conformance suite must show it on a running service.
 
 | Needs | SQLite | PostgreSQL | OpenSearch |
 | --- | --- | --- | --- |
-| Replace the catalog on a condition | One row in a write transaction | One row, `UPDATE ... WHERE version = %s`; the first one with `ON CONFLICT DO NOTHING` | One document with [`if_seq_no` and `if_primary_term`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); the first one with `op_type=create` |
-| Read the latest catalog | New transaction | New transaction on the primary server | [Get by id](https://docs.opensearch.org/latest/api-reference/document-apis/get-documents/), which does not wait for a refresh. Test: from every node |
+| Replace the catalog on a condition | One row in a write transaction | One row, `UPDATE ... WHERE version = %s`; the first one under an advisory lock on the name of the schema | One document with [`if_seq_no` and `if_primary_term`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); the first one with `op_type=create` |
+| Read the latest catalog | New transaction | New transaction; a server in recovery is refused, because a replica can lag | [Get by id](https://docs.opensearch.org/latest/api-reference/document-apis/get-documents/), which does not wait for a refresh. Test: from every node |
 | Make rows visible and final | Commit | Commit | [Refresh](https://docs.opensearch.org/latest/api-reference/index-apis/refresh/). With [segment replication](https://docs.opensearch.org/latest/tuning-your-cluster/availability-and-recovery/segment-replication/index/) replicas can lag, so 1.0.0 supports document replication only. Order: merge into one segment, refresh, count. Test |
 | Remove a build | Delete in one transaction | Drop the tables of the build. This waits for the reads that already began | Delete the indexes of the build |
-| Refuse a write to a removed build | The row of the build is gone; read in the transaction of the write | The tables of the build are gone | Write through an alias of the build with [`require_alias`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); without it, OpenSearch creates a missing index |
+| Refuse a write to a removed build | The row of the build is gone; read in the transaction of the write | The row of the build is gone; read and locked in the transaction of the write | Write through an alias of the build with [`require_alias`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); without it, OpenSearch creates a missing index |
 | Stable pages | Unique order | [Unique `ORDER BY`](https://www.postgresql.org/docs/current/queries-limit.html) | One primary shard for each build and the build id as `preference`. Test: same scores from every copy, also with an approximate index |
 
 - An OpenSearch alias switch is [atomic](https://docs.opensearch.org/latest/api-reference/alias/aliases-api/),
@@ -257,7 +257,8 @@ The identity holds the ranking version of the store, the analyser of the engine,
 candidates, the parameters of an approximate index and, for a remote store, the major version of the service. An
 upgrade to another major version can change scores, so it needs a new evaluation. Minor versions are not included, because each of them would stop production builds from
 being served; the conformance suite runs on the lowest and the newest supported version instead. The SQLite
-version is not included for the same reason.
+version is not included for the same reason, and neither is the version of pgvector: the search is exact, so pgvector
+only multiplies vectors.
 
 The ranking version is a number of the store, not the version of the package. It is raised only by a change
 that alters scores or their order. A test compares recorded scores under that number, so a change without a
@@ -581,27 +582,34 @@ create, because that can need more rights.
 | Table | Columns |
 | --- | --- |
 | `catalog` | `version`, `document`, `format`; one row. The version is a random UUID, so it does not come back when a schema is dropped or an old copy is restored |
-| `builds` | `build`, `dimensions`, `similarity`, `state`, `written`, `searched`, `length`; the state is `open`, `writing` or `finished`; the last three are the number of records, the number of fields with words and how many words they have on average |
-| `records_<build>` | `number`, `key`, `source`, `payload`, `attributes` as `jsonb` |
+| `builds` | `build`, `dimensions`, `similarity`, `state`, `written`, `searched`, `length`, `totals`; the state is `open`, `writing` or `finished`; `written` is the number of records, `searched` the number of fields with words and `length` how many words they have on average; the totals are the numbers of rows at the end of the build, which `counts` compares |
+| `records_<build>` | `number`, `key`, `source`, `payload`, `attributes` as `jsonb`, `fields`; the last is the number of fields |
 | `fields_<build>` | `record`, `position`, `kind`, `text`, `name`, `words` as `tsvector`, `length` |
 | `vectors_<build>` | `record`, `position`, `kind`, `embedding`; one row for each field, also without a vector |
 | `words_<build>` | `word`, `holders`; made by `finish` |
 
 - **Connection:** the function `connect` returns a DB-API connection. Each transaction takes one and closes it, so a
   pool can lend them. Its driver takes `%s` parameters. The conformance suite passed with
-  psycopg, psycopg2 and pg8000. Time limits, such as `lock_timeout` for a removal, are settings of the connection.
+  psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Time
+  limits, such as `lock_timeout` for a removal, are settings of the connection.
 - **Rights:** a reader needs `USAGE` on the schema and `SELECT` on its tables, which `ALTER DEFAULT PRIVILEGES` can
   grant for the tables of later builds. Builds are made and removed by the role that owns the tables.
 - **A read** is one transaction with one snapshot. It first locks the build against a removal, and nothing else.
-- **A write** first commits the state `writing`. Only the transaction with all its rows sets it back to `open`. So a build
-  that lost a write is never finished, whatever stopped the writer.
+- **A write** first commits the state `writing`. Only the transaction with all its rows sets it back to `open`. So no
+  handle finishes a build whose write stopped after that. If a write fails before, for example without a connection, the
+  database does not know of it. The handle remembers it and does not finish the build, but another handle cannot know.
+- **Damage.** `counts` finds lost records, fields, vectors, words, names, values of attributes and rows of the word
+  statistics, by their numbers. It does not compare contents, and it does not check the indexes. A
+  vector search also finds a record that lacks a row in `vectors`. A word search does not compare the statistics with
+  the fields. A build that lost its row in `builds` or its table of records is damaged, not gone.
 - **Vectors** of a cosine build are stored with the length 1, so that a similarity is one product.
 - **Limits of PostgreSQL:** key and source together at most about 2,700 bytes, a vector at most 16,000 dimensions, and the
-  different words of one field about 1 MB. A text cannot hold the character NUL. A write that exceeds one raises. A word
+  different words of one field about 1 MB. A text cannot hold the character NUL or a lone surrogate. A write that exceeds one raises. A word
   counts at most 256 times in one field.
 
 **Measured** in a container with 2 GB of memory on a busy laptop, for 200,000 records with 900,000 fields and vectors of
-768 dimensions. The tables take 4.2 GB, so not all of them fit into memory. Medians in seconds:
+768 dimensions. The tables take 4.2 GB, so not all of them fit into memory. `words` was measured before it took its
+answer in pieces. Medians in seconds:
 
 | Operation | PostgreSQL 15, pgvector 0.8.0 | PostgreSQL 19, pgvector 1.0.0 |
 | --- | --- | --- |

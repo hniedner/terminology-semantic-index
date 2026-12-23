@@ -7,6 +7,7 @@ from collections.abc import Generator
 from contextlib import AbstractContextManager
 from contextlib import closing
 from contextlib import contextmanager
+import sys
 from typing import TYPE_CHECKING
 from typing import Protocol
 from typing import cast
@@ -38,7 +39,6 @@ class Cursor(Protocol):
     # A client can ask for a literal statement, so that nobody puts data into one. `Statements` keeps that promise.
     def execute(self, query: LiteralString, _values: Sequence[object], /) -> object: ...
     def fetchone(self) -> Row | None: ...
-    def fetchmany(self, size: int, /) -> Sequence[Row]: ...
     def fetchall(self) -> Sequence[Row]: ...
 
 
@@ -54,6 +54,20 @@ class Connection(Protocol):
 type Connect = Callable[[], Connection]
 
 
+def _parameter(value: object) -> object:
+    """An array as PostgreSQL writes it. Not left to the driver: pg8000 does not quote ``null``, which is then NULL."""
+    if not isinstance(value, list):
+        return value
+    return f'{{{",".join(map(_element, cast("list[object]", value)))}}}'
+
+
+def _element(value: object) -> str:
+    if value is None:
+        return 'NULL'
+    quoted = str(value).replace('\\', '\\\\').replace('"', '\\"')
+    return f'"{quoted}"'
+
+
 class Statements:
     """Runs statements in one transaction. In a statement, ``{name}`` stands for one of the names given here."""
 
@@ -64,7 +78,7 @@ class Statements:
     def run(self, statement: str, *values: object) -> Cursor:
         # The names are the only text put into a statement, and the store makes them from validated parts.
         query = cast('LiteralString', statement.format_map(self._names))
-        _ = self._cursor.execute(query, values)
+        _ = self._cursor.execute(query, list(map(_parameter, values)))
         return self._cursor
 
     def row(self, statement: str, *values: object) -> tuple[object, ...] | None:
@@ -74,7 +88,15 @@ class Statements:
 
 def _is_from_driver(error: BaseException) -> bool:
     """Whether a DB-API driver reports a failure. Its classes have these names in every driver."""
-    return any(base.__name__ in {'DatabaseError', 'InterfaceError'} for base in type(error).__mro__)
+    return any(base.__name__ in {'DatabaseError', 'InterfaceError'} or _is_base(base) for base in type(error).__mro__)
+
+
+def _is_base(kind: type) -> bool:
+    """Whether this is the class ``Error`` of a driver, from which psycopg2 derives the error of its pool directly.
+
+    Other modules have an ``Error`` as well, such as ``binascii``, but no ``DatabaseError`` beside it.
+    """
+    return kind.__name__ == 'Error' and hasattr(sys.modules.get(kind.__module__), 'DatabaseError')
 
 
 def _reason(error: BaseException) -> str:

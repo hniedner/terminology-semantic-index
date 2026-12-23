@@ -655,7 +655,7 @@ def test_a_database_failure_during_a_read_is_not_a_missing_build(made: Server, s
 # Damage.
 
 
-DAMAGE = {
+LOST_VECTORS = {
     'lost-record': 'DELETE FROM {{schema}}.records_{{build}} WHERE number = {number}',
     'lost-vectors': 'DELETE FROM {{schema}}.vectors_{{build}} WHERE record = {number}',
     'lost-one-vector': 'DELETE FROM {{schema}}.vectors_{{build}} WHERE record = {number} AND position = 1',
@@ -664,27 +664,54 @@ DAMAGE = {
 
 @pytest.mark.parametrize('words', [['alpha'], []], ids=['hybrid', 'vector'])
 @pytest.mark.parametrize('number', range(3))
-@pytest.mark.parametrize('damage', ['lost-record', 'lost-vectors'])
+@pytest.mark.parametrize('damage', LOST_VECTORS)
 def test_candidates_of_a_damaged_build_raise(
     made: Server, store: PostgresStore, damage: str, number: int, words: list[str]
 ) -> None:
     """Wherever the lost row was: the first, the last or in between."""
-    built(store, [record(f'K{one}', cell('alpha'), cell('alpha', kind=1)) for one in range(3)])
-    _ = sql(made, DAMAGE[damage].format(number=number))
+    built(store, [record(f'K{one}', cell('beta'), cell('alpha', kind=1)) for one in range(3)])
+    _ = sql(made, LOST_VECTORS[damage].format(number=number))
 
     with pytest.raises(IndexStorageError, match=r'^The tables of the build do not match each other$'):
         _ = store.candidates(BUILD, words, pack(ALIGNED), ALL)
-    assert store.counts(BUILD) != Counts(records=3, fields=6, vectors=6)
+    with pytest.raises(IndexStorageError, match='has lost rows'):
+        _ = store.counts(BUILD)
 
 
-@pytest.mark.parametrize('number', range(3))
-def test_a_word_in_a_field_without_its_vector_row_raises(made: Server, store: PostgresStore, number: int) -> None:
-    built(store, [record(f'K{one}', cell('beta'), cell('alpha', kind=1)) for one in range(3)])
-    _ = sql(made, DAMAGE['lost-one-vector'].format(number=number))
+LOST_QUIETLY = {
+    'words': "UPDATE {schema}.fields_{build} SET words = NULL WHERE text = 'alpha gamma'",
+    'one-word': "UPDATE {schema}.fields_{build} SET words = ts_delete(words, 'gamma')",
+    'name': 'UPDATE {schema}.fields_{build} SET name = NULL WHERE record = 0',
+    'attributes': "UPDATE {schema}.records_{build} SET attributes = '{{}}' WHERE number = 0",
+    'one-value': 'UPDATE {schema}.records_{build} SET attributes = \'{{"status": ["a"]}}\' WHERE number = 0',
+    'field': 'DELETE FROM {schema}.fields_{build} WHERE position = 1',
+    'embedding': 'UPDATE {schema}.vectors_{build} SET embedding = NULL WHERE record = 0',
+    'statistics-of-a-word': "DELETE FROM {schema}.words_{build} WHERE word = 'gamma'",
+}
 
-    with pytest.raises(IndexStorageError, match=r'^The tables of the build do not match each other$'):
-        _ = store.candidates(BUILD, ['alpha'], pack(ALIGNED), ALL)
-    assert store.counts(BUILD) != Counts(records=3, fields=6, vectors=6)
+
+@pytest.mark.parametrize('lost', LOST_QUIETLY)
+def test_counts_notices_what_a_search_would_miss_without_an_error(
+    made: Server, store: PostgresStore, lost: str
+) -> None:
+    built(store, [SAMPLE[0], replace(SAMPLE[1], attributes={'status': ('a', 'b')})])
+    assert store.counts(BUILD) == Counts(records=2, fields=3, vectors=2)
+
+    _ = sql(made, LOST_QUIETLY[lost])
+
+    with pytest.raises(IndexStorageError, match='has lost rows'):
+        _ = store.counts(BUILD)
+
+
+def test_a_build_without_its_entry_is_damage_and_not_a_missing_build(made: Server, store: PostgresStore) -> None:
+    built(store, SAMPLE)
+    _ = sql(made, 'DELETE FROM {schema}.builds')
+
+    for name in ('counts', 'words', 'candidates'):
+        with pytest.raises(IndexStorageError, match='has lost what it knew'):
+            _ = BUILD_READS[name](store)
+    with pytest.raises(IndexStorageError, match='has lost what it knew'):
+        store.write(BUILD, SAMPLE)
 
 
 def test_scan_of_a_record_without_fields_raises(made: Server, store: PostgresStore) -> None:
@@ -702,6 +729,36 @@ def test_a_lost_table_is_damage_and_not_a_missing_build(made: Server, store: Pos
     for name in ('counts', 'scan', 'exact', 'words', 'candidates'):
         with pytest.raises(IndexStorageError, match='fields_'):
             _ = BUILD_READS[name](store)
+
+
+@pytest.mark.parametrize('name', READS)
+def test_a_lost_table_of_records_is_damage_and_not_a_missing_build(
+    made: Server, store: PostgresStore, name: str
+) -> None:
+    built(store, SAMPLE)
+    _ = sql(made, 'DROP TABLE {schema}.records_{build}')
+
+    with pytest.raises(IndexStorageError, match='records_'):
+        _ = BUILD_READS[name](store)
+    store.remove(BUILD)
+
+    with pytest.raises(BuildGoneError):
+        _ = BUILD_READS[name](store)
+
+
+def test_a_failed_start_of_a_write_is_remembered_by_the_handle(made: Server, store: PostgresStore) -> None:
+    collection(store).create(BUILD, layout())
+
+    def end(number: int, _: str) -> None:
+        made.before = None
+        made.end(number)
+
+    made.before = end
+    with pytest.raises(IndexStorageError):
+        store.write(BUILD, SAMPLE)
+
+    with pytest.raises(IndexStateError):
+        store.finish(BUILD)
 
 
 def test_an_error_does_not_show_stored_text(made: Server, store: PostgresStore) -> None:

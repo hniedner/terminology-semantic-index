@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Generator
 from collections.abc import Iterable
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextlib import nullcontext
 from contextlib import suppress
@@ -65,18 +66,20 @@ _MOST_PLACES = 256
 _COLLECTION = (
     'CREATE TABLE {catalog} (version text NOT NULL, document text NOT NULL, format integer NOT NULL)',
     # `written` counts the records, and gives the next one its number. `searched` is the number of fields with words,
-    # and `length` how many words they have on average.
+    # and `length` how many words they have on average. `totals` is what `counts` found at the end of the build.
     (
         'CREATE TABLE {builds} (build text PRIMARY KEY, dimensions integer NOT NULL, similarity text NOT NULL, '
         "state text NOT NULL DEFAULT 'open', written integer NOT NULL DEFAULT 0, "
-        'searched bigint NOT NULL DEFAULT 0, length double precision NOT NULL DEFAULT 0)'
+        'searched bigint NOT NULL DEFAULT 0, length double precision NOT NULL DEFAULT 0, totals text)'
     ),
 )
 _BUILD = (
-    # A search reads every row without the payload, so that is kept apart if the row is longer than this.
+    # A search reads every row without the payload, so that is kept apart if the row is longer than this. It compares
+    # `fields`, the number of fields, with the rows that it found.
     (
         'CREATE TABLE {records} (number integer PRIMARY KEY, key text COLLATE "C" NOT NULL, '
-        'source text COLLATE "C" NOT NULL, payload text NOT NULL, attributes jsonb NOT NULL, UNIQUE (key, source)) '
+        'source text COLLATE "C" NOT NULL, payload text NOT NULL, attributes jsonb NOT NULL, fields integer NOT NULL, '
+        'UNIQUE (key, source)) '
         'WITH (toast_tuple_target = 256)'
     ),
     (
@@ -103,8 +106,23 @@ _FINISH = (
     'ALTER TABLE {words} ADD PRIMARY KEY (word)',
     'ANALYZE {records}, {fields}, {vectors}, {words}',
 )
+# What a search could miss without an error. The fields are counted through the joins that a search uses, and the words
+# both in the fields and in their statistics.
+_TOTALS = """
+WITH held AS (
+    SELECT count(*) AS fields, count(v.embedding) AS vectors, count(f.name) AS names, count(f.words) AS searched,
+        sum(length(f.words)) AS words
+    FROM {records} r JOIN {fields} f ON f.record = r.number JOIN {vectors} v USING (record, position)
+)
+SELECT json_build_object(
+    'records', (SELECT count(*) FROM {records}), 'fields', held.fields, 'vectors', held.vectors, 'names', held.names,
+    'attributes', (SELECT sum(jsonb_array_length(a.value)) FROM {records} r CROSS JOIN jsonb_each(r.attributes) a),
+    'searched', held.searched, 'words', held.words,
+    'statistics', (SELECT json_build_array(count(*), sum(w.holders)) FROM {words} w)
+)::text FROM held
+"""
 _FINISHED = (
-    "UPDATE {builds} b SET state = 'finished', searched = held.fields, length = held.length FROM "
+    "UPDATE {builds} b SET state = 'finished', totals = %s, searched = held.fields, length = held.length FROM "
     '(SELECT count(*) AS fields, coalesce(avg(length), 0) AS length FROM {fields} WHERE words IS NOT NULL) held '
     'WHERE b.build = %s'
 )
@@ -125,6 +143,9 @@ _BM25 = (
     'FROM (SELECT lexeme, cardinality(positions)::float8 AS times FROM unnest(f.words) '
     'WHERE lexeme = ANY(%s::text[])) h)'
 )
+
+# A cursor of the server. Without one, a driver keeps the whole answer in memory.
+_DECLARE = 'DECLARE answer NO SCROLL CURSOR FOR'
 
 # PostgreSQL can hold no text with one of these, so none is found.
 _NEVER_STORED = re.compile('[\0\ud800-\udfff]')
@@ -148,6 +169,7 @@ class PostgresStore:
             )
         self._connect: Connect = connect
         self._schema: str = schema
+        self._failed: set[str] = set()
 
     @property
     def location(self) -> str:
@@ -176,19 +198,31 @@ class PostgresStore:
     def _table(self, name: str) -> str:
         return f'"{self._schema}".{name}'
 
+    def _has_catalog(self, run: Statements) -> bool:
+        """Whether the collection exists. A replica can lag, and would give an old catalog without a sign."""
+        if run.row('SELECT pg_is_in_recovery()') != (False,):
+            raise IndexStorageError(f'{self.location} is on a replica, and the store needs the primary server')
+        return self._has(run, 'catalog')
+
     def _has(self, run: Statements, name: str) -> bool:
         return run.row('SELECT to_regclass(%s) IS NOT NULL', self._table(name)) == (True,)
 
+    def _knows(self, run: Statements, build: str) -> bool:
+        """Whether anything is left of a build. A removal takes its row and its tables in one transaction."""
+        if self._has(run, f'records_{build}'):
+            return True
+        return self._has(run, 'builds') and run.row('SELECT 1 FROM {builds} WHERE build = %s', build) is not None
+
     @contextmanager
     def _build(self, build: str, mode: str) -> Generator[Statements]:
-        """A transaction on the tables of a build. If it fails because the build is not there, the error says so."""
+        """A transaction on the tables of a build. If it fails and nothing is left of the build, the error says so."""
         _require_id(build)
         try:
             with self._transaction(mode, build) as run:
                 yield run
         except IndexStorageError:
             with self._transaction(READ) as run:
-                if self._has(run, f'records_{build}'):
+                if self._knows(run, build):
                     raise
             raise _gone(build) from None
 
@@ -211,17 +245,25 @@ class PostgresStore:
         return None if stored is None else StoredCatalog(*stored)
 
     def _catalog(self, columns: str) -> tuple[str, ...] | None:
-        with self._transaction(READ) as run:
-            if not self._has(run, 'catalog'):
-                return None
-            stored = run.row(f'SELECT format, {columns} FROM {{catalog}}')  # noqa: S608 - the names above
+        # A second time if nothing was there. Another process may have created the collection meanwhile: `to_regclass`
+        # sees its table at once, but the snapshot, which was taken before, does not hold its row.
+        stored = self._stored(columns) or self._stored(columns)
         if stored is None:
+            return None
+        if not stored:
             raise IndexStorageError(f'{self.location} has lost its catalog')
         if stored[0] != FORMAT:
             raise IndexCompatibilityError(
                 f'{self.location} has format {stored[0]}, and this version of the package reads {FORMAT}'
             )
         return cast('tuple[str, ...]', stored[1:])
+
+    def _stored(self, columns: str) -> tuple[object, ...] | None:
+        """The row of the catalog, an empty one if it is not there, or None if the table is not there."""
+        with self._transaction(READ) as run:
+            if not self._has_catalog(run):
+                return None
+            return run.row(f'SELECT format, {columns} FROM {{catalog}}') or ()  # noqa: S608 - the names above
 
     def replace_catalog(self, document: str, expected: str | None) -> str:
         # Not a number that is counted up: that would come back after the schema was dropped or an old copy restored.
@@ -235,7 +277,7 @@ class PostgresStore:
         return version
 
     def _replaced(self, run: Statements, version: str, document: str, expected: str) -> bool:
-        if not self._has(run, 'catalog'):
+        if not self._has_catalog(run):
             return False
         update = 'UPDATE {catalog} SET version = %s, document = %s WHERE version = %s'
         return run.run(update, version, document, expected).rowcount == 1
@@ -244,7 +286,7 @@ class PostgresStore:
         _require_server(run)
         # Until the end of the transaction. Whoever waits for it finds the collection there.
         _ = run.run('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', self._table('catalog'))
-        if self._has(run, 'catalog'):
+        if self._has_catalog(run):
             raise CatalogConflictError('The collection exists already')
         # Not `IF NOT EXISTS`, which needs the right to create a schema also if it is there.
         if run.row('SELECT 1 FROM pg_namespace WHERE nspname = %s', self._schema) is None:
@@ -277,12 +319,21 @@ class PostgresStore:
                 raise IndexStateError(f'Build {build_id} exists already')
             for statement in _BUILD:
                 _ = run.run(statement.replace('{dimensions}', str(int(layout.dimensions))))
+        self._failed.discard(build_id)  # from a write before the build existed
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
-        # The mark is stored first and goes only together with the rows, so it stays whatever stops the write.
+        try:
+            self._write(build_id, rows)
+        except BaseException:
+            # The database may know nothing of it, for example if there was no connection.
+            self._failed.add(build_id)
+            raise
+
+    def _write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
+        # The mark is stored first and goes only together with the rows, so it stays whatever stops the write after it.
         with self._build(build_id, WRITE) as run:
             state, first, similarity = _locked(run, build_id)
-            _require_open(build_id, state)
+            self._require_open(build_id, state)
             _ = run.run("UPDATE {builds} SET state = 'writing' WHERE build = %s", build_id)
         with self._build(build_id, WRITE) as run:
             # Locks the row, so that a removal waits.
@@ -290,7 +341,7 @@ class PostgresStore:
                 "UPDATE {builds} SET state = 'open', written = written + %s WHERE build = %s", len(rows), build_id
             )
             if added.rowcount != 1:
-                raise _gone(build_id)
+                raise _lost(build_id)
             for chunk in batched(enumerate(rows, first), CHUNK):
                 _store(run, chunk, similarity)
 
@@ -299,19 +350,24 @@ class PostgresStore:
             state, _, _ = _locked(run, build_id)
             if state == 'finished':
                 return
-            _require_open(build_id, state)
+            self._require_open(build_id, state)
             for statement in _FINISH:
                 _ = run.run(statement)
-            _ = run.run(_FINISHED, build_id)
+            _ = run.run(_FINISHED, json.dumps(_totals(run)), build_id)
+
+    def _require_open(self, build: str, state: str) -> None:
+        if state == 'open' and build not in self._failed:
+            return
+        reason = 'is finished' if state == 'finished' else 'lacks the records of a write that failed'
+        raise IndexStateError(f'Build {build} {reason}, so it takes no more')
 
     def counts(self, build_id: str) -> Counts:
         with self._read(build_id) as run:
-            found = run.row(
-                'SELECT (SELECT count(*) FROM {records}), count(*), count(v.embedding) FROM {records} r '
-                'JOIN {fields} f ON f.record = r.number JOIN {vectors} v USING (record, position)'
-            )
-        records, fields, vectors = cast('tuple[int, int, int]', found)
-        return Counts(records=records, fields=fields, vectors=vectors)
+            (written,) = cast('tuple[str]', _entry(run, build_id, 'totals'))
+            totals = _totals(run)
+        if json.loads(written) != totals:
+            raise IndexStorageError(f'Build {build_id} has lost rows since it was finished')
+        return Counts(**{name: cast('int', totals[name]) for name in ('records', 'fields', 'vectors')})
 
     def remove(self, build_id: str) -> None:
         with suppress(BuildGoneError), self._build(build_id, WRITE) as run:
@@ -333,15 +389,13 @@ class PostgresStore:
 
     def scan(self, build_id: str) -> Generator[RecordRow]:
         with self._read(build_id) as run:
-            # A cursor of the server, because a driver keeps the whole answer in memory otherwise. JSON brings all
-            # fields of a record in one value that every driver reads in the same way.
+            # JSON brings all fields of a record in one value that every driver reads in the same way.
             _ = run.run(
-                'DECLARE scan NO SCROLL CURSOR FOR SELECT r.key, r.source, r.payload, r.attributes::text, '
+                f'{_DECLARE} SELECT r.key, r.source, r.payload, r.attributes::text, '  # noqa: S608
                 '(SELECT json_agg(json_build_array(f.kind, f.text, f.name) ORDER BY f.position)::text '
                 'FROM {fields} f WHERE f.record = r.number) FROM {records} r ORDER BY r.key, r.source'
             )
-            while chunk := run.run(f'FETCH {_FETCHED} FROM scan').fetchall():
-                yield from map(_record, cast('list[tuple[str, str, str, str, str | None]]', chunk))
+            yield from map(_record, cast('Iterator[tuple[str, str, str, str, str | None]]', _fetched(run)))
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         passes = _condition(condition)
@@ -359,17 +413,16 @@ class PostgresStore:
             hits = _hits(run, build_id, words, 'r.key, r.source, f.kind', _condition(condition))
             if hits is None:
                 return
-            rows = run.run(hits.text, *hits.values)
-            while chunk := cast('list[tuple[str, str, int, float]]', rows.fetchmany(_FETCHED)):
-                for key, source, kind, score in chunk:
-                    yield RecordId(key, source), kind, score
+            # All rows are wanted. For a cursor, PostgreSQL otherwise takes the plan that gives the first tenth soonest.
+            _ = run.run('SET LOCAL cursor_tuple_fraction = 1')
+            _ = run.run(f'{_DECLARE} {hits.text}', *hits.values)
+            for key, source, kind, score in cast('Iterator[tuple[str, str, int, float]]', _fetched(run)):
+                yield RecordId(key, source), kind, score
 
     def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
         passes = _condition(condition)
         with self._read(build_id) as run:
-            similarity, dimensions = cast(
-                'tuple[str, int]', run.row('SELECT similarity, dimensions FROM {builds} WHERE build = %s', build_id)
-            )
+            similarity, dimensions = cast('tuple[str, int]', _entry(run, build_id, 'similarity, dimensions'))
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
             hits = _hits(run, build_id, words, 'f.record, f.position', passes)
@@ -430,16 +483,30 @@ def _require_version(what: str, found: tuple[int, int], minimum: tuple[int, int]
 
 def _locked(run: Statements, build: str) -> tuple[str, int, str]:
     """The state of a build, the number of its records and its similarity. A removal then waits for this transaction."""
-    row = run.row('SELECT state, written, similarity FROM {builds} WHERE build = %s FOR UPDATE', build)
+    return cast('tuple[str, int, str]', _entry(run, build, 'state, written, similarity', ' FOR UPDATE'))
+
+
+def _entry(run: Statements, build: str, columns: str, lock: str = '') -> tuple[object, ...]:
+    row = run.row(f'SELECT {columns} FROM {{builds}} WHERE build = %s{lock}', build)  # noqa: S608 - names of the store
     if row is None:
-        raise _gone(build)
-    return cast('tuple[str, int, str]', row)
+        raise _lost(build)
+    return row
 
 
-def _require_open(build: str, state: str) -> None:
-    if state != 'open':
-        reason = 'is finished' if state == 'finished' else 'lacks the records of a write that failed'
-        raise IndexStateError(f'Build {build} {reason}, so it takes no more')
+def _lost(build: str) -> IndexStorageError:
+    """Damage, or a build that was removed: ``PostgresStore._build`` finds out which."""
+    return IndexStorageError(f'The store has lost what it knew about build {build}')
+
+
+def _totals(run: Statements) -> dict[str, object]:
+    (totals,) = cast('tuple[str]', run.row(_TOTALS))
+    return cast('dict[str, object]', json.loads(totals))
+
+
+def _fetched(run: Statements) -> Iterator[Sequence[object]]:
+    """The rows of the declared query, in pieces."""
+    while chunk := run.run(f'FETCH {_FETCHED} FROM answer').fetchall():
+        yield from chunk
 
 
 def _can_be_stored(text: str) -> bool:
@@ -489,25 +556,21 @@ def _indexed(words: Sequence[str]) -> str:
 
 def _hits(run: Statements, build: str, words: Sequence[str], columns: str, passes: Part) -> Part | None:
     """A query for the fields ``f`` of records ``r`` that hold one of the words, or None if no field does."""
+    searched, length = cast('tuple[int, float]', _entry(run, build, 'searched, length'))
     rows = cast(
-        'list[tuple[str, int, int, float]]',
-        run.run(
-            'SELECT w.word, w.holders, b.searched, b.length FROM {words} w CROSS JOIN {builds} b '
-            'WHERE w.word = ANY(%s::text[]) AND b.build = %s',
-            list(words),
-            build,
-        ).fetchall(),
+        'list[tuple[str, int]]',
+        run.run('SELECT word, holders FROM {words} WHERE word = ANY(%s::text[])', [*words]).fetchall(),
     )
     if not rows:
         return None
     # As in SQLite, a word that the query holds twice counts twice.
     asked = Counter(words)
-    held = [word for word, *_ in rows]
-    weights = [asked[word] * _rarity(searched, holders) for word, holders, searched, _ in rows]
+    held = [word for word, _ in rows]
+    weights = [asked[word] * _rarity(searched, holders) for word, holders in rows]
     return Part(
         f'SELECT {columns}, {_BM25} AS score FROM {{fields}} f JOIN {{records}} r ON r.number = f.record '  # noqa: S608
         f'WHERE f.words @@ %s::tsquery AND {passes.text}',
-        (weights, held, rows[0][3], held, _any_of(held), *passes.values),
+        (weights, held, length, held, _any_of(held), *passes.values),
     )
 
 
@@ -529,9 +592,12 @@ def _columns(rows: Iterable[Sequence[object]]) -> list[list[object]]:
 
 
 def _store(run: Statements, rows: Sequence[tuple[int, RecordRow]], similarity: str) -> None:
-    records = _columns((number, *row.id, row.payload, json.dumps(dict(row.attributes))) for number, row in rows)
+    records = _columns(
+        (number, *row.id, row.payload, json.dumps(dict(row.attributes)), len(row.fields)) for number, row in rows
+    )
     _ = run.run(
-        'INSERT INTO {records} SELECT * FROM unnest(%s::integer[], %s::text[], %s::text[], %s::text[], %s::jsonb[])',
+        'INSERT INTO {records} SELECT * FROM '
+        'unnest(%s::integer[], %s::text[], %s::text[], %s::text[], %s::jsonb[], %s::integer[])',
         *records,
     )
     *fields, vectors = _columns(

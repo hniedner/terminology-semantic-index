@@ -46,7 +46,7 @@ def scan(run: Statements, condition: Part, compared: Part, hits: Part | None) ->
     ``position`` and ``score``.
     """
     numpy = load_numpy()
-    records, selected = _records(run, condition)
+    records, selected, held = _records(run, condition)
     # The numbers and not the condition: PostgreSQL cannot know how many records pass that. If it guesses too few, it
     # reads the vectors of most records one by one through an index.
     only = ' WHERE v.record = ANY(%s::integer[])' if condition.values else ''
@@ -60,18 +60,18 @@ def scan(run: Statements, condition: Part, compared: Part, hits: Part | None) ->
         _columns(run, fields, record='i4', position='i4', kind='i2', similarity='f4'),
     )
     record = _placed(places, numbers)
-    if not numpy.bincount(record, minlength=len(records)).all():
+    if not numpy.array_equal(numpy.bincount(record, minlength=len(records)), held):
         raise _mismatch()
     # The server can read a table at several places at once, so the rows come in any order.
     order = numpy.lexsort((positions, record))
     record = record[order]
     lexical = numpy.full(len(order), numpy.nan, dtype=numpy.float64)
     if hits is not None:
-        held, at, scores = cast(
+        matched, at, scores = cast(
             'tuple[Array[np.int32], Array[np.int32], Array[np.float64]]',
             _columns(run, hits, record='i4', position='i4', score='f8'),
         )
-        lexical[_found(_joined(record, positions[order]), _joined(_placed(places, held), at))] = scores
+        lexical[_found(_joined(record, positions[order]), _joined(_placed(places, matched), at))] = scores
     return Candidates(
         records=records,
         record=record,
@@ -85,17 +85,19 @@ def _mismatch() -> IndexStorageError:
     return IndexStorageError('The tables of the build do not match each other')
 
 
-def _records(run: Statements, condition: Part) -> tuple[list[RecordId], list[int]]:
-    """The records in order, and the number of each."""
+def _records(run: Statements, condition: Part) -> tuple[list[RecordId], list[int], list[int]]:
+    """The records in order, with the number of each and the number of its fields."""
     rows = cast(
-        'list[tuple[int, str, str]]',
+        'list[tuple[int, int, str, str]]',
         run.run(
-            f'SELECT r.number, r.key, r.source FROM {{records}} r WHERE {condition.text} ORDER BY r.key, r.source',  # noqa: S608
+            f'SELECT r.number, r.fields, r.key, r.source FROM {{records}} r '  # noqa: S608
+            f'WHERE {condition.text} ORDER BY r.key, r.source',
             *condition.values,
         ).fetchall(),
     )
     # One text for each source, not one for each record: a large build has very many records.
-    return [RecordId(key, sys.intern(source)) for _, key, source in rows], [number for number, _, _ in rows]
+    records = [RecordId(key, sys.intern(source)) for _, _, key, source in rows]
+    return records, [number for number, *_ in rows], [fields for _, fields, *_ in rows]
 
 
 def _places(selected: list[int]) -> Array[np.int32]:
