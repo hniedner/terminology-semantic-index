@@ -69,7 +69,8 @@ anew; the rest of the application should not notice.
 
 - **A new build:** stores of schema 6 and lower are refused, not converted. Build again from the source.
 - **Scores with a filter** change: the word scores are now scaled over the records that pass the filter. Scores without
-  a filter are the same to the last bit.
+  a filter are the same except for the rounding of 32-bit numbers. Records with equal vectors are now equally good, where the original code could round them
+  apart, so they can change places.
 - **Words:** the package splits texts itself. Results change only for the rare texts that the
   [design page](design.md#rules-for-every-store) names in rule 10.
 - **Errors:** each has a `code` and `details` that can go into a response. The server must map the new keys to those that it
