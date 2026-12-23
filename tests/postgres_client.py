@@ -17,6 +17,6 @@ def connect(address: str, database: str = '', **settings: str) -> Any:
         host=parts.hostname or '',
         port=parts.port or 5432,
         password=unquote(parts.password or ''),
-        database=database or parts.path[1:],
+        database=database or unquote(parts.path[1:]),
         startup_params=settings,
     )
