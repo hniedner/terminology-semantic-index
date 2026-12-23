@@ -224,8 +224,9 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    embedded has no similarity: it adds nothing to the vector part and does not compete in vector mode. Every
    record needs at least one embedded text.
 8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
-   these are all matching fields. Without a filter, today's scores do not change for ordinary text;
-   rule 10 names the exceptions. With a filter, lexical scores
+   these are all matching fields. Without a filter, today's scores do not change for ordinary text; rule 10 names the exceptions.
+   One more is rounding: any similarity can differ from the original in its last bits. Equal vectors now have equal similarities, so such records can
+   change places, and if all vectors found are equal, their scaled scores are all 1 and no longer 0 to 1. With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page that ends beyond the window is refused. Each page names
    the window beside the total, so that a caller can stop in time.
@@ -574,8 +575,8 @@ vector_weight = 0.45
   standard error. A process that it starts must not write to standard output.
 - **A result that is not good enough:** an evaluation that did not pass, and a check whose mode cannot be served, print their
   result and no error, and end with 5. So a script can tell them from an evaluation or a check that was not possible.
-- **A failure in a function of the operator** names the function and the type of its exception, not its text, which can hold a password
-  or a key. The details say how the function is called. `--show-errors` prints the exception as it is on standard error.
+- **A failure in a function of the operator** names the function, and the type and message of its exception. For the
+  connection only the type, because a driver can put the password in its message. The details say how the function is called.
 - **A copy for serving:** a step changes the store that the file names. If the application serves a copy of it, as in
   [Run a store safely](operations.md), publish the copy again, also after a rollback.
 
@@ -617,7 +618,7 @@ numbers, as every version does today, so no development store is ever read as sc
 
 A store with schema 6 or lower is not migrated. It is refused with its schema number and the advice to build
 again from the source, and it is never opened for writing. The recorded scores of the original code stay as
-expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter, for ordinary text (rule 10).
+expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter, for ordinary text (rules 8 and 10).
 
 ## PostgreSQL format 1
 
@@ -735,7 +736,6 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 - **Migration** of stores from earlier versions.
 - **Reuse of vectors** between builds.
 - **Text units longer than the model's input.** The provider decides how it shortens a text.
-- **The conformance suite as a public module,** so that others can write a store for any vector database and prove it. A candidate for a minor version.
 
 ## Decisions left to later pull requests
 

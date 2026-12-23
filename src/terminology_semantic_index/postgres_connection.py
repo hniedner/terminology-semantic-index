@@ -14,7 +14,6 @@ from typing import cast
 from typing import override
 
 from .errors import IndexStorageError
-from .errors import StoreLockedError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -69,10 +68,6 @@ def _element(value: object) -> str:
     return f'"{quoted}"'
 
 
-# A lock that was not given in time, and a deadlock.
-_LOCKED = frozenset({'55P03', '40P01'})
-
-
 class Statements:
     """Runs statements in one transaction. In a statement, ``{name}`` stands for one of the names given here."""
 
@@ -104,15 +99,6 @@ def _is_base(kind: type) -> bool:
     return kind.__name__ == 'Error' and hasattr(sys.modules.get(kind.__module__), 'DatabaseError')
 
 
-def _state(error: BaseException) -> object:
-    """The SQLSTATE, which psycopg, psycopg2 and pg8000 keep in three places."""
-    match cast('tuple[object, ...]', error.args):
-        case ({'C': str(state)}, *_):
-            return state
-        case _:
-            return cast('object', getattr(error, 'sqlstate', None) or getattr(error, 'pgcode', None))
-
-
 def _reason(error: BaseException) -> str:
     """What the server says, without the parts that quote the statement and the stored text."""
     match cast('tuple[object, ...]', error.args):
@@ -136,9 +122,8 @@ class _StorageErrors(AbstractContextManager[None]):
         if error is None or not is_from_driver(error):
             return
         reason = f' - {_reason(error)}' if self._quoted else ''
-        kind = StoreLockedError if _state(error) in _LOCKED else IndexStorageError
         # Not the cause, which would show the same in every traceback.
-        raise kind(f'{self._what}: {type(error).__name__}{reason}') from None
+        raise IndexStorageError(f'{self._what}: {type(error).__name__}{reason}') from None
 
 
 @contextmanager

@@ -65,18 +65,6 @@ def test_the_example_of_the_overview_prints_what_it_says(
     assert f'It prints `{capsys.readouterr().out.strip()}`' in (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8')
 
 
-def test_the_search_example_of_the_overview_pages_through_the_first_example(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    example: dict[str, Any] = {}
-    exec(compile(example_of('python', 'Example'), 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
-
-    exec(compile(example_of('python', 'Search'), 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
-
-    assert ([hit.record.key for hit in example['first'].hits], example['second'].total) == (['G', 'R'], 2)
-
-
 def test_the_evaluation_set_of_the_overview_fits_the_example_except_for_the_shortened_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -113,20 +101,3 @@ def test_the_source_file_of_the_overview_reads_records_as_it_says(
     [build] = index.list_builds()
     crimson, code = (index.search_build(build.manifest.build_id, text, mode='lexical') for text in ('crimson', 'x9'))
     assert ([hit.record.payload for hit in crimson.hits], code.total) == ([raw], 0)
-
-
-def test_the_adoption_page_lists_every_code_of_an_error_and_only_modules_that_exist() -> None:
-    page = (ROOT / 'docs' / 'adopting.md').read_text(encoding='utf-8')
-    source = ROOT / 'src' / 'terminology_semantic_index'
-    raised = {
-        code
-        for path in source.glob('*.py')
-        for code in re.findall(r"code(?:: str)? ?= ?'([a-z_]+)'", path.read_text(encoding='utf-8'))
-    }
-    codes = page.split('\n### Codes of errors\n')[1].split('\n## ')[0]
-    listed = {code for row in re.findall(r'^\| (`.*?) \|', codes, re.MULTILINE) for code in re.findall('`(.*?)`', row)}
-    assert listed == raised
-
-    table = page.split('**Modules that you can import,**')[1].split('Everything else is internal')[0]
-    modules = [name for row in re.findall(r'^\| (`.*?) \|', table, re.MULTILINE) for name in re.findall('`(.*?)`', row)]
-    assert modules and all((source / f'{name}.py').is_file() for name in modules)

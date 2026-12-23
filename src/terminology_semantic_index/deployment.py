@@ -6,7 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from importlib import import_module
-from itertools import count
 import re
 from typing import TYPE_CHECKING
 from typing import NamedTuple
@@ -47,9 +46,6 @@ if TYPE_CHECKING:
 
 __all__ = ['Deployment', 'OperatorFunctionError', 'load_deployment']
 
-# Gets an error of a function of the operator as it is. Everywhere else its text is left out, which can hold a secret.
-type Tell = Callable[[BaseException], None]
-
 _FUNCTION = re.compile(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*', re.ASCII)
 
 
@@ -70,11 +66,10 @@ class Deployment:
     evaluation: pathlib.Path | None
     provider: str | None
     fetch: str | None
-    tell: Tell
 
     def open(self, on_event: Callable[[str, dict[str, object]], None], *, with_provider: bool) -> SemanticIndex:
         """The index. ``with_provider`` loads the model, if the file names one."""
-        provider = _provider(self.provider, self.tell) if with_provider and self.provider else None
+        provider = _provider(self.provider) if with_provider and self.provider else None
         return SemanticIndex(self.store(), provider, ranking=self.ranking, on_event=on_event)
 
     def read_sources(self) -> list[Source]:
@@ -91,12 +86,19 @@ class Deployment:
     def read_questions(path: pathlib.Path) -> Questions:
         return _read(path, load_questions)
 
-    def load_fetch(self) -> Callable[[str], Fetch]:
-        """What gives the function for each source by its name, so that an error says for which one it was."""
+    def load_fetch(self) -> Fetch:
         if self.fetch is None:
             raise ConfigurationError('fetch is missing, and a source without a file of records needs it')
-        named = _Named(self.fetch, 'fetch must name a function that takes an address and returns bytes', self.tell)
-        return partial(named.fetching, named.guarded(named.load)())
+        named = _Named(self.fetch, 'fetch must name a function that takes an address and returns bytes')
+        function = cast('Callable[[str], object]', named.guarded(named.load)())
+
+        def fetch(address: str) -> bytes:
+            answer = function(address)
+            if not isinstance(answer, bytes):
+                raise TypeError('it returned no bytes')
+            return answer
+
+        return named.guarded(fetch)
 
 
 def _read[Content](path: pathlib.Path, read: Callable[[pathlib.Path], Content]) -> Content:
@@ -116,9 +118,6 @@ class _Named(NamedTuple):
 
     name: str
     contract: str
-    tell: Tell
-
-    # The wrappers take every error but that of the keyboard: a cancelled task of `asyncio` is no `Exception`.
 
     def load(self) -> Callable[..., object]:
         module, _, attribute = self.name.partition(':')
@@ -127,58 +126,36 @@ class _Named(NamedTuple):
             raise TypeError('it is no function')
         return function
 
-    def failed(self, error: BaseException, where: str = '', **details: object) -> OperatorFunctionError:
-        self.tell(error)
-        return self.refused(f'{type(error).__name__}{where}', **details)
-
-    def refused(self, reason: str, **details: object) -> OperatorFunctionError:
-        return OperatorFunctionError(f'{self.name} failed with {reason}', code=None, **details, expected=self.contract)
+    def failed(self, reason: str) -> OperatorFunctionError:
+        return OperatorFunctionError(f'{self.name} failed with {reason}', expected=self.contract)
 
     def guarded[**Given, Result](self, function: Callable[Given, Result]) -> Callable[Given, Result]:
-        """The function, whose errors say which one it is. Those of the package keep their code and text."""
+        """The function, whose errors say which one it is. Those of the package keep their meaning."""
 
         def call(*args: Given.args, **kwargs: Given.kwargs) -> Result:
             try:
                 return function(*args, **kwargs)
-            except SemanticIndexError as error:
-                self.tell(error)
+            except SemanticIndexError:
                 raise
-            except KeyboardInterrupt:
-                raise
-            except BaseException as error:
-                raise self.failed(error) from None
-
-        return call
-
-    def fetching(self, function: Callable[..., object], source: str) -> Fetch:
-        """As ``guarded``, but an error also names the request. The query of an address can hold a key."""
-        numbers = count(1)
-
-        def call(address: str) -> bytes:
-            number, asked = next(numbers), address.partition('?')[0]
-            try:
-                return _content(function(address))
-            except KeyboardInterrupt:
-                raise
-            except BaseException as error:
-                where = f' at request {number} for the source {source}, {asked}'
-                raise self.failed(error, where, source=source, address=asked, request=number) from None
+            except (Exception, SystemExit) as error:
+                raise self.failed(f'{type(error).__name__}: {error}') from error
 
         return call
 
     def connecting[Result](self, function: Callable[[], Result]) -> Callable[[], Result]:
-        """As ``guarded``, but an error of the driver, or of the store, means that the store cannot be used."""
+        """As ``guarded``, but an error is told by its type only: its text can hold a password.
+
+        An error of the driver, or of the store, means that the store cannot be used.
+        """
 
         def call() -> Result:
             try:
                 return function()
-            except KeyboardInterrupt:
-                raise
-            except BaseException as error:
+            except (Exception, SystemExit) as error:
+                kind = type(error).__name__
                 if isinstance(error, IndexStorageError) or is_from_driver(error):
-                    self.tell(error)
-                    raise IndexStorageError(f'{self.name} got no connection: {type(error).__name__}') from None
-                raise self.failed(error) from None
+                    raise IndexStorageError(f'{self.name} got no connection: {kind}') from None
+                raise self.failed(kind) from None
 
         return call
 
@@ -188,21 +165,12 @@ class _Named(NamedTuple):
         def call(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
             try:
                 return _answer(function(method, path, body))
-            except OSError as error:
-                self.tell(error)
+            except OSError:
                 raise
-            except KeyboardInterrupt:
-                raise
-            except BaseException as error:
-                raise self.failed(error) from None
+            except (Exception, SystemExit) as error:
+                raise self.failed(type(error).__name__) from None
 
         return call
-
-
-def _content(value: object) -> bytes:
-    if not isinstance(value, bytes):
-        raise TypeError('it returned no bytes')
-    return value
 
 
 def _answer(value: object) -> tuple[int, bytes]:
@@ -226,7 +194,6 @@ class _Provider(EmbeddingProvider):
         self.model: str = self._inner.model
         self.revision: str | None = self._inner.revision
         self.similarity: Similarity = self._inner.similarity
-        self.longest_input: str | None = self._inner.longest_input
 
     @override
     def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
@@ -234,14 +201,6 @@ class _Provider(EmbeddingProvider):
             vectors = list(self._inner.embed(texts))  # a generator would run after this call
             self._identify()
             return vectors
-
-        return self._named.guarded(call)()
-
-    @override
-    def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
-        def call() -> Sequence[bool] | None:
-            answers = self._inner.shortened(texts)
-            return None if answers is None else list(answers)  # a generator would run after this call
 
         return self._named.guarded(call)()
 
@@ -255,23 +214,23 @@ class _Provider(EmbeddingProvider):
         return self._named.guarded(call)()
 
 
-def _provider(name: str, tell: Tell) -> EmbeddingProvider:
-    named = _Named(name, 'provider must name a function without arguments that returns an EmbeddingProvider', tell)
+def _provider(name: str) -> EmbeddingProvider:
+    named = _Named(name, 'provider must name a function without arguments that returns an EmbeddingProvider')
     made = named.guarded(named.guarded(named.load)())()
     if not isinstance(made, EmbeddingProvider):
-        raise named.refused('a value of another kind')
+        raise named.failed('a value of another kind')
     return _Provider(named, made)
 
 
 # The file
 
 
-def load_deployment(path: pathlib.Path, tell: Tell) -> Deployment:
+def load_deployment(path: pathlib.Path) -> Deployment:
     """Read a deployment file. ``ConfigurationError`` names the key at fault. Paths in it are relative to it."""
-    return _read(path, lambda file: _deployment(file.read_bytes(), file.absolute().parent, tell))
+    return _read(path, lambda file: _deployment(file.read_bytes(), file.absolute().parent))
 
 
-def _deployment(content: bytes, folder: pathlib.Path, tell: Tell) -> Deployment:
+def _deployment(content: bytes, folder: pathlib.Path) -> Deployment:
     table = read_format_1(
         content, needed=('store',), optional=('sources', 'evaluation', 'provider', 'fetch', 'keep', 'ranking')
     )
@@ -283,14 +242,13 @@ def _deployment(content: bytes, folder: pathlib.Path, tell: Tell) -> Deployment:
     _require_own_module(provider, (fetch, connect, send))
     evaluation = _optional_text(table, 'evaluation')
     return Deployment(
-        store=_store(store, connect or send, folder, tell),
+        store=_store(store, connect or send, folder),
         ranking=_ranking(table.get('ranking')),
         keep=_keep(table.get('keep', 1)),
         sources=tuple(folder / name for name in _names(table.get('sources', []))),
         evaluation=None if evaluation is None else folder / evaluation,
         provider=provider,
         fetch=fetch,
-        tell=tell,
     )
 
 
@@ -339,7 +297,7 @@ def _ranking(value: object) -> Ranking:
         raise ConfigurationError(f'ranking: {error}') from error
 
 
-def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Path, tell: Tell) -> Callable[[], Store]:
+def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Path) -> Callable[[], Store]:
     kind = text_of(table, 'kind', 'store.')
     if kind == 'sqlite':
         [path] = _exactly(table, 'path')
@@ -348,7 +306,7 @@ def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Pa
         raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
     name, key, opened = _REMOTE[kind]
     chosen, _ = _exactly(table, name, key)
-    return opened(partial(_Named, cast('str', function), tell=tell), chosen)
+    return opened(cast('str', function), chosen)
 
 
 def _exactly(table: Mapping[str, object], *keys: str) -> list[str]:
@@ -357,8 +315,8 @@ def _exactly(table: Mapping[str, object], *keys: str) -> list[str]:
     return [text_of(settings, key, 'store.') for key in keys]
 
 
-def _postgres(connect: Callable[[str], _Named], schema: str) -> Callable[[], Store]:
-    named = connect('store.connect must name a function without arguments that returns a DB-API connection')
+def _postgres(connect: str, schema: str) -> Callable[[], Store]:
+    named = _Named(connect, 'store.connect must name a function without arguments that returns a DB-API connection')
     try:
         _ = PostgresStore(partial(_connection, dict), schema)  # which loads and connects nothing
     except ValueError as error:
@@ -377,9 +335,9 @@ def _connection(function: Callable[[], object]) -> Connection:
     return cast('Connection', made)
 
 
-def _opensearch(send: Callable[[str], _Named], prefix: str) -> Callable[[], Store]:
-    named = send(
-        'store.send must name a function that takes a method, a path and a body and returns a status and bytes'
+def _opensearch(send: str, prefix: str) -> Callable[[], Store]:
+    named = _Named(
+        send, 'store.send must name a function that takes a method, a path and a body and returns a status and bytes'
     )
     try:
         _ = OpenSearchStore(lambda _method, _path, _body: (0, b''), prefix)  # which sends nothing

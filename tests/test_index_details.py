@@ -244,18 +244,13 @@ def test_the_earlier_of_two_retrieval_times_is_found_across_time_zones() -> None
     assert updated.releases[0].retrieved_at == early
 
 
-@pytest.mark.parametrize(
-    'step', ['activate', 'rollback', 'discard_build', 'search_page', 'verify_active', 'list_builds']
-)
-def test_a_collection_that_does_not_exist_has_a_code_of_its_own_and_is_not_created(step: str) -> None:
-    """So that an application can tell the time before the first build from a damaged store."""
+@pytest.mark.parametrize('step', ['activate', 'rollback', 'discard_build'])
+def test_a_step_on_a_collection_that_does_not_exist_is_a_storage_error_and_creates_nothing(step: str) -> None:
     store = MemoryStore(Database('m'))
-    arguments = () if step in {'verify_active', 'list_builds'} else ('0' * 32,)
 
-    with pytest.raises(IndexStorageError, match='does not exist') as refused:
-        _ = getattr(SemanticIndex(store), step)(*arguments)
+    with pytest.raises(IndexStorageError, match='does not exist'):
+        _ = getattr(SemanticIndex(store), step)('0' * 32)
 
-    assert refused.value.code == 'no_collection'
     assert store.read_catalog() is None
 
 
@@ -290,40 +285,20 @@ def test_a_clean_up_that_cannot_reach_the_catalog_reports_the_build() -> None:
     assert events.named('index_build_removal_pending') == [{'build_ids': [unfinished], 'reasons': {unfinished: 'gone'}}]
 
 
-MODELS: dict[str, tuple[Model, str, dict[str, object]]] = {
-    'other-model': (
-        Model(model='m2', similarity='dot'),
-        'was embedded with another model than that of the provider: '
-        "model 'hashing-128' and not 'm2', similarity 'cosine' and not 'dot'$",
-        {
-            'model': {'build': 'hashing-128', 'provider': 'm2'},
-            'similarity': {'build': 'cosine', 'provider': 'dot'},
-        },
-    ),
-    'other-revision': (
-        Model(revision='r2'),
-        'with revision hashing-v1 of the model, and the provider has r2$',
-        {'revision': {'build': 'hashing-v1', 'provider': 'r2'}},
-    ),
-    'no-revision': (
-        Model(revision=None),
-        'and the provider has one that it does not know$',
-        {'revision': {'build': 'hashing-v1', 'provider': None}},
-    ),
+MODELS: dict[str, tuple[Model, str]] = {
+    'other-model': (Model(model='m2'), 'was embedded with another model than that of the provider$'),
+    'other-revision': (Model(revision='r2'), 'with revision hashing-v1 of the model, and the provider has r2$'),
+    'no-revision': (Model(revision=None), 'and the provider has one that it does not know$'),
 }
 
 
-@pytest.mark.parametrize(('model', 'message', 'differs'), MODELS.values(), ids=MODELS)
-def test_a_refused_model_is_named_with_the_build_and_what_differs(
-    model: Model, message: str, differs: dict[str, object]
-) -> None:
+@pytest.mark.parametrize(('model', 'message'), MODELS.values(), ids=MODELS)
+def test_a_refused_model_is_named_with_the_build(model: Model, message: str) -> None:
     store = MemoryStore(Database('m'))
     build_id = served(opened(store)).build_id
 
-    with pytest.raises(SemanticIndexError, match=rf'^Build {build_id} .*{message}') as refused:
+    with pytest.raises(SemanticIndexError, match=rf'^Build {build_id} .*{message}'):
         _ = opened(store, model).verify_active()
-
-    assert refused.value.details == {'build_id': build_id, 'differences': differs}
 
 
 class OneCursor(MemoryStore):
@@ -380,7 +355,7 @@ def test_a_build_that_is_completed_while_the_list_is_made_is_not_called_abandone
     _ = built(index)
     finished = read(MemoryStore(database))
     (build_id,) = finished.builds
-    begun = replace(finished.builds[build_id].manifest, counts=None, embedding=None, words_left_out=None, texts=None)
+    begun = replace(finished.builds[build_id].manifest, counts=None, embedding=None, words_left_out=None)
     edit(database, lambda _: catalog.Catalog(builds={build_id: catalog.Build(manifest=begun)}))
 
     class Completing(MemoryStore):

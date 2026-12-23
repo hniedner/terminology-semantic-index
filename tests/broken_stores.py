@@ -642,6 +642,18 @@ class AlwaysCosine(MemoryStore):
         return super()._similarity(query, vector, 'cosine')
 
 
+@breaks('equal_vectors_have_one_similarity_however_many_are_compared')
+class RoundsByPlace(MemoryStore):
+    """Like the product of a matrix, in which the last bits of a row depend on its place."""
+
+    @override
+    def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        found = super().candidates(build_id, words, vector, condition)
+        similarity = found.similarity.copy()
+        similarity[8::8] = np.nextafter(similarity[8::8], np.float32(np.inf))
+        return replace(found, similarity=similarity)
+
+
 @breaks('a_vector_of_zeros_has_the_similarity_zero')
 class NanForZeros(MemoryStore):
     @override

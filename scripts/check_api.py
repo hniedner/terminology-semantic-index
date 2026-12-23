@@ -9,7 +9,6 @@ from 1.0. A break in commits typed ``fix:`` would release as a patch.
 removed public name, a removed or renamed parameter, a parameter that changes kind or loses its default, a new required
 parameter, a removed attribute. A leading underscore denotes a private name unless the module explicitly exports it.
 Additions are not breaks; a public name that refers to an object in a private module is compared by that object.
-Only the modules and names count that the table on the adoption page of the older commit lists.
 Griffe does not compare annotations, so changes to parameter, attribute, and return types can pass unseen. When BASE
 is empty or not a commit of the clone, the check compares ``HEAD~1``, as ``check_commits.py`` does. A break that no
 commit of ``BASE..HEAD`` declares fails: each break goes to stderr on its own line, then the fix, with exit status 1.
@@ -33,8 +32,6 @@ import sys
 import griffe
 
 PACKAGE = 'terminology_semantic_index'
-PAGE = 'docs/adopting.md'
-NAME = re.compile(r'`(\w+)`')
 ESCAPE = re.compile(r'\x1b\[[0-9;]*m')  # griffe colours its explanation
 CONTROL = re.compile(r'[\x00-\x1f\x7f]')  # no other control character reaches a CI log
 BANG = re.compile(r'^[a-z]+(\([^)]*\))?!: ')
@@ -53,44 +50,8 @@ def breaks(old: str, new: str) -> list[str]:
     found = [*griffe.find_breaking_changes(before, after)]
     for was, now in moved(before, after):
         found += compared(was, now)
-    public = public_paths(before, listed_modules(old))
-    lines = (CONTROL.sub('?', ESCAPE.sub('', b.explain())) for b in found if is_public(b.obj.path, public))
+    lines = (CONTROL.sub('?', ESCAPE.sub('', b.explain())) for b in found)
     return list(dict.fromkeys(lines))
-
-
-def listed_modules(ref: str) -> dict[str, list[str]] | None:
-    """The modules that the adoption page of ``ref`` lists, each with the names of a row that says "Only", else none.
-    None without such a page: then every name counts. The older commit decides, so a break cannot take itself off the
-    list."""
-    page = git('show', f'{ref}:{PAGE}').stdout
-    table = page.partition('**Modules that you can import,**')[2].partition('Everything else is internal')[0]
-    rows = re.findall(r'^\| (`.*?) \| (.*?) \|$', table, re.MULTILINE)
-    listed = {
-        module: NAME.findall(what) if what.startswith('Only ') else []
-        for modules, what in rows
-        for module in NAME.findall(modules)
-    }
-    return listed or None
-
-
-def public_paths(package: _Loaded, listed: dict[str, list[str]] | None) -> set[str]:
-    """The paths below which a change can break a user. An object that a listed module takes from an internal one
-    counts under both paths."""
-    if listed is None:
-        return {PACKAGE}
-    paths = {f'{PACKAGE}.__version__'}
-    for name, only in listed.items():
-        module = package.modules.get(name)
-        if module is None:
-            continue
-        paths |= {f'{PACKAGE}.{name}.{member}' for member in only} or {f'{PACKAGE}.{name}'}
-        members = [member for member in module.members.values() if member.name in (only or module.members)]
-        paths |= {target.path for member in members if member.is_public and (target := resolved(member)) is not None}
-    return paths
-
-
-def is_public(path: str, public: set[str]) -> bool:
-    return any(path == known or path.startswith(f'{known}.') for known in public)
 
 
 type _Loaded = griffe.Object | griffe.Alias

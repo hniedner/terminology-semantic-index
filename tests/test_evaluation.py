@@ -46,7 +46,6 @@ from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.sqlite_store import SqliteStore
 
 if TYPE_CHECKING:
-    from terminology_semantic_index.catalog import BuildKind
     from terminology_semantic_index.store import Store
 
 # A set that can admit a build needs floors above 0.
@@ -95,7 +94,7 @@ def failing(index: SemanticIndex) -> EvaluationSet:
     return judged(document(index, asked('alpha', 'Z9'), version='set-2'))
 
 
-def twelve(index: SemanticIndex, kind: BuildKind = 'production') -> str:
+def twelve(index: SemanticIndex, kind: str = 'production') -> str:
     """Twelve records with the same texts, so that every query finds them in the order of their keys."""
     records = [record(f'K{number:02}', 'alpha', 'beta', 'gamma') for number in range(1, 13)]
     return built(index, records, kind=kind).build_id

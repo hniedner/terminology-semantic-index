@@ -147,7 +147,7 @@ def test_a_tag_with_nothing_to_release_fails(
 def test_the_first_release_still_needs_a_releasing_commit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    repo = make(tmp_path, None, 'ci: align tooling', 'TAG:v1.0.0', version='1.0.0')
+    repo = make(tmp_path, None, 'ci: align tooling', 'TAG:v0.1.1')
     assert run(repo, monkeypatch, 'release', pypi(tmp_path)) == 1
     assert 'nothing to release' in capsys.readouterr().err
 
@@ -383,7 +383,7 @@ def test_first_release_accepts_only_pypis_not_found_response_as_empty_history(
     status: int,
     result: int,
 ) -> None:
-    repo = make(tmp_path, None, 'feat: first capability', 'TAG:v1.0.0', version='1.0.0')
+    repo = make(tmp_path, None, 'feat: first capability', 'TAG:v0.1.1')
 
     def respond(url: str, *, timeout: int) -> None:
         assert url == 'https://pypi.org/pypi/terminology-semantic-index/json'
