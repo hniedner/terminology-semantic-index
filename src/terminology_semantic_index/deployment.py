@@ -194,6 +194,7 @@ class _Provider(EmbeddingProvider):
         self.model: str = self._inner.model
         self.revision: str | None = self._inner.revision
         self.similarity: Similarity = self._inner.similarity
+        self.longest_input: str | None = self._inner.longest_input
 
     @override
     def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
@@ -203,6 +204,10 @@ class _Provider(EmbeddingProvider):
             return vectors
 
         return self._named.guarded(call)()
+
+    @override
+    def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+        return self._named.guarded(lambda: self._inner.shortened(texts))()
 
     @override
     def embed_query(self, text: str) -> Sequence[float]:

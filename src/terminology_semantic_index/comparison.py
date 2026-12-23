@@ -5,6 +5,7 @@ The section "Comparing rankings" of the overview says how to read a report.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from dataclasses import dataclass
 import hashlib
 import math
@@ -124,6 +125,7 @@ class Measured:
             'releases': versions_of(self.manifest),
             **binding(self.manifest, self.ranking.identity(self.store.ranking)),
             'window': self.store.window,
+            'shortened': None if self.manifest.shortened is None else asdict(self.manifest.shortened),
         }
 
     def answers(self, judgments: Sequence[Judgment], part: Part, names: Collection[str]) -> list[_Answer]:
