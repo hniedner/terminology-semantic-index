@@ -217,9 +217,9 @@ and the records that answer them:
 fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciprocal-rank`). The last one exists only here.
 
 **Two halves.** One half of the questions chooses the ranking with the highest `mrr_at_10`, and gives numbers for every ranking. The other
-half is set aside, and is not even searched. With `final=True` it says how much the chosen ranking differs from that of the index,
+half is set aside, and nothing is ranked or embedded for it. With `final=True` it says how much the chosen ranking differs from that of the index,
 with a 95 % interval, and `better` is true only if the whole interval is above 0. **Look at it once.** After you changed something because of it,
-these questions are no longer new. A question belongs to a half by its first expected record, so the halves are the same in every run.
+these questions are no longer new. A question belongs to a half by its expected record, the smallest one by key and source if there are several. So the halves are the same in every run and file.
 
 **How to read the report:**
 
@@ -231,11 +231,13 @@ these questions are no longer new. A question belongs to a half by its first exp
 - **`answers`** holds the rank of each question. A question has only the answers that your file names, so the numbers are too low if other
   records are right too.
 
-**Two models, stores or profiles:** make a build with each, compare both with the same file, and give the two reports to
+**Two models or stores:** make a build with each, compare both with the same file, and give the two reports to
 `difference` from `terminology_semantic_index.comparison`. It returns the difference with its interval. Choosing between them on the half that was set
-aside is a look at it too: `part='chosen_on'` keeps it for later.
+aside is a look at it too: `part='chosen_on'` keeps it for later. `left_out` counts the questions that only one report measured. For two profiles
+this number can be large, and then the difference says little: a question that equals a name under one of them is `exact` there, and drops out.
 
-A few hundred questions are needed before an interval says much. With two halves of 50, only large differences show.
+**Before you start:** a few hundred questions are needed before an interval says much. A run asks the store once or twice for each question and keeps
+nothing until its end, so try it with a few questions first.
 
 ## Search
 
@@ -350,8 +352,8 @@ data:
 | `NoActiveIndexError` | No build is active. Before the first build there is no collection, which is an `IndexStorageError` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |
-| `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build |
-| `EvaluationSetError` | The file of an evaluation set is wrong. Also a `ValueError` |
+| `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build. From a comparison: too few questions, or two reports that do not fit together |
+| `EvaluationSetError` | The file of an evaluation set or of questions is wrong. Also a `ValueError` |
 | `ConfigurationError` | A source file is wrong, or lacks what a step needs. Also a `ValueError` |
 | `IngestError` | A record or a page of a source does not fit. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |

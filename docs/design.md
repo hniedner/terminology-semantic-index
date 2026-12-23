@@ -509,7 +509,7 @@ sample update keeps the earlier of the two times, or none if one is missing.
 `python -P -m terminology_semantic_index` does the same where the command is not on the path; without `-P`, Python itself adds the current directory to the import
 path. The command contains no rules: each step is one call of the public API; `build`, `sample` and `evaluate` first
 read their files or pages with it. It uses only the standard library; vector
-search and an evaluation need NumPy.
+search, an evaluation and a comparison need NumPy.
 
 | Step | Further arguments | Uses | Result |
 | --- | --- | --- | --- |
@@ -579,7 +579,7 @@ vector_weight = 0.45
 | --- | --- |
 | 0 | Success, also if superseded builds are not yet removed |
 | 1 | An unexpected error |
-| 2 | A wrong call, deployment file, source file or evaluation set |
+| 2 | A wrong call, deployment file, source file, evaluation set or file of questions |
 | 3 | A store that is missing, locked, damaged or of an unsupported schema, or a change that lost the race ten times |
 | 4 | A failure in a function of the operator |
 | 5 | A refusal by a rule, also of a record or page that does not fit, if no build is active, an evaluation did not pass or a mode cannot be served |

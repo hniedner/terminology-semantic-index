@@ -305,5 +305,5 @@ def _record(value: object, name: str, sources: tuple[str, ...]) -> RecordId:
         return RecordId(_text(value, name), next(iter(sources)))
     source, key = _part(value, name, 'source', 'key')
     if source not in sources:
-        raise EvaluationSetError(f'{name} names a source that releases does not have')
+        raise EvaluationSetError(f'{name} names a source that the file does not list')
     return RecordId(_text(key, name), _text(source, name))

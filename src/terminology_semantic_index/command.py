@@ -33,7 +33,6 @@ from .errors import EvaluationSetError
 from .errors import IndexBuildError
 from .errors import IndexStorageError
 from .errors import SemanticIndexError
-from .evaluation_sets import load_questions
 from .fusion import MODES
 from .ingest import SourceRelease
 from .ingest import utc_now
@@ -228,10 +227,7 @@ def _evaluate(deployment: Deployment, given: _Given) -> _Result:
 
 
 def _compare(deployment: Deployment, given: _Given) -> _Result:
-    try:
-        questions = load_questions(given.questions)
-    except OSError as error:
-        raise _CallError(f'The file of questions cannot be read: {error}') from error
+    questions = deployment.read_questions(given.questions)
     return _Result(_embedding(deployment).compare(given.build_id, questions, final=given.final))
 
 

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import math
 from typing import TYPE_CHECKING
 from typing import Literal
 from typing import cast
@@ -61,6 +62,8 @@ _NAMES = ('lexical', 'vector', *_WEIGHTED, 'index', 'reciprocal-rank')
 # The usual constant of reciprocal rank fusion.
 _CONSTANT = 60
 _DRAWS, _SEED = 2000, 85
+# A multiple of every rank that counts.
+_WHOLE = math.lcm(*range(1, DEPTH + 1))
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,10 +140,7 @@ class Measured:
         search = self.search(judgment)
         vector = search.vector(self.provider)
         words, _ = search.by_words()
-        both = search.candidates('hybrid', vector)
-        # Without a window both modes have all records. With one, the records in play differ.
-        alone = both if self.store.window is None else search.candidates('vector', vector)
-        return _Found(words, both, alone, self.ranking, search.query.span)
+        return _Found(words, search.candidates('hybrid', vector), self.ranking, search.query.span)
 
     def _words_of_texts(self, wanted: Iterable[RecordId]) -> _Texts:
         """The words of each stored text of the wanted records."""
@@ -157,15 +157,14 @@ class _Found:
     """What the store gives for one question in each mode. No record equals the question."""
 
     words: list[Ranked]
-    both: Candidates
-    alone: Candidates
+    fields: Candidates
     ranking: Ranking
     span: Span
 
     def first(self, name: str) -> list[RecordId]:
         """The first records of the ranking with this name."""
         if name == 'reciprocal-rank':
-            return rank_by_places(self.both, _CONSTANT, self.span.limit)
+            return rank_by_places(self.fields, _CONSTANT, self.span.limit)
         return [one.record for one in self._ranked(name)]
 
     def _ranked(self, name: str) -> list[Ranked]:
@@ -173,9 +172,10 @@ class _Found:
             case 'lexical':
                 return self.words
             case 'vector':
-                return rank_candidates(self.alone, {}, self.ranking, 'vector', self.span)
+                # Also with a window: the records that are best by vector alone are among the candidates of both.
+                return rank_candidates(self.fields, {}, self.ranking, 'vector', self.span)
             case _:
-                return rank_candidates(self.both, {}, _WEIGHTED.get(name, self.ranking), 'hybrid', self.span)
+                return rank_candidates(self.fields, {}, _WEIGHTED.get(name, self.ranking), 'hybrid', self.span)
 
 
 def _parts(judgments: Iterable[Judgment]) -> dict[Part, list[Judgment]]:
@@ -221,7 +221,7 @@ def _shares_words(judgment: Judgment, texts: _Texts) -> bool:
 
 def _choose(answers: Sequence[_Answer], ranking: Ranking) -> str:
     """The best ranking by MRR@10. Of equal ones that of the index, then the nearest weights, then the first."""
-    found = {name: _mean([one.ranks[name] for one in answers]) for name in _NAMES}
+    found = {name: sum(_worth(one.ranks[name]) for one in answers) for name in _NAMES}
     highest = max(found.values())
     return min((name for name in _NAMES if found[name] == highest), key=lambda name: _distance(name, ranking))
 
@@ -230,10 +230,6 @@ def _distance(name: str, ranking: Ranking) -> float:
     if name in _WEIGHTED:
         return round(abs(_WEIGHTED[name].lexical_weight - ranking.lexical_weight), 9)
     return -1.0 if name == 'index' else 1.0
-
-
-def _mean(ranks: Sequence[int | None]) -> float:
-    return cast('float', rates(ranks)['mrr_at_10'])
 
 
 def _measures(names: Iterable[str], answers: Sequence[_Answer]) -> list[Result]:
@@ -281,13 +277,14 @@ def _interval(groups: Sequence[RecordId], pairs: Sequence[tuple[int | None, int 
     means: list[float] = []
     for _ in range(_DRAWS):
         drawn = draw.integers(0, len(sums), len(sums))
-        means.append(float(sums[drawn].sum() / sizes[drawn].sum()))
+        means.append(float(sums[drawn].sum() / sizes[drawn].sum()) / _WHOLE)
     low, high = cast('list[float]', numpy.percentile(means, (2.5, 97.5)).tolist())
-    return {'mrr_at_10': sum(gains) / len(gains), 'low': low, 'high': high}
+    return {'mrr_at_10': sum(gains) / len(gains) / _WHOLE, 'low': low, 'high': high}
 
 
-def _worth(rank: int | None) -> float:
-    return 0.0 if rank is None else 1 / rank
+def _worth(rank: int | None) -> int:
+    """1 / rank in whole numbers, so that equal sums are equal and an interval that ends at 0 ends at 0."""
+    return 0 if rank is None else _WHOLE // rank
 
 
 def _in_order(answers: Iterable[_Answer], questions: Questions) -> list[Result]:
@@ -319,7 +316,8 @@ def difference(
     """How much more ``one`` finds than ``other``: two reports of ``compare`` with the same questions on two builds.
 
     So two models, stores or profiles are compared. The numbers are the difference in MRR@10 over the questions that
-    both measured in this part, with a 95 % interval. ``chosen`` stands for the ranking that a report has chosen.
+    both measured in this part, with a 95 % interval; ``left_out`` counts those that only one of
+    them measured. ``chosen`` stands for the ranking that a report has chosen.
     ``IndexEvaluationError`` if the reports have other questions, or did not score this part or ranking.
     """
     if one['set'] != other['set']:
