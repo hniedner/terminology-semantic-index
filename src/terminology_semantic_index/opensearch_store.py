@@ -513,8 +513,6 @@ class OpenSearchStore:
 
     def _best_by(self, build_id: str, words: Sequence[str], condition: Filter) -> list[str]:
         """The records with the best fields by words, as many as the window holds."""
-        if not words:
-            return []
         return self._best(build_id, all_of(passing(condition), scored=any_word('words', words)))
 
     def _best(self, build_id: str, query: Json) -> list[str]:
@@ -540,7 +538,8 @@ class OpenSearchStore:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
             numbers = numbers_of(vector, similarity)
             by_vector = self._best(build_id, compared(numbers, passing(condition)))
-            records = sorted({*self._best_by(build_id, words, condition), *by_vector})
+            by_words = self._best_by(build_id, words, condition) if words else []
+            records = sorted({*by_words, *by_vector})
             chosen = one_of('record', records)
             # Every field of these records, also without a vector: that clause only adds a score.
             query: Json = {'bool': {'filter': [chosen, _role('field')], 'should': [compared(numbers, [chosen])]}}

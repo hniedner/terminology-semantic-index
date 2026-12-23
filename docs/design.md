@@ -689,12 +689,13 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   - Address, credentials, TLS, signature, time limits and the repetition of a request without an answer belong to it. Every
     request may be repeated soon after: a document has the same id each time and one that is there stays, and an index and the catalog
     say which call made them. A creation that arrives after the build was removed leaves an empty index that no catalog names.
-- **Rights** in the terms of OpenSearch's security plugin. No request holds a wildcard.
+- **Rights** in the terms of OpenSearch's security plugin. On 2.19.0 and 3.10.1 these were enough, and without any of those on the
+  indexes a step failed. No request holds a wildcard.
 
   | Role | On the cluster | On `<prefix>-*` |
   | --- | --- | --- |
-  | Reader | RIGHTS-READER-CLUSTER | RIGHTS-READER-INDEX |
-  | Builder, in addition | RIGHTS-BUILDER-CLUSTER | RIGHTS-BUILDER-INDEX |
+  | Reader | `cluster:monitor/main`, `indices:data/read/mget` | `indices:data/read/search`, `indices:data/read/get`, `indices:data/read/mget*`, `indices:admin/mappings/get` |
+  | Builder, in addition | `indices:data/write/bulk` | `indices:admin/create`, `indices:admin/aliases`, `indices:admin/delete`, `indices:admin/refresh*`, `indices:admin/block/add*`, `indices:monitor/settings/get`, `indices:data/write/index`, `indices:data/write/bulk*` |
 - **Refused** when the collection is created: a server that does not call itself OpenSearch, as in its compatibility
   mode; an older version; and one without the k-NN plugin. Refused at the start of each build, before a record is stored: a server without
   inline scripts in Painless or without expensive queries (`search.allow_expensive_queries`), and one that copies indexes by segment
