@@ -320,7 +320,7 @@ def _interval(
 
 
 def _numbered(expected: Sequence[Sequence[RecordId]]) -> list[int]:
-    """The number of the group of each question, in the order of records, so that the order of questions does not count."""
+    """The number of the group of each question, by the order of records: the order of questions does not count."""
     linked = _linked(expected)
     groups = [linked[records[0]] for records in expected]
     numbers = {group: number for number, group in enumerate(sorted(set(groups)))}
