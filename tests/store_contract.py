@@ -1742,6 +1742,25 @@ def tied(subject: Subject) -> tuple[Store, list[RecordId]]:
 
 
 @check
+def equal_vectors_have_one_similarity_however_many_are_compared(subject: Subject) -> None:
+    """Else records with equal texts would not be tied, and their order would depend on the other records."""
+    draw = np.random.default_rng(5)
+    store, vector = collection(subject.open()), draw.standard_normal(768).tolist()
+    rows = [
+        record(f'K{one:03}', cell(vector=vector), attributes={'status': ('first' if one == 0 else 'other',)})
+        for one in range(301)
+    ]
+    first = Filter(any_of={'status': ('first',)})
+    builds: dict[str, Similarity] = {BUILD: 'cosine', OTHER_BUILD: 'dot'}
+    for build, similarity in builds.items():
+        _ = built(store, rows, build, similarity, dimensions=768)
+        for query in draw.standard_normal((5, 768)).tolist():
+            everything, alone = (store.candidates(build, (), pack(query), condition) for condition in (ALL, first))
+            assert set(everything.similarity.tolist()) == set(alone.similarity.tolist())
+            assert len(alone.similarity) == 1
+
+
+@check
 def records_tied_at_the_window_are_taken_in_record_order(subject: Subject) -> None:
     store, ids = tied(subject)
 
