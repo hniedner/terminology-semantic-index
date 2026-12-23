@@ -4,38 +4,52 @@ on:
     branches: [probe/opensearch]
 permissions:
   contents: read
+  actions: read
+env:
+  PYTHONPATH: measure
+  VECTORS_RUN: '51432893487'
+  TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
+  TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
 jobs:
-  suite:
+  store:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - postgres: pgvector:1.0.0-pg19
-            opensearch: '3.10.1'
-          - postgres: pgvector:0.8.0-pg15
-            opensearch: '2.19.0'
-    services:
-      postgres:
-        image: docker.io/pgvector/${{ matrix.postgres }}
-        env: { POSTGRES_USER: tsi, POSTGRES_PASSWORD: only-for-the-tests }
-        ports: ['5432:5432']
-        options: --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s --health-retries 30
-      opensearch:
-        image: docker.io/opensearchproject/opensearch:${{ matrix.opensearch }}
-        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms2g -Xmx2g }
-        ports: ['9200:9200']
-        options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
-    env:
-      TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
-      TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
+        store: [postgres]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: |
-          pip install -q uv
-          uv run --frozen --with pytest-xdist pytest -q -n 4 --tb=short tests 2>&1 | grep -v SKIPPED | tail -90 | cut -c1-400
-          uv run --frozen pytest -q scripts | tail -5
-          uv run --frozen pre-commit run --all-files | grep -v Passed || true
+        with: { persist-credentials: false }
+      - name: Machine, vectors and server
+        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}', STORE: '${{ matrix.store }}' }
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)'; free -g; df -h /
+          gh run download "$VECTORS_RUN" -n material -D material
+          gh run download "$VECTORS_RUN" -p 'vectors-*' -D parts; mkdir vectors; mv parts/*/* vectors/
+          pip install -q uv; uv sync --locked -q
+          if [ "$STORE" = postgres ]; then
+            docker run -d --name server -p 5432:5432 -e POSTGRES_USER=tsi -e POSTGRES_PASSWORD=only-for-the-tests -e POSTGRES_DB=tsi --shm-size 1g docker.io/pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837 -c shared_buffers=4GB -c maintenance_work_mem=1GB
+            timeout 90 bash -c 'until docker exec server pg_isready -h 127.0.0.1 -U tsi; do sleep 2; done'
+            docker exec server psql -h 127.0.0.1 -U tsi -d tsi -c 'CREATE EXTENSION vector'
+          fi
+          if [ "$STORE" = opensearch ]; then
+            sudo sysctl -w vm.max_map_count=262144
+            docker run -d --name server -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms4g -Xmx4g' docker.io/opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
+            timeout 120 bash -c 'until curl -sf localhost:9200/_cluster/health; do sleep 2; done'
+          fi
+      - name: Measure
+        env: { STORE: '${{ matrix.store }}' }
+        run: |
+          measure() { uv run --frozen python measure/store.py material vectors "$STORE" "$@"; }
+          measure check; measure build; df -h / | tail -1; free -g | sed -n 2p
+          for mode in lexical vector hybrid; do measure memory $mode; done
+          for mode in lexical vector hybrid; do measure time $mode 20; done
+          measure evaluate
+          for mode in hybrid vector lexical; do timeout 5400 uv run --frozen python measure/store.py material vectors "$STORE" rank $mode ${{ matrix.store == 'postgres' && 40 || 200 }}; done
+          mv facts.jsonl ranked/$STORE.jsonl
+      - if: always()
+        run: docker logs server 2>&1 | tail -20 || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'ranked-${{ matrix.store }}', path: ranked, retention-days: 14 }

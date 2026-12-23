@@ -11,7 +11,6 @@ from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
-from functools import partial
 import json
 from typing import Literal
 from typing import cast
@@ -65,7 +64,6 @@ KNOWN_OF_MANIFEST: Mapping[str, object] = {
     'embedding': dict.fromkeys(('provider', 'model', 'revision', 'dimensions', 'similarity')),
     'counts': dict.fromkeys(('records', 'fields', 'vectors')),
     'words_left_out': None,
-    'shortened': dict.fromkeys(('limit', 'kinds')),
 }
 # Whether a build in this state has its results; one that is discarded can have been building or complete.
 _FINISHED: dict[BuildState, tuple[bool, ...]] = {
@@ -99,19 +97,11 @@ class Embedding:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Shortened:
-    """How many texts of each embedded kind the model took only in part, and its limit in the words of the provider."""
-
-    limit: str | None
-    kinds: Mapping[str, int]
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class Manifest(Answer):
     """What a build was made from.
 
     ``words_left_out`` is the number of words that were too long for the word index. It, ``counts`` and ``embedding``
-    are None until the build is complete. ``shortened`` stays None if the provider cannot say it.
+    are None until the build is complete.
     """
 
     build_id: str
@@ -122,7 +112,6 @@ class Manifest(Answer):
     embedding: Embedding | None = None
     counts: Counts | None = None
     words_left_out: int | None = None
-    shortened: Shortened | None = None
 
     @classmethod
     def from_dict(cls, value: object) -> Manifest:
@@ -205,7 +194,7 @@ def _require_sources(catalog: Catalog, sources: set[str]) -> None:
 
 
 def _require_unfinished(manifest: Manifest) -> None:
-    if any(result is not None for result in (*_results(manifest), manifest.shortened)):
+    if any(result is not None for result in _results(manifest)):
         raise IndexBuildError('A build that starts has no counts and no identity of its embedding yet')
 
 
@@ -244,7 +233,7 @@ def complete(catalog: Catalog, manifest: Manifest) -> Catalog:
 def _require_started(build: Build, manifest: Manifest) -> None:
     if build.state != 'building':
         raise IndexStateError(f'Build {manifest.build_id} is {build.state} and cannot be completed')
-    if replace(manifest, counts=None, embedding=None, words_left_out=None, shortened=None) != build.manifest:
+    if replace(manifest, counts=None, embedding=None, words_left_out=None) != build.manifest:
         raise IndexStateError(f'Build {manifest.build_id} was started with another manifest')
 
 
@@ -550,8 +539,7 @@ def _require_history(build: Build) -> None:
 
 
 def _is_partly_finished(manifest: Manifest) -> bool:
-    is_early = manifest.counts is None and manifest.shortened is not None
-    return is_early or len({result is None for result in _results(manifest)}) > 1
+    return len({result is None for result in _results(manifest)}) > 1
 
 
 def _require_finished(build: Build) -> None:
@@ -571,38 +559,19 @@ def _reports(build_id: str, value: object) -> dict[str, Report]:
 
 
 def read_manifest(value: object) -> Manifest:
-    build_id, kind, releases, started_at, profile, embedding, counts, words_left_out, shortened = read_values(
-        value,
-        'build_id',
-        'kind',
-        'releases',
-        'started_at',
-        'profile',
-        'embedding',
-        'counts',
-        'words_left_out',
-        'shortened',
+    build_id, kind, releases, started_at, profile, embedding, counts, words_left_out = read_values(
+        value, 'build_id', 'kind', 'releases', 'started_at', 'profile', 'embedding', 'counts', 'words_left_out'
     )
-    read = read_profile(profile)
     return Manifest(
         build_id=read_text(build_id),
         kind=read_choice(kind, _KINDS),
         releases=tuple(_release(release) for release in read_list(releases)),
         started_at=read_text(started_at),
-        profile=read,
+        profile=read_profile(profile),
         embedding=read_optional(_embedding, embedding),
         counts=read_optional(_counts, counts),
         words_left_out=read_optional(read_number, words_left_out),
-        shortened=read_optional(partial(_shortened, read), shortened),
     )
-
-
-def _shortened(profile: Profile, value: object) -> Shortened:
-    limit, kinds = read_values(value, 'limit', 'kinds')
-    counted = {name: read_number(count) for name, count in read_object(kinds).items()}
-    if counted.keys() != {kind.name for kind in profile.kinds if kind.embedded}:
-        raise ValueError
-    return Shortened(limit=read_optional(read_text, limit), kinds=counted)
 
 
 def _release(value: object) -> SourceRelease:

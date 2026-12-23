@@ -195,51 +195,6 @@ passes if vector and hybrid search both reach their floors and every expected re
 Floors are your engineering judgement against regressions. They do not prove that the answers are right for a clinical or any
 other purpose.
 
-## Comparing rankings
-
-An evaluation protects what you have. A comparison asks whether other weights, or one of the two searches alone, would find more on your
-terminology. It stores nothing and admits nothing.
-
-`index.compare(build_id, load_questions(path))` and [`tsi compare`](command.md#steps) take a file with questions of your users
-and the records that answer them:
-
-```json
-{
-  "format": 1,
-  "version": "colours-questions-1",
-  "sources": ["colours"],
-  "queries": [{"query": "colour of grass", "category": "typed by users", "expected": ["G"]}]
-}
-```
-
-**What is compared,** all on one build: words alone (`lexical`), the vector alone (`vector`), weights of the words from 0.1 to 0.9
-(`weighted-0.1` and so on), the ranking of the index (`index`), and [reciprocal rank
-fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciprocal-rank`). The last one exists only here.
-
-**Two halves.** One half of the questions chooses the ranking with the highest `mrr_at_10`, and gives numbers for every ranking. The other
-half is set aside, and nothing is ranked or embedded for it. With `final=True` it says how much the chosen ranking differs from that of the index,
-with a 95 % interval, and `better` is true only if the whole interval is above 0. **Look at it once.** After you changed something because of it,
-these questions are no longer new. A question belongs to a half by its expected record, the smallest one by key and source if there are several. So the halves are the same in every run and file.
-
-**How to read the report:**
-
-- **`exact`** counts questions that equal a name of the build. Every ranking puts those records first, so they are left out. **`skipped`** counts
-  questions without an expected record in the build.
-- **`shared_words` and `other_words`** split the questions: do all their words occur in one text of an expected record? Questions that were
-  made from the texts of a terminology favour the words.
-- **`window`** names the limit of a store such as OpenSearch. All rankings are then made from the records inside of it.
-- **`shortened`** repeats the number of the manifest: a model that cuts many texts starts with a disadvantage.
-- **`answers`** holds the rank of each question. A question has only the answers that your file names, so the numbers are too low if other
-  records are right too.
-
-**Two models or stores:** make a build with each, compare both with the same file, and give the two reports to
-`difference` from `terminology_semantic_index.comparison`. It returns the difference with its interval. Choosing between them on the half that was set
-aside is a look at it too: `part='chosen_on'` keeps it for later. `left_out` counts the questions that only one report measured. For two profiles
-this number can be large, and then the difference says little: a question that equals a name under one of them is `exact` there, and drops out.
-
-**Before you start:** a few hundred questions are needed before an interval says much. A run searches the store for each question and keeps
-nothing until its end, so try it with a few questions first.
-
 ## Search
 
 - **`search_page`** takes the query, a `limit`, an `offset`, a `mode` (`lexical`, `vector` or `hybrid`), a `condition` and a
@@ -294,55 +249,12 @@ provider's identity with every build and compares it:
   instruction for queries. A change of it is a change of `revision`, so it needs a new build and
   a new calibration.
 
-**Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
-found by meaning. The package neither cuts nor refuses such a text. A provider that can tell overrides two things:
-
-- **`shortened(texts)`** returns for each text whether the model takes only a part of it. A build asks with exactly the texts that it embeds.
-- **`longest_input`** names the limit in your words, such as `512 tokens`.
-
-```python
-class Encoder(EmbeddingProvider):
-    longest_input = '512 tokens'
-
-    def shortened(self, texts):
-        return [len(self.tokenizer.encode(text)) > 512 for text in texts]
-```
-
-The manifest then says for each embedded kind how many texts were shortened: `{"limit": "512 tokens", "kinds": {"name": 0, "definition": 41}}`. Many shortened names
-are a reason for another model; a few long definitions may not matter. `shortened` is `null` if the provider cannot tell, which does not mean 0. If a text was
-shortened, the index reports `index_texts_shortened` at the end of the build. Queries are not counted, although a model shortens a long one too.
-
 The index changes no vector. A model that needs vectors of the length 1 for `dot` has to give such vectors.
 
 A search with another name, model, similarity or revision than the build's is refused in every mode, and so is a
 query vector with another number of dimensions. A build that stores no revision is served, and the index reports
 `index_model_revision_unknown` once. To change the model, build again, or `rebuild` with an index that has the new
 provider, and activate the result.
-
-## Vectors for other programs
-
-Embedding a terminology takes long, so another program can take the vectors of a build instead of making them again:
-
-- **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
-  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end.
-- **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, which appears only when it is complete:
-
-| File | Holds |
-| --- | --- |
-| `vectors.npy` | Row i is the vector of line i in the other file: 32-bit little-endian numbers in NumPy's file format |
-| `texts.jsonl` | One line of JSON for each vector, in the order of key and source: `key`, `source`, `kind` and `text` |
-| `manifest.json` | `format`, `rows`, `dimensions`, `numbers`, `similarity`, `normalised`, `profile` (the digest of the profile), `sha256` of the two files, and the `manifest` of the build with the model, its revision, the text policies and the releases |
-
-- **Read it** with `numpy.load(path, mmap_mode='r', allow_pickle=False)`, which does not load all of it and runs no code out of the file. Compare
-  the digests first.
-- **Text:** a line holds the text as the model was given it. A text that a record repeats has one line, unless a later kind has a use that
-  the first copy does not have; then it was embedded for both.
-- **Length:** if the similarity of the model is `cosine`, every vector has the length 1 and `normalised` is `true`, whatever the store. A vector of
-  zeros stays one. For `dot` the vectors are as the model gave them. Two stores agree to the precision of 32-bit numbers, not to the last bit.
-- **Use them only with the same model:** a query, or a text of the other program, needs the model, revision and parameters that the manifest names.
-- **Size:** 930,000 vectors of 768 numbers take 2.9 GB. If the process is killed, a hidden folder `.<name>-...` beside the target stays and can be deleted.
-
-It needs NumPy, but not the model.
 
 ## Where a store can live
 
@@ -396,8 +308,8 @@ data:
 | `NoActiveIndexError` | No build is active. Before the first build there is no collection, which is an `IndexStorageError` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |
-| `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build. From a comparison: too few questions, or two reports that do not fit together |
-| `EvaluationSetError` | The file of an evaluation set or of questions is wrong. Also a `ValueError` |
+| `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build |
+| `EvaluationSetError` | The file of an evaluation set is wrong. Also a `ValueError` |
 | `ConfigurationError` | A source file is wrong, or lacks what a step needs. Also a `ValueError` |
 | `IngestError` | A record or a page of a source does not fit. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
@@ -406,7 +318,7 @@ data:
 Other errors are not of this class: those of your provider and of your records arrive unchanged, a wrong value in your code, such
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
-`on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`,
+`on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`,
 `index_build_unfinished`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
 
 A damaged store is not repaired. Restore it from a copy, or build again from the source.

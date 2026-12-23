@@ -26,18 +26,7 @@ if TYPE_CHECKING:
     from .fusion import Mode
     from .store import RecordId
 
-__all__ = [
-    'DEPTH',
-    'binding',
-    'expected_records',
-    'first_rank',
-    'missing_records',
-    'plain_records',
-    'rates',
-    'report_of',
-    'require_same_binding',
-    'versions_of',
-]
+__all__ = ['DEPTH', 'binding', 'expected_records', 'report_of', 'require_same_binding']
 
 # The hits of a query that count.
 DEPTH = 10
@@ -86,7 +75,7 @@ def _is_same(name: str, one: Result, other: Result) -> bool:
 
 
 def _other_releases(judged: EvaluationSet, manifest: Manifest) -> dict[str, dict[str, object]]:
-    versions = versions_of(manifest)
+    versions = _versions(manifest)
     if _accepts(judged.releases, versions):
         return {}
     stated = {source: named and list(named) for source, named in judged.releases.items()}
@@ -108,18 +97,12 @@ def _flat(parts: Result) -> Result:
     return flat
 
 
-def versions_of(manifest: Manifest) -> dict[str, str]:
+def _versions(manifest: Manifest) -> dict[str, str]:
     return {release.source: release.version for release in manifest.releases}
 
 
-def expected_records(judgments: Iterable[Judgment]) -> list[RecordId]:
-    return sorted({record for judgment in judgments for record in judgment.expected})
-
-
-def missing_records(judgments: Iterable[Judgment], held: Collection[RecordId]) -> Result:
-    """How many expected records the build does not have, with the names of the first ones."""
-    missing = [record for record in expected_records(judgments) if record not in held]
-    return {'count': len(missing), 'records': plain_records(missing[:_NAMED])}
+def expected_records(judged: EvaluationSet) -> list[RecordId]:
+    return sorted({record for judgment in judged.judgments for record in judgment.expected})
 
 
 def report_of(
@@ -130,23 +113,23 @@ def report_of(
     ask: Callable[[Mode, str], Sequence[RecordId]],
 ) -> Result:
     """Ask every question in every mode. ``held`` are those of the expected records that the build has."""
-    missing = missing_records(judged.judgments, held)
+    missing = [record for record in expected_records(judged) if record not in held]
     results: dict[Mode, Result] = {mode: _measured(judged.judgments, partial(ask, mode)) for mode in MODES}
     return {
         'build_id': manifest.build_id,
         'set': {'version': judged.version, 'digest': judged.digest, 'test_only': judged.test_only},
-        'releases': versions_of(manifest),
+        'releases': _versions(manifest),
         **binding(manifest, ranking),
         'floors': {'vector': asdict(judged.vector), 'hybrid': asdict(judged.hybrid)},
         'evaluated_at': utc_now(),
-        'passed': _is_passed(judged, manifest, results) and missing['count'] == 0,
+        'passed': _is_passed(judged, manifest, results) and not missing,
         'score': min(cast('float', results['vector']['mrr_at_10']), cast('float', results['hybrid']['mrr_at_10'])),
-        'missing': missing,
+        'missing': {'count': len(missing), 'records': _plain(missing[:_NAMED])},
         'results': results,
     }
 
 
-def plain_records(records: Iterable[RecordId]) -> list[dict[str, str]]:
+def _plain(records: Iterable[RecordId]) -> list[dict[str, str]]:
     return [{'source': record.source, 'key': record.key} for record in records]
 
 
@@ -163,28 +146,23 @@ def _reaches(result: Result, floor: Floor) -> bool:
 def _measured(judgments: Sequence[Judgment], ask: Callable[[str], Sequence[RecordId]]) -> Result:
     answers = [_answered(judgment, ask(judgment.query.strip())) for judgment in judgments]
     ranks = [cast('int | None', answer['first_expected_rank']) for answer in answers]
-    return {'query_count': len(ranks), **rates(ranks), 'queries': answers}
-
-
-def rates(ranks: Sequence[int | None]) -> Result:
-    """The share of questions with an answer at 1 and up to 5, and the mean of 1 / rank. No answer counts as 0."""
+    # A question without an answer counts as 0 and stays in the denominator.
     found = list(filter(None, ranks))
     return {
+        'query_count': len(ranks),
         'hit_at_1': ranks.count(1) / len(ranks),
         'hit_at_5': sum(rank <= _CUTOFF for rank in found) / len(ranks),
         'mrr_at_10': sum(1 / rank for rank in found) / len(ranks),
+        'queries': answers,
     }
 
 
-def first_rank(judgment: Judgment, ranked: Iterable[RecordId]) -> int | None:
-    return next((rank for rank, record in enumerate(ranked, 1) if record in judgment.expected), None)
-
-
 def _answered(judgment: Judgment, ranked: Sequence[RecordId]) -> Result:
+    ranks = (rank for rank, record in enumerate(ranked, 1) if record in judgment.expected)
     return {
         'query': judgment.query,
         'category': judgment.category,
-        'expected': plain_records(judgment.expected),
-        'ranked': plain_records(ranked),
-        'first_expected_rank': first_rank(judgment, ranked),
+        'expected': _plain(judgment.expected),
+        'ranked': _plain(ranked),
+        'first_expected_rank': next(ranks, None),
     }

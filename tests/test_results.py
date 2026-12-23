@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 
 from index_subject import SOURCE
-from index_subject import Limited
 from index_subject import admit
 from index_subject import built
 from index_subject import opened
@@ -40,15 +39,7 @@ ANSWERS: dict[str, Callable[[SemanticIndex], Answer]] = {
     'no-record': lambda index: index.get_record_snapshot('C9'),
     'page': lambda index: index.search_page('alpha'),
     'empty-page': lambda index: index.search_page(' ', mode='lexical'),
-    'manifest-with-shortened-texts': lambda _: shortened_manifest(),
 }
-
-
-def shortened_manifest() -> Manifest:
-    index = opened(MemoryStore(Database('m')), Limited(4, '4 characters'))
-    manifest = served(index, [record('C1', 'alpha', 'beta')])
-    assert manifest.shortened is not None
-    return manifest
 
 
 def _one(record: Record | None) -> Record:
@@ -75,17 +66,13 @@ def test_an_answer_that_was_sent_as_json_is_equal_when_it_is_read(ask: Callable[
 def _with_news(value: object, *own: str) -> object:
     """The same document as a later version could send it, with one more field in every object of the package.
 
-    The keys of a payload, of the policies and of the counted kinds are those of the caller; ``own`` is the name of the
-    object that holds this one.
+    The keys of a payload and of the policies are those of the caller; ``own`` are the names of these objects.
     """
     if isinstance(value, list):
         return [_with_news(part, *own) for part in value]
     if not isinstance(value, dict):
         return value
-    newer = {
-        key: part if key == 'payload' or (key == 'kinds' and 'shortened' in own) else _with_news(part, key)
-        for key, part in value.items()
-    }
+    newer = {key: part if key == 'payload' else _with_news(part, key) for key, part in value.items()}
     return newer if 'policies' in own else newer | {'added-later': 1}
 
 
