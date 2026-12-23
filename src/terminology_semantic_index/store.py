@@ -31,7 +31,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
 from typing import TYPE_CHECKING
-from typing import Literal
 from typing import NamedTuple
 from typing import Protocol
 
@@ -46,17 +45,20 @@ if TYPE_CHECKING:
     import numpy as np
 
     from .catalog import Counts
+    from .embeddings import Similarity
     from .ranking import Array
-
-type Similarity = Literal['cosine', 'dot']
 
 
 class CatalogConflictError(IndexStateError):
     """Another writer replaced the catalog since it was read."""
 
+    code: str = 'catalog_conflict'
+
 
 class BuildGoneError(IndexStateError):
     """The store holds no such build: it was never created, or it was removed."""
+
+    code: str = 'build_gone'
 
 
 class RecordId(NamedTuple):

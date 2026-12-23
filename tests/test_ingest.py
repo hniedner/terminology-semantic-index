@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from types import MappingProxyType
+from typing import cast
 
 import pytest
 
@@ -42,6 +44,14 @@ def test_complete_opaque_pages_are_exposed_in_order() -> None:
         assert requested == [None, CURSOR]
         assert list(records) == [FIRST, SECOND]
     assert updates == [(2, 2, 2)]
+
+
+def test_the_source_and_the_attributes_of_a_record_pass_through() -> None:
+    record = replace(FIRST, source='another-vocabulary', attributes={'status': ('live', 'new'), 'none': ()})
+    page = SourcePage(RELEASE, (record, SECOND), 2)
+
+    with reconcile_pages(RELEASE, lambda _cursor: page) as records:
+        assert list(records) == [record, SECOND]
 
 
 def test_release_date_is_preserved_in_the_identity_record_but_does_not_gate_pages() -> None:
@@ -172,3 +182,18 @@ def test_a_failed_final_page_exposes_no_partial_records(
     with pytest.raises(error, match=message) as rejected, reconcile_pages(RELEASE, pages.__getitem__):
         pytest.fail('a failed release must not expose partial records')
     assert type(rejected.value) is error
+
+
+def test_a_text_in_place_of_the_values_of_an_attribute_is_refused_and_not_split() -> None:
+    attributes = cast('dict[str, tuple[str, ...]]', {'status': 'live'})
+    page = SourcePage(RELEASE, (replace(FIRST, attributes=attributes),), 1)
+
+    with pytest.raises(IngestError, match='status'), reconcile_pages(RELEASE, lambda _: page):
+        pytest.fail('the page was accepted')
+
+
+def test_a_mapping_that_cannot_be_changed_is_taken_for_the_attributes() -> None:
+    page = SourcePage(RELEASE, (replace(FIRST, attributes=MappingProxyType({'status': ('live',)})),), 1)
+
+    with reconcile_pages(RELEASE, lambda _: page) as found:
+        assert [dict(record.attributes) for record in found] == [{'status': ('live',)}]

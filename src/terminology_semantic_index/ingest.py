@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterator
+from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from typing import TextIO
 from typing import TypedDict
 from typing import cast
 from typing import override
+
+from .errors import SemanticIndexError
 
 __all__ = [
     'DuplicateKeyError',
@@ -56,6 +59,9 @@ class SourceRecord:
     fields: tuple[tuple[str, str], ...]
     status: str | None = None
     payload: dict[str, object] = field(default_factory=dict)
+    # For SemanticIndex, in place of `status`. The source may be left out if a build has only one.
+    source: str | None = None
+    attributes: Mapping[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,12 +73,16 @@ class SourcePage:
     expected_count: int | None = None
 
 
-class IngestError(ValueError):
+class IngestError(SemanticIndexError, ValueError):  # pyright: ignore[reportUnsafeMultipleInheritance]
     """The supplied pages do not establish a complete, single-source release."""
+
+    code: str = 'incomplete_release'
 
 
 class DuplicateKeyError(IngestError):
     """One key appears twice in the release."""
+
+    code: str = 'duplicate_key'
 
 
 def _validate_page(page: SourcePage, release: SourceRelease) -> None:
@@ -88,8 +98,15 @@ def _append(records: tuple[SourceRecord, ...], seen: set[str], spool: TextIO) ->
             raise IngestError('index page contains a missing record key')
         if record.key in seen:
             raise DuplicateKeyError('index pages contain a duplicate record key')
+        _require_tuples(record)
         seen.add(record.key)
         _ = spool.write(json.dumps(_record_fields(record)) + '\n')
+
+
+def _require_tuples(record: SourceRecord) -> None:
+    for name, values in record.attributes.items():
+        if isinstance(values, str):  # which JSON would give back as its characters
+            raise IngestError(f'the attribute {name} of a record needs a tuple of texts')
 
 
 def _check_end(page: SourcePage, size: int, cursors: set[str]) -> None:
@@ -146,6 +163,8 @@ class _RecordFields(TypedDict):
     fields: Sequence[Sequence[str]]
     status: str | None
     payload: dict[str, object]
+    source: str | None
+    attributes: Mapping[str, Sequence[str]]
 
 
 def _record_fields(record: SourceRecord) -> _RecordFields:
@@ -154,6 +173,8 @@ def _record_fields(record: SourceRecord) -> _RecordFields:
         'fields': record.fields,
         'status': record.status,
         'payload': record.payload,
+        'source': record.source,
+        'attributes': dict(record.attributes),
     }
 
 
@@ -165,6 +186,8 @@ def _record(line: str) -> SourceRecord:
         tuple((label, text) for label, text in record['fields']),
         record['status'],
         record['payload'],
+        record['source'],
+        {name: tuple(values) for name, values in record['attributes'].items()},
     )
 
 

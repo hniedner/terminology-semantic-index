@@ -14,7 +14,7 @@ from .ranking import rank_fields
 from .ranking import rank_words
 from .storage import FIELD_KINDS
 from .storage import fts_table
-from .storage import name_key
+from .words import name_key
 
 if TYPE_CHECKING:
     from collections.abc import Iterator

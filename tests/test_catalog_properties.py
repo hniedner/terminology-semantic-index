@@ -42,6 +42,7 @@ from terminology_semantic_index.ingest import SourceRelease
 from test_catalog import completed
 from test_catalog import finished
 from test_catalog import manifest
+from test_catalog import profile
 from test_catalog import report
 from test_catalog import snapshot
 
@@ -64,7 +65,8 @@ def _done(catalog: Catalog, build_id: str) -> Manifest:
 
 
 def _start(kind: BuildKind, releases: tuple[SourceRelease, ...], _catalog: Catalog, build_id: str) -> Step:
-    return partial(start, manifest=replace(manifest(build_id, kind), releases=releases))
+    named = profile(*(release.source for release in releases))
+    return partial(start, manifest=replace(manifest(build_id, kind), releases=releases, profile=named))
 
 
 def _complete(catalog: Catalog, build_id: str) -> Step:

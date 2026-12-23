@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 __all__ = ['SqliteStore']
 
 # Above 1000 while 1.0.0 is developed, so that no released version reads such a file. The released schema is 7.
-SCHEMA_VERSION = 1007
+SCHEMA_VERSION = 1008
 # Raised by every change that alters a score or the order of equal scores.
 _RANKING_VERSION = 1
 _CHUNK = 2048
@@ -59,8 +59,8 @@ _ATTEMPTS = 20
 # builds cost nothing, and a removal finds the rows of a damaged build.
 _SCHEMA = (
     (
-        'CREATE TABLE catalog (one INTEGER PRIMARY KEY CHECK (one = 1), collection TEXT NOT NULL, '
-        'version INTEGER NOT NULL, document TEXT NOT NULL) STRICT'
+        'CREATE TABLE catalog (one INTEGER PRIMARY KEY CHECK (one = 1), version TEXT NOT NULL, '
+        'document TEXT NOT NULL) STRICT'
     ),
     (
         'CREATE TABLE builds (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, '
@@ -131,11 +131,10 @@ class SqliteStore:
         with self._connect() as conn:
             if _is_empty(conn):
                 return None
-            stored = _row(conn, f'SELECT collection, version, {document} FROM catalog')  # noqa: S608 - from above
+            stored = _row(conn, f'SELECT version, {document} FROM catalog')  # noqa: S608 - from above
         if stored is None:
             raise IndexStorageError('The store has lost its catalog', index_file=self.path)
-        collection, version, text = cast('tuple[str, int, str]', stored)
-        return StoredCatalog(f'{collection}.{version}', text)
+        return StoredCatalog(*cast('tuple[str, str]', stored))
 
     def _exists(self, file: Path | None = None) -> bool:
         try:
@@ -151,29 +150,26 @@ class SqliteStore:
             return self._create_collection(document)
         if not self._exists():
             raise CatalogConflictError('The collection does not exist')
+        version = _new_version()
         with self._write() as conn:
             if _is_empty(conn):
                 raise CatalogConflictError('The collection does not exist')
-            replaced = _row(
-                conn,
-                "UPDATE catalog SET version = version + 1, document = ? WHERE collection || '.' || version = ? "
-                "RETURNING collection || '.' || version",
-                (document, expected),
+            replaced = conn.execute(
+                'UPDATE catalog SET version = ?, document = ? WHERE version = ?', (version, document, expected)
             )
-            if replaced is None:
+            if replaced.rowcount != 1:
                 raise CatalogConflictError('The catalog changed since it was read')
-        return cast('str', replaced[0])
+        return version
 
     def _create_collection(self, document: str) -> str:
         self._make_directory()
-        # A name that is never used again, so that the versions of a deleted file do not come back in a new one.
-        collection = uuid4().hex
+        version = _new_version()
         for _ in range(_ATTEMPTS):
-            if self._created(collection, document):
-                return f'{collection}.1'
+            if self._created(version, document):
+                return version
         raise IndexStorageError('Another program uses the new file; try again', index_file=self.path)
 
-    def _created(self, collection: str, document: str) -> bool:
+    def _created(self, version: str, document: str) -> bool:
         """Whether the file was free to become this collection."""
         with self._connect(create=True) as conn:
             has_log = _is_empty(conn) and _prepare_file(conn)
@@ -185,7 +181,7 @@ class SqliteStore:
                 return False
             for statement in _SCHEMA:
                 _ = conn.execute(statement)
-            _ = conn.execute('INSERT INTO catalog VALUES (1, ?, 1, ?)', (collection, document))
+            _ = conn.execute('INSERT INTO catalog VALUES (1, ?, ?)', (version, document))
             _ = conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
         return True
 
@@ -489,6 +485,11 @@ def _prepare_file(conn: sqlite3.Connection) -> bool:
         if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
             raise
         return False
+
+
+def _new_version() -> str:
+    """Random, so that a version never names two documents, also not in a new file or after an old copy was restored."""
+    return uuid4().hex
 
 
 def _require_schema(conn: sqlite3.Connection) -> None:

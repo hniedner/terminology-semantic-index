@@ -20,7 +20,6 @@ from typing import Literal
 from typing import Protocol
 from typing import cast
 from typing import runtime_checkable
-import unicodedata
 from uuid import uuid4
 
 from .errors import IndexBuildError
@@ -29,6 +28,7 @@ from .errors import IndexCompatibilityError
 from .errors import IndexStorageError
 from .records import IndexManifest
 from .records import is_build_id
+from .words import name_key
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -75,11 +75,6 @@ def _array_bytes(vector: _ArrayRow) -> bytes:
     if not isfinite(rounded).all():
         raise IndexCompatibilityError('An embedding value cannot be stored as float32')
     return rounded.tobytes()
-
-
-def name_key(text: str) -> str:
-    """Exact names ignore case and collapsed whitespace after Unicode NFC."""
-    return ' '.join(unicodedata.normalize('NFC', text).casefold().split())
 
 
 _CALLER_NOTE = 'Raised by code of the caller, not by the index store'

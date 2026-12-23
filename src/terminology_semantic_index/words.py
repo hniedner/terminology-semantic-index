@@ -6,7 +6,10 @@ import itertools
 import re
 import unicodedata
 
-__all__ = ['LONGEST_WORD', 'split_words']
+__all__ = ['ANALYSER', 'LONGEST_WORD', 'find_words', 'is_storable', 'name_key', 'split_words']
+
+# Part of the identity of a ranking. Raise the number with every change of the words that a text gives.
+ANALYSER = 'words-1'
 
 # In characters, so at most 1,020 bytes. PostgreSQL refuses a word of more than 2,046 bytes.
 LONGEST_WORD = 255
@@ -43,7 +46,26 @@ def split_words(text: str) -> tuple[str, ...]:
     are the same. A single accent on a Latin letter is ignored, and so is an accent that no composed letter has. Other
     accents, and letters such as ``ø``, count. A run longer than ``LONGEST_WORD`` is left out.
     """
+    return find_words(text)[0]
+
+
+def find_words(text: str) -> tuple[tuple[str, ...], int]:
+    """The words as ``split_words`` gives them, and the number of those that were left out."""
     composed = unicodedata.normalize('NFC', text.lower().translate(_FORMS))
     # A dropped accent can have kept two parts of a letter apart.
     words: list[str] = _WORD.findall(unicodedata.normalize('NFC', composed.translate(_PLAIN)))
-    return tuple(word for word in words if len(word) <= LONGEST_WORD)
+    kept = tuple(word for word in words if len(word) <= LONGEST_WORD)
+    return kept, len(words) - len(kept)
+
+
+def name_key(text: str) -> str:
+    """The form in which two names are compared: composed characters, without case and with single spaces."""
+    return ' '.join(unicodedata.normalize('NFC', text).casefold().split())
+
+
+def is_storable(text: str) -> bool:
+    """Whether every database can hold the text: PostgreSQL has no NUL, and none a surrogate without its other half."""
+    try:
+        return b'\0' not in text.encode()
+    except UnicodeEncodeError:
+        return False

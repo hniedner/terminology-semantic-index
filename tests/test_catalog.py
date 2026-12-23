@@ -44,6 +44,9 @@ from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import NoActiveIndexError
 from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.profile import Profile
+from terminology_semantic_index.profile import TextKind
+from terminology_semantic_index.profile import TextPolicy
 
 type Kind = Literal['sample', 'production']
 
@@ -59,6 +62,14 @@ A, B, C, D, E = (bid(number) for number in range(0xA, 0xF))
 UNKNOWN = bid(0xFFFF)
 
 
+def profile(*sources: str) -> Profile:
+    return Profile(
+        kinds=(TextKind(name='name', required=True, single=True, exact=True), TextKind(name='synonym')),
+        policies={source: TextPolicy(name='fields-1', digest='ab') for source in sources or ('ncit',)},
+        attributes=('status',),
+    )
+
+
 def manifest(
     build_id: str,
     kind: Kind = 'sample',
@@ -71,6 +82,7 @@ def manifest(
         kind=kind,
         releases=tuple(SourceRelease(source, version) for source, version in named.items()),
         started_at=started_at,
+        profile=profile(*named),
     )
 
 
@@ -78,7 +90,10 @@ def finished(started: Manifest) -> Manifest:
     return replace(
         started,
         counts=Counts(records=2, fields=5, vectors=4),
-        embedding=Embedding(provider='hashing', model='hashing-128', revision=None, dimensions=128),
+        embedding=Embedding(
+            provider='hashing', model='hashing-128', revision=None, dimensions=128, similarity='cosine'
+        ),
+        words_left_out=0,
     )
 
 
@@ -203,13 +218,35 @@ def test_start_repeated_with_the_same_manifest_changes_nothing() -> None:
     assert start(once, manifest(A)) == once
 
 
-@pytest.mark.parametrize('known', ['counts', 'embedding'])
-def test_start_refuses_a_manifest_that_already_holds_a_result(known: Literal['counts', 'embedding']) -> None:
-    done = finished(manifest(A))
-    begun = replace(manifest(A), counts=done.counts) if known == 'counts' else replace(done, counts=None)
+RESULTS: dict[str, Callable[[Manifest], Manifest]] = {
+    'counts': lambda begun: replace(begun, counts=finished(begun).counts),
+    'embedding': lambda begun: replace(begun, embedding=finished(begun).embedding),
+    'words-left-out': lambda begun: replace(begun, words_left_out=0),
+}
+
+
+@pytest.mark.parametrize('result', RESULTS.values(), ids=RESULTS)
+def test_start_refuses_a_manifest_that_already_holds_a_result(result: Callable[[Manifest], Manifest]) -> None:
+    with refused(IndexBuildError):
+        _ = start(Catalog(), result(manifest(A)))
+
+
+@pytest.mark.parametrize('named', [('ncit',), ('ncit', 'mondo', 'cl'), ('ncit', 'cl')], ids=['fewer', 'more', 'other'])
+def test_start_refuses_a_profile_whose_policies_do_not_name_the_sources_of_the_releases(
+    named: tuple[str, ...],
+) -> None:
+    both = manifest(A, releases={'ncit': '1', 'mondo': '1'})
 
     with refused(IndexBuildError):
-        _ = start(Catalog(), begun)
+        _ = start(Catalog(), replace(both, profile=profile(*named)))
+
+
+def test_the_builds_of_one_catalog_may_have_different_profiles() -> None:
+    other = replace(manifest(B), profile=replace(profile('ncit'), attributes=()))
+
+    catalog = start(completed(Catalog(), A), other)
+
+    assert [catalog.builds[key].manifest.profile for key in (A, B)] == [profile('ncit'), other.profile]
 
 
 def test_start_refuses_a_listed_build_id_with_another_manifest() -> None:
@@ -278,10 +315,14 @@ def test_complete_repeated_with_the_same_manifest_changes_nothing() -> None:
     assert complete(once, finished(manifest(A))) == once
 
 
-@pytest.mark.parametrize('missing', ['counts', 'embedding'])
+@pytest.mark.parametrize('missing', ['counts', 'embedding', 'words_left_out'])
 def test_complete_refuses_a_manifest_that_lacks_what_the_build_holds(missing: str) -> None:
     done = finished(manifest(A))
-    partial = replace(done, counts=None) if missing == 'counts' else replace(done, embedding=None)
+    partial = {
+        'counts': replace(done, counts=None),
+        'embedding': replace(done, embedding=None),
+        'words_left_out': replace(done, words_left_out=None),
+    }[missing]
 
     with refused(IndexBuildError):
         _ = complete(building(), partial)
@@ -955,6 +996,27 @@ def test_equal_catalogs_give_the_same_text() -> None:
     assert encode(one) == encode(other)
 
 
+def test_the_document_keeps_the_profile_the_similarity_and_the_words_left_out() -> None:
+    stored = Profile(
+        kinds=(
+            TextKind(name='cöde', embedded=False, words=False, exact=True),
+            TextKind(name='name', required=True, single=True),
+        ),
+        policies={'ncit': TextPolicy(name='own-code')},
+        attributes=('b', 'a'),
+    )
+    begun = replace(manifest(A), profile=stored)
+    done = finished(begun)
+    assert done.embedding is not None
+    done = replace(done, embedding=replace(done.embedding, similarity='dot'), words_left_out=3)
+
+    read = decode(encode(complete(start(Catalog(), begun), done))).builds[A].manifest
+
+    assert read == done
+    assert (read.profile.digest, read.words_left_out) == (stored.digest, 3)
+    assert read.embedding is not None and read.embedding.similarity == 'dot'
+
+
 def assert_refused_without_quoting(document: str, *stored: str) -> None:
     with pytest.raises(IndexStorageError) as error:
         _ = decode(document)
@@ -1135,6 +1197,30 @@ def test_a_document_that_contradicts_itself_is_refused(path: Place, value: objec
     assert_refused_without_quoting(changed(path, put(value)), UNKNOWN, 'SENTINEL-kind')
 
 
+NEW_DAMAGE: dict[str, tuple[Place, object]] = {
+    'no-kind': (('profile', 'kinds'), []),
+    'blank-kind': (('profile', 'kinds', 0, 'name'), ' '),
+    'kind-twice': (('profile', 'kinds', 1, 'name'), 'name'),
+    'bad-attribute': (('profile', 'attributes'), ['SENTINEL attribute']),
+    'no-policy': (('profile', 'policies'), {}),
+    'policy-of-another-source': (('profile', 'policies'), {'SENTINEL-source': {'name': 'p', 'digest': None}}),
+    'unknown-similarity': (('embedding', 'similarity'), 'SENTINEL-similarity'),
+    'complete-without-words-left-out': (('words_left_out',), None),
+    'negative-words-left-out': (('words_left_out',), -1),
+}
+
+
+@pytest.mark.parametrize(('path', 'value'), NEW_DAMAGE.values(), ids=NEW_DAMAGE)
+def test_a_document_with_a_damaged_profile_or_result_is_refused(path: Place, value: object) -> None:
+    document = changed(('builds', A, 'manifest', *path), put(value))
+
+    assert_refused_without_quoting(document, 'SENTINEL attribute', 'SENTINEL-source', 'SENTINEL-similarity')
+
+
+def test_a_document_of_a_building_build_with_words_left_out_is_refused() -> None:
+    assert_refused_without_quoting(changed(('builds', bid(0x20), 'manifest', 'words_left_out'), put(0)))
+
+
 @pytest.mark.parametrize('version', [0, 2])
 def test_a_document_of_another_format_names_both_formats(version: int) -> None:
     with pytest.raises(IndexCompatibilityError) as refusal:
@@ -1190,6 +1276,10 @@ MESSAGES: dict[str, tuple[Callable[[], object], str]] = {
     'no-release': (
         lambda: start(Catalog(), manifest(A, releases={})),
         'A build needs at least one release, and only one of each source',
+    ),
+    'other-policies': (
+        lambda: start(Catalog(), replace(manifest(A), profile=profile('mondo'))),
+        'The profile of a build needs a text policy for each source, and for no other',
     ),
     'listed': (lambda: started(building(), A, 'production'), f'Build {A} is listed already'),
     'started-finished': (
