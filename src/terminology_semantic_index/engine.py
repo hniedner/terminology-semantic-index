@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
@@ -237,20 +238,25 @@ class SemanticIndex:
         _ = self._read(build, lambda: None)
 
     def _read[Result](self, build: Build, answer: Callable[[], Result]) -> Result:
-        """Read rows of a build that is complete before and after. Otherwise a removal may have left only a part."""
         build_id = build.manifest.build_id
-        try:
+        with self._reading(build):
             if build_id not in self._counted:
                 self._collection.require_rows(build.manifest)
                 self._counted.add(build_id)
-            result = answer()
+            return answer()
+
+    @contextmanager
+    def _reading(self, build: Build) -> Generator[None]:
+        """Read rows of a build that is complete before and after. Otherwise a removal may have left only a part."""
+        build_id = build.manifest.build_id
+        try:
+            yield
         except (BuildGoneError, IndexStorageError) as error:
             self._require_kept(build_id)
             if isinstance(error, BuildGoneError):
                 raise self._collection.damage(f'The store has lost build {build_id}') from error
             raise
         self._require_kept(build_id)
-        return result
 
     def _require_kept(self, build_id: str) -> None:
         build = self._collection.read().builds.get(build_id)
@@ -406,9 +412,9 @@ class SemanticIndex:
         """
         _ = load_numpy()
         build = find_complete(self._collection.read(), build_id)
-        self._collection.require_rows(build.manifest)
-        yield from embedded_texts_of(self.store, build.manifest)
-        self._require_kept(build_id)
+        with self._reading(build):
+            self._collection.require_rows(build.manifest)
+            yield from embedded_texts_of(self.store, build.manifest)
 
     def export_vectors(self, build_id: str, folder: Path) -> Manifest:
         """Write what ``read_vectors`` gives into a new folder, which appears only when it is complete."""
