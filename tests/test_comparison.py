@@ -106,7 +106,7 @@ def named(key: str) -> dict[str, object]:
 
 def scattered() -> tuple[list[SourceRecord], list[dict[str, object]]]:
     """Records and questions from few words, so that words and vectors rank them unlike and many scores are equal."""
-    draw = random.Random(88)  # noqa: S311
+    draw = random.Random(2)  # noqa: S311
 
     def text(least: int, most: int) -> str:
         return ' '.join(draw.choices(WORDS, k=draw.randint(least, most)))
@@ -324,9 +324,9 @@ def test_the_part_set_aside_is_scored_with_the_difference_to_the_index_and_its_i
     unchanged = [one for one in report['answers'] if one['part'] == 'chosen_on']
     assert {**report, 'final': None, 'answers': unchanged} == before
     chosen = report['chosen']
-    assert chosen not in ('index', 'lexical', 'vector'), 'the data must give a fourth ranking to score'
+    assert chosen in WEIGHTED, 'the data must give a fifth ranking to score'
     final = report['final']
-    names = ['index', chosen, 'lexical', 'vector']
+    names = ['index', chosen, 'lexical', 'vector', 'reciprocal-rank']
     assert [one['name'] for one in final['rankings']] == names
     ranks = {name: ranks_of(aside, asks[name]) for name in names}
     assert [one['query'] for one in report['answers']] == [query['query'] for query in kept]
@@ -497,7 +497,7 @@ def test_a_tie_goes_to_the_ranking_of_the_index_or_the_nearest_weight_and_none_i
     assert found - {'reciprocal-rank'} == best - {'reciprocal-rank'}
     assert report['chosen'] == chosen
     scored_names = [one['name'] for one in report['final']['rankings']]
-    assert scored_names == list(dict.fromkeys(['index', chosen, 'lexical', 'vector']))
+    assert scored_names == list(dict.fromkeys(['index', chosen, 'lexical', 'vector', 'reciprocal-rank']))
     assert report['final']['better'] is False
 
 
@@ -551,8 +551,8 @@ ASIDE_CASES: dict[str, tuple[list[tuple[Block, int]], list[list[Fraction]], bool
     'gain-everywhere': ([(GAIN, 1)] * 10, [[UP]] * 10, True),
     'gain-everywhere-but-few-records': ([(GAIN, 1)] * 8 + [(GAIN, 9)], [[UP]] * 8 + [[UP] * 9], False),
     'interval-above-0': ([(GAIN, 1)] * 5 + [(SAME, 1)] * 5, [[UP]] * 5 + [[EVEN]] * 5, True),
-    'interval-touches-0': ([(GAIN, 4)] + [(SAME, 1)] * 3, [[UP] * 4] + [[EVEN]] * 3, False),
-    'loss': ([(LOSS, 1)] * 3, [[DOWN]] * 3, False),
+    'interval-touches-0': ([(GAIN, 4)] + [(SAME, 1)] * 9, [[UP] * 4] + [[EVEN]] * 9, False),
+    'loss': ([(LOSS, 1)] * 10, [[DOWN]] * 10, False),
 }
 
 
