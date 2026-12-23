@@ -99,7 +99,7 @@ def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> R
     chosen = _choose(answers, index.ranking)
     report |= {'rankings': _measures(_NAMES, answers), 'chosen': chosen, 'final': None}
     if final:
-        names = dict.fromkeys(('index', chosen, 'lexical', 'vector'))
+        names = dict.fromkeys(('index', chosen, 'lexical', 'vector', 'reciprocal-rank'))
         second = index.answers(parts['set_aside'], 'set_aside', names, texts)
         report['final'] = _final(second, chosen)
         answers += second
