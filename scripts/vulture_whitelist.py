@@ -26,3 +26,5 @@ search_page
 search_build
 modes
 evidence
+to_dict
+from_dict

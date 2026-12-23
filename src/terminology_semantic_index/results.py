@@ -3,21 +3,36 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import sys
 from typing import TYPE_CHECKING
+from typing import cast
+
+from .catalog import KNOWN_OF_MANIFEST
+from .catalog import Manifest
+from .catalog import read_manifest
+from .decoding import Answer
+from .decoding import read_answer
+from .decoding import read_choice
+from .decoding import read_list
+from .decoding import read_number
+from .decoding import read_object
+from .decoding import read_optional
+from .decoding import read_text
+from .decoding import read_values
+from .fusion import MODES
+from .fusion import Mode
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
     from .catalog import BuildState
-    from .catalog import Manifest
     from .catalog import Report
-    from .fusion import Mode
 
 __all__ = ['Activation', 'BuildStatus', 'Hit', 'Page', 'Readiness', 'Record', 'RecordSnapshot']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Record:
+class Record(Answer):
     """A record of a build, with the payload that its source supplied."""
 
     key: str
@@ -25,9 +40,14 @@ class Record:
     release: str
     payload: dict[str, object]
 
+    @classmethod
+    def from_dict(cls, value: object) -> Record:
+        """From the data of ``to_dict``, also of a later version that added fields. ``IndexCompatibilityError``."""
+        return read_answer(cls.__name__, _record, _RECORD, value)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Hit:
+class Hit(Answer):
     """A record on a page. ``matched_on`` is the kind of its best text, and the two scores are those of this text."""
 
     record: Record
@@ -37,9 +57,14 @@ class Hit:
     vector: float
     matched_on: str
 
+    @classmethod
+    def from_dict(cls, value: object) -> Hit:
+        """From the data of ``to_dict``, also of a later version that added fields. ``IndexCompatibilityError``."""
+        return read_answer(cls.__name__, _hit, _HIT, value)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Page:
+class Page(Answer):
     """``total`` counts all records that match. ``window`` is how many of them can be paged, or None for all."""
 
     hits: tuple[Hit, ...]
@@ -47,25 +72,40 @@ class Page:
     window: int | None
     manifest: Manifest
 
+    @classmethod
+    def from_dict(cls, value: object) -> Page:
+        """From the data of ``to_dict``, also of a later version that added fields. ``IndexCompatibilityError``."""
+        return read_answer(cls.__name__, _page, _PAGE, value)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class RecordSnapshot:
+class RecordSnapshot(Answer):
     """A record, or None if the build does not hold it, and the build that was read."""
 
     manifest: Manifest
     record: Record | None
 
+    @classmethod
+    def from_dict(cls, value: object) -> RecordSnapshot:
+        """From the data of ``to_dict``, also of a later version that added fields. ``IndexCompatibilityError``."""
+        return read_answer(cls.__name__, _snapshot, _SNAPSHOT, value)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Readiness:
+class Readiness(Answer):
     """The build that serves, and the modes in which this index can search it."""
 
     manifest: Manifest
     modes: tuple[Mode, ...]
 
+    @classmethod
+    def from_dict(cls, value: object) -> Readiness:
+        """From the data of ``to_dict``, also of a later version that added fields. ``IndexCompatibilityError``."""
+        return read_answer(cls.__name__, _readiness, _READINESS, value)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Activation:
+class Activation(Answer):
     """The active build, and superseded builds whose rows could not be deleted yet; the next activation tries again."""
 
     manifest: Manifest
@@ -73,7 +113,7 @@ class Activation:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class BuildStatus:
+class BuildStatus(Answer):
     """A build in the list.
 
     ``activation`` is the number of its last activation. ``reports`` are its latest evaluations by ranking, and
@@ -91,3 +131,60 @@ class BuildStatus:
     reports: Mapping[str, Report]
     evidence: Mapping[str, Report]
     abandoned: bool | None
+
+
+# The keys of each answer and of the objects in it.
+_RECORD: Mapping[str, object] = dict.fromkeys(('key', 'source', 'release', 'payload'))
+_HIT: Mapping[str, object] = {**dict.fromkeys(('rank', 'score', 'lexical', 'vector', 'matched_on')), 'record': _RECORD}
+_PAGE: Mapping[str, object] = {'hits': _HIT, 'total': None, 'window': None, 'manifest': KNOWN_OF_MANIFEST}
+_SNAPSHOT: Mapping[str, object] = {'manifest': KNOWN_OF_MANIFEST, 'record': _RECORD}
+_READINESS: Mapping[str, object] = {'manifest': KNOWN_OF_MANIFEST, 'modes': None}
+
+
+def _page(value: object) -> Page:
+    hits, total, window, manifest = read_values(value, 'hits', 'total', 'window', 'manifest')
+    return Page(
+        hits=tuple(_hit(hit) for hit in read_list(hits)),
+        total=read_number(total),
+        window=read_optional(read_number, window),
+        manifest=read_manifest(manifest),
+    )
+
+
+def _hit(value: object) -> Hit:
+    record, rank, score, lexical, vector, matched_on = read_values(
+        value, 'record', 'rank', 'score', 'lexical', 'vector', 'matched_on'
+    )
+    return Hit(
+        record=_record(record),
+        rank=read_number(rank),
+        score=_score(score),
+        lexical=_score(lexical),
+        vector=_score(vector),
+        matched_on=read_text(matched_on),
+    )
+
+
+def _score(value: object) -> float:
+    if type(value) not in {int, float} or not abs(cast('float', value)) <= sys.float_info.max:
+        raise TypeError
+    return float(cast('float', value))
+
+
+def _record(value: object) -> Record:
+    key, source, release, payload = read_values(value, 'key', 'source', 'release', 'payload')
+    return Record(
+        key=read_text(key), source=read_text(source), release=read_text(release), payload=read_object(payload)
+    )
+
+
+def _snapshot(value: object) -> RecordSnapshot:
+    manifest, record = read_values(value, 'manifest', 'record')
+    return RecordSnapshot(manifest=read_manifest(manifest), record=read_optional(_record, record))
+
+
+def _readiness(value: object) -> Readiness:
+    manifest, modes = read_values(value, 'manifest', 'modes')
+    return Readiness(
+        manifest=read_manifest(manifest), modes=tuple(read_choice(mode, MODES) for mode in read_list(modes))
+    )

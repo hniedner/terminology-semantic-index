@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Mapping
+from dataclasses import Field
+from dataclasses import asdict
 import json
 import math
+from typing import ClassVar
 from typing import cast
+
+from .errors import IndexCompatibilityError
+
+EACH = '*'
 
 
 def read_json(document: str) -> object:
@@ -36,6 +44,46 @@ def _finite(text: str) -> float:
     if not math.isfinite(number):
         raise ValueError(f'{text} is not a finite number')
     return number
+
+
+def _without_news(value: object, known: Mapping[str, object] | None) -> object:
+    """The value without the keys that this version does not know, because a later one may add some.
+
+    ``known`` has the keys of an object, or of each object in a list. The value of a key is what is known of what it
+    holds; None if nothing is taken away there. ``EACH`` stands for every key of an object that a caller filled.
+    """
+    if known is None:
+        return value
+    if isinstance(value, list):
+        return [_without_news(one, known) for one in cast('list[object]', value)]
+    return _known_part(cast('dict[str, object]', value), known) if isinstance(value, dict) else value
+
+
+def _known_part(value: dict[str, object], known: Mapping[str, object]) -> dict[str, object]:
+    inner = cast('Mapping[str, Mapping[str, object] | None]', known)
+    if EACH in inner:
+        return {key: _without_news(part, inner[EACH]) for key, part in value.items()}
+    return {key: _without_news(part, inner[key]) for key, part in value.items() if key in inner}
+
+
+def read_answer[Kind](name: str, read: Callable[[object], Kind], known: Mapping[str, object], value: object) -> Kind:
+    """What another process sent, without its news, or an error that does not repeat its text."""
+    try:
+        return read(_without_news(value, known))
+    except (TypeError, ValueError, RecursionError):
+        refused = IndexCompatibilityError(f'The document is not a {name} of this version', code='unreadable_answer')
+    raise refused  # outside the handler, whose error quotes the text
+
+
+class Answer:
+    """What the index gives to its caller, always a dataclass."""
+
+    __slots__: tuple[str, ...] = ()
+    __dataclass_fields__: ClassVar[dict[str, Field[object]]]
+
+    def to_dict(self) -> dict[str, object]:
+        """As plain data for JSON, which shares nothing with the answer."""
+        return cast('dict[str, object]', json.loads(json.dumps(asdict(self))))
 
 
 def read_values(value: object, *keys: str) -> list[object]:
