@@ -16,6 +16,7 @@ from .decoding import read_object
 from .decoding import read_optional
 from .decoding import read_text
 from .decoding import read_values
+from .words import is_storable
 
 __all__ = ['Profile', 'TextKind', 'TextPolicy', 'read_profile']
 
@@ -70,7 +71,12 @@ class Profile:
     attributes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
+        if isinstance(self.attributes, str):  # which is a sequence of its characters, as far as the type goes
+            raise ValueError('The attributes of a profile must be a tuple of names')
+        # Copies in the types that a stored profile has, so that an equal one is equal.
+        object.__setattr__(self, 'kinds', tuple(self.kinds))
         object.__setattr__(self, 'policies', dict(self.policies))
+        object.__setattr__(self, 'attributes', tuple(self.attributes))
         _require_kinds(self.kinds)
         if not self.policies:
             raise ValueError('A profile needs a text policy for each source')
@@ -88,8 +94,8 @@ class Profile:
 
 
 def _require_name(name: str, what: str) -> None:
-    if not name.strip():
-        raise ValueError(f'A {what} needs a name')
+    if not name.strip() or not is_storable(name):
+        raise ValueError(f'A {what} needs a name without a NUL character or a lone surrogate')
 
 
 def _require_kinds(kinds: Sequence[TextKind]) -> None:

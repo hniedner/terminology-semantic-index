@@ -120,11 +120,10 @@ def rank_candidates(
     else:
         scores = ranking.lexical_weight * lexical + ranking.vector_weight * vector
     best, winning = _winners(scores, fields)
-    placed = _positions(fields.records, exact)
-    best[placed] = -numpy.inf  # below every other record, and never on the page twice
+    best[_positions(fields.records, exact)] = -numpy.inf  # never on the page twice
     first, rest = _split(exact, span)
     page = [Ranked(record, 1.0, float(mode == 'hybrid'), 1.0, exact[record]) for record in first]
-    for index in _best_first(best, len(best) - len(placed), rest):
+    for index in _best_first(best, rest):
         field = winning.item(index)
         page.append(
             Ranked(
@@ -167,10 +166,10 @@ def _split(exact: Iterable[RecordId], span: Span) -> tuple[list[RecordId], Span]
     return first[span.offset : end], Span(offset, max(end - len(first) - offset, 0))
 
 
-def _best_first(scores: Array[np.float64], count: int, span: Span) -> list[int]:
-    """The positions of a page among the ``count`` best scores. Equal scores keep their order."""
+def _best_first(scores: Array[np.float64], span: Span) -> list[int]:
+    """The positions of the scores on a page. Equal scores keep their order, and one of minus infinity is on none."""
     numpy = load_numpy()
-    end = min(span.offset + span.limit, count)
+    end = min(span.offset + span.limit, int(numpy.count_nonzero(numpy.isfinite(scores))))
     if end <= span.offset:
         return []
     threshold = numpy.partition(scores, len(scores) - end).item(len(scores) - end)

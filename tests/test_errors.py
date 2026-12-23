@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import pickle
 
 import pytest
 
@@ -76,3 +77,11 @@ def test_one_error_can_carry_a_more_precise_code() -> None:
 
     assert (switched_off.code, switched_off.details) == ('switched_off', {})
     assert errors.IndexCapabilityError('m').code == 'missing_capability'
+
+
+@pytest.mark.parametrize('error', [error for error, _, _ in ERRORS], ids=lambda error: type(error).__name__)
+def test_an_error_survives_the_way_from_another_process(error: errors.SemanticIndexError) -> None:
+    received = pickle.loads(pickle.dumps(error))  # noqa: S301 - our own bytes
+
+    assert (type(received), str(received), received.code) == (type(error), str(error), error.code)
+    assert received.details == error.details

@@ -18,6 +18,8 @@ from typing import TypedDict
 from typing import cast
 from typing import override
 
+from .errors import SemanticIndexError
+
 __all__ = [
     'DuplicateKeyError',
     'IngestError',
@@ -71,12 +73,16 @@ class SourcePage:
     expected_count: int | None = None
 
 
-class IngestError(ValueError):
+class IngestError(SemanticIndexError, ValueError):  # pyright: ignore[reportUnsafeMultipleInheritance]
     """The supplied pages do not establish a complete, single-source release."""
+
+    code: str = 'incomplete_release'
 
 
 class DuplicateKeyError(IngestError):
     """One key appears twice in the release."""
+
+    code: str = 'duplicate_key'
 
 
 def _validate_page(page: SourcePage, release: SourceRelease) -> None:
@@ -92,8 +98,15 @@ def _append(records: tuple[SourceRecord, ...], seen: set[str], spool: TextIO) ->
             raise IngestError('index page contains a missing record key')
         if record.key in seen:
             raise DuplicateKeyError('index pages contain a duplicate record key')
+        _require_tuples(record)
         seen.add(record.key)
         _ = spool.write(json.dumps(_record_fields(record)) + '\n')
+
+
+def _require_tuples(record: SourceRecord) -> None:
+    for name, values in record.attributes.items():
+        if isinstance(values, str):  # which JSON would give back as its characters
+            raise IngestError(f'the attribute {name} of a record needs a tuple of texts')
 
 
 def _check_end(page: SourcePage, size: int, cursors: set[str]) -> None:

@@ -314,3 +314,10 @@ def test_word_scores_are_those_of_today_to_the_last_bit() -> None:
     fields = [(record, k, lex) for record, rows in generated().items() for k, lex, _ in rows if lex is not None]
 
     assert bits(rank_matches(fields, {}, ALL)[0]) == TODAY['lexical']
+
+
+def test_a_record_without_any_similarity_is_not_on_a_page_in_vector_mode() -> None:
+    fields = candidates({A: [(0, None, 0.5)], B: [(0, 1.0, None)], C: [(0, None, 0.25)]})
+
+    assert [hit.record for hit in rank_candidates(fields, {}, EVEN, 'vector', ALL)] == [A, C]
+    assert [hit.record for hit in rank_candidates(fields, {A: 0}, EVEN, 'vector', ALL)] == [A, C]

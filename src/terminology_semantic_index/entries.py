@@ -150,20 +150,18 @@ def store_row(entry: Entry, profile: Profile, vectors: Sequence[bytes]) -> tuple
 
     ``vectors`` belong to ``embedded_texts``, in the same order.
     """
+    if len(vectors) != len(embedded_texts(entry, profile)):
+        raise ValueError('Every embedded text needs one vector')
     remaining = iter(vectors)
-    fields: list[FieldRow] = []
-    left_out = 0
-    for number, text in entry.texts:
-        kind = profile.kinds[number]
-        words, too_long = find_words(text) if kind.words else (None, 0)
-        left_out += too_long
-        fields.append(
-            FieldRow(
-                kind=number,
-                text=text,
-                words=words,
-                name=name_key(text) if kind.exact else None,
-                vector=next(remaining) if kind.embedded else None,
-            )
-        )
-    return RecordRow(id=entry.id, payload=entry.payload, fields=tuple(fields), attributes=entry.attributes), left_out
+    made = [_field(profile.kinds[number], number, text, remaining) for number, text in entry.texts]
+    row = RecordRow(
+        id=entry.id, payload=entry.payload, fields=tuple(field for field, _ in made), attributes=entry.attributes
+    )
+    return row, sum(left_out for _, left_out in made)
+
+
+def _field(kind: TextKind, number: int, text: str, vectors: Iterator[bytes]) -> tuple[FieldRow, int]:
+    words, left_out = find_words(text) if kind.words else (None, 0)
+    name = name_key(text) if kind.exact else None
+    vector = next(vectors) if kind.embedded else None
+    return FieldRow(kind=number, text=text, words=words, name=name, vector=vector), left_out

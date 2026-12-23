@@ -165,3 +165,9 @@ def test_the_row_counts_the_words_that_are_too_long_for_the_word_index() -> None
 
     assert left_out == 2
     assert [f.words for f in row.fields] == [('x',), None, ()]
+
+
+@pytest.mark.parametrize('vectors', [[], [b'1', b'2']], ids=['too-few', 'too-many'])
+def test_the_row_needs_one_vector_for_each_embedded_text(vectors: list[bytes]) -> None:
+    with pytest.raises(ValueError, match='vector'):
+        _ = store_row(prepare(record(), PROFILE), PROFILE, vectors)
