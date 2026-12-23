@@ -25,7 +25,8 @@ must change to use it.
 5. **A limit of its own on the length of queries.** The [overview](index.md) gives the measured worst
    case. A search that runs cannot be cancelled, so a timeout does not stop its work.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
-   a tolerance, so that a dependency upgrade that changes vectors fails a test.
+   a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
+   `embed_query`, do the same for a query.
 7. **Operation:** publish and replace stores as in [Run a store safely](operations.md), with the
    SHA-256 checked before each start.
 
