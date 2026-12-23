@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from reprlib import Repr
 from typing import TYPE_CHECKING
 from typing import NamedTuple
 
 from .errors import IndexBuildError
+from .store import LONGEST_ID
 from .store import FieldRow
 from .store import RecordId
 from .store import RecordRow
@@ -25,6 +27,9 @@ if TYPE_CHECKING:
     from .profile import TextKind
 
 __all__ = ['Entry', 'embedded_texts', 'prepare', 'store_row']
+
+# A key in a message: whole, or without its middle, because a wrong one can be a whole document.
+_shown = Repr(maxstring=200).repr
 
 
 class Entry(NamedTuple):
@@ -45,12 +50,13 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
 
     Refused are: a blank key; a source or an attribute that the profile does not have; an unknown kind; a missing text
     of a required kind; a second text of a single kind, also an equal one; a record without a text that is embedded; a
-    NUL or a lone surrogate in a key, a text or the value of an attribute; and a payload that is not JSON. The
-    error names the record.
+    NUL or a lone surrogate in a key, a text or the value of an attribute; a key that is too long together with its
+    source; and a payload that is not JSON. The error names the record.
     """
     record_id = _record_id(record, profile)
     if record_id.source not in profile.policies:
         raise _refused(record, 'names a source that the build does not have')
+    _require_short(record, record_id)
     attributes = {name: _values(record, profile, name) for name in record.attributes}
     return Entry(record_id, _payload(record), _texts(record, profile), attributes)
 
@@ -63,7 +69,7 @@ def _payload(record: SourceRecord) -> str:
 
 
 def _refused(record: SourceRecord, reason: str) -> IndexBuildError:
-    return IndexBuildError(f'Record {record.key!r} {reason}')
+    return IndexBuildError(f'Record {_shown(record.key)} {reason}')
 
 
 def _record_id(record: SourceRecord, profile: Profile) -> RecordId:
@@ -71,6 +77,11 @@ def _record_id(record: SourceRecord, profile: Profile) -> RecordId:
         raise _refused(record, 'has no key')
     _require_storable(record, 'key', record.key)
     return RecordId(record.key, _only_source(record, profile) if record.source is None else record.source)
+
+
+def _require_short(record: SourceRecord, record_id: RecordId) -> None:
+    if len(''.join(record_id).encode()) > LONGEST_ID:
+        raise _refused(record, f'has a key that has more than {LONGEST_ID:,} bytes together with its source')
 
 
 def _only_source(record: SourceRecord, profile: Profile) -> str:

@@ -16,6 +16,7 @@ from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.profile import Profile
 from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
+from terminology_semantic_index.store import LONGEST_ID
 from terminology_semantic_index.store import RecordId
 
 KINDS = (
@@ -53,6 +54,38 @@ def test_a_record_becomes_an_entry_with_its_texts_in_the_order_of_the_kinds() ->
 
 def test_a_record_may_leave_out_the_only_source() -> None:
     assert prepare(record(), PROFILE).id == RecordId('C1', 'ncit')
+
+
+LONGEST_KEY = LONGEST_ID - len('ncit')
+
+
+@pytest.mark.parametrize('key', ['x' * LONGEST_KEY, 'é' * (LONGEST_KEY // 2)], ids=['ascii', 'two-bytes'])
+def test_the_longest_key_is_taken_and_one_byte_more_is_refused(key: str) -> None:
+    assert prepare(record(key=key), PROFILE).id.key == key
+
+    with pytest.raises(IndexBuildError, match='more than 2,048 bytes together') as refusal:
+        _ = prepare(record(key=key + 'x'), PROFILE)
+
+    message = str(refusal.value)
+    assert message.startswith(f"Record '{key[:20]}")
+    assert key[-20:] + "x'" in message  # keys often begin alike
+
+
+@pytest.mark.parametrize('wrong', [{'key': 'x' * 100_000}, {'key': 'x' * 100_000, 'source': 'unknown'}])
+def test_an_error_does_not_quote_a_whole_document_as_the_key(wrong: dict[str, str]) -> None:
+    with pytest.raises(IndexBuildError) as refusal:
+        _ = prepare(replace(record(), **wrong), PROFILE)
+
+    assert len(str(refusal.value)) < 400
+
+
+def test_a_long_name_of_the_source_leaves_less_room_for_the_key() -> None:
+    source = 's' * 1_000
+    profile = replace(PROFILE, policies={source: TextPolicy(name='p')})
+
+    assert prepare(record(key='x' * 1_048), profile).id.source == source
+    with pytest.raises(IndexBuildError, match='more than 2,048 bytes together'):
+        _ = prepare(record(key='x' * 1_049), profile)
 
 
 @pytest.mark.parametrize(

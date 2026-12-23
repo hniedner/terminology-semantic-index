@@ -68,8 +68,8 @@ and a payload that comes back unchanged with every hit.
 - Blank texts are dropped. A text that a record repeats is stored once, under the first of its kinds; a later kind keeps
   a copy only if it has a use that no stored copy has.
 - Refused with `IndexBuildError`: a record twice, an unknown kind, attribute or source, a missing required text, a second
-  text of a single kind, no text that is embedded, a payload that is not JSON, and a NUL character or half a surrogate
-  pair in a key, a text or a value.
+  text of a single kind, no text that is embedded, a payload that is not JSON, a NUL character or half a surrogate
+  pair in a key, a text or a value, and a key that has more than 2,048 bytes in UTF-8 together with its source.
 
 `reconcile_pages` turns pages of a source into records and gives them only after all pages fit to one release.
 
