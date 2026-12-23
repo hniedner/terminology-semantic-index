@@ -1,0 +1,22 @@
+"""One HTTP request to the OpenSearch server of the tests, without what else the tests import."""
+
+from __future__ import annotations
+
+from base64 import b64encode
+import http.client
+from urllib.parse import unquote
+from urllib.parse import urlsplit
+
+
+def send(address: str, method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
+    """The status and the body of the answer. ``address`` is ``http://user:password@host:port``."""
+    parts = urlsplit(address)
+    user = f'{unquote(parts.username or "")}:{unquote(parts.password or "")}'
+    connection = http.client.HTTPConnection(parts.hostname or '', parts.port or 9200, timeout=120)
+    try:
+        headers = {'Content-Type': 'application/json', 'Authorization': f'Basic {b64encode(user.encode()).decode()}'}
+        connection.request(method, path, body, headers)
+        answer = connection.getresponse()
+        return answer.status, answer.read()
+    finally:
+        connection.close()
