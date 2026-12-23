@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
@@ -149,9 +150,9 @@ class MemoryStore:
         return build_id not in self._db.leases if self._tells else None
 
     def create(self, build_id: str, layout: Layout) -> None:
-        if build_id in self._db.builds:
+        index = Index(layout)
+        if self._db.builds.setdefault(build_id, index) is not index:  # one step, so only one of several succeeds
             raise IndexStateError(f'Build {build_id} exists already')
-        self._db.builds[build_id] = Index(layout)
 
     def _index(self, build_id: str) -> Index:
         index = self._db.builds.get(build_id)
@@ -227,11 +228,9 @@ class MemoryStore:
         payloads = {row.id: row.payload for row in self._rows(build_id)}
         return {record: payloads[record] for record in records if record in payloads}
 
-    def scan(self, build_id: str) -> Iterator[RecordRow]:
+    def scan(self, build_id: str) -> Generator[RecordRow]:
         rows = self._rows(build_id)
-        return iter(
-            [replace(row, fields=tuple(replace(one, words=None, vector=None) for one in row.fields)) for row in rows]
-        )
+        return (replace(row, fields=tuple(replace(one, words=None, vector=None) for one in row.fields)) for row in rows)
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         found: dict[RecordId, int] = {}
@@ -277,14 +276,18 @@ class MemoryStore:
             for key, found in matched.items()
         }
 
+    def _order(self, record: RecordId) -> tuple[str, ...]:
+        """How records with equal scores are ordered."""
+        return record
+
     def _best(self, hits: list[tuple[RecordId, float]]) -> set[RecordId]:
         """As many records as the window with the best score of a field, ties by record; all without a window."""
         best: dict[RecordId, float] = {}
         for record, score in hits:
             best[record] = max(score, best.get(record, score))
-        return set(sorted(best, key=lambda record: (-best[record], record))[: self._window])
+        return set(sorted(best, key=lambda record: (-best[record], self._order(record)))[: self._window])
 
-    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
         scores = self._lexical(self._rows(build_id), words)
         matched = [
             (row.id, one.kind, scores[row.id, at])
@@ -293,7 +296,7 @@ class MemoryStore:
             if (row.id, at) in scores
         ]
         records = self._best([(record, score) for record, _, score in matched])
-        return iter([found for found in matched if found[0] in records])
+        return (found for found in matched if found[0] in records)
 
     def _similarity(self, query: bytes, vector: bytes, similarity: str) -> float:
         a, b = (np.frombuffer(one, dtype='<f4').astype(np.float64) for one in (query, vector))

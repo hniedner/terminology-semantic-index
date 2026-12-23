@@ -39,6 +39,18 @@ def test_a_text_has_the_same_words_however_its_accents_were_typed(text: str) -> 
     assert len(forms) == 1
 
 
+@pytest.mark.parametrize(
+    ('one', 'other'), [('5 \u00b5g', '5 \u03bcg'), ('ΟΔΟΣ', 'οδοσ'), ('ΟΔΟΣ.Ω', 'ΟΔΟΣ Ω'), ('\u017f ϑ ϕ ẛ', 's θ φ s')]
+)
+def test_two_forms_of_a_letter_are_the_same_word(one: str, other: str) -> None:
+    assert split_words(one) == split_words(other)
+
+
+@pytest.mark.parametrize('accent', '\u0301\u1ab0\u1dc4\u20d7\ufe20')
+def test_an_accent_without_a_composed_letter_is_ignored(accent: str) -> None:
+    assert split_words(f'x{accent}y') == ('xy',)
+
+
 def test_repeated_words_stay_in_their_order() -> None:
     assert split_words('b a b') == ('b', 'a', 'b')
 

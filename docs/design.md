@@ -209,22 +209,28 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    embedded has no similarity: it adds nothing to the vector part and does not compete in vector mode. Every
    record needs at least one embedded text.
 8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
-   these are all matching fields. Without a filter, today's scores do not change for composed
-   text (rule 10). With a filter, lexical scores
+   these are all matching fields. Without a filter, today's scores do not change for ordinary text;
+   rule 10 names the exceptions. With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page beyond the window is refused.
 10. **Words are made by the engine, not by the database.** Databases disagree about single characters: the word index of
     SQLite, for example, splits at letters that are newer than Unicode 6.1. So the engine splits texts and queries with
     one analyser, and a store compares the words it gets by code point. It splits nothing, folds nothing, and knows no
     stems and no stop words. The conformance suite checks this for every character that a word can hold.
-    - A word is a run of letters and digits, compared without case and without stemming, as today.
-    - Text and query are first brought to composed characters (NFC). This finds decomposed text that today is missed.
-      The stored and the embedded text stay as supplied.
-    - A single accent on a Latin letter is ignored, and so is an accent that has no composed letter. Other accents, and
-      letters such as `ø`, `ł` and `ß`, count.
+    - A word is a run of letters and digits, compared without case and without stemming, as today. Two forms of one
+      letter are the same: the two small sigmas, or the micro sign and the Greek mu.
+    - Text and query are first brought to composed characters (NFC). The stored and the embedded text stay as supplied.
+    - A single accent on a Latin letter is ignored. So is an accent that is a character of its own and has no composed
+      letter. Other accents, and letters such as `ø`, `ł` and `ß`, count.
+    - Compared with today, no two characters that are equal in a search become different. More are equal, for example
+      Georgian letters with and without case. Texts change only if they hold accents typed as characters of their own,
+      private characters, or characters newer than Unicode 6.1.
     - A run of more than 255 characters is left out, because PostgreSQL refuses a word of more than 2,046 bytes and
       OpenSearch one of more than 32,766. The build report counts what was left out. The text is still stored and embedded.
     - The engine limits the length of a query and passes at most 64 words, all of which are searched.
+    - Which characters are letters depends on the Unicode version of Python. A letter that is newer than that version
+      separates words. This is not part of the ranking identity, because every new Python version would then stop a
+      production build from being served. Whoever has texts in such new scripts builds and serves with one Python version.
     - 1.0.0 has this one analyser. It has a name and a version in the ranking identity, so that another one, for example for
       scripts without spaces, can be added without a change in any store.
 
@@ -242,10 +248,9 @@ So scores of two stores are not comparable, and evaluation floors are not portab
 
 ### Identity of a ranking
 
-The identity holds the ranking version of the store, the analyser of the engine, the weights, the number
-of candidates, the parameters of an approximate index and, for a remote store, the major version of the
-service. An upgrade to another major version can change scores or the splitting of words, so it needs a new
-evaluation. Minor versions are not included, because each of them would stop production builds from
+The identity holds the ranking version of the store, the analyser of the engine, the weights, the number of
+candidates, the parameters of an approximate index and, for a remote store, the major version of the service. An
+upgrade to another major version can change scores, so it needs a new evaluation. Minor versions are not included, because each of them would stop production builds from
 being served; the conformance suite runs on the lowest and the newest supported version instead. The SQLite
 version is not included for the same reason.
 
@@ -552,7 +557,7 @@ numbers, as every version does today, so no development store is ever read as sc
 
 A store with schema 6 or lower is not migrated. It is refused with its schema number and the advice to build
 again from the source, and it is never opened for writing. The recorded scores of the original code stay as
-expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter, for composed text.
+expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter, for ordinary text (rule 10).
 
 ## Outside 1.0.0
 

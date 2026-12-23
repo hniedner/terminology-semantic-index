@@ -13,14 +13,15 @@ the catalog again at the end.
 Texts, words, names, keys, sources and the names and values of attributes are data. A store binds or quotes them, so
 that no character in them has a meaning. No error names a credential.
 
-The engine splits texts and queries into words, not the database. A word has 1 to 255 letters, digits or marks and no
-space. A store indexes exactly the words it gets and compares them by code point: it splits and folds nothing, and knows
-no stems and no stop words. So a query matches the same fields in every store. No operation asks for a phrase.
+The engine splits texts and queries into words, not the database. A word has 1 to 255 letters and digits. A store
+indexes exactly the words it gets and compares them by code point: it splits and folds nothing, and knows no stems and
+no stop words. So a query matches the same fields in every store. No operation asks for a phrase.
 
 The engine keeps to these rules, and what a store does otherwise is not defined: the collection exists before a build is
-created; a build id is never used again after ``remove``; a record is written once and has at least one field with a
-vector; vectors have the dimensions of the build; no single word and no name is an empty text; filters use attributes of
-the build; and a thread reads an iterator to its end or closes it before it calls the store again.
+created; one builder creates, writes and finishes a build, one call after another; a build id is never used again after
+``remove``; a record is written once and has at least one field with a vector; vectors have the dimensions of the build;
+no single word and no name is an empty text; filters use attributes of the build; and a thread reads an iterator to its
+end or closes it before it calls the store again.
 """
 
 from __future__ import annotations
@@ -36,8 +37,8 @@ from typing import Protocol
 from .errors import IndexStateError
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from collections.abc import Iterable
-    from collections.abc import Iterator
     from collections.abc import Sequence
     from contextlib import AbstractContextManager
 
@@ -225,7 +226,7 @@ class Store(Protocol):
         """
         ...
 
-    def scan(self, build_id: str) -> Iterator[RecordRow]:
+    def scan(self, build_id: str) -> Generator[RecordRow]:
         """Every record in the order of ``RecordId``, with fields in their written order, without words and vectors.
 
         The engine makes both again from the text.
@@ -239,7 +240,7 @@ class Store(Protocol):
         """
         ...
 
-    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
         """The fields that hold one of the words, in any order: the record, the kind and the lexical score.
 
         The engine passes at most 64 words; all are searched. A larger score is

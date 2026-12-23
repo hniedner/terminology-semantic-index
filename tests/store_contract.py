@@ -200,6 +200,17 @@ def keys_hit(store: Store, *words: str) -> set[str]:
     return {found.key for found, _, _ in hits(store, *words)}
 
 
+def finds(store: Store, *words: str) -> set[str]:
+    """The keys of the records that hold one of the words, which all three searches have to agree on.
+
+    With a window, it needs a query that no more records match.
+    """
+    keys = keys_hit(store, *words)
+    assert {row[0].key for row in table(store, words) if row[2] is not None} == keys, 'candidates differ from words'
+    assert store.total(BUILD, words, None, ALL) == len(keys), 'the total differs from words'
+    return keys
+
+
 type Read = Callable[[Store, str], object]
 
 # Every read of a build, consumed to its end, with the answer of a build that holds nothing.
@@ -688,7 +699,7 @@ def read_answers_thousands_of_ids_at_once(subject: Subject) -> None:
     assert dict(store.read(BUILD, iter(asked))) == {rid(key): f'"{key}"' for key in keys}
 
 
-CUT = 1005  # more than the usual silent limits of 10, 100 and 1,000
+CUT = 10_005  # more than the usual silent limits, of which 10,000 is the largest
 
 
 @check
@@ -705,6 +716,19 @@ def no_result_is_cut_without_a_word(subject: Subject) -> None:
     assert len(hits(store, 'apple')) == taken
     found = store.candidates(BUILD, ['apple'], pack(ALIGNED), ALL)
     assert (len(found.records), len(found.record)) == (taken, taken)
+
+
+@check
+def no_field_of_a_record_is_cut(subject: Subject) -> None:
+    """105 fields, more than the usual limits for the parts of one hit."""
+    store = filled(subject, record('K1', *(cell('apple', kind=one) for one in range(105))))
+    kinds = list(range(105))
+
+    assert [kind for _, kind, _ in hits(store, 'apple')] == kinds
+    assert [(row[1], row[2] is None, row[3]) for row in table(store, ['apple'])] == [(at, False, 1.0) for at in kinds]
+    [row] = store.scan(BUILD)
+    assert [one.kind for one in row.fields] == kinds
+    assert store.counts(BUILD) == Counts(records=1, fields=105, vectors=105)
 
 
 @check
@@ -767,18 +791,32 @@ def the_words_of_a_field_are_indexed_not_its_text(subject: Subject) -> None:
     store = filled(subject, record('K1', replace(cell('Alpha-one'), words=('alpha', 'two'))))
 
     for word in ('alpha', 'two'):
-        assert keys_hit(store, word) == {'K1'}, word
+        assert finds(store, word) == {'K1'}, word
     for word in ('one', 'Alpha-one'):
-        assert keys_hit(store, word) == set(), word
+        assert finds(store, word) == set(), word
 
 
 @check
 def words_are_not_stemmed_or_completed(subject: Subject) -> None:
-    store = texts(subject, 'running', 'runs', 'run')
+    forms = (
+        'run',
+        'runs',
+        'running',
+        'cell',
+        'cells',
+        'biopsy',
+        'biopsies',
+        'diabete',
+        'diabetes',
+        'cellular',
+        'zelle',
+        'zellen',
+    )
+    store = texts(subject, *forms)
 
-    assert keys_hit(store, 'run') == {'K3'}
-    assert keys_hit(store, 'running') == {'K1'}
-    assert keys_hit(store, 'ru') == set()
+    for at, word in enumerate(forms, 1):
+        assert finds(store, word) == {f'K{at}'}, word
+    assert finds(store, 'ru', 'cel', 'biops') == set()
 
 
 SYNTAX = (
@@ -850,33 +888,40 @@ def characters() -> tuple[str, ...]:
     return tuple(sorted({one for text in everything for word in split_words(text) for one in word}))
 
 
+def parts(size: int) -> list[str]:
+    return [''.join(some) for some in itertools.batched(characters(), size)]
+
+
+def queries(store: Store, words: Sequence[str]) -> list[tuple[str, ...]]:
+    """The words in queries of up to 64, or fewer for a smaller window."""
+    return list(itertools.batched(words, min(64, store.window or 64)))
+
+
 @check
 def a_word_is_never_split(subject: Subject) -> None:
     """Each character stands between two letters. A store that splits there, or leaves it out, finds a piece."""
-    store = filled(subject, *(record(f'K{at}', cell(' '.join(f'a{one}b' for one in some))) for at, some in parts(1000)))
+    rows = [record(f'K{at}', cell(' '.join(f'a{one}b' for one in some))) for at, some in enumerate(parts(1000))]
 
-    assert keys_hit(store, 'a', 'b', 'ab') == set()
-    assert store.total(BUILD, ['a', 'b', 'ab'], None, ALL) == 0
-
-
-def parts(size: int) -> list[tuple[int, tuple[str, ...]]]:
-    return list(enumerate(itertools.batched(characters(), size)))
+    assert finds(filled(subject, *rows), 'a', 'b', 'ab') == set()
 
 
 @check
 def every_word_finds_its_field(subject: Subject) -> None:
-    """Every character is in one word of eight. A query holds one word of each record, so every word has to be found."""
-    words = [''.join(one) for _, one in parts(8)]
+    """Every character is in one word. A query holds one word of each record, so every word has to be found."""
+    words = parts(64)
     store = filled(subject, *(record(f'K{at:02}', cell(' '.join(words[at::64]))) for at in range(64)))
 
-    lost = [
-        [ascii(word) for word in some]
-        for some in itertools.batched(words, 64)
-        if store.total(BUILD, some, None, ALL) != len(some)
-        or len(hits(store, *some)) != min(len(some), store.window or 64)
-    ]
+    for some in queries(store, words):
+        assert len(finds(store, *some)) == len(some), ascii(some)
 
-    assert not lost, f'{len(lost)} queries miss a word: {lost[:3]}'
+
+@check
+def a_long_field_is_indexed_to_its_end(subject: Subject) -> None:
+    words = [f'w{one}' for one in range(20_000)]
+    store = texts(subject, ' '.join(words))
+
+    for word in words[::1999]:
+        assert finds(store, word) == {'K1'}, word
 
 
 # Letters that some databases replace although Unicode has no rule for it.
@@ -899,9 +944,8 @@ def words_are_compared_by_code_point(subject: Subject) -> None:
     held = itertools.batched(forms, 1000)
     store = filled(subject, *(record(f'K{at}', cell(' '.join(some))) for at, some in enumerate(held)))
 
-    found = [some for some in itertools.batched(asked, 64) if store.total(BUILD, some, None, ALL) or hits(store, *some)]
-
-    assert not found, ascii(found[:3])
+    for some in itertools.batched(asked, 64):
+        assert finds(store, *some) == set(), ascii(some)
 
 
 @check
@@ -911,8 +955,7 @@ def the_longest_word_is_compared_whole(subject: Subject) -> None:
     store = texts(subject, *values)
 
     for at, word in enumerate(values, 1):
-        assert keys_hit(store, word) == {f'K{at}'}, at
-        assert store.total(BUILD, [word], None, ALL) == 1, at
+        assert finds(store, word) == {f'K{at}'}, at
 
 
 @check
@@ -922,19 +965,21 @@ def all_of_64_words_are_searched(subject: Subject) -> None:
     store = texts(subject, *(words[one] for one in held))
     every = {f'K{at}' for at in range(1, len(held) + 1)}
 
-    assert keys_hit(store, *words) == every
-    assert {row[0].key for row in table(store, words) if row[2] is not None} == every
-    assert store.total(BUILD, words, None, ALL) == len(held)
+    assert finds(store, *words) == every
+
+
+ORDINARY = ('and', 'or', 'not', 'near', 'AND', 'OR', 'NOT', 'NEAR', 'a', 'c', 'the', 'of', 'in', 'to', 'with', 'no')
 
 
 @check
-def operator_names_are_ordinary_words(subject: Subject) -> None:
-    names = ('AND', 'OR', 'NOT', 'NEAR')
-    store = texts(subject, 'alpha', 'beta', *names)
+def operators_stop_words_and_single_letters_are_ordinary_words(subject: Subject) -> None:
+    """A field holds one of them and a word of its own. A store may compare ASCII letters without case."""
+    store = texts(subject, *(f'{word} w{at}' for at, word in enumerate(ORDINARY, 1)))
 
-    for key, word in enumerate(names, 3):
-        assert keys_hit(store, word) == {f'K{key}'}, word
-    assert keys_hit(store, 'alpha', 'NOT', 'beta') == {'K1', 'K2', 'K5'}
+    for at, word in enumerate(ORDINARY, 1):
+        same = {f'K{other}' for other, one in enumerate(ORDINARY, 1) if one.lower() == word.lower()}
+        assert {f'K{at}'} <= finds(store, word) <= same, word
+        assert {'K1', f'K{at}', 'K16'} <= finds(store, 'w1', word, 'w16'), word
 
 
 @check
@@ -1338,6 +1383,7 @@ def each_attribute_name_is_its_own(subject: Subject) -> None:
     for key, values in rows:
         [name] = values
         selects(store, Filter(any_of={name: ('v',)}), key)
+        selects(store, Filter(none_of={name: ('v',)}), *(other for other, _ in rows if other != key))
 
 
 @check
@@ -1456,6 +1502,39 @@ def words_takes_the_records_with_the_best_field(subject: Subject) -> None:
 
 
 @check
+def a_window_counts_records_not_fields(subject: Subject) -> None:
+    """Each record has ten equally good fields, so the best fields alone belong to few records."""
+    size = window_of(subject.open())
+    store = filled(subject, *group('K', size + 5, *[('apple', ALIGNED)] * 10))
+    expected = named('K', size + 5)[: store.window]
+
+    for name, found in {'words': hits(store, 'apple'), 'similarity': table(store)}.items():
+        assert records_of(found) == expected, name
+        assert len(found) == 10 * len(expected), name
+
+
+@check
+def the_best_records_are_chosen_by_all_words(subject: Subject) -> None:
+    size = window_of(subject.open())
+    rows = group('a', size, ('apple plum', ACROSS)) + group('z', size, ('apple pear', ACROSS))
+    store = filled(subject, *rows, record('b', cell('fig')))
+    expected = named('z', size) if store.window else named('a', size) + named('z', size)
+
+    assert records_of(hits(store, 'apple', 'pear')) == expected
+
+
+@check
+def candidates_take_the_best_records_by_the_similarity_of_the_build(subject: Subject) -> None:
+    """The records ``a`` are the best by cosine, and the records ``z`` by dot product."""
+    size = window_of(subject.open())
+    rows = group('a', size, ('pear', ALIGNED)) + group('z', size, ('pear', (3.0, 3.0, 0.0)))
+    store = filled(subject, *rows, similarity='dot')
+    expected = named('z', size) if store.window else named('a', size) + named('z', size)
+
+    assert records_of(table(store)) == expected
+
+
+@check
 def words_returns_every_matching_field_of_the_records_it_takes(subject: Subject) -> None:
     size = window_of(subject.open())
     rows = group('z', size, (STRONG, ALIGNED), ('pear', ALIGNED), (WEAK, ALIGNED))
@@ -1515,9 +1594,14 @@ def candidates_hold_the_best_hybrid_field_of_a_record_in_play(subject: Subject) 
 
 def tied(subject: Subject) -> tuple[Store, list[RecordId]]:
     size = window_of(subject.open())
-    keys = [f'{start}{one:05}' for start in ('é', 'a', 'Z') for one in range(size)]
-    store = filled(subject, *(record(key, cell('apple'), cell('apple', kind=1)) for key in keys))
-    return store, sorted(map(rid, keys))
+    ids = [
+        rid(f'{start}{one:05}', source)
+        for start in ('é', 'a', 'Z')
+        for one in range(size)
+        for source in ('s', 'b', 'é')
+    ]
+    fields = (cell('apple'), cell('apple', kind=1))
+    return filled(subject, *(record(one.key, *fields, source=one.source) for one in ids)), sorted(ids)
 
 
 @check

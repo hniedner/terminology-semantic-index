@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
@@ -348,8 +349,8 @@ class SortsFieldsByKind(Altering):
 @breaks('scan_gives_the_fields_without_vectors')
 class ScansWithVectors(MemoryStore):
     @override
-    def scan(self, build_id: str) -> Iterator[RecordRow]:
-        return iter(self._rows(build_id))
+    def scan(self, build_id: str) -> Generator[RecordRow]:
+        return (one for one in self._rows(build_id))
 
 
 @breaks('attributes_with_several_values_come_back')
@@ -376,8 +377,11 @@ class KeyedByKeyAlone(MemoryStore):
 @breaks('scan_is_in_the_order_of_record_id_by_code_point')
 class Utf16Order(MemoryStore):
     @override
-    def scan(self, build_id: str) -> Iterator[RecordRow]:
-        return iter(sorted(super().scan(build_id), key=lambda row: (row.id.key.encode('utf-16-be'), row.id.source)))
+    def scan(self, build_id: str) -> Generator[RecordRow]:
+        return (
+            one
+            for one in sorted(super().scan(build_id), key=lambda row: (row.id.key.encode('utf-16-be'), row.id.source))
+        )
 
 
 @breaks('read_leaves_out_unknown_ids')
@@ -416,8 +420,8 @@ class JoinsByAnd(MemoryStore):
 @breaks('every_field_of_a_record_that_holds_the_word_is_returned')
 class OneFieldOfARecord(MemoryStore):
     @override
-    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
-        return iter({found[0]: found for found in super().words(build_id, words, condition)}.values())
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
+        return (one for one in {found[0]: found for found in super().words(build_id, words, condition)}.values())
 
 
 @breaks('words_are_not_stemmed_or_completed')
@@ -439,7 +443,7 @@ class TakesWildcards(MemoryStore):
         return Counter(word for word in self._tokens(text) for wanted in query if fnmatchcase(word, wanted))
 
 
-@breaks('operator_names_are_ordinary_words')
+@breaks('operators_stop_words_and_single_letters_are_ordinary_words')
 class DropsOperatorNames(MemoryStore):
     @override
     def _query(self, words: Sequence[str]) -> set[str]:
@@ -739,10 +743,10 @@ class AddsTheScoresOfFields(MemoryStore):
 @breaks('words_returns_every_matching_field_of_the_records_it_takes', window=SMALL)
 class WordsOfTheBestFieldOnly(MemoryStore):
     @override
-    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
         found = list(super().words(build_id, words, condition))
         best = {record: max(score for other, _, score in found if other == record) for record, _, _ in found}
-        return iter([one for one in found if one[2] == best[one[0]]])
+        return (one for one in found if one[2] == best[one[0]])
 
 
 @breaks('candidates_take_the_records_with_the_best_similarity', window=SMALL)
@@ -822,9 +826,9 @@ class TotalOfTheWindow(MemoryStore):
 @breaks('a_filter_removes_records_before_the_window_is_cut', window=SMALL)
 class FiltersAfterTheWindow(MemoryStore):
     @override
-    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
         passing = {row.id for row in self._passing(build_id, condition)}
-        return iter([found for found in super().words(build_id, words, Filter()) if found[0] in passing])
+        return (found for found in super().words(build_id, words, Filter()) if found[0] in passing)
 
 
 # The lease of a builder.
@@ -908,7 +912,7 @@ class Aimed(MemoryStore):
         return super().exact(build_id, name, condition)
 
     @override
-    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
         self._read = 'words'
         return super().words(build_id, words, condition)
 
@@ -938,12 +942,12 @@ class Cuts(MemoryStore):
         return dict(itertools.islice(found.items(), self._end('exact')))
 
     @override
-    def scan(self, build_id: str) -> Iterator[RecordRow]:
-        return itertools.islice(super().scan(build_id), self._end('scan'))
+    def scan(self, build_id: str) -> Generator[RecordRow]:
+        return (one for one in itertools.islice(super().scan(build_id), self._end('scan')))
 
     @override
-    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
-        return itertools.islice(super().words(build_id, words, condition), self._end('words'))
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
+        return (one for one in itertools.islice(super().words(build_id, words, condition), self._end('words')))
 
     @override
     def counts(self, build_id: str) -> Counts:
@@ -1036,11 +1040,11 @@ class ReadsColonStarAsAPrefix(MemoryStore):
 @breaks('query_syntax_in_a_word_has_no_effect_on_words')
 class ReadsAnExclamationMarkAsNot(MemoryStore):
     @override
-    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
         if not words[0].startswith('!'):
             return super().words(build_id, words, condition)
         excluded = {record for record, _, _ in super().words(build_id, [words[0][1:]], condition)}
-        return iter([(row.id, 0, 1.0) for row in self._rows(build_id) if row.id not in excluded])
+        return ((row.id, 0, 1.0) for row in self._rows(build_id) if row.id not in excluded)
 
 
 # Words.
@@ -1119,7 +1123,7 @@ class ScoresOverThePassingRecords(MemoryStore):
     _only = Filter()
 
     @override
-    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
         self._only = condition
         return super().words(build_id, words, condition)
 
@@ -1138,7 +1142,7 @@ def keeping_the_query_on_the_handle() -> Subject:
         @override
         def words(
             self, build_id: str, words: Sequence[str], condition: Filter
-        ) -> Iterator[tuple[RecordId, int, float]]:
+        ) -> Generator[tuple[RecordId, int, float]]:
             self._asked = words
             if threading.current_thread() is not threading.main_thread():
                 _ = barrier.wait(timeout=30)
@@ -1407,3 +1411,102 @@ class PasswordInTheCauseOfAnError(MemoryStore):
             return super()._index(build_id)
         except BuildGoneError as error:
             raise error from ConnectionError(f'password={self._password}')
+
+
+# Mistakes in one read only, or only with a window.
+
+
+def splitting(split: Callable[[list[str]], list[str]], *reads: str) -> Subject:
+    class SplitsInItsOwnWay(Aimed):
+        """Treats words in its own way in some reads, both those of a field and those of a query."""
+
+        @override
+        def _tokens(self, text: str) -> list[str]:
+            return split(text.split()) if self._read in reads else text.split()
+
+    return memory_subject(SplitsInItsOwnWay)
+
+
+STOP_WORDS = {'the', 'of', 'a', 'in', 'and', 'or', 'not', 'to', 'with', 'no'}
+_CODE_POINTS = 'words_are_compared_by_code_point'
+_ORDINARY = 'operators_stop_words_and_single_letters_are_ordinary_words'
+for _name, _check, _split in (
+    ('folds_accents', _CODE_POINTS, lambda words: [without_accents(word) for word in words]),
+    ('drops_other_scripts', 'every_word_finds_its_field', lambda words: [word for word in words if word.isascii()]),
+    ('splits_other_scripts', 'a_word_is_never_split', lambda words: re.findall(r'[!-~]+|[^ -~]', ' '.join(words))),
+    ('cuts_at_100', 'the_longest_word_is_compared_whole', lambda words: [word[:100] for word in words]),
+    ('stems', 'words_are_not_stemmed_or_completed', lambda words: [re.sub('(?<=....)s$', '', word) for word in words]),
+    ('drops_letters', _ORDINARY, lambda words: [word for word in words if len(word) > 1]),
+    ('drops_stop_words', _ORDINARY, lambda words: [word for word in words if word not in STOP_WORDS]),
+    ('first_1000_words', 'a_long_field_is_indexed_to_its_end', lambda words: words[:1000]),
+):
+    for _reads in (('words',), ('candidates',), ('words', 'candidates', 'total')):
+        add(
+            f'{_name}_in_{"_".join(_reads)}',
+            Broken(_check, lambda split=_split, reads=_reads: splitting(split, *reads)),
+        )
+
+
+@breaks('no_field_of_a_record_is_cut')
+class HundredFieldsInWords(MemoryStore):
+    @override
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
+        found = itertools.groupby(super().words(build_id, words, condition), key=lambda one: one[0])
+        return (one for _, fields in found for one in itertools.islice(fields, 100))
+
+
+@breaks('no_field_of_a_record_is_cut')
+class HundredFieldsInScan(MemoryStore):
+    @override
+    def scan(self, build_id: str) -> Generator[RecordRow]:
+        return (replace(row, fields=row.fields[:100]) for row in super().scan(build_id))
+
+
+@breaks('no_field_of_a_record_is_cut')
+class HundredFieldsInCandidates(MemoryStore):
+    @override
+    def _hits(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> list[Hit]:
+        return [hit for hit in super()._hits(build_id, words, vector, condition) if hit.position < 100]
+
+
+@breaks('a_window_counts_records_not_fields', window=SMALL)
+class WindowFromFourTimesTheFields(MemoryStore):
+    @override
+    def _best(self, hits: list[tuple[RecordId, float]]) -> set[RecordId]:
+        return super()._best(sorted(hits, key=lambda hit: (-hit[1], hit[0]))[: 4 * SMALL])
+
+
+@breaks('records_tied_at_the_window_are_taken_in_record_order', window=SMALL)
+class TiesWithoutTheSource(MemoryStore):
+    @override
+    def _best(self, hits: list[tuple[RecordId, float]]) -> set[RecordId]:
+        return super()._best(sorted(hits, key=lambda hit: hit[0].source, reverse=True))
+
+    @override
+    def _order(self, record: RecordId) -> tuple[str, ...]:
+        return (record.key,)
+
+
+@breaks('candidates_take_the_best_records_by_the_similarity_of_the_build', window=SMALL)
+class WindowByCosine(MemoryStore):
+    @override
+    def _similarity(self, query: bytes, vector: bytes, similarity: str) -> float:
+        return super()._similarity(query, vector, 'cosine')
+
+
+@breaks('the_best_records_are_chosen_by_all_words', window=SMALL)
+class WindowByTheFirstWord(MemoryStore):
+    @override
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
+        taken = {record for record, _, _ in super().words(build_id, words[:1], condition)}
+        every = MemoryStore(self._db).words(build_id, words, condition)
+        return (one for one in every if one[0] in taken)
+
+
+@breaks('each_attribute_name_is_its_own')
+class ExcludesWithoutTheCaseOfNames(MemoryStore):
+    @override
+    def _passes(self, row: RecordRow, condition: Filter) -> bool:
+        names = {name.lower(): values for name, values in condition.none_of.items()}
+        lowered = replace(row, attributes={name.lower(): values for name, values in row.attributes.items()})
+        return super()._passes(row, condition) and super()._passes(lowered, Filter(none_of=names))
