@@ -717,7 +717,8 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   some of its fields. A search that misses a shard, or that the server stopped, raises.
 - **Search** compares every vector that passes the filter, in a script of the store with 64-bit numbers. The function of the
   plugin is faster, but on 3.10.1 it gave scores that differed by up to 2e-7 while the server warmed up, and so could move a
-  record to another page. A similarity comes back with an error of about 1e-7, or that part of a dot product above 1.
+  record to another page. A similarity comes back with an error of about 1e-7, or that part of a dot product above 1. Records that
+  are closer to each other than that count as equal and are ordered by key and source.
 - **Window:** 1,000 records by words and 1,000 by vector. The first 1,000 records of a search can be paged.
 - **Long texts:** names and values of attributes are stored as SHA-256 beside the text, because OpenSearch indexes no value of more
   than 32,766 bytes.

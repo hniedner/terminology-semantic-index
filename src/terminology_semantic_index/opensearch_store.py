@@ -19,6 +19,7 @@ from .errors import IndexStorageError
 from .opensearch_requests import BLOCKED
 from .opensearch_requests import RefusedRequestError
 from .opensearch_requests import Requests
+from .opensearch_requests import kind_of
 from .opensearch_requests import part
 from .opensearch_search import SCORED
 from .opensearch_search import all_of
@@ -484,7 +485,9 @@ class OpenSearchStore:
         for some in batched(ids, _READ):
             found = self._requests.ask('POST', f'/{name}/_mget?preference={name}', {'ids': some})
             for document in cast('list[Json]', part(found, 'docs')):
-                if part(document, 'found'):  # which one that the server could not read lacks
+                if 'error' in document:
+                    raise IndexStorageError(f'OpenSearch could not read a document: {kind_of(document)}')
+                if part(document, 'found'):
                     yield cast('str', document['_id']), cast('Json', part(document, '_source', 'stored'))
 
     def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:

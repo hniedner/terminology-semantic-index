@@ -542,6 +542,21 @@ def test_a_catalog_that_met_a_lost_connection_is_old_or_new_and_can_be_replaced(
             break
 
 
+def test_a_document_that_cannot_be_read_is_told_with_the_cause() -> None:
+    """As for an index without a shard. The outer type of such an error says less than its first cause."""
+    pretended = Pretended()
+    _ = prepared(pretended)
+    cause = {'type': 'no_shard_available_action_exception', 'reason': 'No shard available for zebra'}
+    broken = {'_id': 'totals', 'error': {'root_cause': [cause], 'type': 'exception', 'reason': 'zebra'}}
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return answer(200, {'docs': [broken]}) if '_mget' in path else pretended.send(method, path, body)
+
+    for name in ('counts', 'read'):
+        with pytest.raises(IndexStorageError, match='could not read a document: no_shard_available'):
+            _ = OPERATIONS[name](OpenSearchStore(send, 'terms'))
+
+
 def repeating(pretended: Pretended) -> OpenSearchStore:
     """A store whose requests all reach the server twice, as after an answer that was lost."""
 

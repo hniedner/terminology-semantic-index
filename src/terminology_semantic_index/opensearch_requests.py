@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from collections.abc import Mapping
 
-__all__ = ['Json', 'RefusedRequestError', 'Requests', 'Send', 'part']
+__all__ = ['Json', 'RefusedRequestError', 'Requests', 'Send', 'kind_of', 'part']
 
 # Sends one request: the method, the path with its query, and the body or None. It returns the status and the body of
 # every answer, also of a refusal, and raises an `OSError` if there is none.
@@ -41,7 +41,7 @@ class RefusedRequestError(IndexStorageError):
     """
 
     def __init__(self, what: str, status: int, answer: Json | None) -> None:
-        kind = _kind(answer)
+        kind = kind_of(answer)
         super().__init__(f'{what}: {status} {kind}'.rstrip())
         self.status: int = status
         self.kind: str = kind
@@ -146,7 +146,7 @@ def part(answer: object, *way: str | int) -> object:
     return found
 
 
-def _kind(answer: Json | None) -> str:
+def kind_of(answer: Json | None) -> str:
     """The type of the first cause, or nothing if the answer has another form, for example that of a proxy."""
     kind = _found(answer, 'error', 'root_cause', 0, 'type') or _found(answer, 'error', 'type')
     return kind if isinstance(kind, str) else ''

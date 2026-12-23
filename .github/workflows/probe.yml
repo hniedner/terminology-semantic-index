@@ -7,7 +7,7 @@ permissions:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
@@ -15,16 +15,13 @@ jobs:
     services:
       opensearch:
         image: docker.io/opensearchproject/opensearch:${{ matrix.version }}
-        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms2g -Xmx2g }
+        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g }
         ports: ['9200:9200']
         options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Tests
-        env:
-          TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
+      - name: Vectors
         run: |
-          pip install -q uv
-          uv run --frozen --with pytest-xdist pytest -q -n 4 --tb=short --durations=12 $(cat probe/files) 2>&1 | tail -150 | cut -c1-500
+          H='Content-Type: application/json'; S=localhost:9200
+          curl -s -X PUT $S/v -H "$H" -d '{"settings":{"index.knn":false,"number_of_replicas":0},"mappings":{"_source":{"includes":["stored"]},"properties":{"r":{"type":"keyword"},"vector":{"type":"knn_vector","dimension":3},"stored":{"type":"object","enabled":false}}}}'; echo
+          curl -s -X PUT "$S/v/_doc/1?refresh=true" -H "$H" -d '{"r":"a","vector":[0.1,-0.25,3e-9],"stored":{"x":1}}'; echo
+          for q in '{"docvalue_fields":["vector"]}' '{"fields":["vector"]}' '{"docvalue_fields":[{"field":"vector","format":"array"}]}' '{"docvalue_fields":[{"field":"vector","format":"binary"}]}' '{"script_fields":{"v":{"script":"doc[\"vector\"].value"}}}' '{"stored_fields":["vector"]}'; do echo "== $q"; curl -s "$S/v/_search?allow_partial_search_results=false" -H "$H" -d "$q" | cut -c1-420; echo; done
