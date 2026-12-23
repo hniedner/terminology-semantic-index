@@ -17,11 +17,11 @@ from .arrays import load_numpy
 from .errors import IndexEvaluationError
 from .evaluation import DEPTH
 from .evaluation import binding
-from .evaluation import expected_records
 from .evaluation import first_rank
 from .evaluation import missing_records
 from .evaluation import plain_records
 from .evaluation import rates
+from .evaluation import records_of
 from .evaluation import versions_of
 from .fusion import Ranking
 from .fusion import rank_by_places
@@ -79,7 +79,7 @@ class _Answer:
 
 def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> Result:
     """The report. The rankings are compared on the first part. The second is not searched unless ``final`` is true."""
-    held = index.store.read(index.manifest.build_id, expected_records(questions.judgments))
+    held = index.store.read(index.manifest.build_id, records_of(questions.judgments))
     there = [one for one in questions.judgments if not held.keys().isdisjoint(one.expected)]
     measured = index.without_exact(there)
     parts = _parts(measured)
@@ -130,7 +130,7 @@ class Measured:
 
     def answers(self, judgments: Sequence[Judgment], part: Part, names: Collection[str]) -> list[_Answer]:
         """Ask every question once, and rank what comes back in each of the ways."""
-        texts = self._words_of_texts(expected_records(judgments))
+        texts = self._words_of_texts(records_of(judgments))
         answers: list[_Answer] = []
         for one in judgments:
             found = self._found(one)
