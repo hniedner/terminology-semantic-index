@@ -266,10 +266,13 @@ Embedding a terminology takes long, so another program can take the vectors of a
 
 | File | Holds |
 | --- | --- |
-| `vectors.npy` | One row for each text, in NumPy's file format. `numpy.load(path, mmap_mode='r')` reads it without loading all of it |
-| `texts.jsonl` | For each row one line of JSON with `key`, `source`, `kind` and `text` |
-| `manifest.json` | `format`, `normalised`, and the manifest, which names the model, its revision and the releases |
+| `vectors.npy` | Row i is the vector of line i in the other file: 32-bit little-endian numbers in NumPy's file format |
+| `texts.jsonl` | One line of JSON for each vector, in the order of key and source: `key`, `source`, `kind` and `text` |
+| `manifest.json` | `format`, `rows`, `dimensions`, `numbers`, `similarity`, `normalised`, `profile` (the digest of the profile), `sha256` of the two files, and the `manifest` of the build with the model, its revision, the text policies and the releases |
 
+- **Read it** with `numpy.load(path, mmap_mode='r', allow_pickle=False)`, which does not load all of it and runs no code out of the file. Compare
+  the digests first.
+- **Text:** a line holds the text as the model was given it. A text that a record repeats was embedded once and has one line.
 - **Length:** if the similarity of the model is `cosine`, every vector has the length 1 and `normalised` is `true`, whatever the store. A vector of
   zeros stays one. For `dot` the vectors are as the model gave them. Two stores agree to the precision of 32-bit numbers, not to the last bit.
 - **Use them only with the same model:** a query, or a text of the other program, needs the model, revision and parameters that the manifest names.

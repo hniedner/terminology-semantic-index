@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -26,6 +27,7 @@ if TYPE_CHECKING:
 __all__ = ['EmbeddedText', 'embedded_texts_of', 'write_vectors']
 
 FORMAT = 1
+_FILES = ('vectors.npy', 'texts.jsonl')
 
 
 class EmbeddedText(NamedTuple):
@@ -78,7 +80,8 @@ def _of_length_1(vector: Array[np.float32]) -> Array[np.float32]:
 def write_vectors(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText]) -> None:
     """Write three files into a new folder, which has its name only once they are complete.
 
-    ``vectors.npy`` has a row for each line of ``texts.jsonl``, and ``manifest.json`` says what they are.
+    Row i of ``vectors.npy`` belongs to line i of ``texts.jsonl``. ``manifest.json`` says what they are, with a SHA-256 of
+    both. The rows are written one by one, so no more than one is in memory.
     ``FileExistsError`` if the folder is there.
     """
     if folder.exists():
@@ -87,9 +90,29 @@ def write_vectors(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText
         begun = Path(holder) / 'begun'
         begun.mkdir()
         _write_rows(begun, manifest, texts)
-        about = {'format': FORMAT, 'normalised': _is_normalised(manifest), 'manifest': manifest.to_dict()}
+        about = _described(manifest) | {'sha256': {name: _digest(begun / name) for name in _FILES}}
         _ = (begun / 'manifest.json').write_text(json.dumps(about, indent=2) + '\n', encoding='utf-8')
         _ = begun.rename(folder)
+
+
+def _described(manifest: Manifest) -> dict[str, object]:
+    """What a reader needs who does not have this package."""
+    rows, dimensions = _shape(manifest)
+    return {
+        'format': FORMAT,
+        'rows': rows,
+        'dimensions': dimensions,
+        'numbers': '32-bit little-endian',
+        'similarity': None if manifest.embedding is None else manifest.embedding.similarity,
+        'normalised': _is_normalised(manifest),
+        'profile': manifest.profile.digest,
+        'manifest': manifest.to_dict(),
+    }
+
+
+def _digest(path: Path) -> str:
+    with path.open('rb') as file:
+        return hashlib.file_digest(file, 'sha256').hexdigest()
 
 
 def _write_rows(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText]) -> None:
