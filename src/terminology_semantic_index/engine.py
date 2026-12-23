@@ -415,7 +415,7 @@ class SemanticIndex:
         build, ranking = find_complete(self._collection.read(), build_id), self._identity
         self._require_model_of(build.manifest)
         require_same_binding(judged, build.manifest, ranking)
-        held = self._read(build, lambda: self.store.read(build_id, expected_records(judged.judgments)))
+        held = self._read(build, lambda: self.store.read(build_id, expected_records(judged)))
         report = report_of(judged, build.manifest, ranking, held, partial(self._answered, build_id))
         self._require_same_ranking(ranking)
         if judged.test_only and build.manifest.kind == 'production':

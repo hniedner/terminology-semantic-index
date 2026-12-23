@@ -34,6 +34,7 @@ __all__ = [
     'missing_records',
     'plain_records',
     'rates',
+    'records_of',
     'report_of',
     'require_same_binding',
     'versions_of',
@@ -112,13 +113,17 @@ def versions_of(manifest: Manifest) -> dict[str, str]:
     return {release.source: release.version for release in manifest.releases}
 
 
-def expected_records(judgments: Iterable[Judgment]) -> list[RecordId]:
+def expected_records(judged: EvaluationSet) -> list[RecordId]:
+    return records_of(judged.judgments)
+
+
+def records_of(judgments: Iterable[Judgment]) -> list[RecordId]:
     return sorted({record for judgment in judgments for record in judgment.expected})
 
 
 def missing_records(judgments: Iterable[Judgment], held: Collection[RecordId]) -> Result:
     """How many expected records the build does not have, with the names of the first ones."""
-    missing = [record for record in expected_records(judgments) if record not in held]
+    missing = [record for record in records_of(judgments) if record not in held]
     return {'count': len(missing), 'records': plain_records(missing[:_NAMED])}
 
 
