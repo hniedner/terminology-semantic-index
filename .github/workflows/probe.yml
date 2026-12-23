@@ -29,11 +29,8 @@ jobs:
           run small 9203 -e discovery.type=single-node -e thread_pool.write.queue_size=1 -e thread_pool.write.size=1
           for p in 9200 9201 9202 9203; do timeout 180 bash -c "until curl -sf localhost:$p/_cluster/health; do sleep 2; done"; done
           timeout 60 bash -c 'until curl -sf "localhost:9201/_cluster/health?wait_for_nodes=2&timeout=10s"; do sleep 2; done'
-      - name: One node
-        run: python3 probe/probe.py http://127.0.0.1:9200
-      - name: Two nodes and a full queue
-        if: always()
-        run: python3 probe/probe2.py http://127.0.0.1:9201 http://127.0.0.1:9202 http://127.0.0.1:9203
+      - name: Differences
+        run: lscpu | grep 'Model name'; python3 probe/probe3.py http://127.0.0.1:9200 http://127.0.0.1:9201 http://127.0.0.1:9202
       - name: Logs
         if: failure()
         run: for c in single one two small; do docker logs "$c" 2>&1 | tail -40; done
