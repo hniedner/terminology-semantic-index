@@ -557,3 +557,26 @@ def test_every_field_of_a_build_larger_than_one_scan_batch_is_scored(tmp_path: P
         (key, 'synonym', 1.0, 1.0) for key in ('K0000', 'K0150', 'K0255', 'K0257')
     ]
     assert index.search_page('filler', mode='lexical').total == 258
+
+
+@pytest.mark.parametrize(('retired', 'scores'), [(True, {'C3': 1.0, 'C4': 0.0}), (False, {'C3': 1.0})])
+def test_word_scores_are_scaled_over_the_records_that_pass_the_filter(
+    tmp_path: Path, retired: bool, scores: dict[str, float]
+) -> None:
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    _ = served(index)
+    condition = Filter() if retired else Filter(none_of={'status': ('Retired',)})
+
+    page = index.search_page('alpha', mode='lexical', condition=condition)
+
+    assert {hit.record.key: hit.score for hit in page.hits if hit.record.key in {'C3', 'C4'}} == scores
+
+
+def test_the_weakest_match_gets_the_score_0_among_those_that_pass_the_filter(tmp_path: Path) -> None:
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    texts = {'A1': 'red', 'A2': 'red blue', 'A3': 'red blue green', 'A4': 'red blue green white'}
+    _ = served(index, [record(key, f'{key} {text}', status=key) for key, text in texts.items()])
+
+    page = index.search_page('red', mode='lexical', condition=Filter(none_of={'status': ('A4',)}))
+
+    assert [(hit.record.key, hit.score) for hit in page.hits][::2] == [('A1', 1.0), ('A3', 0.0)]
