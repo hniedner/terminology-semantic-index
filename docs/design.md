@@ -47,7 +47,7 @@ nobody else replaced it since it was read. Every step of a build's life is one s
 | Step | Change in the catalog | Refused if |
 | --- | --- | --- |
 | Start | Adds the build as `building` | The build would hold other sources than the builds in the list. A collection without builds has no sources yet |
-| Complete | `building` becomes `complete`, with the counts | The build was discarded meanwhile |
+| Complete | `building` becomes `complete`, with the counts and the model | The build was discarded meanwhile, or anything else in its manifest changed |
 | Record an evaluation | Stores the report as the latest one for its ranking | The build is gone, or the report names another build |
 | Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today. | The build is not complete or not admitted |
 | Roll back | Marks the active build as withdrawn and names the build activated last among those that are complete and not withdrawn | The build to leave is neither active nor already withdrawn, there is no such build, or that build is not admitted |
@@ -425,7 +425,7 @@ the index is opened:
 | `get_record_snapshot` | key, source, pin | Manifest and record |
 | `search_page` | query, limit, mode, offset, filter, pin | Page: hits, total, window, manifest |
 | `search_build` | build id, query, limit, mode, filter | Page |
-| `list_builds` | | Every build with state, start, last activation, reports, whether it is admitted under the ranking of this index and, if known, whether its builder is dead |
+| `list_builds` | | Every build with state, start, last activation, the mark of a rollback, reports, whether it is admitted under the ranking of this index and, if known, whether its builder is dead |
 | `build` | records, releases, profile, kind | Manifest |
 | `rebuild` | build id | Manifest |
 | `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |
@@ -434,7 +434,7 @@ the index is opened:
 | `rollback` | build id to leave | The same |
 | `discard_build` | build id | Nothing |
 | `load_source` | A path | Source configuration with its profile |
-| `read_pages`, `read_lines` | A source configuration, and a request function or a file | Release and records |
+| `read_pages`, `read_lines` | A source configuration, and a request function, or a file with its release version and, if known, its retrieval time | Release and records |
 | `load_set` | A path | Evaluation set |
 
 **Rollback** names the build to leave, so that a repeated call is harmless:
