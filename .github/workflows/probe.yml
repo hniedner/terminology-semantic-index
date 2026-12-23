@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: ['2.19.0', '3.10.1']
+        version: ["2.19.0", "2.19.9", "3.10.1"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,8 +29,8 @@ jobs:
           run small 9203 -e discovery.type=single-node -e thread_pool.write.queue_size=1 -e thread_pool.write.size=1
           fi
           for p in 9200; do timeout 180 bash -c "until curl -sf localhost:$p/_cluster/health; do sleep 2; done"; done
-      - name: Loop
-        run: python3 probe/probe4.py http://127.0.0.1:9200
+      - name: Sort
+        run: python3 probe/probe5.py http://127.0.0.1:9200
       - name: Logs
         if: failure()
         run: for c in single one two small; do docker logs "$c" 2>&1 | tail -40; done
