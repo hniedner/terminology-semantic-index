@@ -58,7 +58,7 @@ nobody else replaced it since it was read. Every step of a build's life is one s
   then it raises.
 - **A lost answer:** a step whose result is already in the catalog counts as done.
 - **A sample update** (`upsert_records`) builds as usual. Its last replacement completes and activates the build
-  in one step, and is refused if another build became active meanwhile.
+  in one step, and is refused if another build is active then.
 
 So a store needs no transaction over several documents, and the lifecycle rules exist once.
 

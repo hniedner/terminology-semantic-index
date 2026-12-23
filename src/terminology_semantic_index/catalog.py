@@ -296,7 +296,7 @@ def _admitted(catalog: Catalog, build_id: str, ranking: str) -> Build:
 
 
 def complete_and_activate(catalog: Catalog, manifest: Manifest, *, expected: str | None) -> Catalog:
-    """Publish a sample in one step, unless another build became active since ``expected`` was read.
+    """Publish a sample in one step, unless another build than ``expected`` is active.
 
     An update of a sample never replaces a production build; only ``activate`` can do that.
     """

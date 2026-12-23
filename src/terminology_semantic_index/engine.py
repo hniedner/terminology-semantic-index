@@ -336,7 +336,7 @@ class SemanticIndex:
         """Add records to the active sample, or replace them there, and activate the result.
 
         Of several records with one key the last one counts. If no sample of these releases is active, the records are a
-        new sample. It is refused if a production build is active, or if another build becomes active meanwhile.
+        new sample. It is refused if a production build is active, or if another build is active at the end.
         """
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, 'sample')
