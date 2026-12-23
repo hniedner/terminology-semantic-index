@@ -198,6 +198,8 @@ class Copies:
         A server deletes the files of a copy later, and not if the cluster changes meanwhile. A copy that finds its old
         files is not new, so this is repeated until it is.
         """
+        # Else the copy would get the documents again one by one instead of the files of the index.
+        _ = self.made.ask('POST', f'/{self.index}/_flush')
         files: dict[str, int] = {}
         for _ in range(_TRIES):
             self._have_replicas(0)
@@ -206,7 +208,7 @@ class Copies:
             _ = self.settled()
             copies = self.made.ask('GET', f'/{self.index}/_recovery')[self.index]['shards']
             [files] = [copy['index']['files'] for copy in copies if not copy['primary']]
-            if files['recovered'] > 0 and files['reused'] == 0:
+            if files['recovered'] > 1 and files['reused'] == 0:  # one alone is the list of no segments
                 return
         pytest.fail(f'The copy was never made from the files of the other: {files}')
 
