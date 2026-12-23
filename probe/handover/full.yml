@@ -1,0 +1,19 @@
+name: Probe
+on:
+  push:
+    branches: [probe/opensearch]
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          pip install -q uv
+          uv run --frozen --with pytest-xdist pytest -q -n 4 --tb=short tests 2>&1 | grep -v SKIPPED | tail -80 | cut -c1-400
+          uv run --frozen pytest -q scripts | tail -5
+          uv run --frozen pre-commit run --all-files | grep -v Passed
