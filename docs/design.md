@@ -45,7 +45,7 @@ nobody else replaced it since it was read. Every step of a build's life is one s
 
 | Step | Change in the catalog | Refused if |
 | --- | --- | --- |
-| Start | Adds the build as `building` | The build would hold other sources than the builds in the list |
+| Start | Adds the build as `building` | The build would hold other sources than the builds in the list. A collection without builds has no sources yet |
 | Complete | `building` becomes `complete`, with the counts | The build was discarded meanwhile |
 | Record an evaluation | Stores the report as the latest one for its ranking | The build is gone, or the report names another build |
 | Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today | The build is not complete or not admitted |
@@ -180,7 +180,9 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
 ### Rules for every store
 
 1. A record with an exact field that equals the query, ignoring case and repeated spaces, ranks first with score 1.
-2. A record's score is that of its best field. The kind of that field is reported; on equal scores the kind
+2. A record's score is that of its best candidate field. For an exact store that is its best field. A store with a
+   window can miss a field that is among the best neither by words nor by vector; the measured recall shows how much
+   that matters. The kind of that field is reported; on equal scores the kind
    that comes first in the profile wins.
 3. Records with equal scores are ordered by exact match, key and source.
 4. A filter removes records before candidates are chosen.
@@ -203,8 +205,9 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    these are all matching fields. Without a filter, today's scores do not change. With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page beyond the window is refused.
-10. A word is a run of letters and digits, compared without case, without accents on Latin letters and
-    without stemming, as SQLite does today. Accents of other scripts, such as Greek, count. The engine limits the length of a query. Each store sets its own analyser or text
+10. A word is a run of letters and digits, compared without case and without stemming, as SQLite does
+    today. Text and query are first brought to composed characters (NFC). Then a single accent on a Latin letter is
+    ignored; other accents, and letters such as `ø`, `ł` and `ß`, count. The conformance suite holds the exact cases. The engine limits the length of a query. Each store sets its own analyser or text
     configuration to match and limits the number of words it searches. Databases disagree about single
     characters, so the conformance suite asks the running store which characters split a word, as the SQLite tests
     do today.
