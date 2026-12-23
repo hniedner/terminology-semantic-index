@@ -111,7 +111,7 @@ known-first-party = ["terminology_semantic_index"]
 required-imports = ["from __future__ import annotations"]
 
 [tool.basedpyright]
-include = ["src", "tests", "scripts"]
+include = ["src", "tests", "scripts", "examples"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 failOnWarnings = true
@@ -203,14 +203,19 @@ source_modules = [
     "terminology_semantic_index.evaluation_sets",
     "terminology_semantic_index.fusion",
     "terminology_semantic_index.ingest",
+    "terminology_semantic_index.paths",
     "terminology_semantic_index.postgres_connection",
     "terminology_semantic_index.postgres_scan",
     "terminology_semantic_index.postgres_store",
     "terminology_semantic_index.profile",
+    "terminology_semantic_index.raw_records",
+    "terminology_semantic_index.reading",
     "terminology_semantic_index.results",
     "terminology_semantic_index.searching",
+    "terminology_semantic_index.sources",
     "terminology_semantic_index.spool",
     "terminology_semantic_index.store",
+    "terminology_semantic_index.tables",
     "terminology_semantic_index.vectors",
     "terminology_semantic_index.words",
 ]

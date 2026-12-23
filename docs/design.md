@@ -307,7 +307,7 @@ All conditions must hold.
 - A record is identified by source and key. A lookup by key alone raises if the build has several sources.
 - A pin can name the release of each source. The build that serves must hold all of them.
 - An evaluation set names its sources. If there are several, each expected record is a source and a key.
-- All sources of a build have the same kinds in the same order, the same flags and the same attribute names. The name and digest of the text policy
+- All sources of a build have the same kinds in the same order, the same flags and the same attribute names, in any order. The name and digest of the text policy
   are stored for each source.
 - A set of sources cannot contain the same source twice. Two releases of one source are two builds.
 
@@ -391,7 +391,8 @@ records = "concepts"
   `[must_equal]`. A
   record without a key, or whose key does not match `key_pattern` as a whole, is refused.
 - **Reading:** records come from JSON Lines files or from pages of JSON over HTTP. An address can
-  contain `{release}`, `{offset}` and `{size}`, and nothing else is replaced. Inserted values are percent-encoded.
+  contain `{release}`, `{offset}` and `{size}`, and nothing else is replaced. Inserted values are percent-encoded. Pages need
+  `{release}` in their address or `release` in `[must_equal]`, else a release that changes meanwhile would go unnoticed.
   The version path must give exactly one text and the total a positive whole number. The
   existing page reconciliation checks the pages. Other formats are the caller's code.
 - **Requests:** the caller passes a function that takes an address and returns the bytes. So licence keys, proxies,

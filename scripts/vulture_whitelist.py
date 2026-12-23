@@ -28,3 +28,8 @@ modes
 evidence
 to_dict
 from_dict
+read_lines
+latest_release
+read_pages
+load_source
+profile_of

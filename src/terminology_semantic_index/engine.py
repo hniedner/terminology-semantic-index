@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import replace
-from datetime import UTC
 from datetime import datetime
 from functools import partial
 from itertools import chain
@@ -45,6 +44,7 @@ from .evaluation import report_of
 from .evaluation import require_same_binding
 from .fusion import MODES
 from .fusion import Ranking
+from .ingest import utc_now
 from .results import Activation
 from .results import BuildStatus
 from .results import Page
@@ -489,7 +489,7 @@ def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: Bui
         build_id=uuid4().hex,
         kind=kind,
         releases=tuple(releases),
-        started_at=datetime.now(UTC).isoformat().replace('+00:00', 'Z'),
+        started_at=utc_now(),
         profile=deepcopy(profile),
     )
 
