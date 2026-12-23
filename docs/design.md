@@ -552,4 +552,3 @@ expected values: the same records, built with schema 7, must give them to the la
 | --- | --- | --- |
 | Lexical formula for PostgreSQL | Measure a built-in function and BM25 computed in SQL | Issue of that store |
 | Lowest versions | PostgreSQL 15, pgvector 0.8, OpenSearch 2.19 | Issues of those stores |
-| Lowest Python version | 3.12, with 3.12, 3.13 and 3.14 in CI. It needs small changes to the code | Before 1.0.0 |
