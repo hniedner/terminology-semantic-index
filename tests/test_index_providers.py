@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
+import math
 import sqlite3
 from typing import TYPE_CHECKING
 from typing import Any
@@ -420,6 +421,45 @@ class Miscounting(Limited):
     @override
     def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
         return [False] * (len(texts) + self.extra)
+
+
+class Judging(Model):
+    """It answers each text as the function says."""
+
+    def __init__(self, answer: Callable[[str], Any]) -> None:
+        super().__init__()
+        self.answer: Callable[[str], Any] = answer
+
+    @override
+    def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+        return [self.answer(text) for text in texts]
+
+
+NO_ANSWERS: dict[str, Callable[[str], Any]] = {
+    'none-for-each': lambda _: None,
+    'none-for-one': lambda text: None if text == 'beta' else False,
+    'lengths': len,
+    'words': lambda _: 'False',
+    'no-number': lambda _: math.nan,
+}
+
+
+@pytest.mark.parametrize('answer', NO_ANSWERS.values(), ids=NO_ANSWERS)
+def test_an_answer_that_is_neither_true_nor_false_is_refused_and_not_counted(answer: Callable[[str], Any]) -> None:
+    index = opened(MemoryStore(Database('m')), Judging(answer))
+
+    with pytest.raises(IndexCompatibilityError, match='neither true nor false'):
+        _ = built(index)
+
+    assert index.list_builds() == ()
+
+
+def test_the_answers_can_be_an_array_of_numpy() -> None:
+    model = Judging(lambda text: np.bool_(len(text) > 5))
+
+    assert built(opened(MemoryStore(Database('m')), model)).shortened == catalog.Shortened(
+        limit=None, kinds={'name': 0, 'synonym': 3, 'definition': 4}
+    )
 
 
 class Refusing(Limited):
