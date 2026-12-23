@@ -621,7 +621,7 @@ create, because that can need more rights.
 | `words_<build>` | `word`, `holders`; made by `finish` |
 
 - **Connection:** the function `connect` returns a DB-API connection. Each transaction takes one and closes it, so a
-  pool can lend them. Its driver takes `%s` parameters. The conformance suite passed with
+  pool can lend them if `close` gives them back. Its driver takes `%s` parameters. The conformance suite passed with
   psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Time
   limits, such as `lock_timeout` for a removal, are settings of the connection.
 - **Rights:** a reader needs `USAGE` on the schema and `SELECT` on its tables, which `ALTER DEFAULT PRIVILEGES` can
