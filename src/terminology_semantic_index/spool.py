@@ -11,6 +11,7 @@ from typing import cast
 
 from .entries import Entry
 from .errors import IndexStorageError
+from .searching import read_payload
 from .store import RecordId
 
 if TYPE_CHECKING:
@@ -41,6 +42,7 @@ def _entry(store: Store, manifest: Manifest, row: RecordRow) -> Entry:
         raise IndexStorageError('Stored records have an unknown source', location=store.location)
     if not all(0 <= kind < len(manifest.profile.kinds) for kind, _ in texts):
         raise IndexStorageError('Stored fields have an unknown kind', location=store.location)
+    _ = read_payload(store, row.payload)
     return Entry(row.id, row.payload, texts, row.attributes)
 
 
