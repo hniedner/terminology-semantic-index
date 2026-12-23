@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 __all__ = ['SqliteStore']
 
 # Above 1000 while 1.0.0 is developed, so that no released version reads such a file. The released schema is 7.
-SCHEMA_VERSION = 1008
+SCHEMA_VERSION = 1009
 # Raised by every change that alters a score or the order of equal scores.
 _RANKING_VERSION = 1
 _CHUNK = 2048
