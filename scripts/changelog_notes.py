@@ -12,6 +12,8 @@ release pull request, the rehearsal of a pending release, the tag run).
 ``--file`` names another changelog, for the tests. It writes nothing.
 """
 
+from __future__ import annotations
+
 import argparse
 from pathlib import Path
 import re

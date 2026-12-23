@@ -153,5 +153,6 @@ SQLite versions differ in how they read these values, so the package does not su
 - **NUL characters** (`\0`) in a record key, a source or a version: a build refuses them with
   `IndexBuildError`.
 - **Payloads nested deeper than 1,000 levels**, counting the payload itself as the first: the build
-  accepts them, and activation can then refuse it with `IndexStateError`. 3.40.0 accepts up to
+  accepts them, and activation can then refuse it with `IndexStateError`. Python 3.12 and 3.13 refuse
+  much deeper ones, such as 20,000 levels, during the build with `RecursionError`. 3.40.0 accepts up to
   2,000 levels, the other three versions 1,000.

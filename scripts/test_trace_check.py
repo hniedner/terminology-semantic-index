@@ -1,6 +1,8 @@
 """The trace check passes when every enforced requirement is named by a test and fails on every kind of break, with one
 line per finding."""
 
+from __future__ import annotations
+
 import os
 from pathlib import Path
 import subprocess

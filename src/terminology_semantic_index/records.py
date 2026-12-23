@@ -1,5 +1,7 @@
 """Stored snapshot records, independent of transport serialization and correlation."""
 
+from __future__ import annotations
+
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import field

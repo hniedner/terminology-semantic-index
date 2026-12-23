@@ -10,6 +10,8 @@ from (default ``main``), an image at its raw file there. Code (fenced blocks and
 a page stay as they are.
 """
 
+from __future__ import annotations
+
 import argparse
 from pathlib import Path
 import posixpath

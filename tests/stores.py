@@ -1,5 +1,7 @@
 """Opens a store under the NCIt profile, for the tests of behaviour that is not about the profile."""
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from collections.abc import Iterable
 from typing import TYPE_CHECKING

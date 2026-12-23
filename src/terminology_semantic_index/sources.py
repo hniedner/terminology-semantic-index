@@ -1,5 +1,7 @@
 """What only a source knows about its records: the store's file name, identity keys and indexed fields."""
 
+from __future__ import annotations
+
 from collections.abc import Callable
 from collections.abc import Mapping
 from dataclasses import dataclass
