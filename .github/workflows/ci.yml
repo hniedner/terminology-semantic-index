@@ -71,7 +71,7 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.12', '3.13', '3.14', '3.15']
-    # The newest supported PostgreSQL and pgvector; `minimum-versions` runs the same tests on the lowest.
+    # The newest supported PostgreSQL, pgvector and OpenSearch; `minimum-versions` runs the same tests on the lowest.
     services:
       # Port 5432 answers only when the server is ready: the image runs its first setup without a network.
       postgres:
@@ -83,9 +83,21 @@ jobs:
         options: >-
           --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s
           --health-retries 30
+      opensearch:
+        image: docker.io/opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: 'true'
+          DISABLE_INSTALL_DEMO_CONFIG: 'true'
+          OPENSEARCH_JAVA_OPTS: -Xms2g -Xmx2g
+        ports: ['9200:9200']
+        options: >-
+          --health-cmd "curl --silent --fail http://127.0.0.1:9200/_cluster/health" --health-interval 3s
+          --health-timeout 5s --health-retries 60
     env:
       UV_PYTHON: ${{ matrix.python }}
       TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
+      TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,6 +125,7 @@ jobs:
           assert find_spec('numpy') is not None, 'NumPy is missing from the test environment'
           import terminology_semantic_index.engine
           import terminology_semantic_index.evaluation_sets
+          import terminology_semantic_index.opensearch_store
           import terminology_semantic_index.postgres_store
           import terminology_semantic_index.sqlite_store
 
@@ -246,6 +259,7 @@ jobs:
           from pathlib import Path
           import terminology_semantic_index
           import terminology_semantic_index.engine
+          import terminology_semantic_index.opensearch_store
           import terminology_semantic_index.postgres_store
           import terminology_semantic_index.sqlite_store
 
@@ -350,7 +364,7 @@ jobs:
           print(f'{wheel}: installed, imports from {where}, version {stated}')
           EOF
 
-  # With no runtime dependencies, Python, PostgreSQL and pgvector are the only supported minimums.
+  # With no runtime dependencies, Python, PostgreSQL, pgvector and OpenSearch are the only supported minimums.
   minimum-versions:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -365,8 +379,20 @@ jobs:
         options: >-
           --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s
           --health-retries 30
+      opensearch:
+        image: docker.io/opensearchproject/opensearch:2.19.0@sha256:1f8b88245a6af61e7aa500afe0e87d43401e4b33140bb47230a919428ce3f7cb
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: 'true'
+          DISABLE_INSTALL_DEMO_CONFIG: 'true'
+          OPENSEARCH_JAVA_OPTS: -Xms2g -Xmx2g
+        ports: ['9200:9200']
+        options: >-
+          --health-cmd "curl --silent --fail http://127.0.0.1:9200/_cluster/health" --health-interval 3s
+          --health-timeout 5s --health-retries 60
     env:
       TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
+      TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

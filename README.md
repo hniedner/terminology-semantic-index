@@ -9,7 +9,7 @@
 A search index for versioned records of any terminology, ontology or registry, with any embedding model. It finds records by
 words, by meaning, or by both, and every answer names the release that it comes from.
 
-- **Stores:** one SQLite file, or a schema in PostgreSQL with pgvector.
+- **Stores:** one SQLite file, a schema in PostgreSQL with pgvector, or indexes in OpenSearch.
 - **Your model:** the package loads none. You pass a function that turns texts into vectors.
 - **Safe releases:** a build is complete or not visible. A production build is served only after it passed an evaluation, and
   one call goes back to the build before it.
@@ -34,9 +34,8 @@ Not released yet. The [design for 1.0.0](docs/design.md) says what the first rel
 
 | Part | State |
 | --- | --- |
-| Builds, evaluation, activation, rollback, search | In place on SQLite and PostgreSQL |
+| Builds, evaluation, activation, rollback, search | In place on SQLite, PostgreSQL and OpenSearch |
 | [Source files](docs/index.md#source-files), the command [`tsi`](docs/command.md) | In place |
-| OpenSearch | Planned for 1.0.0 |
 
 ## Develop
 
@@ -51,8 +50,8 @@ uv run --frozen pytest
 uv run --frozen --only-group docs python scripts/docs_site.py site-preview
 ```
 
-The tests of the PostgreSQL store need a server and are skipped without one; see
-[Contributing](CONTRIBUTING.md#tests-of-the-postgresql-store).
+The tests of the PostgreSQL and OpenSearch stores need a server and are skipped without one; see
+[Contributing](CONTRIBUTING.md#tests-of-the-stores-on-a-server).
 
 CI measures branch coverage and requires 95% coverage of changed lines. Codecov reports
 coverage but does not gate merges. CI also checks the built wheel and sdist and imports the

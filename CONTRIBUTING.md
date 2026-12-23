@@ -9,9 +9,9 @@ Code that reads input from outside has property-based tests, in `tests/test_*_pr
 [`tests/conftest.py`](tests/conftest.py) says how they run and how to run them with random inputs. If
 one finds a defect, keep the reduced input as a regression test.
 
-## Tests of the PostgreSQL store
+## Tests of the stores on a server
 
-The tests of the PostgreSQL store need a server with pgvector and are skipped without one. CI runs them on the lowest
+The tests of the PostgreSQL and OpenSearch stores need a server and are skipped without one. CI runs them on the lowest
 and the newest supported version. To run them here:
 
 ```bash
@@ -20,6 +20,14 @@ podman run --detach --rm --name tsi-test-pg --publish 127.0.0.1:5432:5432 \
 export TSI_TEST_POSTGRES=postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
 uv run --frozen pytest tests/test_postgres_store.py
 podman stop tsi-test-pg
+```
+
+```bash
+podman run --detach --rm --name tsi-test-os --publish 127.0.0.1:9200:9200 --env discovery.type=single-node \
+  --env DISABLE_SECURITY_PLUGIN=true --env DISABLE_INSTALL_DEMO_CONFIG=true docker.io/opensearchproject/opensearch:3.10.1
+export TSI_TEST_OPENSEARCH=http://tsi:only-for-the-tests@127.0.0.1:9200  # this server checks no password
+uv run --frozen pytest tests/test_opensearch_store.py tests/test_index_opensearch.py
+podman stop tsi-test-os
 ```
 
 ## Maintainer settings

@@ -245,6 +245,50 @@ def test_every_connection_is_closed(made: Server, operation: str) -> None:
     assert closed == opened
 
 
+# A server that keeps one plan for all values of a statement, as it can for one that a connection repeats, and that
+# gives each plan as a notice.
+PLANS = {
+    'plan_cache_mode': 'force_generic_plan',
+    'session_preload_libraries': 'auto_explain',
+    'auto_explain.log_min_duration': '0',
+    'auto_explain.log_verbose': 'on',
+    'auto_explain.log_format': 'json',
+    'client_min_messages': 'log',
+}
+SOME = Filter(any_of={'status': ('active',)}, none_of={'type': ('old',)})
+PLANNED: dict[str, Operation] = BUILD_READS | {
+    'exact with filter': lambda store: store.exact(BUILD, 'alpha', SOME),
+    'words with filter': lambda store: hits(store, 'alpha', condition=SOME),
+    'candidates with filter': lambda store: table(store, ['alpha'], condition=SOME),
+    'total with filter': lambda store: store.total(BUILD, ['alpha'], 'alpha', SOME),
+}
+
+
+def parameters(plan: str) -> set[str]:
+    """Those of the statement. Up to version 16, the server names the result of a step that runs once in the same way."""
+    results = ' '.join(re.findall(r'\(returns ([^)]*)\)', plan))
+    return set(re.findall(r'\$\d+', plan)) - set(re.findall(r'\$\d+', results))
+
+
+@pytest.mark.parametrize('name', PLANNED)
+def test_every_read_of_a_build_is_planned_for_its_own_values(made: Server, name: str) -> None:
+    schema = made.schema()
+    built(PostgresStore(made.connect, schema), SAMPLE)
+    notices: list[dict[bytes, bytes]] = []
+
+    def explained() -> Any:
+        connection = connect(made.address, **PLANS)
+        connection.notices = notices
+        return connection
+
+    _ = PLANNED[name](PostgresStore(explained, schema))
+
+    plans = [message for notice in notices if 'plan:' in (message := notice[b'M'].decode())]
+    steps = [message.partition('"Plan"')[2] for message in plans]  # after the text of the statement, which has them
+    assert any(f'records_{BUILD}' in step for step in steps)
+    assert [step for step in steps if parameters(step)] == []
+
+
 def test_an_iterator_that_is_closed_early_closes_its_connection(made: Server, store: PostgresStore) -> None:
     built(store, SAMPLE)
     for rows in (store.scan(BUILD), store.words(BUILD, ['alpha'], ALL)):

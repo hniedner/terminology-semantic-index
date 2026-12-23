@@ -9,6 +9,7 @@ records by words, by meaning, or by both, and every answer names the release tha
 | --- | --- | --- |
 | `SqliteStore(path)` | One file on a local disk | Nothing else |
 | `PostgresStore(connect, schema)` | A schema in PostgreSQL 15 or later with pgvector 0.8 or later | A function of yours that returns a DB-API connection |
+| `OpenSearchStore(send, prefix)` | Indexes in OpenSearch 2.19.0 or later with the k-NN plugin, also on Amazon OpenSearch Service | A function of yours that sends one HTTP request |
 
 Search by words needs no other package. Search by meaning needs NumPy, which the extra `index` installs.
 
@@ -182,7 +183,7 @@ passes if vector and hybrid search both reach their floors and every expected re
   set, but it is evaluated like every build. The report names expected records that a release no longer has.
 - **`expected`:** the keys of the records that answer the question; the first one in the ranking counts. If the set has several
   sources, each is an object with `source` and `key`.
-- **A set is valid for one ranking.** Another store, other weights or a new major version of PostgreSQL give other scores, so they
+- **A set is valid for one ranking.** Another store, other weights or a new major version of PostgreSQL or OpenSearch give other scores, so they
   need a set of their own with floors that were measured there.
 - **`test_only`:** such a set measures every build, but for a production build the report does not pass and is not stored.
   Without it, a floor must be above 0.
@@ -266,6 +267,26 @@ made for read-only storage: see [Run a store safely](operations.md).
 
 **PostgreSQL:** the primary server, not a replica. The extension `vector` must be installed, and the database must use UTF8. The
 [design page](design.md#postgresql-format-1) lists the rights that a reader and a builder need.
+
+**OpenSearch:** a cluster of your own or a domain of Amazon OpenSearch Service, except with instances that use segment replication (OR1, OR2,
+OM2, OI2). Serverless is not supported. Only the first 1,000 records of a search can be paged. The [design page](design.md#opensearch-format-1) lists the
+rights, and what `send` has to do:
+
+```python
+import http.client
+
+
+def send(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
+    connection = http.client.HTTPSConnection('search.example.org', timeout=120)
+    try:
+        connection.request(method, path, body, {'Content-Type': 'application/json', 'Authorization': authorization()})
+        answer = connection.getresponse()
+        return answer.status, answer.read()
+    finally:
+        connection.close()
+```
+
+`authorization` is yours, and so is a signature that AWS needs instead. An `OSError` means that no answer came. A client that raises other errors has to be wrapped.
 
 ## Checks and errors
 

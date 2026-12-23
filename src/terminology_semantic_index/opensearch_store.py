@@ -56,7 +56,7 @@ if TYPE_CHECKING:
 
 __all__ = ['OpenSearchStore']
 
-# Of the indexes. A catalog or a build of another format is refused.
+# Of all indexes of a collection. A catalog of another format is refused.
 FORMAT = 1
 # Raised by every change that alters a score or the order of equal scores.
 _RANKING_VERSION = 1
@@ -264,7 +264,7 @@ class OpenSearchStore:
         try:
             created = self._create_index(f'{self._prefix}-catalog', {'index': _INDEX}, _CATALOG)
         except RefusedRequestError as error:
-            if error.kind in {'mapper_parsing_exception', 'illegal_argument_exception'}:
+            if error.kind == 'mapper_parsing_exception':
                 raise IndexCapabilityError(
                     'The server has no field type knn_vector: it lacks the k-NN plugin'
                 ) from None
@@ -309,7 +309,7 @@ class OpenSearchStore:
         settings: Json = {'index': {**_INDEX, 'knn': False, 'refresh_interval': '-1'}, 'analysis': _ANALYSIS}
         mapping: Json = {
             **_BUILD,
-            '_meta': {'format': FORMAT, 'dimensions': layout.dimensions, 'similarity': layout.similarity},
+            '_meta': {'dimensions': layout.dimensions, 'similarity': layout.similarity},
             'properties': {
                 **cast('Json', _BUILD['properties']),
                 'vector': {'type': 'knn_vector', 'dimension': layout.dimensions},
@@ -427,8 +427,7 @@ class OpenSearchStore:
         if build_id not in self._layouts:
             shown = self._requests.ask('GET', f'/{self._name(build_id)}/_mapping')
             [index] = cast('Iterable[dict[str, dict[str, Json]]]', shown.values())
-            meta = index['mappings'].get('_meta', {})
-            _require_format(self.location, meta.get('format'))
+            meta = index['mappings']['_meta']
             self._layouts[build_id] = cast('int', meta['dimensions']), cast('str', meta['similarity'])
         return self._layouts[build_id]
 

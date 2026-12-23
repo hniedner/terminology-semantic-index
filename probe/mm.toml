@@ -1,0 +1,5 @@
+
+[tool.mutmut]
+source_paths = ["src/"]
+pytest_add_cli_args_test_selection = ["tests/test_opensearch_requests.py", "tests/test_opensearch_store.py", "tests/test_index_opensearch.py"]
+also_copy = ["README.md", "LICENSE", "docs", "scripts", "examples"]

@@ -200,15 +200,6 @@ def of_format(value: Any, number: int) -> Any:
     return {name: number if name == 'format' else of_format(held, number) for name, held in value.items()}
 
 
-def change_meta(made: Server, index: str) -> bool:
-    """Set another format in ``_meta`` of the index, and say whether it held one."""
-    meta = made.ask('GET', f'/{index}/_mapping')[index]['mappings'].get('_meta', {})
-    if of_format(meta, 999) == meta:
-        return False
-    _ = made.ask('PUT', f'/{index}/_mapping', {'_meta': of_format(meta, 999)})
-    return True
-
-
 def change_documents(made: Server, index: str) -> int:
     """Set another format in every document that holds one, and count them."""
     changed = 0
@@ -224,21 +215,10 @@ def test_a_catalog_of_another_format_is_refused(made: Server, prefix: str, store
     _ = store.replace_catalog('first', None)
     catalog = f'{prefix}-catalog'
     _ = made.ask('POST', f'/{catalog}/_refresh')
-    _ = change_meta(made, catalog)
     assert change_documents(made, catalog), 'the catalog document holds no format'
 
     with pytest.raises(IndexCompatibilityError) as refused:
         _ = OpenSearchStore(made.send, prefix).read_catalog()
-
-    assert refused.value.code == 'unsupported_format'
-
-
-def test_a_build_of_another_format_is_refused(made: Server, prefix: str, store: OpenSearchStore) -> None:
-    built(store, SAMPLE)
-    assert change_meta(made, f'{prefix}-{BUILD}'), 'the index of the build holds no format in _meta'
-
-    with pytest.raises(IndexCompatibilityError) as refused:
-        _ = OpenSearchStore(made.send, prefix).counts(BUILD)
 
     assert refused.value.code == 'unsupported_format'
 
