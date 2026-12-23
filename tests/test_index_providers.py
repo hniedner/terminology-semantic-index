@@ -446,6 +446,16 @@ def test_another_number_of_answers_than_texts_is_refused_and_leaves_no_build(ope
     assert [(status.manifest.build_id, status.active) for status in index.list_builds()] == [(before, True)]
 
 
+def test_a_limit_that_is_no_text_is_refused_by_name_before_anything_is_embedded() -> None:
+    model = Model(longest_input=512)
+    index = opened(MemoryStore(Database('m')), model)
+
+    with pytest.raises(IndexCompatibilityError, match='longest_input'):
+        _ = served(index)
+
+    assert model.calls == 0
+
+
 @pytest.mark.parametrize('error', [RuntimeError, KeyboardInterrupt])
 @pytest.mark.parametrize('operation', ['build', 'rebuild', 'upsert_records'])
 def test_what_stops_the_question_about_shortened_texts_reaches_the_caller_and_leaves_no_build(
