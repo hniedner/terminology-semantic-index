@@ -41,6 +41,9 @@ REFUSED: dict[str, Callable[[], object]] = {
     'attribute-dot': lambda: one(attributes=('a.b',)),
     'attribute-not-ascii': lambda: one(attributes=('é',)),
     'attribute-line-end': lambda: one(attributes=('status\n',)),
+    'attributes-as-one-text': lambda: one(attributes='abc'),
+    'source-with-nul': lambda: one(policies={'a\0b': TextPolicy(name='p')}),
+    'source-with-half-a-character': lambda: one(policies={'\ud800': TextPolicy(name='p')}),
 }
 
 
@@ -56,6 +59,12 @@ def test_a_profile_takes_names_at_the_limits_and_kinds_with_one_use() -> None:
     profile = one(kinds, attributes=('a' * 64, 'A-z_0'))
 
     assert profile.attributes == ('a' * 64, 'A-z_0')
+
+
+def test_lists_of_kinds_and_attributes_make_an_equal_profile() -> None:
+    given = one([NAME, SYNONYM], attributes=['status'])  # pyright: ignore[reportArgumentType]
+
+    assert given == one((NAME, SYNONYM), attributes=('status',))
 
 
 def test_the_profile_keeps_its_own_copy_of_the_policies() -> None:

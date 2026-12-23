@@ -439,8 +439,9 @@ the index is opened:
   pages have `to_dict` and `from_dict`, so that a service can send them as JSON. A build id stays a text of 32
   lowercase hexadecimal characters.
 - **Errors** are all of the class `SemanticIndexError` and have a stable code, a message and details as plain data. A
-  search that cannot be answered as it is asked raises `IndexQueryError`, which is also a `ValueError`. A refused release still names the
-  requested and the served one.
+  search that cannot be answered as it is asked raises `IndexQueryError`, which is also a `ValueError`. A refused release
+  still names the requested and the served one. Only a value that is wrong in the caller's code, such as a profile
+  without kinds, raises a plain `ValueError`.
 - `IndexStorageError.index_file` becomes `location`: a path, or a description without credentials.
 - `concept_count`, `terminology` and `index_path` in the manifest become `record_count`, `releases` and nothing;
   the index knows its location.

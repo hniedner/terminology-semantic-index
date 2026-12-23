@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from typing import cast
 
 import pytest
 
@@ -180,3 +181,11 @@ def test_a_failed_final_page_exposes_no_partial_records(
     with pytest.raises(error, match=message) as rejected, reconcile_pages(RELEASE, pages.__getitem__):
         pytest.fail('a failed release must not expose partial records')
     assert type(rejected.value) is error
+
+
+def test_a_text_in_place_of_the_values_of_an_attribute_is_refused_and_not_split() -> None:
+    attributes = cast('dict[str, tuple[str, ...]]', {'status': 'live'})
+    page = SourcePage(RELEASE, (replace(FIRST, attributes=attributes),), 1)
+
+    with pytest.raises(IngestError, match='status'), reconcile_pages(RELEASE, lambda _: page):
+        pytest.fail('the page was accepted')

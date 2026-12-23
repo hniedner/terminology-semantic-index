@@ -38,6 +38,19 @@ class SemanticIndexError(RuntimeError):
         self.code = self.code if code is None else code
         self.details: dict[str, object] = details
 
+    @override
+    def __reduce__(self) -> tuple[object, ...]:
+        """For another process. The arguments of a class are not those of its message, so nothing is built again."""
+        return _received, (type(self), self.args, self.__dict__)
+
+
+def _received[Error: SemanticIndexError](
+    kind: type[Error], arguments: tuple[object, ...], state: dict[str, object]
+) -> Error:
+    error = kind.__new__(kind, *arguments)
+    error.__dict__.update(state)
+    return error
+
 
 class IndexQueryError(SemanticIndexError, ValueError):  # pyright: ignore[reportUnsafeMultipleInheritance]
     """A search that cannot be answered as it is asked, such as one with an undeclared attribute."""
