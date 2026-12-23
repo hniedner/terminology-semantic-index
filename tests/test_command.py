@@ -552,6 +552,7 @@ def test_without_arguments_in_the_call_those_of_the_process_are_read(
 
 SQLITE = 'kind = "sqlite"\npath = "index.sqlite3"'
 POSTGRES = 'kind = "postgresql"\nschema = "terms"\nconnect = "operator.database:connect"'
+OPENSEARCH = 'kind = "opensearch"\nprefix = "terms"\nsend = "operator.search:send"'
 HEAD = f'format = 1\n[store]\n{SQLITE}\n'
 
 
@@ -574,6 +575,12 @@ WRONG_DEPLOYMENTS = {
     'postgresql-without-schema': f'format = 1\n[store]\n{POSTGRES}\n'.replace('schema = "terms"\n', ''),
     'postgresql-without-connect': 'format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\n',
     'postgresql-with-path': f'format = 1\n[store]\n{POSTGRES}\npath = "index.sqlite3"\n',
+    'postgresql-with-send': f'format = 1\n[store]\n{POSTGRES}\nsend = "operator.search:send"\n',
+    'opensearch-without-prefix': f'format = 1\n[store]\n{OPENSEARCH}\n'.replace('prefix = "terms"\n', ''),
+    'opensearch-without-send': 'format = 1\n[store]\nkind = "opensearch"\nprefix = "terms"\n',
+    'opensearch-with-connect': f'format = 1\n[store]\n{OPENSEARCH}\nconnect = "operator.database:connect"\n',
+    'prefix-name': f'format = 1\n[store]\n{OPENSEARCH}\n'.replace('"terms"', '"Terms"'),
+    'provider-with-send': f'format = 1\nprovider = "operator.search:model"\n[store]\n{OPENSEARCH}\n',
     'keep-zero': with_top('keep = 0'),
     'keep-negative': with_top('keep = -1'),
     'keep-float': with_top('keep = 1.0'),
@@ -619,6 +626,8 @@ def test_a_wrong_deployment_file_is_refused_and_named(site: Site, tsi: Tsi, cont
         (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"terms"', '"no name"'), 'store.schema'),
         ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = 1\n', 'store.connect'),
         ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = "x"\n', 'store.connect'),
+        ('format = 1\n[store]\nkind = "opensearch"\nprefix = "terms"\n', 'store.send'),
+        (f'format = 1\n[store]\n{OPENSEARCH}\n'.replace('"terms"', '"Terms"'), 'store.prefix'),
         (with_top('provider = " "'), 'provider'),
         (with_top('evaluation = 1'), 'evaluation'),
         (with_top('sources = [""]'), 'sources[0]'),
@@ -1051,6 +1060,46 @@ def test_a_failing_connection_is_told_by_its_type_and_never_by_its_message(  # n
 
     message = run.failed(exit_code, code)
     assert name in message and kind in message
+    assert SENTINEL not in run.out + run.err
+
+
+def sending(send: str = 'pass', module: str = '') -> str:
+    """A module with the function that sends a request."""
+    return f"""
+{module}
+
+def make(method, path, body):
+    {send}
+"""
+
+
+UNLUCKY = f'raise ConnectionResetError("password={SENTINEL}")'
+STATED = 'takes a method, a path and a body and returns a status and bytes'
+SENDERS = {
+    'no-module': (None, 4, 'operator_function', 'ModuleNotFoundError'),
+    'import': (sending(module=SECRET), 4, 'operator_function', 'RuntimeError'),
+    'no-function-at-the-name': ('make = 1\n', 4, 'operator_function', STATED),
+    'function-without-arguments': ('def make():\n    pass\n', 4, 'operator_function', STATED),
+    'defect': (sending(SECRET), 4, 'operator_function', 'RuntimeError'),
+    'exit': (sending('raise SystemExit(0)'), 4, 'operator_function', 'SystemExit'),
+    'nothing-returned': (sending(), 4, 'operator_function', STATED),
+    'text-returned': (sending('return 200, "{}"'), 4, 'operator_function', STATED),
+    'no-answer': (sending(UNLUCKY), 3, 'storage', 'gave no answer: ConnectionResetError'),
+    'refusal': (sending(f'return 401, b"password={SENTINEL}"'), 3, 'storage', '401'),
+}
+
+
+@pytest.mark.parametrize(('body', 'exit_code', 'code', 'said'), SENDERS.values(), ids=SENDERS)
+def test_a_request_that_fails_is_told_without_the_message_of_the_function(  # noqa: PLR0913, PLR0917
+    site: Site, tsi: Tsi, body: str | None, exit_code: int, code: str, said: str
+) -> None:
+    name = f'{site.package}.absent:make' if body is None else site.function('search', body)
+    store = f'kind = "opensearch"\nprefix = "terms"\nsend = "{name}"'
+
+    run = tsi('list', site.deployment(store=store, provider=None))
+
+    message = run.failed(exit_code, code)
+    assert said in message + run.err
     assert SENTINEL not in run.out + run.err
 
 

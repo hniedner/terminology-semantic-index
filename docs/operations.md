@@ -127,6 +127,12 @@ delete it when no build is running.
 `IndexStorageError` with `database is locked`. Repeat it later. In WAL mode searches do not wait for
 a writer.
 
+## Remove a collection
+
+Stop everything that builds, activates or searches first. Then delete the file, the schema in PostgreSQL, or in OpenSearch
+the indexes `<prefix>-catalog` and `<prefix>-<build id>`. A step that is still running could otherwise write its list of builds into a
+collection that was created anew. Reads of such builds fail, because their rows are gone.
+
 ## SQLite version
 
 The version belongs to the Python that runs the package, not to the package:

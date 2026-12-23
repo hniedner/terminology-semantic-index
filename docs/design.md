@@ -86,17 +86,17 @@ memory for each version, so manifests and reports are read only after a change.
 
 ### How each store keeps them
 
-Based on the official documentation, read on 22 December 2026. "Test" marks what the documentation
-does not settle; the conformance suite must show it on a running service.
+Based on the official documentation, read on 22 December 2026, and for OpenSearch on
+[measurements](https://github.com/hniedner/terminology-semantic-index/issues/56) on 2.19.0, 2.19.9 and 3.10.1.
 
 | Needs | SQLite | PostgreSQL | OpenSearch |
 | --- | --- | --- | --- |
 | Replace the catalog on a condition | One row in a write transaction | One row, `UPDATE ... WHERE version = %s`; the first one under an advisory lock on the name of the schema | One document with [`if_seq_no` and `if_primary_term`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); the first one with `op_type=create` |
-| Read the latest catalog | New transaction | New transaction; a server in recovery is refused, because a replica can lag | [Get by id](https://docs.opensearch.org/latest/api-reference/document-apis/get-documents/), which does not wait for a refresh. Test: from every node |
-| Make rows visible and final | Commit | Commit | [Refresh](https://docs.opensearch.org/latest/api-reference/index-apis/refresh/). With [segment replication](https://docs.opensearch.org/latest/tuning-your-cluster/availability-and-recovery/segment-replication/index/) replicas can lag, so 1.0.0 supports document replication only. Order: merge into one segment, refresh, count. Test |
-| Remove a build | Delete in one transaction | Drop the tables of the build. This waits for the reads that already began | Delete the indexes of the build |
+| Read the latest catalog | New transaction | New transaction; a server in recovery is refused, because a replica can lag | [Get by id](https://docs.opensearch.org/latest/api-reference/document-apis/get-documents/), which does not wait for a refresh, from the primary shard. Shown between two nodes |
+| Make rows visible and final | Commit | Commit | [Refresh](https://docs.opensearch.org/latest/api-reference/index-apis/refresh/). With [segment replication](https://docs.opensearch.org/latest/tuning-your-cluster/availability-and-recovery/segment-replication/index/) replicas can lag, so 1.0.0 supports document replication only. Order: refresh, count, store the totals, block writes, refresh |
+| Remove a build | Delete in one transaction | Drop the tables of the build. This waits for the reads that already began | Delete the index of the build |
 | Refuse a write to a removed build | The row of the build is gone; read in the transaction of the write | The row of the build is gone; read and locked in the transaction of the write | Write through an alias of the build with [`require_alias`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); without it, OpenSearch creates a missing index |
-| Stable pages | Unique order | [Unique `ORDER BY`](https://www.postgresql.org/docs/current/queries-limit.html) | One primary shard for each build and the build id as `preference`. Test: same scores from every copy, also with an approximate index |
+| Stable pages | Unique order | [Unique `ORDER BY`](https://www.postgresql.org/docs/current/queries-limit.html) | One primary shard for each build, documents that never change, and the name of the index as `preference`. The scores of two copies were equal to the last bit |
 
 - An OpenSearch alias switch is [atomic](https://docs.opensearch.org/latest/api-reference/alias/aliases-api/),
   but an alias cannot hold states, reports and kept builds. So the catalog names the active build.
@@ -156,7 +156,12 @@ It also states its `ranking` identity and its `window`: the number of records th
 "all" means exact search. A store with a window of N takes the N best records by words and the N best by vector,
 and returns all fields of these records with both scores. The best 1,000 vectors can belong to far fewer records, so
 it must group in the database or ask for more. Records with equal scores at the edge of the window are taken in
-their order, so that pages stay the same. Test for OpenSearch.
+their order, so that pages stay the same.
+
+A filter costs a window nothing. It is applied before the best records are chosen, and every vector that passes is
+compared, so the best N by vector are exact however far the filter's records are from the query. An approximate index that
+is walked before the filter is applied loses records there. What a window can miss is only a record that is among the best N
+neither by words nor by vector.
 
 **The total is exact.** OpenSearch counts distinct values only
 [approximately](https://docs.opensearch.org/latest/aggregations/metric/cardinality/). Its store therefore also
@@ -628,7 +633,7 @@ create, because that can need more rights.
   psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Time
   limits, such as `lock_timeout` for a removal, are settings of the connection.
 - **Repeated statements:** psycopg 3 prepares a statement that one connection repeats, so with a pool PostgreSQL could take
-  one plan for all values, which made some searches up to twice as slow. Each read of a build therefore asks for plans
+  one plan for all values, which made some searches slower. Each read of a build therefore asks for plans
   for its own values (`plan_cache_mode`), until the end of its transaction.
 - **Rights:** a reader needs `USAGE` on the schema and `SELECT` on its tables, which `ALTER DEFAULT PRIVILEGES` can
   grant for the tables of later builds. Builds are made and removed by the role that owns the tables.
@@ -663,6 +668,60 @@ create, because that can need more rights.
 `write` stores about 2,100 fields in one second, so 900,000 take 7 minutes, without the time to embed them.
 
 So the search is exact and has no window.
+
+## OpenSearch format 1
+
+`OpenSearchStore(send, prefix)` keeps a collection in indexes whose names begin with the prefix. It needs OpenSearch
+2.19.0 or later with the k-NN plugin, which the usual distribution has. Amazon OpenSearch Service has not been tested yet.
+
+| Index | Documents |
+| --- | --- |
+| `<prefix>-catalog` | One: `version`, `document`, `format`. Each version is a new random UUID |
+| `<prefix>-<build>` | For each field its words, the hash of its name, its vector and the attributes of the record. For each record its payload and its texts, and all words and names of its fields for the exact total. For each call of `write` how many records and fields it brings. At the end the totals |
+
+Each index has an alias `<index>-write`. Every write goes through it and requires it, so a write never makes an index.
+
+- **Requests:** `send(method, path, body)` sends one HTTP request and returns the status and the body of the answer.
+  - The path begins with `/`, and path and query are ASCII. The body is JSON in bytes or `None`. The function
+    always sets `Content-Type: application/json`, also for `_bulk`, and may compress the body.
+  - It returns every answer, also 404, and raises an `OSError` if there is none. The store reports that as `IndexStorageError`
+    with the type of the error only, because its text can hold an address with a password.
+  - Address, credentials, TLS, signature, time limits and the repetition of a request without an answer belong to it. A
+    request may be repeated soon after: a document has the same id each time and one that is there stays, and an index and the catalog
+    say which call made them. A creation that arrives after the build was removed leaves an empty index that no catalog names.
+- **Rights** in the terms of OpenSearch's security plugin. On 2.19.0 and 3.10.1 these were enough, and without any of those on the
+  indexes a step failed. No request holds a wildcard.
+
+  | Role | On the cluster | On `<prefix>-*` |
+  | --- | --- | --- |
+  | Reader | `cluster:monitor/main`, `indices:data/read/mget` | `indices:data/read/search`, `indices:data/read/get`, `indices:data/read/mget*`, `indices:admin/mappings/get` |
+  | Builder, in addition | `indices:data/write/bulk` | `indices:admin/create`, `indices:admin/aliases`, `indices:admin/delete`, `indices:admin/refresh*`, `indices:admin/block/add*`, `indices:monitor/settings/get`, `indices:data/write/index`, `indices:data/write/bulk*` |
+- **Refused** when the collection is created: a server that does not call itself OpenSearch, as in its compatibility
+  mode; an older version; and one without the k-NN plugin. Refused at the start of each build, before a record is stored: a server without
+  inline scripts in Painless or without expensive queries (`search.allow_expensive_queries`), and one that copies indexes by segment
+  replication, as the OR1, OR2, OM2 and OI2 instances of Amazon do. Amazon OpenSearch Serverless is not supported.
+- **Index templates** of an operator can set replicas and other things. The store sets what decides documents and scores itself: the shards,
+  the way of replication, BM25 and that no pipeline runs.
+- **Replicas** are not set, so the default of the cluster or an index template decides. A replica that is missing at the end of a
+  build is made from the primary shard later.
+- **One primary shard** holds a build, because the weight of a word is counted for each shard. OpenSearch advises at most some tens of
+  gigabytes for a shard. NCIt has about 3 GB of vectors.
+- **Too much to do:** a server with a full queue refuses single documents of a request, or all of it. The store sends those again, five times
+  in 31 seconds, and then raises `IndexStorageError` with the code `store_overloaded`. A full disk has the same status, and is told
+  at once as `cluster_block_exception`. One request has at most 5 MiB, unless one document is
+  larger.
+- **A write** first stores how many records and fields follow. `finish` compares these numbers with the documents that a search finds,
+  stores the totals and blocks further writes. If a write fails before its numbers are stored, the server does not know of it. The
+  handle remembers it and does not finish the build, but another handle cannot know.
+- **Damage.** `counts` finds lost records, fields, vectors, words and names by their numbers, and `candidates` a record that lost
+  some of its fields. A search that misses a shard, or that the server stopped, raises.
+- **Search** compares every vector that passes the filter, in a script of the store with 64-bit numbers. The function of the
+  plugin is faster, but on 3.10.1 it gave scores that differed by up to 2e-7 while the server warmed up, and so could move a
+  record to another page. A similarity comes back with an error of about 1e-7, or that part of a dot product above 1. Records that
+  are closer to each other than that count as equal and are ordered by key and source.
+- **Window:** 1,000 records by words and 1,000 by vector. The first 1,000 records of a search can be paged.
+- **Long texts:** names and values of attributes are stored as SHA-256 beside the text, because OpenSearch indexes no value of more
+  than 32,766 bytes.
 
 ## Outside 1.0.0
 
