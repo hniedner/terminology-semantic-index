@@ -306,6 +306,31 @@ query vector with another number of dimensions. A build that stores no revision 
 `index_model_revision_unknown` once. To change the model, build again, or `rebuild` with an index that has the new
 provider, and activate the result.
 
+## Vectors for other programs
+
+Embedding a terminology takes long, so another program can take the vectors of a build instead of making them again:
+
+- **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
+  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end.
+- **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, whose files appear all at once:
+
+| File | Holds |
+| --- | --- |
+| `vectors.npy` | Row i is the vector of line i in the other file: 32-bit little-endian numbers in NumPy's file format |
+| `texts.jsonl` | One line of JSON for each vector, in the order of key and source: `key`, `source`, `kind` and `text` |
+| `manifest.json` | `format`, `rows`, `dimensions`, `numbers`, `similarity`, `normalised`, `profile` (the digest of the profile), `sha256` of the two files, and the `manifest` of the build with the model, its revision, the text policies and the releases |
+
+- **Read it** with `numpy.load(path, mmap_mode='r', allow_pickle=False)`, which does not load all of it and runs no code out of the file. Compare
+  the digests first.
+- **Text:** a line holds the text as the model was given it. A text that a record repeats has one line, unless a later kind has a use that
+  the first copy does not have, such as the search for words; then it has a line for each kind that is embedded.
+- **Length:** if the similarity of the model is `cosine`, every vector has the length 1 and `normalised` is `true`, whatever the store. A vector of
+  zeros stays one. For `dot` the vectors are as the model gave them. Two stores agree to the precision of 32-bit numbers, not to the last bit.
+- **Use them only with the same model:** a query, or a text of the other program, needs the model, revision and parameters that the manifest names.
+- **Size:** 930,000 vectors of 768 numbers take 2.9 GB. If the process is killed, a hidden folder `.<name>-...` beside the target stays and can be deleted.
+
+It needs NumPy, but not the model.
+
 ## Where a store can live
 
 **SQLite:** a local file system of the host or container. On AWS that is EBS, instance store
