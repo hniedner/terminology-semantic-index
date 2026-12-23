@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import UTC
+from datetime import datetime
 from typing import TYPE_CHECKING
+from typing import override
 
 import pytest
 
@@ -41,6 +44,7 @@ from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import Profile
+from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import Filter
@@ -48,9 +52,11 @@ from terminology_semantic_index.store import Layout
 from terminology_semantic_index.store import RecordId
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from pathlib import Path
 
     from terminology_semantic_index.catalog import BuildState
+    from terminology_semantic_index.store import RecordRow
 
 LEFT = 'ab' * 16
 STARTED = Manifest(
@@ -426,3 +432,187 @@ def test_a_sample_update_that_meets_another_activation_raises_and_disappears() -
 
     assert set(listed(other)) == set(database.builds) == {base.build_id, competing}
     assert read(store).active == competing
+
+
+def test_a_build_says_when_it_started_in_utc_and_a_rebuild_has_its_own_start() -> None:
+    index = opened(MemoryStore(Database('first')))
+    before = datetime.now(UTC).replace(microsecond=0)
+
+    first = built(index)
+    second = index.rebuild(first.build_id)
+
+    moments = [datetime.fromisoformat(one.started_at) for one in (first, second)]
+    assert [moment.utcoffset() for moment in moments] == [UTC.utcoffset(None)] * 2
+    assert before <= moments[0] <= moments[1] <= datetime.now(UTC)
+
+
+def test_a_rebuild_of_a_production_build_is_a_production_build_that_needs_its_own_evaluation() -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    original = built(index, kind='production').build_id
+    admit(database, original)
+
+    rebuilt = index.rebuild(original)
+
+    assert rebuilt.kind == 'production'
+    with pytest.raises(IndexEvaluationError):
+        _ = index.activate(rebuilt.build_id)
+    assert index.get_active_manifest() is None
+
+
+@pytest.mark.parametrize(
+    'release',
+    [SourceRelease(f'{SOURCE}\0', VERSION), SourceRelease(SOURCE, 'a\0b'), SourceRelease(SOURCE, '\ud800')],
+    ids=['NUL in the source', 'NUL in the version', 'surrogate in the version'],
+)
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+def test_a_release_that_no_store_can_hold_is_refused_before_anything_is_embedded(
+    operation: str, release: SourceRelease
+) -> None:
+    database = Database('first')
+    model = Model()
+    index = opened(MemoryStore(database), model)
+
+    with pytest.raises(IndexBuildError, match='NUL character or a lone surrogate'):
+        _ = getattr(index, operation)([record('C1', 'alpha')], (release,), PROFILE)
+
+    assert (model.calls, database.catalog, database.builds) == (0, None, {})
+
+
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+def test_a_record_that_cannot_be_indexed_is_refused_before_the_model_is_asked_for_its_batch(operation: str) -> None:
+    database = Database('first')
+    model = Model()
+    index = opened(MemoryStore(database), model)
+    supplied = [record('C1', 'alpha'), replace(record('C2', 'beta'), payload={'n': float('nan')})]
+
+    with pytest.raises(IndexBuildError, match="Record 'C2' has a payload that is not JSON"):
+        _ = getattr(index, operation)(supplied, (RELEASE,), PROFILE)
+
+    assert (model.calls, database.builds) == (0, {})
+
+
+def test_a_sample_update_without_records_is_refused_and_keeps_the_sample() -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    base = served(index)
+    before = database.catalog
+
+    with pytest.raises(IndexBuildError, match='No records were provided'):
+        _ = upsert(index, [])
+
+    assert database.catalog == before and list(database.builds) == [base.build_id]
+
+
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+def test_what_a_dead_builder_of_another_source_left_does_not_block_a_build(operation: str) -> None:
+    database = Database('first')
+    store = MemoryStore(database)
+    _ = store.replace_catalog(catalog.encode(catalog.start(catalog.Catalog(), STARTED)), None)
+    store.create(LEFT, Layout(attributes=('status',), dimensions=128, similarity='cosine'))
+    index = opened(store)
+    profile = replace(PROFILE, policies={'other-source': TextPolicy(name='p')})
+
+    manifest = getattr(index, operation)([record('C1', 'alpha')], (SourceRelease('other-source', '1'),), profile)
+
+    assert list(listed(index)) == list(database.builds) == [manifest.build_id]
+
+
+DETAILED = Profile(
+    kinds=(*KINDS, TextKind(name='code', embedded=False, words=False, exact=True)),
+    policies={'one': TextPolicy(name='p'), 'two': TextPolicy(name='p')},
+    attributes=('status', 'semantic_type'),
+)
+RELEASES = (SourceRelease('one', '1'), SourceRelease('two', '2'))
+
+
+def detailed(key: str, source: str, name: str) -> SourceRecord:
+    return SourceRecord(
+        key,
+        (('code', f'{key} code'), ('synonym', f'{name} twin'), ('name', name), ('synonym', 'Other')),
+        payload={'z': 'é\u2028\n', 'a': [None, 1.5, {'b': True}], 'from': source},
+        source=source,
+        attributes={'semantic_type': ('y', 'x'), 'status': ('live',)},
+    )
+
+
+def held_rows(store: SqliteStore, build: str) -> list[RecordRow]:
+    return list(store.scan(build))
+
+
+def test_a_rebuild_keeps_the_payload_bytes_texts_and_attributes_of_every_record(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    index = opened(store)
+    supplied = [detailed('C1', 'one', 'alpha'), detailed('C1', 'two', 'beta'), detailed('C2', 'one', 'gamma')]
+    first = built(index, supplied, RELEASES, DETAILED).build_id
+
+    second = index.rebuild(first).build_id
+
+    assert held_rows(store, second) == held_rows(store, first)
+    assert len(held_rows(store, second)) == 3
+    for query in ('alpha', 'C1 code'):
+        assert index.search_build(second, query).hits == index.search_build(first, query).hits
+
+
+def test_a_sample_update_replaces_by_source_and_key_and_keeps_every_other_record(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    index = opened(store)
+    supplied = [detailed('C1', 'one', 'alpha'), detailed('C1', 'two', 'beta'), detailed('C2', 'one', 'gamma')]
+    first = index.upsert_records(supplied, RELEASES, DETAILED).build_id
+    before = held_rows(store, first)
+
+    second = index.upsert_records([detailed('C1', 'one', 'delta')], RELEASES, DETAILED).build_id
+
+    after = held_rows(store, second)
+    assert [(row.id.key, row.id.source) for row in after] == [('C1', 'one'), ('C1', 'two'), ('C2', 'one')]
+    assert after[1:] == before[1:]
+    assert [field.text for field in after[0].fields] == ['delta', 'delta twin', 'Other', 'C1 code']
+
+
+@pytest.mark.parametrize('operation', ['rebuild', 'upsert_records'])
+def test_the_records_of_a_build_that_has_lost_one_are_not_copied(operation: str) -> None:
+    database = Database('first')
+    base = served(opened(MemoryStore(database))).build_id
+    database.lose_record(base, RecordId('C4', SOURCE))
+    model = Model()
+    index = opened(MemoryStore(database), model)
+    before = database.catalog
+
+    with pytest.raises(IndexStorageError, match=f'Build {base} has lost rows'):
+        _ = index.rebuild(base) if operation == 'rebuild' else upsert(index, [record('C9', 'nine')])
+
+    assert (model.calls, database.catalog, list(database.builds)) == (0, before, [base])
+
+
+class RemovedAfterScan(MemoryStore):
+    """A scan that reads the whole snapshot, as a database does, while someone removes the build."""
+
+    def __init__(self, database: Database, removal: Callable[[], None]) -> None:
+        super().__init__(database)
+        self.removal: Callable[[], None] = removal
+
+    @override
+    def scan(self, build_id: str) -> Generator[RecordRow]:
+        rows = list(super().scan(build_id))
+        self.removal()
+        yield from rows
+
+
+@pytest.mark.parametrize('operation', ['rebuild', 'upsert_records'])
+def test_a_copy_of_a_build_that_is_removed_while_it_is_read_is_refused(operation: str) -> None:
+    database = Database('first')
+    other = opened(MemoryStore(database))
+    base = served(other).build_id
+    model = Model()
+
+    def supersede() -> None:
+        for _ in range(2):
+            _ = served(other)
+
+    index = opened(RemovedAfterScan(database, supersede), model)
+
+    with pytest.raises(IndexStateError, match=f'Build {base} was removed while it was read'):
+        _ = index.rebuild(base) if operation == 'rebuild' else upsert(index, [record('C9', 'nine')])
+
+    assert model.calls == 0
+    assert base not in listed(other) and len(listed(other)) == 2

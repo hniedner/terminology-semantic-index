@@ -74,6 +74,14 @@ def test_the_constructors_keep_their_details(error: Exception, details: dict[str
     assert error.details == details
 
 
+def test_a_storage_error_has_a_public_message_without_the_location() -> None:
+    error = errors.IndexStorageError('disk gone', location='/srv/secret/index.sqlite3')
+
+    assert str(error) == 'disk gone (/srv/secret/index.sqlite3)'
+    assert error.public_message == 'Index storage is unavailable.'
+    assert str(errors.IndexStorageError('no file is known')) == 'no file is known'
+
+
 def test_one_error_can_carry_a_more_precise_code() -> None:
     switched_off = errors.IndexCapabilityError('m', code='switched_off')
 
