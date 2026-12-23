@@ -608,8 +608,7 @@ create, because that can need more rights.
   counts at most 256 times in one field.
 
 **Measured** in a container with 2 GB of memory on a busy laptop, for 200,000 records with 900,000 fields and vectors of
-768 dimensions. The tables take 4.2 GB, so not all of them fit into memory. `words` and `finish` were measured
-before `words` took its answer in pieces and `finish` counted the rows. Medians in seconds:
+768 dimensions. The tables take 4.2 GB, so not all of them fit into memory. Medians in seconds:
 
 | Operation | PostgreSQL 15, pgvector 0.8.0 | PostgreSQL 19, pgvector 1.0.0 |
 | --- | --- | --- |
@@ -617,11 +616,11 @@ before `words` took its answer in pieces and `finish` counted the rows. Medians 
 | `candidates` with a word that a third of the fields holds | 3.8 | 2.8 |
 | `candidates` with a filter that 9 of 10 records pass | 2.4 | 1.4 |
 | `candidates` with a filter that 1 of 130 records passes | 0.06 | 0.05 |
-| `words` that few fields hold | 0.03 | 0.03 |
-| `words` with a word that a third of the fields holds | 1.9 | 1.7 |
-| `words` with 64 words | 3.3 | 3.0 |
+| `words` that few fields hold | 0.01 | 0.01 |
+| `words` with a word that a third of the fields holds | 1.4 | 1.4 |
+| `words` with 64 words, which 4 of 10 fields hold | 1.7 | 1.7 |
 | `total` | 0.01 to 0.5 | 0.01 to 0.2 |
-| `finish` | 6.4 | 5.8 |
+| `finish` | 6.6 | 5.0 |
 
 `write` stores about 2,100 fields in one second, so 900,000 take 7 minutes, without the time to embed them.
 
