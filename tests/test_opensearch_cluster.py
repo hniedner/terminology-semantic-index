@@ -8,6 +8,7 @@ Requests of the store go to the nodes in turn.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 import itertools
@@ -15,6 +16,7 @@ import os
 from pathlib import Path
 import random
 import re
+import time
 from typing import Any
 from typing import override
 from urllib.parse import quote
@@ -25,6 +27,8 @@ import pytest
 import opensearch_client
 from opensearch_subject import Answer
 from opensearch_subject import Server
+from store_contract import ALIGNED
+from store_contract import ALL
 from store_contract import BUILD
 from store_contract import CHECKS
 from store_contract import OTHER_BUILD
@@ -34,11 +38,11 @@ from store_contract import Subject
 from store_contract import built
 from store_contract import cell
 from store_contract import collection
-from store_contract import hits
 from store_contract import layout
+from store_contract import pack
 from store_contract import record
 from store_contract import table
-from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.opensearch_requests import RefusedRequestError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 
 VARIABLE = 'TSI_TEST_OPENSEARCH_CLUSTER'
@@ -82,6 +86,7 @@ def roles() -> None:
         ('tsi-reader', reader[0], reader[1]),
         ('tsi-builder', reader[0] + more[0], reader[1] + more[1]),
     ):
+        # Wider than the page says, which is `<prefix>-*`: each test has a prefix of its own.
         allowed = {'index_patterns': ['tsi-test-*'], 'allowed_actions': on_indexes}
         security = '/_plugins/_security/api'
         role = {'cluster_permissions': on_cluster, 'index_permissions': [allowed]}
@@ -135,16 +140,18 @@ def test_a_reader_changes_nothing(change: str, made: Cluster) -> None:
     writing.create(OTHER_BUILD, layout())
     before = writing.read_catalog(), made.indexes(prefix), table(writing, ['alpha'])
     reading = OpenSearchStore(cluster('tsi-reader').send, prefix)
+    version = reading.catalog_version()
     changes: dict[str, Any] = {
-        'replace_catalog': lambda: reading.replace_catalog('{}', reading.catalog_version()),
+        'replace_catalog': lambda: reading.replace_catalog('{}', version),
         'create': lambda: reading.create('0' * 31 + '3', layout()),
         'write': lambda: reading.write(OTHER_BUILD, SAMPLE),
         'finish': lambda: reading.finish(OTHER_BUILD),
         'remove': lambda: reading.remove(BUILD),
     }
 
-    with pytest.raises(IndexStorageError):
+    with pytest.raises(RefusedRequestError) as caught:
         changes[change]()
+    assert caught.value.status == 403
 
     assert (writing.read_catalog(), made.indexes(prefix), table(writing, ['alpha'])) == before
     writing.finish(OTHER_BUILD)
@@ -165,9 +172,9 @@ class Copies:
         assert not health['timed_out'], health
         return self.made.ask('GET', f'/_cat/shards/{self.index}?format=json&h=prirep,id,state')
 
-    def answers(self) -> dict[str, tuple[object, ...]]:
-        """What each copy gives for some searches, by the node that holds it. Scores are compared to the last bit."""
-        found: dict[str, tuple[object, ...]] = {}
+    def answers(self) -> dict[str, list[object]]:
+        """What each copy gives for some searches, by the node that holds it: to the last bit, and in its own order."""
+        found: dict[str, list[object]] = {}
         for node in [copy['id'] for copy in self.settled()]:
 
             def ask(method: str, path: str, body: bytes | None, node: str = node) -> Answer:
@@ -177,32 +184,66 @@ class Copies:
                 return self.made.send(method, path, body)
 
             store = OpenSearchStore(ask, self.prefix)
-            words = (['w1'], ['w2', 'w7'], ['w3', 'w5', 'w11', 'w40'])
-            vectors = ((1.0, 0.0, 0.0), (0.3, -0.5, 0.8))
-            found[node] = (
-                *(hits(store, *some) for some in words),
-                *(table(store, some, vector) for some, vector in itertools.product(words, vectors)),
-            )
+            words = (['tied'], ['w1'], ['w2', 'w7'], ['w3', 'w5', 'w11', 'w40'])
+            vectors = (ALIGNED, (0.3, -0.5, 0.8))
+            found[node] = [
+                *(list(store.words(BUILD, some, ALL)) for some in words),
+                *(played(store, some, vector) for some, vector in itertools.product(words, vectors)),
+            ]
         return found
+
+    def make_the_second_again(self) -> None:
+        """Delete a copy with its files and let the server make a new one from the other."""
+        replicas = f'/{self.index}/_settings'
+        _ = self.made.ask('PUT', replicas, {'index': {'number_of_replicas': 0}})
+        deadline = time.monotonic() + 60
+        while len(self.files()) > 1:
+            assert time.monotonic() < deadline, 'the server did not delete the files of the copy'
+        _ = self.made.ask('PUT', replicas, {'index': {'number_of_replicas': 1}})
+        _ = self.settled()
+        copies = self.made.ask('GET', f'/{self.index}/_recovery')[self.index]['shards']
+        [files] = [copy['index']['files'] for copy in copies if not copy['primary']]
+        assert files['recovered'] > 0 and files['reused'] == 0, files
+
+    def files(self) -> list[object]:
+        """The copies on the disks of the nodes, also of one that the index does not have any more."""
+        stores = self.made.ask('GET', f'/{self.index}/_shard_stores?status=green,yellow,red')
+        return stores['indices'][self.index]['shards']['0']['stores']
+
+
+def played(store: OpenSearchStore, words: list[str], vector: Sequence[float]) -> tuple[object, ...]:
+    """The candidates of a search as they come."""
+    found = store.candidates(BUILD, words, pack(vector), ALL)
+    columns = (found.record, found.kind, found.lexical, found.similarity)
+    return (list(found.records), *(column.tobytes() for column in columns))
 
 
 def test_both_copies_of_a_build_give_the_same_records_scores_and_order(made: Cluster) -> None:
-    """A search must not depend on the copy that answers it, also after a copy was lost and made again."""
+    """A search must not depend on the copy that answers it, also after one was lost and made again.
+
+    More records than the window holds have the same words and the same vector, so ties are cut.
+    """
     draw = random.Random(52)  # noqa: S311 - no secret
     copies = Copies(made, made.prefix())
     store = collection(OpenSearchStore(made.send, copies.prefix))
     store.create(BUILD, layout())
     assert len(copies.settled()) == 2
-    for part in range(8):
+    keys = [f'K{number}' for number in range(1200)]
+    draw.shuffle(keys)
+    for part in itertools.batched(keys, 150):
         rows = [
             record(
-                f'K{part}-{one}',
+                key,
+                cell('tied', kind=1),
                 *(
-                    cell(' '.join(f'w{draw.randrange(60)}' for _ in range(draw.randint(1, 9))), vector=vector)
-                    for vector in [[draw.uniform(-1, 1) for _ in range(3)] for _ in range(3)]
+                    cell(
+                        ' '.join(f'w{draw.randrange(60)}' for _ in range(draw.randint(1, 9))),
+                        vector=[draw.uniform(-1, 1) for _ in range(3)],
+                    )
+                    for _ in range(2)
                 ),
             )
-            for one in range(60)
+            for key in part
         ]
         store.write(BUILD, rows)
         _ = made.ask('POST', f'/{copies.index}/_refresh')
@@ -211,6 +252,5 @@ def test_both_copies_of_a_build_give_the_same_records_scores_and_order(made: Clu
     first, second = copies.answers().values()
     assert first == second
 
-    for replicas in (0, 1):
-        _ = made.ask('PUT', f'/{copies.index}/_settings', {'index': {'number_of_replicas': replicas}})
+    copies.make_the_second_again()
     assert list(copies.answers().values()) == [first, first]
