@@ -20,8 +20,8 @@ no stop words. So a query matches the same fields in every store. No operation a
 The engine keeps to these rules, and what a store does otherwise is not defined: the collection exists before a build is
 created; one builder creates, writes and finishes a build, one call after another; a build id is never used again after
 ``remove``; a record is written once and has at least one field with a vector; vectors have the dimensions of the build;
-no single word and no name is an empty text; filters use attributes of the build; and a thread reads an iterator to its
-end or closes it before it calls the store again.
+no single word and no name is an empty text; no text of any kind holds a NUL, which PostgreSQL cannot store; filters use
+attributes of the build; and a thread reads an iterator to its end or closes it before it calls the store again.
 """
 
 from __future__ import annotations

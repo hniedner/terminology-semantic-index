@@ -1,0 +1,200 @@
+"""The exact scan of a SQLite build: every field of every record that passes the filter, as arrays."""
+
+from __future__ import annotations
+
+from array import array
+from collections.abc import Iterator
+from dataclasses import dataclass
+import sys
+from typing import TYPE_CHECKING
+from typing import cast
+
+from .errors import IndexStorageError
+from .ranking import load_numpy
+from .scoring import cosines
+from .scoring import unit_query
+from .store import Candidates
+from .store import RecordId
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+    from collections.abc import Sequence
+    import sqlite3
+
+    import numpy as np
+
+    from .ranking import Array
+
+__all__ = ['NO_SLOT', 'Selection', 'scan']
+
+_ROWS = 256
+# The slot of a field that has no vector.
+NO_SLOT = -1
+_PLAIN = [('record', 'i8'), ('field', 'i8'), ('kind', 'i1')]
+_HIT = [('record', 'i8'), ('field', 'i8'), ('slot', 'i8'), ('score', 'f8')]
+
+
+@dataclass(frozen=True, slots=True)
+class Selection:
+    """The records of a build that pass a filter: a condition on a record ``r`` and the values it needs."""
+
+    conn: sqlite3.Connection
+    build: int
+    condition: str
+    values: Sequence[object]
+
+    def rows(self, query: str) -> sqlite3.Cursor:
+        """The query names the build in its own table with the first value, so that no row of another one is read."""
+        return self.conn.execute(query.format(condition=self.condition), (self.build, *self.values))
+
+
+@dataclass(frozen=True, slots=True)
+class _Places:
+    """Where each row is in the order of the answer, found by its number in the database."""
+
+    numbers: Array[np.int64]
+    order: Array[np.intp]
+
+    def of(self, records: Array[np.int64]) -> Array[np.intp]:
+        numpy = load_numpy()
+        found = numpy.searchsorted(self.numbers, records)
+        found[found == len(self.numbers)] = 0
+        if len(records) and not (len(self.numbers) and numpy.array_equal(self.numbers[found], records)):
+            raise IndexStorageError('The search structures of the build do not match its rows')
+        return self.order[found]
+
+
+@dataclass(frozen=True, slots=True)
+class _Fields:
+    """The embedded fields, then the plain ones.
+
+    The embedded ones of the record at place ``n`` are ``sizes[n]`` entries from ``starts[n]`` on.
+    """
+
+    record: Array[np.int32]
+    kind: Array[np.int8]
+    similarity: Array[np.float32]
+    starts: Array[np.int64]
+    sizes: Array[np.int64]
+
+
+def scan(
+    selection: Selection, query: bytes, similarity: str, hits: Iterable[tuple[int, int, int, float]]
+) -> Candidates:
+    """Compare the query with every vector, and give the fields in ``hits`` their lexical score.
+
+    A hit is the number of the record and of the field, the slot of the field's vector or ``NO_SLOT``, and the score.
+    """
+    numpy = load_numpy()
+    records, places = _records(selection)
+    plain = numpy.fromiter(_plain(selection), dtype=_PLAIN)
+    fields = _compare(selection, places, len(plain), numpy.frombuffer(query, dtype='<f4'), similarity)
+    first = len(fields.record) - len(plain)
+    fields.record[first:] = places.of(plain['record'])
+    fields.kind[first:] = plain['kind']
+    fields.similarity[first:] = numpy.nan
+    return Candidates(
+        records=records,
+        record=fields.record,
+        kind=fields.kind,
+        lexical=_lexical(hits, places, fields, plain['field']),
+        similarity=fields.similarity,
+    )
+
+
+def _records(selection: Selection) -> tuple[list[RecordId], _Places]:
+    numpy = load_numpy()
+    numbers = array('q')
+    records = list[RecordId]()
+    rows = selection.rows(
+        'SELECT r.id, r.key, r.source FROM records r WHERE r.build = ? AND {condition} ORDER BY r.key, r.source'
+    )
+    for number, key, source in cast('Iterable[tuple[int, str, str]]', rows):
+        numbers.append(number)
+        # One text for each source, not one for each record: a large build has very many records.
+        records.append(RecordId(key, sys.intern(source)))
+    listed = numpy.frombuffer(numbers, dtype=numpy.int64)
+    order = numpy.argsort(listed)
+    return records, _Places(listed[order], order)
+
+
+def _whole(numbers: Iterable[int]) -> Array[np.int64]:
+    numpy = load_numpy()
+    return numpy.fromiter(numbers, dtype=numpy.int64)
+
+
+def _plain(selection: Selection) -> Iterable[tuple[int, int, int]]:
+    """The fields without a vector: the number of the record and of the field, and the kind."""
+    rows = selection.rows(
+        'SELECT f.record, f.id, f.kind FROM fields f INDEXED BY fields_plain CROSS JOIN records r ON r.id = f.record '
+        'WHERE f.build = ? AND f.slot IS NULL AND {condition} ORDER BY f.id'
+    )
+    return cast('Iterable[tuple[int, int, int]]', rows)
+
+
+def _compare(selection: Selection, places: _Places, plain: int, query: Array[np.float32], similarity: str) -> _Fields:
+    """Every embedded field, and after them room for the plain ones, so that no array is copied to append them."""
+    numpy = load_numpy()
+    joined = 'FROM vectors v CROSS JOIN records r ON r.id = v.record WHERE v.build = ? AND {condition}'
+    (size,) = cast('tuple[int]', selection.rows(f'SELECT coalesce(sum(length(v.kinds)), 0) {joined}').fetchone())
+    fields = _Fields(
+        record=numpy.empty(size + plain, dtype=numpy.int32),
+        kind=numpy.empty(size + plain, dtype=numpy.int8),
+        similarity=numpy.empty(size + plain, dtype=numpy.float32),
+        starts=numpy.zeros(len(places.numbers), dtype=numpy.int64),
+        sizes=numpy.zeros(len(places.numbers), dtype=numpy.int64),
+    )
+    compared = unit_query(query) if similarity == 'cosine' else query
+    start = 0
+    for numbers, kinds, blobs in _batches(selection.rows(f'SELECT v.record, v.kinds, v.vector {joined}'), len(query)):
+        place = places.of(_whole(numbers))
+        sizes = _whole(map(len, kinds))
+        ends = start + numpy.cumsum(sizes)
+        end = start + int(sizes.sum())
+        fields.starts[place], fields.sizes[place] = ends - sizes, sizes
+        fields.record[start:end] = numpy.repeat(place, sizes)
+        fields.kind[start:end] = numpy.frombuffer(b''.join(kinds), dtype=numpy.int8)
+        fields.similarity[start:end] = _similarities(b''.join(blobs), compared, similarity)
+        start = end
+    if not fields.sizes.all():
+        raise IndexStorageError('A record has lost its vectors')
+    return fields
+
+
+def _similarities(blobs: bytes, query: Array[np.float32], similarity: str) -> Array[np.float32]:
+    if similarity == 'cosine':
+        return cosines(blobs, query)
+    numpy = load_numpy()
+    matrix = numpy.frombuffer(blobs, dtype='<f4').reshape(-1, len(query))
+    if not numpy.isfinite(matrix).all():
+        raise IndexStorageError('Stored vectors contain non-finite values')
+    return matrix @ query
+
+
+def _batches(
+    rows: sqlite3.Cursor, width: int
+) -> Iterator[tuple[tuple[int, ...], tuple[bytes, ...], tuple[bytes, ...]]]:
+    while chunk := cast('list[tuple[int, bytes, bytes]]', rows.fetchmany(_ROWS)):
+        numbers, kinds, blobs = cast(
+            'tuple[tuple[int, ...], tuple[bytes, ...], tuple[bytes, ...]]', tuple(zip(*chunk, strict=True))
+        )
+        if any(len(blob) != len(kind) * width * 4 for kind, blob in zip(kinds, blobs, strict=True)):
+            raise IndexStorageError('Stored vector length does not match the build')
+        yield numbers, kinds, blobs
+
+
+def _lexical(
+    hits: Iterable[tuple[int, int, int, float]], places: _Places, fields: _Fields, plain: Array[np.int64]
+) -> Array[np.float64]:
+    numpy = load_numpy()
+    rows = numpy.fromiter(hits, dtype=_HIT)
+    embedded = rows[rows['slot'] != NO_SLOT]
+    place = places.of(embedded['record'])
+    if not ((embedded['slot'] >= 0) & (embedded['slot'] < fields.sizes[place])).all():
+        raise IndexStorageError('A stored field position does not match the vectors of its record')
+    lexical = numpy.full(len(fields.record), numpy.nan, dtype=numpy.float64)
+    lexical[fields.starts[place] + embedded['slot']] = embedded['score']
+    others = rows[rows['slot'] == NO_SLOT]
+    last = _Places(plain, numpy.arange(len(lexical) - len(plain), len(lexical)))
+    lexical[last.of(others['field'])] = others['score']
+    return lexical

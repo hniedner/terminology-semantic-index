@@ -91,7 +91,7 @@ does not settle; the conformance suite must show it on a running service.
 | Read the latest catalog | New transaction | New transaction on the primary server | [Get by id](https://docs.opensearch.org/latest/api-reference/document-apis/get-documents/), which does not wait for a refresh. Test: from every node |
 | Make rows visible and final | Commit | Commit | [Refresh](https://docs.opensearch.org/latest/api-reference/index-apis/refresh/). With [segment replication](https://docs.opensearch.org/latest/tuning-your-cluster/availability-and-recovery/segment-replication/index/) replicas can lag, so 1.0.0 supports document replication only. Order: merge into one segment, refresh, count. Test |
 | Remove a build | Delete in one transaction | Drop the tables of the build | Delete the indexes of the build |
-| Refuse a write to a removed build | The full-text table of the build is gone | The tables of the build are gone | Write through an alias of the build with [`require_alias`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); without it, OpenSearch creates a missing index |
+| Refuse a write to a removed build | The row of the build is gone; read in the transaction of the write | The tables of the build are gone | Write through an alias of the build with [`require_alias`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); without it, OpenSearch creates a missing index |
 | Stable pages | Unique order | [Unique `ORDER BY`](https://www.postgresql.org/docs/current/queries-limit.html) | One primary shard for each build and the build id as `preference`. Test: same scores from every copy, also with an approximate index |
 
 - An OpenSearch alias switch is [atomic](https://docs.opensearch.org/latest/api-reference/alias/aliases-api/),
@@ -141,8 +141,9 @@ A store implements these operations and nothing else:
 | `total(build, words, name, filter)` | The exact number of records after rule 5 below; without words and name, of those that match the filter |
 | `remove(build)` | Deletes the rows; may be repeated |
 
-The engine prepares what it writes: it normalises exact names, splits texts and queries into words and packs vectors. A
-store indexes exactly the words it gets (rule 10 below).
+The engine refuses a key, source, text or attribute value with a NUL character: PostgreSQL cannot store it, and
+older versions of SQLite cut a value there. The engine prepares what it writes: it normalises exact names, splits
+texts and queries into words and packs vectors. A store indexes exactly the words it gets (rule 10 below).
 
 It also states its `ranking` identity and its `window`: the number of records that can be paged. A window of
 "all" means exact search. A store with a window of N takes the N best records by words and the N best by vector,
@@ -546,12 +547,20 @@ vector_weight = 0.45
 
 | Table | Columns |
 | --- | --- |
-| `catalog` | `version`, `document`; one row |
-| `records` | `id`, `build`, `source`, `key`, `payload`; unique by build, source and key |
-| `fields` | `id`, `record`, `kind`, `position`, `text`, `name`; `name` is the normalised text of an exact kind |
+| `catalog` | `collection`, `version`, `document`; one row. `collection` is a random name from the creation of the file; it is part of every version, so that a version does not come back in a new file |
+| `builds` | `id`, `name`, `dimensions`, `similarity`, `state`, `totals`; `name` is the build id, and `id` its number in this file. The state is `open`, `finished` or, after a failed write, `spoiled`. The totals are the numbers of rows at the end of the build, which `counts` compares |
+| `records` | `id`, `build`, `key`, `source`, `payload`; unique by build, key and source |
+| `fields` | `id`, `build`, `record`, `position`, `kind`, `text`, `searched`, `name`, `slot`; `name` is the normalised text of an exact kind, `slot` the place of the field's vector among those of the record |
 | `vectors` | `record`, `build`, `kinds`, `vector`; all vectors of a record in one value, as today |
-| `attributes` | `build`, `name`, `value`, `record` |
-| `fts_<build>` | One full-text table for each build, as today |
+| `attributes` | `build`, `record`, `name`, `position`, `value` |
+| `fts_<build>` | One full-text table for each build, with the words that the engine made |
+
+**Damage.** `counts` finds rows that a table or an index has lost, also in the tables of the word index. It does not
+find bytes that changed inside a row, such as a letter of a text or a part of the word index: the digest of the file
+that the operations page asks for shows them, and SQLite's `integrity_check`, for the word index in newer versions only.
+
+**Refused files.** A file of something else or of another schema is not written. If another program was killed in the
+middle of a transaction, SQLite first undoes that transaction, as for every reader.
 
 **During development** a store carries a schema number above 1000. Version 1.0.0 supports 7 and refuses higher
 numbers, as every version does today, so no development store is ever read as schema 7.
