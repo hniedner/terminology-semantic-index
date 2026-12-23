@@ -126,24 +126,29 @@ A store implements these operations and nothing else:
 
 | Operation | Contract |
 | --- | --- |
-| `catalog_version`, `read_catalog`, `replace_catalog` | As above; a lost race raises `CatalogConflict`. Reading a missing collection gives nothing, and replacing "nothing" creates it |
-| `create(build, layout)` | Prepares a build for its text kinds, attributes, vector width and similarity |
-| `write(build, rows)` | Adds records with their fields and vectors; raises if the build is gone |
+| `catalog_version`, `read_catalog`, `replace_catalog` | As above; a lost race raises `CatalogConflictError`. Reading a missing collection gives nothing, and replacing "nothing" creates it |
+| `create(build, layout)` | Prepares a build for its attributes, vector width and similarity |
+| `write(build, rows)` | Adds records with their fields, words and vectors; raises if the build is gone or a row was not stored. After an error the build cannot be finished |
 | `finish(build)` | Makes everything visible and creates search structures |
 | `lease(build)` | Held while a build runs; does nothing in a store that cannot tell a dead builder |
 | `is_abandoned(build)` | Yes, no or unknown |
 | `counts(build)` | Records, fields and vectors as a search would find them |
 | `read(build, ids)` | The stored records, without the missing ones |
-| `scan(build)` | Every record with its fields, for a rebuild |
+| `scan(build)` | Every record with its fields in the order of key and source, without words and vectors, for a rebuild |
 | `exact(build, name, filter)` | Records with a field that equals the name, and the kind of that field |
-| `candidates(build, query, filter)` | Arrays, not objects: record, kind, lexical score and similarity of each candidate field |
+| `words(build, words, filter)` | For lexical mode, which needs no NumPy: record, kind and lexical score of the fields that hold a word |
+| `candidates(build, words, vector, filter)` | For vector and hybrid mode, as arrays, not objects: record, kind, lexical score and similarity of every field of the candidate records |
 | `total(build, words, name, filter)` | The exact number of records after rule 5 below; without words and name, of those that match the filter |
 | `remove(build)` | Deletes the rows; may be repeated |
 
+The engine prepares what it writes: it normalises exact names, splits texts and queries into words and packs vectors. A
+store indexes exactly the words it gets (rule 10 below).
+
 It also states its `ranking` identity and its `window`: the number of records that can be paged. A window of
-"all" means exact search. The best 1,000 vectors can belong to far fewer records, so a store with a window of
-N must return the best fields of at least N different records, or of all that match. How it does that, by
-grouping in the database or by asking for more, is its own matter. Test for OpenSearch.
+"all" means exact search. A store with a window of N takes the N best records by words and the N best by vector,
+and returns all fields of these records with both scores. The best 1,000 vectors can belong to far fewer records, so
+it must group in the database or ask for more. Records with equal scores at the edge of the window are taken in
+their order, so that pages stay the same. Test for OpenSearch.
 
 **The total is exact.** OpenSearch counts distinct values only
 [approximately](https://docs.opensearch.org/latest/aggregations/metric/cardinality/). Its store therefore also
@@ -182,10 +187,9 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
 ### Rules for every store
 
 1. A record with an exact field that equals the query, ignoring case and repeated spaces, ranks first with score 1.
-2. A record's score is that of its best candidate field. For an exact store that is its best field. A store with a
-   window can miss a field that is among the best neither by words nor by vector; the pull request of each store measures how
-   much that matters. The kind of that field is reported; on equal scores the kind
-   that comes first in the profile wins.
+2. A record's score is that of its best field. A store with a window can miss a record that is among the best neither
+   by words nor by vector; the pull request of each store measures how much that matters. The kind of the best field
+   is reported; on equal scores the kind that comes first in the profile wins.
 3. Records with equal scores are ordered by exact match, key and source.
 4. A filter removes records before candidates are chosen.
 5. The total is the number of records that match the filter. In lexical mode it is the number of those that also hold
@@ -195,27 +199,41 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
 6. **Similarity** is the plain cosine or dot product, larger for closer texts. A store converts what its database
    returns. In OpenSearch the formula depends on the engine and the kind of query, and pgvector returns a distance or a
    negative product. The conformance suite checks the conversion with known vectors. A
-   zero vector has the similarity 0, as today; a store that cannot hold one keeps the field without a vector, and `counts`
-   reports such fields separately. For a zero query vector every embedded field has the
+   zero vector has the similarity 0, as today; a store that cannot hold one keeps the field without a vector, but
+   still counts it. For a zero query vector every embedded field has the
    similarity 0. A store whose database refuses such a vector does not send it, and returns the first records by key
    and source as the candidates by vector.
-7. In hybrid mode every candidate has both scores. A remote store therefore asks for the best fields by words and the best by
-   vector, and then for the missing score of each. A missing lexical score means that the field holds no word
+7. In hybrid mode every field has both scores. A remote store therefore asks for the best records by words and by
+   vector, and then for all scores of their fields. A missing lexical score means that the field holds no word
    of the query or that its kind is not searched by words, never that it was not computed. A kind that is not
    embedded has no similarity: it adds nothing to the vector part and does not compete in vector mode. Every
    record needs at least one embedded text.
 8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
-   these are all matching fields. Without a filter, today's scores do not change for composed
-   text (rule 10). With a filter, lexical scores
+   these are all matching fields. Without a filter, today's scores do not change for ordinary text;
+   rule 10 names the exceptions. With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page beyond the window is refused.
-10. A word is a run of letters and digits, compared without case and without stemming, as SQLite does
-    today. For this comparison, text and query are first brought to composed characters (NFC); the stored and the
-    embedded text stay as supplied. This finds decomposed text that today is missed. Then a single accent on a Latin letter is
-    ignored; other accents, and letters such as `ø`, `ł` and `ß`, count. The conformance suite holds the exact cases. The engine limits the length of a query. Each store sets its own analyser or text
-    configuration to match and limits the number of words it searches. Databases disagree about single
-    characters, so the conformance suite asks the running store which characters split a word, as the SQLite tests
-    do today.
+10. **Words are made by the engine, not by the database.** Databases disagree about single characters: the word index of
+    SQLite, for example, splits at letters that are newer than Unicode 6.1. So the engine splits texts and queries with
+    one analyser, and a store compares the words it gets by code point. It splits nothing, folds nothing, and knows no
+    stems and no stop words. The conformance suite checks this for every character that a word can hold.
+    - A word is a run of letters and digits, compared without case and without stemming, as today. Two forms of one
+      letter are the same: the two small sigmas, or the micro sign and the Greek mu.
+    - Text and query are first brought to composed characters (NFC). The stored and the embedded text stay as supplied.
+    - A single accent on a Latin letter is ignored. So is an accent that is a character of its own and has no composed
+      letter. Other accents, and letters such as `ø`, `ł` and `ß`, count.
+    - Compared with today, no two characters that are equal in a search become different. More are equal, for example
+      Georgian letters with and without case. Texts change only if they hold accents typed as characters of their own,
+      private characters, characters newer than Unicode 6.1, or one of the few letters that NFC takes apart, for example
+      in Bengali and Hebrew.
+    - A run of more than 255 characters is left out, because PostgreSQL refuses a word of more than 2,046 bytes and
+      OpenSearch one of more than 32,766. The build report counts what was left out. The text is still stored and embedded.
+    - The engine limits the length of a query and passes at most 64 words, all of which are searched.
+    - Which characters are letters depends on the Unicode version of Python. A letter that is newer than that version
+      separates words. This is not part of the ranking identity, because every new Python version would then stop a
+      production build from being served. Whoever has texts in such new scripts builds and serves with one Python version.
+    - 1.0.0 has this one analyser. It has a name and a version in the ranking identity, so that another one, for example for
+      scripts without spaces, can be added without a change in any store.
 
 ### What belongs to a store
 
@@ -223,16 +241,17 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
   [ranking functions](https://www.postgresql.org/docs/current/textsearch-controls.html) use no information about
   the whole collection, so a common word counts as much as a rare one. The PostgreSQL store decides its formula
   by measurement.
-- **Approximate search:** optional, never the default. It changes results and needs its own evaluation.
+- **Approximate search:** optional, never the default. It changes results and needs its own evaluation. An
+  index of [pgvector](https://github.com/pgvector/pgvector) takes at most 2,000 dimensions for `vector` and 4,000 for
+  `halfvec`; exact search takes up to 16,000.
 
 So scores of two stores are not comparable, and evaluation floors are not portable.
 
 ### Identity of a ranking
 
-The identity holds the ranking version of the store, the analyser or text configuration, the weights, the number
-of candidates, the parameters of an approximate index and, for a remote store, the major version of the
-service. An upgrade to another major version can change scores or the splitting of words, so it needs a new
-evaluation. Minor versions are not included, because each of them would stop production builds from
+The identity holds the ranking version of the store, the analyser of the engine, the weights, the number of
+candidates, the parameters of an approximate index and, for a remote store, the major version of the service. An
+upgrade to another major version can change scores, so it needs a new evaluation. Minor versions are not included, because each of them would stop production builds from
 being served; the conformance suite runs on the lowest and the newest supported version instead. The SQLite
 version is not included for the same reason.
 
@@ -455,8 +474,8 @@ sample update keeps the earlier of the two times, or none if one is missing.
 
 ## Command for operators
 
-`terminology-semantic-index <step> deployment.toml` runs one step. `python -P -m terminology_semantic_index` does the
-same where the command is not on the path; without `-P`, Python itself adds the current directory to the import
+`tsi <step> deployment.toml` runs one step, such as `tsi build deployment.toml`.
+`python -P -m terminology_semantic_index` does the same where the command is not on the path; without `-P`, Python itself adds the current directory to the import
 path. The command contains no rules: each step is one call of the public API; `build`, `sample` and `evaluate` first
 read their files or pages with it. It uses only the standard library; vector
 search and an evaluation need NumPy.
@@ -539,7 +558,7 @@ numbers, as every version does today, so no development store is ever read as sc
 
 A store with schema 6 or lower is not migrated. It is refused with its schema number and the advice to build
 again from the source, and it is never opened for writing. The recorded scores of the original code stay as
-expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter, for composed text.
+expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter, for ordinary text (rule 10).
 
 ## Outside 1.0.0
 
