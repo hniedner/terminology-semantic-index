@@ -486,7 +486,9 @@ def decode(document: str) -> Catalog:
 def _catalog(value: object) -> Catalog:
     version = read_number(read_object(value).get('format'))
     if version != FORMAT:
-        raise IndexCompatibilityError(f'The catalog has format {version}; this version of the package reads {FORMAT}')
+        raise IndexCompatibilityError(
+            f'The catalog has format {version}; this version of the package reads {FORMAT}', code='unsupported_format'
+        )
     _, builds, active = read_values(value, 'format', 'builds', 'active')
     catalog = Catalog(
         builds={key: _build(key, build) for key, build in read_object(builds).items()},

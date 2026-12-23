@@ -86,7 +86,7 @@ class Statements:
         return None if found is None else tuple(found)
 
 
-def _is_from_driver(error: BaseException) -> bool:
+def is_from_driver(error: BaseException) -> bool:
     """Whether a DB-API driver reports a failure. Its classes have these names in every driver."""
     return any(base.__name__ in {'DatabaseError', 'InterfaceError'} or _is_base(base) for base in type(error).__mro__)
 
@@ -119,7 +119,7 @@ class _StorageErrors(AbstractContextManager[None]):
     def __exit__(
         self, _kind: type[BaseException] | None, error: BaseException | None, _trace: TracebackType | None
     ) -> None:
-        if error is None or not _is_from_driver(error):
+        if error is None or not is_from_driver(error):
             return
         reason = f' - {_reason(error)}' if self._quoted else ''
         # Not the cause, which would show the same in every traceback.

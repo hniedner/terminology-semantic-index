@@ -226,6 +226,7 @@ def _address(table: Mapping[str, object], name: str) -> str:
 def _is_safe(address: str) -> bool:
     try:
         parts = urlsplit(address)
+        _ = parts.port  # a wrong one raises
         return parts.scheme == 'https' and bool(parts.hostname) and '@' not in parts.netloc and '#' not in address
     except ValueError:
         return False

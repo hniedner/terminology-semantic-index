@@ -484,7 +484,7 @@ def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
 
 def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: BuildKind) -> Manifest:
     for release in releases:
-        _require_release(release)
+        require_release(release)
     return Manifest(
         build_id=uuid4().hex,
         kind=kind,
@@ -494,7 +494,8 @@ def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: Bui
     )
 
 
-def _require_release(release: SourceRelease) -> None:
+def require_release(release: SourceRelease) -> None:
+    """Refuse a release that no build can have."""
     if not release.source.strip() or not release.version.strip():
         raise IndexBuildError('A release needs a source and a version')
     if not is_storable(release.source + release.version):

@@ -52,6 +52,7 @@ GOOD_WHEEL = {
     f'{INFO}/WHEEL': b'',
     f'{INFO}/RECORD': b'',
     f'{INFO}/licenses/LICENSE': git('show', 'HEAD:LICENSE'),
+    f'{INFO}/entry_points.txt': b'[console_scripts]\ntsi = terminology_semantic_index.command:main\n',
 }
 
 
@@ -129,7 +130,8 @@ def test_an_earlier_duplicate_member_still_fails(tmp_path: Path, capsys: pytest.
     [
         (INIT, f'{INIT} is not src/{INIT} as committed'),
         (f'{INFO}/licenses/LICENSE', f'{INFO}/licenses/LICENSE is not LICENSE as committed'),
-        (f'{INFO}/entry_points.txt', f'{INFO}/entry_points.txt is not a file a wheel of this project holds'),
+        (f'{INFO}/entry_points.txt', f'{INFO}/entry_points.txt does not hold exactly the scripts of pyproject.toml'),
+        (f'{INFO}/other.txt', f'{INFO}/other.txt is not a file a wheel of this project holds'),
         ('tests/__init__.py', f'tests/__init__.py is outside {NAME}/ and {INFO}/'),
     ],
 )
@@ -139,7 +141,7 @@ def test_bad_wheel_member_fails(member: str, finding: str, tmp_path: Path, capsy
     assert capsys.readouterr().err == f'wheel: {finding}\n'
 
 
-@pytest.mark.parametrize('member', [INIT, f'{INFO}/licenses/LICENSE'])
+@pytest.mark.parametrize('member', [INIT, f'{INFO}/licenses/LICENSE', f'{INFO}/entry_points.txt'])
 def test_missing_wheel_members_fail(member: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     build(tmp_path, wheel=[(name, contents) for name, contents in GOOD_WHEEL.items() if name != member])
     assert check_dist.main(['dist', str(tmp_path)]) == 1

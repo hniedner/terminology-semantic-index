@@ -35,7 +35,8 @@ Not released yet. The [design for 1.0.0](docs/design.md) says what the first rel
 | Part | State |
 | --- | --- |
 | Builds, evaluation, activation, rollback, search | In place on SQLite and PostgreSQL |
-| Source configurations, the command `tsi`, OpenSearch | Planned for 1.0.0 |
+| [Source files](docs/index.md#source-files), the command [`tsi`](docs/command.md) | In place |
+| OpenSearch | Planned for 1.0.0 |
 
 ## Develop
 

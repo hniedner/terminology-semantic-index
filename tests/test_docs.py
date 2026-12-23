@@ -44,7 +44,8 @@ def test_pages_build_uses_the_same_address_as_the_distribution_and_a_real_overvi
 
     assert site['site_url'] == config['project']['urls']['Documentation']
     assert site['site_dir'] == 'site'
-    assert site['nav'] == [{'Overview': 'index.md'}, {'Operations': 'operations.md'}, {'Adoption': 'adopting.md'}]
+    pages = {'Overview': 'index.md', 'Command': 'command.md', 'Operations': 'operations.md', 'Adoption': 'adopting.md'}
+    assert site['nav'] == [{name: page} for name, page in pages.items()]
     assert (ROOT / site['docs_dir'] / 'index.md').is_file()
 
 

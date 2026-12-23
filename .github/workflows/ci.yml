@@ -253,6 +253,7 @@ jobs:
           assert 'site-packages' in where.parts, where
           assert {item.metadata['Name'] for item in distributions()} == {'terminology-semantic-index'}
           EOF
+          own/bin/tsi --help
       - name: Reproduce the recorded word search without NumPy
         working-directory: ${{ runner.temp }}
         run: |

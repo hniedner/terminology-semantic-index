@@ -124,6 +124,8 @@ with Path('colours.jsonl').open('rb') as lines:
 
 ## Builds
 
+An operator can do all of this with the command [`tsi`](command.md).
+
 | Operation | What it does |
 | --- | --- |
 | `build` | Embeds and stores records as a new build. It is complete, but not active. One that fails is discarded |
