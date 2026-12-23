@@ -317,9 +317,10 @@ def difference(
 ) -> dict[str, object]:
     """How much more ``one`` finds than ``other``: two reports of ``compare`` with the same questions on two builds.
 
-    So two models, stores or profiles are compared. The numbers are the difference in MRR@10 over the questions that
-    both measured in this part, with a 95 % interval; ``left_out`` counts those that only one of
-    them measured. ``chosen`` stands for the ranking that a report has chosen.
+    So two models or stores are compared. The numbers are the difference in MRR@10 over the questions that both measured
+    in this part, with a 95 % interval. ``left_out`` counts those that only one of them measured: with two profiles they
+    can be many, and then the difference says little. ``chosen`` stands for the ranking that a report has chosen.
+
     ``IndexEvaluationError`` if the reports have other questions, or did not score this part or ranking.
     """
     if one['set'] != other['set']:

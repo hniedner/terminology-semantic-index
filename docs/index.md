@@ -237,7 +237,7 @@ these questions are no longer new. A question belongs to a half by its expected 
 aside is a look at it too: `part='chosen_on'` keeps it for later. `left_out` counts the questions that only one report measured. For two profiles
 this number can be large, and then the difference says little: a question that equals a name under one of them is `exact` there, and drops out.
 
-**Before you start:** a few hundred questions are needed before an interval says much. A run asks the store once or twice for each question and keeps
+**Before you start:** a few hundred questions are needed before an interval says much. A run searches the store for each question and keeps
 nothing until its end, so try it with a few questions first.
 
 ## Search
