@@ -12,9 +12,10 @@ jobs:
       fail-fast: false
       matrix:
         part: [one]
+        version: ['2.19.0', '3.10.1']
     services:
       opensearch:
-        image: docker.io/opensearchproject/opensearch:3.10.1
+        image: docker.io/opensearchproject/opensearch:${{ matrix.version }}
         env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms3g -Xmx3g }
         ports: ['9200:9200']
         options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
@@ -35,5 +36,10 @@ jobs:
           M="uv run --frozen --with mutmut==3.10.0 mutmut"
           N='terminology_semantic_index.opensearch_requests.x__parsed__mutmut_'
           date; $M run --max-children 4 "$N*" > run.txt 2>&1; date; tr '\r' '\n' < run.txt | grep -E "x__parsed|passed|failed" | tail -20
-          cd mutants && for i in 1 2 3; do MUTANT_UNDER_TEST="${N}17" uv run --frozen pytest -q -x --tb=short -p no:randomly tests/test_opensearch_requests.py tests/test_opensearch_store.py tests/test_index_opensearch.py 2>&1 | tail -40 | cut -c1-300; done
+          cd mutants && for i in 1 2 3; do MUTANT_UNDER_TEST="${N}17" uv run --frozen --with mutmut==3.10.0 python -m pytest -q -x --tb=short -p no:randomly tests/test_opensearch_requests.py tests/test_opensearch_store.py tests/test_index_opensearch.py 2>&1 | tail -40 | cut -c1-300; done
           curl -s 'localhost:9200/_cat/indices?h=index' | wc -l; curl -s 'localhost:9200/_cluster/stats?filter_path=indices.count,indices.shards.total'; docker ps -q | head -1 | xargs docker logs 2>&1 | grep -E "WARN|ERROR" | tail -5 | cut -c1-300
+      - name: Expensive queries
+        run: |
+          curl -s -X PUT localhost:9200/e -H 'Content-Type: application/json' -d '{"mappings":{"properties":{"vector":{"type":"knn_vector","dimension":1}}}}'
+          curl -s -X PUT localhost:9200/_cluster/settings -H 'Content-Type: application/json' -d '{"persistent":{"search.allow_expensive_queries":false}}'; echo
+          curl -s -w ' STATUS %{http_code}' -X POST 'localhost:9200/e/_search?allow_partial_search_results=false' -H 'Content-Type: application/json' -d '{"query":{"script_score":{"query":{"match_all":{}},"script":{"source":"1.0"}}}}'; echo
