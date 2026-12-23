@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from dataclasses import asdict
 from dataclasses import dataclass
+from dataclasses import field
 from dataclasses import replace
 from itertools import batched
 from itertools import chain
+from itertools import compress
 from itertools import islice
 from typing import TYPE_CHECKING
+from typing import cast
 
 from .catalog import Counts
 from .catalog import Embedding
+from .catalog import Shortened
 from .embeddings import SIMILARITIES
+from .entries import embedded_kinds
 from .entries import embedded_texts
 from .entries import store_row
 from .errors import IndexBuildError
@@ -47,6 +54,13 @@ def require_known_similarity(provider: EmbeddingProvider) -> None:
         )
 
 
+def _require_limit(provider: EmbeddingProvider) -> None:
+    """Before anything is embedded, because the catalog would refuse another type only at the end of the build."""
+    limit = cast('object', provider.longest_input)
+    if limit is not None and not isinstance(limit, str):
+        raise IndexCompatibilityError(f'longest_input of the provider must be a text or None, not {limit!r}')
+
+
 def embedding_of(provider: EmbeddingProvider, dimensions: int) -> Embedding:
     """The identity of the provider's model, with the width that its vectors have."""
     return Embedding(
@@ -61,14 +75,28 @@ def embedding_of(provider: EmbeddingProvider, dimensions: int) -> Embedding:
 def require_same_model(provider: EmbeddingProvider, build_id: str, stored: Embedding) -> str | None:
     """Refuse a model other than that of the build, and give its revision. A build can have an unknown revision."""
     runtime = embedding_of(provider, stored.dimensions)
-    if replace(runtime, revision=stored.revision) != stored:
-        raise IndexCompatibilityError(f'Build {build_id} was embedded with another model than that of the provider')
+    differs = _differences(stored, runtime)
+    if differs.keys() - {'revision'}:
+        named = ', '.join(f'{name} {one["build"]!r} and not {one["provider"]!r}' for name, one in differs.items())
+        raise IndexCompatibilityError(
+            f'Build {build_id} was embedded with another model than that of the provider: {named}',
+            build_id=build_id,
+            differs=differs,
+        )
     if stored.revision not in {None, runtime.revision}:
         raise IndexModelRevisionError(
             f'Build {build_id} was embedded with revision {stored.revision} of the model, '
-            f'and the provider has {runtime.revision or "one that it does not know"}'
+            f'and the provider has {runtime.revision or "one that it does not know"}',
+            build_id=build_id,
+            differs=differs,
         )
     return runtime.revision
+
+
+def _differences(stored: Embedding, runtime: Embedding) -> dict[str, dict[str, object]]:
+    """What the model of a build and that of the provider do not have in common."""
+    ours, theirs = asdict(stored), asdict(runtime)
+    return {name: {'build': ours[name], 'provider': theirs[name]} for name in ours if ours[name] != theirs[name]}
 
 
 def without_repeated_keys(entries: Iterable[Entry]) -> Generator[Entry]:
@@ -89,24 +117,47 @@ class _Writer:
     manifest: Manifest
     embedding: Embedding | None = None
     records: int = 0
-    fields: int = 0
     vectors: int = 0
     words_left_out: int = 0
+    # The kinds of all texts.
+    texts: Counter[int] = field(default_factory=Counter[int])
+    # The kinds of the texts that the model shortened, or None once the provider could not say it.
+    shortened: Counter[int] | None = field(default_factory=Counter[int])
 
     def add(self, batch: Sequence[Entry]) -> None:
         texts = [embedded_texts(entry, self.manifest.profile) for entry in batch]
-        vectors = _embed(self.provider, list(chain.from_iterable(texts)))
+        _require_limit(self.provider)
+        flat = list(chain.from_iterable(texts))
+        vectors = _embed(self.provider, flat)
+        self._count_shortened(batch, _asked(self.provider, flat))
         self._begin(embedding_of(self.provider, len(vectors[0])))
         packed = iter([vector_bytes(vector) for vector in vectors])
         rows = [self._row(entry, list(islice(packed, len(own)))) for entry, own in zip(batch, texts, strict=True)]
         self.collection.store.write(self.manifest.build_id, rows)
         self.records += len(rows)
-        self.fields += sum(len(row.fields) for row in rows)
         self.vectors += len(vectors)
+
+    def _count_shortened(self, batch: Iterable[Entry], answers: Sequence[bool] | None) -> None:
+        if answers is None:
+            self.shortened = None
+        if answers is not None and self.shortened is not None:
+            kinds = chain.from_iterable(embedded_kinds(entry, self.manifest.profile) for entry in batch)
+            self.shortened.update(compress(kinds, answers))
+
+    def _all_shortened(self) -> Shortened | None:
+        if self.shortened is None:
+            return None
+        kinds = {
+            kind.name: self.shortened[number]
+            for number, kind in enumerate(self.manifest.profile.kinds)
+            if kind.embedded
+        }
+        return Shortened(limit=self.provider.longest_input, kinds=kinds)
 
     def _row(self, entry: Entry, vectors: Sequence[bytes]) -> RecordRow:
         row, left_out = store_row(entry, self.manifest.profile, vectors)
         self.words_left_out += left_out
+        self.texts.update(one.kind for one in row.fields)
         return row
 
     def _begin(self, embedding: Embedding) -> None:
@@ -120,9 +171,11 @@ class _Writer:
     def finished(self) -> Manifest:
         return replace(
             self.manifest,
-            counts=Counts(records=self.records, fields=self.fields, vectors=self.vectors),
+            counts=Counts(records=self.records, fields=self.texts.total(), vectors=self.vectors),
             embedding=self.embedding,
             words_left_out=self.words_left_out,
+            texts={kind.name: self.texts[number] for number, kind in enumerate(self.manifest.profile.kinds)},
+            shortened=self._all_shortened(),
         )
 
 
@@ -141,7 +194,33 @@ def write_build(
     collection.store.finish(manifest.build_id)
     finished = writer.finished()
     collection.require_rows(finished)
+    _tell_shortened(collection, finished)
+    _tell_empty(collection, finished)
     return finished
+
+
+def _tell_shortened(collection: Collection, finished: Manifest) -> None:
+    if finished.shortened is not None and any(finished.shortened.kinds.values()):
+        collection.notify('index_texts_shortened', {'build_id': finished.build_id, **asdict(finished.shortened)})
+
+
+def _tell_empty(collection: Collection, finished: Manifest) -> None:
+    """A kind without any text can be a wrong path in a source file."""
+    without = [name for name, number in (finished.texts or {}).items() if not number]
+    if without:
+        collection.notify('index_kinds_without_texts', {'build_id': finished.build_id, 'kinds': without})
+
+
+def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:
+    """Which of the texts the model shortened, if the provider can say it."""
+    answers = provider.shortened(texts)
+    if answers is None:
+        return None
+    if len(answers) != len(texts):
+        raise IndexCompatibilityError(
+            'Embedding provider answered for an unexpected number of texts whether they are shortened'
+        )
+    return [bool(answer) for answer in answers]
 
 
 def _create(collection: Collection, manifest: Manifest, embedding: Embedding) -> None:

@@ -6,6 +6,7 @@ import json
 from reprlib import Repr
 from typing import TYPE_CHECKING
 from typing import NamedTuple
+from typing import cast
 
 from .errors import IndexBuildError
 from .store import LONGEST_ID
@@ -26,7 +27,7 @@ if TYPE_CHECKING:
     from .profile import Profile
     from .profile import TextKind
 
-__all__ = ['Entry', 'embedded_texts', 'prepare', 'store_row']
+__all__ = ['Entry', 'embedded_kinds', 'embedded_texts', 'prepare', 'store_row']
 
 # A key in a message: whole, or without its middle, because a wrong one can be a whole document.
 _shown = Repr(maxstring=200).repr
@@ -63,9 +64,21 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
 
 def _payload(record: SourceRecord) -> str:
     try:
-        return json.dumps(record.payload, allow_nan=False)
+        text = json.dumps(record.payload, allow_nan=False)
+        is_kept = _has_text_keys(record.payload)
     except (TypeError, ValueError, RecursionError) as error:
         raise _refused(record, 'has a payload that is not JSON') from error
+    if not is_kept:
+        raise _refused(record, 'has a payload with a key that is no text')
+    return text
+
+
+def _has_text_keys(value: object) -> bool:
+    """``json`` writes the key 1 as ``'1'``, so the payload would not come back as it was."""
+    if isinstance(value, dict):
+        members = cast('dict[object, object]', value)
+        return all(isinstance(key, str) for key in members) and all(map(_has_text_keys, members.values()))
+    return not isinstance(value, list | tuple) or all(map(_has_text_keys, cast('Sequence[object]', value)))
 
 
 def _refused(record: SourceRecord, reason: str) -> IndexBuildError:
@@ -152,6 +165,11 @@ def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, ...
 def embedded_texts(entry: Entry, profile: Profile) -> list[str]:
     """The texts of the entry that need a vector, in their order."""
     return [text for number, text in entry.texts if profile.kinds[number].embedded]
+
+
+def embedded_kinds(entry: Entry, profile: Profile) -> list[int]:
+    """The positions of the kinds of ``embedded_texts``."""
+    return [number for number, _ in entry.texts if profile.kinds[number].embedded]
 
 
 def store_row(entry: Entry, profile: Profile, vectors: Sequence[bytes]) -> tuple[RecordRow, int]:

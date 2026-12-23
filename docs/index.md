@@ -37,7 +37,7 @@ records = [
 ]
 
 index = SemanticIndex(SqliteStore(Path('colours.sqlite3')), HashingEmbeddingProvider())
-build = index.build(records, [SourceRelease('colours', '2026-01')], profile)
+build = index.build(records, [SourceRelease('colours', '2026-01')], profile, kind='sample')
 index.activate(build.build_id)
 
 page = index.search_page('colour of grass', limit=1, mode='lexical')
@@ -63,13 +63,13 @@ A **profile** says what a build indexes:
 A build stores its profile, so searches need none, and a changed profile affects only new builds.
 
 A **record** is a `SourceRecord` with a key, its texts as pairs of kind and text, attributes with one or more values each,
-and a payload that comes back unchanged with every hit.
+and a payload that comes back with every hit. It is stored as JSON: a tuple comes back as a list, and everything else unchanged.
 
 - With several sources in one build, each record names its `source`. The same key in two sources is two records.
 - Blank texts are dropped. A text that a record repeats is stored once, under the first of its kinds; a later kind keeps
   a copy only if it has a use that no stored copy has.
 - Refused with `IndexBuildError`: a record twice, an unknown kind, attribute or source, a missing required text, a second
-  text of a single kind, no text that is embedded, a payload that is not JSON, a NUL character or half a surrogate
+  text of a single kind, no text that is embedded, a payload that is not JSON or has a key that is no text, a NUL character or half a surrogate
   pair in a key, a text or a value, and a key that has more than 2,048 bytes in UTF-8 together with its source.
 
 `reconcile_pages` turns pages of a source into records and gives them only after all pages fit to one release.
@@ -103,13 +103,18 @@ status = "state"
 source = load_source(Path('colours.toml'))
 release = SourceRelease('colours', '2026-01')
 with Path('colours.jsonl').open('rb') as lines:
-    build = index.build(source.read_lines(lines, release), [release], profile_of([source]))
+    build = index.build(source.read_lines(lines, release), [release], profile_of([source]), kind='sample')
 ```
 
 - **Paths** are keys joined by dots. One of them can be followed by `[]` for every entry of a list, or by `[key=text]` for the
   entries that have this text there. What is absent, null or blank gives no text; a value of another type is refused, also where a text is compared.
+  So a wrong path gives a kind without texts and no error. The manifest of a build has in `texts` how many texts it holds of each kind, and the index
+  reports `index_kinds_without_texts` with the names of the empty ones. A text that repeats one of an earlier kind is not counted again unless
+  the build keeps a copy of it.
 - **Optional keys:** `key_pattern` is a regular expression for the whole key. `[must_equal]` has the paths `source` and
   `release`, whose values must be those of the build.
+- **Records in memory** take the same way, so that the paths and the digest of the profile stay those of the file:
+  `source.read_lines((json.dumps(one).encode() for one in concepts), release)`.
 - **Pages over HTTPS** need `[pages]` with `address`, `size`, `total` and `records`, and to ask for the newest release `[release]`
   with `address`, `version` and `date`. `{release}`, `{offset}` and `{size}` are filled in. An address has no user name, password or fragment.
   `{release}` in the address or `release` in `[must_equal]` is needed, because only one of them shows a release that
@@ -140,7 +145,7 @@ An operator can do all of this with the command [`tsi`](command.md).
 **An activation deletes every complete build that it does not keep**, also one that was never activated and one that waits for its
 evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one.
 
-A build is a `sample` or for `production`. A production build needs an [evaluation](#evaluation) that it passed with the ranking
+A build is for `production`, unless you call it a `sample` with `kind='sample'`. A production build needs an [evaluation](#evaluation) that it passed with the ranking
 in use. A sample needs none, so it never takes the place of a production build: `activate` and `upsert_records` refuse it, and
 a rollback from a production build does not go to a sample. Keep samples in a collection of their own.
 
@@ -232,10 +237,11 @@ with one file and confirm with another.
 - **`shared_words` and `other_words`** split the questions: do all their words occur in one text of an expected record? Questions that were
   made from the texts of a terminology favour the words.
 - **`window`** names the limit of a store such as OpenSearch. All rankings are then made from the records inside of it.
+- **`shortened`** repeats the number of the manifest: a model that cuts many texts starts with a disadvantage.
 - **`answers`** holds the rank of each question. A question has only the answers that your file names, so the numbers are too low if other
   records are right too.
 
-**Two models or stores:** make a build with each, compare both with the same file, and give the two reports to
+**Two models or stores:** a file of questions is bound to no model, so it also measures a sample or a model that has no evaluation set yet. Make a build with each, compare both with the same file, and give the two reports to
 `difference` from `terminology_semantic_index.comparison`. It returns the difference with its interval. Choosing between them on the half that was set
 aside is a look at it too: `part='chosen_on'` keeps it for later. `left_out` counts the questions that only one report measured. For two profiles
 this number can be large, and then the difference says little: a question that equals a name under one of them is `exact` there, and drops out.
@@ -252,7 +258,9 @@ nothing until its end, so try it with a few questions first.
 - **Condition:** a `Filter` with values of which a record needs one (`any_of`) and values that it must not have (`none_of`), for
   each attribute.
 - **Pin:** `Pin(build_id=...)` keeps the next pages on the build of the first one. `Pin(releases={'source': 'version'})` asks for
-  a release that is still kept. If the build is gone, the search raises instead of answering from another one.
+  a release that is still kept. An earlier build that is kept for a rollback answers both, so that pages which a user has begun do
+  not break off. An application that accepts only the active build searches without a pin and compares the `manifest` of the page with
+  the build that it expects. If the build is gone, the search raises instead of answering from another one.
 - **`get_record_snapshot`** gives one record. **`verify_active`** checks the build that serves without computing a vector, for
   a readiness probe, and names the modes that can be served.
 - **Order:** exact matches come first, then the score, then key and source. The same query on the same build gives the same
@@ -299,12 +307,55 @@ provider's identity with every build and compares it:
   instruction for queries. A change of it is a change of `revision`, so it needs a new build and
   a new calibration.
 
+**Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
+found by meaning. The package neither cuts nor refuses such a text. A provider that can tell overrides two things:
+
+- **`shortened(texts)`** returns for each text whether the model takes only a part of it. A build asks with exactly the texts that it embeds.
+- **`longest_input`** names the limit in your words, such as `512 tokens`.
+
+```python
+class Encoder(EmbeddingProvider):
+    longest_input = '512 tokens'
+
+    def shortened(self, texts):
+        return [len(self.tokenizer.encode(text)) > 512 for text in texts]
+```
+
+The manifest then says for each embedded kind how many texts were shortened: `{"limit": "512 tokens", "kinds": {"name": 0, "definition": 41}}`. Many shortened names
+are a reason for another model; a few long definitions may not matter. `shortened` is `null` if the provider cannot tell, which does not mean 0. If a text was
+shortened, the index reports `index_texts_shortened` at the end of the build. Queries are not counted, although a model shortens a long one too.
+
 The index changes no vector. A model that needs vectors of the length 1 for `dot` has to give such vectors.
 
 A search with another name, model, similarity or revision than the build's is refused in every mode, and so is a
 query vector with another number of dimensions. A build that stores no revision is served, and the index reports
 `index_model_revision_unknown` once. To change the model, build again, or `rebuild` with an index that has the new
 provider, and activate the result.
+
+## Vectors for other programs
+
+Embedding a terminology takes long, so another program can take the vectors of a build instead of making them again:
+
+- **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
+  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end.
+- **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, whose files appear all at once:
+
+| File | Holds |
+| --- | --- |
+| `vectors.npy` | Row i is the vector of line i in the other file: 32-bit little-endian numbers in NumPy's file format |
+| `texts.jsonl` | One line of JSON for each vector, in the order of key and source: `key`, `source`, `kind` and `text` |
+| `manifest.json` | `format`, `rows`, `dimensions`, `numbers`, `similarity`, `normalised`, `profile` (the digest of the profile), `sha256` of the two files, and the `manifest` of the build with the model, its revision, the text policies and the releases |
+
+- **Read it** with `numpy.load(path, mmap_mode='r', allow_pickle=False)`, which does not load all of it and runs no code out of the file. Compare
+  the digests first.
+- **Text:** a line holds the text as the model was given it. A text that a record repeats has one line, unless a later kind has a use that
+  the first copy does not have, such as the search for words; then it has a line for each kind that is embedded.
+- **Length:** if the similarity of the model is `cosine`, every vector has the length 1 and `normalised` is `true`, whatever the store. A vector of
+  zeros stays one. For `dot` the vectors are as the model gave them. Two stores agree to the precision of 32-bit numbers, not to the last bit.
+- **Use them only with the same model:** a query, or a text of the other program, needs the model, revision and parameters that the manifest names.
+- **Size:** 930,000 vectors of 768 numbers take 2.9 GB. If the process is killed, a hidden folder `.<name>-...` beside the target stays and can be deleted.
+
+It needs NumPy, but not the model.
 
 ## Where a store can live
 
@@ -356,7 +407,7 @@ data:
 | --- | --- |
 | `IndexQueryError` | The search cannot be answered as it is asked. Also a `ValueError` |
 | `IndexCapabilityError` | Something is missing here: the provider, NumPy, or a newer SQLite |
-| `NoActiveIndexError` | No build is active. Before the first build there is no collection, which is an `IndexStorageError` |
+| `NoActiveIndexError` | No build is active. If there is no collection at this place, such as before the first build, it is an `IndexStorageError` with the code `no_collection`. One that disappears while an index is open has the code `storage` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |
 | `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build. From a comparison: too few questions, or two reports that do not fit together |
@@ -364,12 +415,13 @@ data:
 | `ConfigurationError` | A source file is wrong, or lacks what a step needs. Also a `ValueError` |
 | `IngestError` | A record or a page of a source does not fit. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
-| `IndexStorageError` | The store cannot be used, is locked or is damaged. `location` names it; `public_message` has no path |
+| `StoreLockedError` | Another connection locks the store. An `IndexStorageError`; the same call can succeed when the lock is gone |
+| `IndexStorageError` | The store cannot be used or is damaged. `location` names it; `public_message` has no path |
 
 Other errors are not of this class: those of your provider and of your records arrive unchanged, a wrong value in your code, such
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
-`on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`,
+`on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
 `index_build_unfinished`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
 
 A damaged store is not repaired. Restore it from a copy, or build again from the source.

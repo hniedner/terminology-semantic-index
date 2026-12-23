@@ -15,6 +15,7 @@ from typing import cast
 
 import pytest
 
+from terminology_semantic_index import catalog as catalogs
 from terminology_semantic_index.catalog import Build
 from terminology_semantic_index.catalog import BuildState
 from terminology_semantic_index.catalog import Catalog
@@ -94,6 +95,7 @@ def finished(started: Manifest) -> Manifest:
             provider='hashing', model='hashing-128', revision=None, dimensions=128, similarity='cosine'
         ),
         words_left_out=0,
+        texts={kind.name: number for number, kind in enumerate(started.profile.kinds)},
     )
 
 
@@ -222,6 +224,10 @@ RESULTS: dict[str, Callable[[Manifest], Manifest]] = {
     'counts': lambda begun: replace(begun, counts=finished(begun).counts),
     'embedding': lambda begun: replace(begun, embedding=finished(begun).embedding),
     'words-left-out': lambda begun: replace(begun, words_left_out=0),
+    'texts': lambda begun: replace(begun, texts=finished(begun).texts),
+    'shortened': lambda begun: replace(
+        begun, shortened=catalogs.Shortened(limit=None, kinds={'name': 0, 'synonym': 0})
+    ),
 }
 
 
@@ -315,13 +321,14 @@ def test_complete_repeated_with_the_same_manifest_changes_nothing() -> None:
     assert complete(once, finished(manifest(A))) == once
 
 
-@pytest.mark.parametrize('missing', ['counts', 'embedding', 'words_left_out'])
+@pytest.mark.parametrize('missing', ['counts', 'embedding', 'words_left_out', 'texts'])
 def test_complete_refuses_a_manifest_that_lacks_what_the_build_holds(missing: str) -> None:
     done = finished(manifest(A))
     partial = {
         'counts': replace(done, counts=None),
         'embedding': replace(done, embedding=None),
         'words_left_out': replace(done, words_left_out=None),
+        'texts': replace(done, texts=None),
     }[missing]
 
     with refused(IndexBuildError):
@@ -1263,6 +1270,10 @@ NEW_DAMAGE: dict[str, tuple[Place, object]] = {
     'unknown-similarity': (('embedding', 'similarity'), 'SENTINEL-similarity'),
     'complete-without-words-left-out': (('words_left_out',), None),
     'negative-words-left-out': (('words_left_out',), -1),
+    'complete-without-texts': (('texts',), None),
+    'negative-texts': (('texts', 'name'), -1),
+    'texts-of-an-unknown-kind': (('texts', 'SENTINEL attribute'), 1),
+    'texts-without-a-kind': (('texts',), {'name': 1}),
 }
 
 
@@ -1275,6 +1286,60 @@ def test_a_document_with_a_damaged_profile_or_result_is_refused(path: Place, val
 
 def test_a_document_of_a_building_build_with_words_left_out_is_refused() -> None:
     assert_refused_without_quoting(changed(('builds', bid(0x20), 'manifest', 'words_left_out'), put(0)))
+
+
+SHORTENED: dict[str, object] = {'limit': '512 tokens', 'kinds': {'name': 0, 'synonym': 2}}
+
+
+def with_shortened() -> str:
+    """A complete build with its count of shortened texts, of a profile with a kind that is not embedded."""
+    plain = profile('ncit')
+    begun = replace(manifest(A), profile=replace(plain, kinds=(*plain.kinds, TextKind(name='code', embedded=False))))
+    document = json.loads(encode(complete(start(Catalog(), begun), finished(begun))))
+    document['builds'][A]['manifest']['shortened'] = SHORTENED
+    return json.dumps(document)
+
+
+BAD_SHORTENED: dict[str, object] = {
+    'no-object': 5,
+    'list': [],
+    'no-limit': {'kinds': {'name': 0, 'synonym': 2}},
+    'no-kinds': {'limit': '512 tokens'},
+    'unknown-key': SHORTENED | {'SENTINEL-key': 1},
+    'limit-that-is-a-number': SHORTENED | {'limit': 512},
+    'kinds-that-are-a-list': SHORTENED | {'kinds': [0, 2]},
+    'negative-number': SHORTENED | {'kinds': {'name': -1, 'synonym': 2}},
+    'text-for-a-number': SHORTENED | {'kinds': {'name': 'SENTINEL-count', 'synonym': 2}},
+    'fraction-for-a-number': SHORTENED | {'kinds': {'name': 0.5, 'synonym': 2}},
+    'boolean-for-a-number': SHORTENED | {'kinds': {'name': True, 'synonym': 2}},
+    'null-for-a-number': SHORTENED | {'kinds': {'name': None, 'synonym': 2}},
+    'embedded-kind-missing': SHORTENED | {'kinds': {'synonym': 2}},
+    'kind-not-embedded': SHORTENED | {'kinds': {'name': 0, 'synonym': 2, 'code': 0}},
+    'kind-not-in-the-profile': SHORTENED | {'kinds': {'name': 0, 'synonym': 2, 'SENTINEL-kind': 0}},
+}
+
+
+@pytest.mark.parametrize('value', BAD_SHORTENED.values(), ids=BAD_SHORTENED)
+def test_a_document_with_a_damaged_count_of_shortened_texts_is_refused(value: object) -> None:
+    sound = with_shortened()
+    kept = decode(sound).builds[A].manifest.shortened
+    assert kept is not None and (kept.limit, dict(kept.kinds)) == ('512 tokens', {'name': 0, 'synonym': 2})
+    document = json.loads(sound)
+    document['builds'][A]['manifest']['shortened'] = value
+
+    assert_refused_without_quoting(json.dumps(document), 'SENTINEL-key', 'SENTINEL-count', 'SENTINEL-kind')
+
+
+@pytest.mark.parametrize('build_id', [bid(0x20), E], ids=['building', 'discarded-while-building'])
+def test_a_document_of_a_build_that_was_not_complete_with_a_count_of_shortened_texts_is_refused(
+    build_id: str,
+) -> None:
+    zeros: dict[str, object] = {'limit': None, 'kinds': {'name': 0, 'synonym': 0}}
+    # The same count is sound in a complete build.
+    complete_one = decode(changed(('builds', A, 'manifest', 'shortened'), put(zeros))).builds[A].manifest
+    assert complete_one.shortened is not None
+
+    assert_refused_without_quoting(changed(('builds', build_id, 'manifest', 'shortened'), put(zeros)))
 
 
 @pytest.mark.parametrize('version', [0, 2])

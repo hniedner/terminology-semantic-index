@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import closing
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
@@ -44,6 +46,8 @@ from .evaluation import binding
 from .evaluation import expected_records
 from .evaluation import report_of
 from .evaluation import require_same_binding
+from .exporting import embedded_texts_of
+from .exporting import write_vectors
 from .fusion import MODES
 from .fusion import Ranking
 from .ingest import utc_now
@@ -69,6 +73,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from collections.abc import Mapping
     from collections.abc import Sequence
+    from pathlib import Path
 
     from .catalog import Build
     from .catalog import BuildKind
@@ -77,6 +82,7 @@ if TYPE_CHECKING:
     from .entries import Entry
     from .evaluation_sets import EvaluationSet
     from .evaluation_sets import Questions
+    from .exporting import EmbeddedText
     from .fusion import Mode
     from .ingest import SourceRecord
     from .ingest import SourceRelease
@@ -232,20 +238,25 @@ class SemanticIndex:
         _ = self._read(build, lambda: None)
 
     def _read[Result](self, build: Build, answer: Callable[[], Result]) -> Result:
-        """Read rows of a build that is complete before and after. Otherwise a removal may have left only a part."""
         build_id = build.manifest.build_id
-        try:
+        with self._reading(build):
             if build_id not in self._counted:
                 self._collection.require_rows(build.manifest)
                 self._counted.add(build_id)
-            result = answer()
+            return answer()
+
+    @contextmanager
+    def _reading(self, build: Build) -> Generator[None]:
+        """Read rows of a build that is complete before and after. Otherwise a removal may have left only a part."""
+        build_id = build.manifest.build_id
+        try:
+            yield
         except (BuildGoneError, IndexStorageError) as error:
             self._require_kept(build_id)
             if isinstance(error, BuildGoneError):
                 raise self._collection.damage(f'The store has lost build {build_id}') from error
             raise
         self._require_kept(build_id)
-        return result
 
     def _require_kept(self, build_id: str) -> None:
         build = self._collection.read().builds.get(build_id)
@@ -307,10 +318,11 @@ class SemanticIndex:
         releases: Sequence[SourceRelease],
         profile: Profile,
         *,
-        kind: BuildKind = 'sample',
+        kind: BuildKind = 'production',
     ) -> Manifest:
         """Embed and store the records as a new complete build, which is not active yet.
 
+        A build for production needs an evaluation before it can be activated; ``kind='sample'`` needs none.
         A build that fails or is interrupted is discarded. After an interrupt in the very last moment the list can hold
         it as complete; the next activation removes it, like every other build that is not activated.
         """
@@ -342,10 +354,9 @@ class SemanticIndex:
         return deepcopy(after.builds[manifest.build_id].manifest)
 
     def _stored(self, build: Build) -> Generator[Entry]:
-        """The records of the build, and at the end the check that the build was there all the time."""
-        self._collection.require_rows(build.manifest)
-        yield from stored_entries(self.store, build.manifest)
-        self._require_kept(build.manifest.build_id)
+        with self._reading(build):
+            self._collection.require_rows(build.manifest)
+            yield from stored_entries(self.store, build.manifest)
 
     def upsert_records(
         self, records: Iterable[SourceRecord], releases: Sequence[SourceRelease], profile: Profile
@@ -391,6 +402,26 @@ class SemanticIndex:
         if base.embedding is not None and base.embedding.revision != self._require_provider().revision:
             raise _other_vectors(base.build_id)
         return replace(manifest, releases=_merged(base.releases, manifest.releases))
+
+    def read_vectors(self, build_id: str) -> Generator[EmbeddedText]:
+        """Every embedded text of a complete build with its vector, in the order of key and source, and then as written.
+
+        In a build for the cosine each vector has the length 1, or 0 if the model gave zeros; one for the dot product
+        is as the model gave it. Needs NumPy, but no model. The generator raises at its end if the build was removed or
+        has lost a vector meanwhile, so wait for the end before you rely on what it gave.
+        """
+        _ = load_numpy()
+        build = find_complete(self._collection.read(), build_id)
+        with self._reading(build):
+            self._collection.require_rows(build.manifest)
+            yield from embedded_texts_of(self.store, build.manifest)
+
+    def export_vectors(self, build_id: str, folder: Path) -> Manifest:
+        """Write what ``read_vectors`` gives into a new folder, whose files appear all at once."""
+        manifest = deepcopy(find_complete(self._collection.read(), build_id).manifest)
+        with closing(self.read_vectors(build_id)) as texts:
+            write_vectors(folder, manifest, texts)
+        return manifest
 
     def evaluation_binding(self, build_id: str) -> dict[str, object]:
         """What a set has to name to be valid for this build with the ranking of this index.
