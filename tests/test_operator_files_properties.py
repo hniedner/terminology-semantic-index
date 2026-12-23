@@ -78,7 +78,7 @@ def test_any_deployment_file_is_read_or_refused_and_loads_no_function(document: 
         path = Path(folder) / 'deployment.toml'
         _ = path.write_bytes(_file(document))
         try:
-            deployment = load_deployment(path)
+            deployment = load_deployment(path, lambda _: None)
         except ConfigurationError as error:
             assert str(path) in str(error)
             return
