@@ -1,0 +1,148 @@
+"""Results as JSON, for a service that sends them and a client that reads them."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+import json
+from typing import TYPE_CHECKING
+from typing import Any
+
+import pytest
+
+from index_subject import SOURCE
+from index_subject import admit
+from index_subject import built
+from index_subject import opened
+from index_subject import record
+from index_subject import served
+from memory_store import Database
+from memory_store import MemoryStore
+from terminology_semantic_index.catalog import Manifest
+from terminology_semantic_index.errors import IndexCompatibilityError
+from terminology_semantic_index.results import Hit
+from terminology_semantic_index.results import Page
+from terminology_semantic_index.results import Readiness
+from terminology_semantic_index.results import Record
+from terminology_semantic_index.results import RecordSnapshot
+
+if TYPE_CHECKING:
+    from terminology_semantic_index.engine import SemanticIndex
+
+type Answer = Hit | Manifest | Page | Readiness | Record | RecordSnapshot
+
+ANSWERS: dict[str, Callable[[SemanticIndex], Answer]] = {
+    'manifest': lambda index: index.verify_active().manifest,
+    'readiness': lambda index: index.verify_active(),
+    'record': lambda index: index.get_record_snapshot('C1'),
+    'the-record': lambda index: _one(index.get_record_snapshot('C1').record),
+    'hit': lambda index: index.search_page('alpha').hits[0],
+    'no-record': lambda index: index.get_record_snapshot('C9'),
+    'page': lambda index: index.search_page('alpha'),
+    'empty-page': lambda index: index.search_page(' ', mode='lexical'),
+}
+
+
+def _one(record: Record | None) -> Record:
+    assert record is not None
+    return record
+
+
+def small_index() -> SemanticIndex:
+    index = opened(MemoryStore(Database('m'), window=20))
+    _ = served(index, [record('C1', 'alpha', 'beta'), record('C2', 'gamma')])
+    return index
+
+
+@pytest.mark.parametrize('ask', ANSWERS.values(), ids=ANSWERS)
+def test_an_answer_that_was_sent_as_json_is_equal_when_it_is_read(ask: Callable[[SemanticIndex], Answer]) -> None:
+    answer = ask(small_index())
+
+    sent = json.dumps(answer.to_dict())
+
+    assert type(answer).from_dict(json.loads(sent)) == answer
+    assert answer.to_dict() == json.loads(sent)
+
+
+def _with_news(value: object, *own: str) -> object:
+    """The same document as a later version could send it, with one more field in every object of the package.
+
+    The keys of a payload and of the policies are those of the caller; ``own`` are the names of these objects.
+    """
+    if isinstance(value, list):
+        return [_with_news(part, *own) for part in value]
+    if not isinstance(value, dict):
+        return value
+    newer = {key: part if key == 'payload' else _with_news(part, key) for key, part in value.items()}
+    return newer if 'policies' in own else newer | {'added-later': 1}
+
+
+@pytest.mark.parametrize('ask', ANSWERS.values(), ids=ANSWERS)
+def test_a_client_ignores_the_fields_that_a_later_version_adds(ask: Callable[[SemanticIndex], Answer]) -> None:
+    answer = ask(small_index())
+    newer: Any = _with_news(answer.to_dict())
+    if not isinstance(answer, Hit | Record):
+        manifest = newer if isinstance(answer, Manifest) else newer['manifest']
+        assert manifest['profile']['policies'][SOURCE]['added-later'] == 1
+
+    assert type(answer).from_dict(newer) == answer
+
+
+def _with_payload(hit: dict[str, Any], value: object) -> dict[str, Any]:
+    return hit | {'record': hit['record'] | {'payload': {'value': value}}}
+
+
+WRONG: dict[str, Callable[[dict[str, Any]], object]] = {
+    'nested-too-deeply': lambda _: json.loads('[' * 5000 + ']' * 5000),
+    'no-object': lambda _: ['SENTINEL'],
+    'field-missing': lambda sent: {key: part for key, part in sent.items() if key != 'total'},
+    'wrong-type': lambda sent: sent | {'total': 'SENTINEL'},
+    'wrong-hit': lambda sent: sent | {'hits': [{'record': 'SENTINEL'}]},
+    'wrong-score': lambda sent: sent | {'hits': [sent['hits'][0] | {'score': 'SENTINEL'}]},
+    'endless-score': lambda sent: sent | {'hits': [sent['hits'][0] | {'score': float('inf')}]},
+    'huge-score': lambda sent: sent | {'hits': [sent['hits'][0] | {'score': 10**400}]},
+    'payload-with-nan': lambda sent: sent | {'hits': [_with_payload(sent['hits'][0], float('nan'))]},
+    'payload-that-is-no-json': lambda sent: sent | {'hits': [_with_payload(sent['hits'][0], {'SENTINEL'})]},
+    'wrong-manifest': lambda sent: sent | {'manifest': sent['manifest'] | {'kind': 'SENTINEL'}},
+}
+
+
+@pytest.mark.parametrize('change', WRONG.values(), ids=WRONG)
+def test_a_document_that_is_no_page_is_refused_without_its_text(change: Callable[[dict[str, Any]], object]) -> None:
+    sent = small_index().search_page('alpha').to_dict()
+
+    with pytest.raises(IndexCompatibilityError, match=r'^The document is not a Page of this version$') as refused:
+        _ = Page.from_dict(change(sent))
+
+    assert refused.value.code == 'unreadable_answer'
+    assert refused.value.__cause__ is None and refused.value.__context__ is None
+
+
+def test_a_mode_that_this_version_does_not_have_is_refused() -> None:
+    sent = small_index().verify_active().to_dict()
+
+    with pytest.raises(IndexCompatibilityError, match='Readiness'):
+        _ = Readiness.from_dict(sent | {'modes': ['lexical', 'SENTINEL']})
+
+
+@pytest.mark.parametrize(
+    'answer', [Hit, Manifest, Page, Readiness, Record, RecordSnapshot], ids=lambda answer: answer.__name__
+)
+def test_the_refusal_names_the_answer_that_was_expected(answer: type[Answer]) -> None:
+    with pytest.raises(IndexCompatibilityError, match=rf'is not a {answer.__name__} of this version$'):
+        _ = answer.from_dict({})
+
+
+def test_an_activation_and_the_list_of_builds_are_plain_data_too() -> None:
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    build_id = built(index, [record('C1', 'alpha')], kind='production').build_id
+    admit(database, build_id)
+
+    activation = index.activate(build_id).to_dict()
+    listed = index.list_builds()[0].to_dict()
+
+    assert activation == {'manifest': index.verify_active().manifest.to_dict(), 'pending': []}
+    assert json.loads(json.dumps(listed)) == listed
+    assert (listed['state'], listed['active'], listed['admitted']) == ('complete', True, True)
+    reports: Any = listed['reports']
+    assert [report['passed'] for report in reports.values()] == [True]

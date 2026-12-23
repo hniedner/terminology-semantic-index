@@ -53,7 +53,7 @@ class Floor:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class EvaluationSet:
-    """A set as ``read_set`` gives it.
+    """A set as ``read_set`` gives it. Only that function checks a set completely, so do not make one yourself.
 
     ``releases`` holds for each source the versions that it was measured for, or None for any. ``profile`` is the digest
     of the profile and ``ranking`` the identity of the ranking. ``digest`` is the SHA-256 of the file. A set that is

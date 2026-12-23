@@ -15,6 +15,9 @@ import json
 from typing import Literal
 from typing import cast
 
+from .decoding import EACH
+from .decoding import Answer
+from .decoding import read_answer
 from .decoding import read_choice
 from .decoding import read_flag
 from .decoding import read_json
@@ -47,6 +50,21 @@ type Report = Mapping[str, object]
 
 _STATES: tuple[BuildState, ...] = ('building', 'complete', 'superseded', 'discarded')
 _KINDS: tuple[BuildKind, ...] = ('sample', 'production')
+# The keys of a manifest and of the objects in it.
+KNOWN_OF_MANIFEST: Mapping[str, object] = {
+    'build_id': None,
+    'kind': None,
+    'releases': dict.fromkeys(('source', 'version', 'date', 'retrieved_at')),
+    'started_at': None,
+    'profile': {
+        'kinds': dict.fromkeys(('name', 'required', 'single', 'embedded', 'words', 'exact')),
+        'policies': {EACH: dict.fromkeys(('name', 'digest'))},
+        'attributes': None,
+    },
+    'embedding': dict.fromkeys(('provider', 'model', 'revision', 'dimensions', 'similarity')),
+    'counts': dict.fromkeys(('records', 'fields', 'vectors')),
+    'words_left_out': None,
+}
 # Whether a build in this state has its results; one that is discarded can have been building or complete.
 _FINISHED: dict[BuildState, tuple[bool, ...]] = {
     'building': (False,),
@@ -79,7 +97,7 @@ class Embedding:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class Manifest:
+class Manifest(Answer):
     """What a build was made from.
 
     ``words_left_out`` is the number of words that were too long for the word index. It, ``counts`` and ``embedding``
@@ -94,6 +112,11 @@ class Manifest:
     embedding: Embedding | None = None
     counts: Counts | None = None
     words_left_out: int | None = None
+
+    @classmethod
+    def from_dict(cls, value: object) -> Manifest:
+        """From the data of ``to_dict``, also of a later version that added fields. ``IndexCompatibilityError``."""
+        return read_answer(cls.__name__, read_manifest, KNOWN_OF_MANIFEST, value)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -487,7 +510,7 @@ def _build(key: str, value: object) -> Build:
         value, 'manifest', 'state', 'activation', 'withdrawn', 'latest', 'passing'
     )
     build = Build(
-        manifest=_manifest(manifest),
+        manifest=read_manifest(manifest),
         state=read_choice(state, _STATES),
         activation=read_optional(read_positive, activation),
         withdrawn=read_flag(withdrawn),
@@ -533,7 +556,7 @@ def _reports(build_id: str, value: object) -> dict[str, Report]:
     return dict(reports)
 
 
-def _manifest(value: object) -> Manifest:
+def read_manifest(value: object) -> Manifest:
     build_id, kind, releases, started_at, profile, embedding, counts, words_left_out = read_values(
         value, 'build_id', 'kind', 'releases', 'started_at', 'profile', 'embedding', 'counts', 'words_left_out'
     )

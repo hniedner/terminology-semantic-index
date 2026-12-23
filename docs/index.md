@@ -155,6 +155,9 @@ other purpose.
   a readiness probe, and names the modes that can be served.
 - **Order:** exact matches come first, then the score, then key and source. The same query on the same build gives the same
   pages.
+- **As JSON:** a page, a hit, a record, a snapshot, a readiness and a manifest have `to_dict`, and `from_dict` on their class reads it back, so
+  that a service can send them. A client ignores fields that a later version added. Anything else that does not fit raises
+  `IndexCompatibilityError` with the code `unreadable_answer`. An activation and a build status have only `to_dict`.
 - **Limits:** a query has at most 10,000 characters, and its first 64 words are searched. The time grows with the store and
   with how common the words are. Measured on a laptop with 214,000 records and 909,000 texts in SQLite: 0.2 to 0.3 seconds for
   a search by words, 1.8 for one with 64 words, 1.1 to 1.3 with vectors. A search that runs cannot be cancelled, so a service should
@@ -229,7 +232,7 @@ data:
 | `IndexCapabilityError` | Something is missing here: the provider, NumPy, or a newer SQLite |
 | `NoActiveIndexError` | No build is active. Before the first build there is no collection, which is an `IndexStorageError` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
-| `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, or the file has another schema |
+| `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |
 | `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build |
 | `EvaluationSetError` | The file of an evaluation set is wrong. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
