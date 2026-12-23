@@ -206,6 +206,9 @@ source_modules = [
     "terminology_semantic_index.evaluation_sets",
     "terminology_semantic_index.fusion",
     "terminology_semantic_index.ingest",
+    "terminology_semantic_index.opensearch_requests",
+    "terminology_semantic_index.opensearch_search",
+    "terminology_semantic_index.opensearch_store",
     "terminology_semantic_index.paths",
     "terminology_semantic_index.postgres_connection",
     "terminology_semantic_index.postgres_scan",
@@ -229,6 +232,12 @@ name = "The package imports no PostgreSQL client: the caller supplies the connec
 type = "forbidden"
 source_modules = ["terminology_semantic_index"]
 forbidden_modules = ["asyncpg", "pg8000", "psycopg", "psycopg2"]
+
+[[tool.importlinter.contracts]]
+name = "The package imports no OpenSearch client: the caller supplies the function that sends a request"
+type = "forbidden"
+source_modules = ["terminology_semantic_index"]
+forbidden_modules = ["boto3", "httpx", "opensearchpy", "requests", "urllib3"]
 
 [tool.coverage.run]
 patch = ["subprocess"]
