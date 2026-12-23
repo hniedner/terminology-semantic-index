@@ -7,7 +7,6 @@ import unicodedata
 from hypothesis import assume
 from hypothesis import given
 from hypothesis import strategies as st
-import pytest
 
 from terminology_semantic_index.words import LONGEST_WORD
 from terminology_semantic_index.words import split_words
@@ -31,11 +30,6 @@ TEXTS = st.builds(
 )
 
 
-def _conjoining(letter: str) -> bool:
-    """Whether it is a part of a Korean syllable that NFC joins with the next part."""
-    return '\u1100' <= letter <= '\u11ff'
-
-
 def _paired(letter: str) -> bool:
     """Whether Unicode maps this letter to one capital and that one back to the same small letter.
 
@@ -53,13 +47,11 @@ def test_a_word_has_1_to_255_letters_and_digits(text: str) -> None:
 
 @given(TEXTS)
 def test_splitting_the_words_again_changes_nothing(text: str) -> None:
-    assume(not any(map(_conjoining, text)))  # the known defect below
     words = split_words(text)
 
     assert split_words(' '.join(words)) == words
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason='#66: the accent is dropped after NFC, not before it')
 def test_a_syllable_with_an_ignored_accent_between_its_parts_does_not_split_again() -> None:
     words = split_words('\u1100\u0301\u1161')
 
@@ -82,6 +74,5 @@ def test_capitals_make_no_difference_where_each_letter_has_one(text: str) -> Non
     assert split_words(composed.upper()) == split_words(composed)
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason='#66: NFC knows no accented form of the second epsilon')
 def test_two_forms_of_a_letter_are_the_same_word_with_a_separate_accent_too() -> None:
     assert split_words('\u03f5\u0300') == split_words('\u03b5\u0300')

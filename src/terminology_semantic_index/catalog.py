@@ -373,10 +373,10 @@ def _with(catalog: Catalog, build: Build) -> Catalog:
 
 def encode(catalog: Catalog) -> str:
     """The catalog as JSON. Equal catalogs give equal text, and no text is given that ``decode`` would refuse."""
-    document = json.dumps({'format': FORMAT, **asdict(catalog)}, sort_keys=True)
     try:
+        document = json.dumps({'format': FORMAT, **asdict(catalog)}, sort_keys=True)
         _ = decode(document)
-    except IndexStorageError as error:
+    except (IndexStorageError, RecursionError) as error:
         raise IndexBuildError('The changed catalog contradicts itself and is not stored') from error
     return document
 

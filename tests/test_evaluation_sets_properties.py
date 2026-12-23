@@ -103,7 +103,6 @@ def test_a_file_with_any_bytes_gives_a_set_or_is_refused(
     assert written(judgments) == json.loads(changed.decode())
 
 
-@pytest.mark.xfail(strict=True, raises=RecursionError, reason='#66: load_set does not handle the RecursionError')
 def test_a_file_that_is_nested_too_deep_is_refused(file: Path) -> None:
     _ = file.write_text('[' * 1_000_000, encoding='utf-8')
 

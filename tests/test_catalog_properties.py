@@ -234,7 +234,6 @@ def test_a_pin_is_served_by_a_build_that_holds_it_or_is_refused(catalog: Catalog
     assert pin.releases.items() <= {release.source: release.version for release in build.manifest.releases}.items()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason='#66: encode does not handle the RecursionError')
 def test_a_report_that_is_nested_too_deep_is_refused() -> None:
     nested: Any = None
     for _ in range(2000):
