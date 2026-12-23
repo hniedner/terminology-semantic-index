@@ -4,24 +4,34 @@ on:
     branches: [probe/opensearch]
 permissions:
   contents: read
+env:
+  PYTHONPATH: measure
 jobs:
-  probe:
+  collect:
     runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        version: ['2.19.0', '3.10.1']
-    services:
-      opensearch:
-        image: docker.io/opensearchproject/opensearch:${{ matrix.version }}
-        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g }
-        ports: ['9200:9200']
-        options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
+    timeout-minutes: 60
     steps:
-      - name: Vectors
-        run: |
-          H='Content-Type: application/json'; S=localhost:9200
-          curl -s -X PUT $S/v -H "$H" -d '{"settings":{"index.knn":false,"number_of_replicas":0},"mappings":{"_source":{"includes":["stored"]},"properties":{"r":{"type":"keyword"},"vector":{"type":"knn_vector","dimension":3},"stored":{"type":"object","enabled":false}}}}'; echo
-          curl -s -X PUT "$S/v/_doc/1?refresh=true" -H "$H" -d '{"r":"a","vector":[0.1,-0.25,3e-9],"stored":{"x":1}}'; echo
-          for q in '{"docvalue_fields":["vector"]}' '{"fields":["vector"]}' '{"docvalue_fields":[{"field":"vector","format":"array"}]}' '{"docvalue_fields":[{"field":"vector","format":"binary"}]}' '{"script_fields":{"v":{"script":"doc[\"vector\"].value"}}}' '{"stored_fields":["vector"]}'; do echo "== $q"; curl -s "$S/v/_search?allow_partial_search_results=false" -H "$H" -d "$q" | cut -c1-420; echo; done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          pip install -q uv
+          uv run --frozen python measure/collect.py material
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: material, path: material, retention-days: 14, if-no-files-found: error }
+  embed:
+    needs: collect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      matrix:
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh run download ${{ github.run_id }} -n material -D material
+      - run: |
+          pip install -q uv; lscpu | grep 'Model name'
+          uv run --frozen --with sentence-transformers==6.3.0 --with torch --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match python measure/embed.py material ${{ matrix.part }} vectors
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: 'vectors-${{ matrix.part }}', path: vectors, retention-days: 14, compression-level: 0, if-no-files-found: error }
