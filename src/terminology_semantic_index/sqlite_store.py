@@ -516,7 +516,8 @@ def _require_schema(conn: sqlite3.Connection) -> None:
     if version != SCHEMA_VERSION:
         advice = 'Build the index again from the source' if version < SCHEMA_VERSION else 'Install a newer version'
         raise IndexCompatibilityError(
-            f'The file has schema {version}, and this version of the package reads {SCHEMA_VERSION}. {advice}'
+            f'The file has schema {version}, and this version of the package reads {SCHEMA_VERSION}. {advice}',
+            code='unsupported_format',
         )
 
 

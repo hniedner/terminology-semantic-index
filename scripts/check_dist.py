@@ -21,8 +21,8 @@ the ``.gitignore`` that ``uv build`` writes there) and:
 - every wheel member lies under ``terminology_semantic_index/`` or ``terminology_semantic_index-<version>.dist-info/``;
 - the wheel's package directory holds exactly the files git tracks under ``src/terminology_semantic_index/``, each as
   the commit holds it;
-- the wheel's dist-info holds nothing but ``METADATA``, ``WHEEL``, ``RECORD`` and ``licenses/LICENSE``, the last as
-  the commit holds ``LICENSE``.
+- the wheel's dist-info holds nothing but ``METADATA``, ``WHEEL``, ``RECORD``, ``licenses/LICENSE`` as the commit holds
+  ``LICENSE``, and ``entry_points.txt`` with exactly the commands of the committed ``pyproject.toml``.
 
 The build writes ``PKG-INFO``, ``METADATA``, ``WHEEL`` and ``RECORD`` itself, so git has nothing to compare them
 with: of their content only the fields above are checked. The build writes a requirement in its own spelling, so
@@ -54,6 +54,7 @@ ROOT = Path(__file__).resolve().parent.parent
 NAME = 'terminology_semantic_index'
 PRIVATE = ('local', '.claude', 'CLAUDE.local.md')
 GENERATED = ('METADATA', 'WHEEL', 'RECORD')  # the dist-info files the build writes itself
+ENTRY_POINTS = 'entry_points.txt'
 TWICE = 'appears more than once'
 
 
@@ -88,6 +89,12 @@ def normal(requirement: str) -> str:
     text = requirement.strip()
     name = re.split(r'[^A-Za-z0-9._-]', text, maxsplit=1)[0]
     return canonical(name) + re.sub(r'\s+', '', text.removeprefix(name)).replace('"', "'").lower()
+
+
+def entry_points() -> str:
+    """What the build writes for the commands of the committed pyproject.toml, which an installer makes executable."""
+    scripts = tomllib.loads((committed('pyproject.toml') or b'').decode())['project']['scripts']
+    return '[console_scripts]\n' + ''.join(f'{name} = {function}\n' for name, function in sorted(scripts.items()))
 
 
 def declared(version: str) -> tuple[dict[str, str], dict[str, str]]:
@@ -176,7 +183,7 @@ def check_wheel(path: Path, version: str, tracked: set[str]) -> list[str]:
         for name in dict.fromkeys(names):
             findings += _wheel_member(archive, name, info)
         package = {p.removeprefix('src/') for p in tracked if p.startswith(f'src/{NAME}/')}
-        package.add(info + 'licenses/LICENSE')
+        package |= {info + 'licenses/LICENSE', info + ENTRY_POINTS}
         findings += [f'wheel: {name} is missing' for name in sorted(package - set(names))]
         if info + 'METADATA' in names:
             findings += check_metadata('wheel', archive.read(info + 'METADATA').decode(), version)
@@ -191,6 +198,9 @@ def _wheel_member(archive: zipfile.ZipFile, name: str, info: str) -> list[str]:
         source = f'src/{name}'
     elif name == f'{info}licenses/LICENSE':
         source = 'LICENSE'
+    elif name == info + ENTRY_POINTS:
+        right = archive.read(name).decode() == entry_points()
+        return [] if right else [f'wheel: {name} does not hold exactly the scripts of pyproject.toml']
     elif name.startswith(info):
         generated = name.removeprefix(info) in GENERATED
         return [] if generated else [f'wheel: {name} is not a file a wheel of this project holds']

@@ -304,6 +304,7 @@ def test_an_unknown_key_is_refused_by_name_and_its_value_is_not_repeated(after: 
         'https://user@source.test/x',
         'https://user:word@source.test/x',
         'https://[::1/x',
+        'https://source.test:99999/x',
         'https://source.test/x?from={offset}#{release}',
     ],
 )

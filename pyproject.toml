@@ -12,6 +12,9 @@ requires-python = ">=3.12"
 dynamic = ["version"]
 dependencies = []
 
+[project.scripts]
+tsi = "terminology_semantic_index.command:main"
+
 [project.optional-dependencies]
 index = ["numpy<3,>=2.5"]
 
@@ -187,7 +190,7 @@ source_modules = ["terminology_semantic_index"]
 forbidden_modules = ["nci_sip_mcp", "mcp"]
 
 [[tool.importlinter.contracts]]
-name = "Only the SQLite store depends on SQLite"
+name = "Only the SQLite store depends on SQLite, and the command, which opens every store"
 type = "forbidden"
 source_modules = [
     "terminology_semantic_index.arrays",

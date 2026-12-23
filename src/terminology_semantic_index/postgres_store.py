@@ -257,7 +257,8 @@ class PostgresStore:
             raise IndexStorageError(f'{self.location} has lost its catalog')
         if stored[0] != FORMAT:
             raise IndexCompatibilityError(
-                f'{self.location} has format {stored[0]}, and this version of the package reads {FORMAT}'
+                f'{self.location} has format {stored[0]}, and this version of the package reads {FORMAT}',
+                code='unsupported_format',
             )
         return cast('tuple[str, ...]', stored[1:])
 

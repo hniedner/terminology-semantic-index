@@ -1,0 +1,1238 @@
+"""The command for operators, ``tsi``: what each step does, prints and exits with.
+
+The functions of the operator are real modules in ``tmp_path``. The library sets up the stores before a step runs.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from collections.abc import Iterator
+from collections.abc import Sequence
+from dataclasses import dataclass
+from importlib import import_module
+from importlib import invalidate_caches
+from importlib.metadata import entry_points
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from typing import TYPE_CHECKING
+from typing import Any
+import uuid
+
+import pytest
+
+from terminology_semantic_index.command import main
+from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+from terminology_semantic_index.engine import SemanticIndex
+from terminology_semantic_index.evaluation_sets import read_set
+from terminology_semantic_index.fusion import Ranking
+from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.sources import load_source
+from terminology_semantic_index.sources import profile_of
+from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
+from terminology_semantic_index.sqlite_store import SqliteStore
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+SENTINEL = 'SENTINEL-do-not-repeat'
+NO_FLOOR = {'hit_at_5': 1e-9, 'mrr_at_10': 1e-9}
+RETRIEVED = '2026-01-05T10:00:00Z'
+ALL_MODES = ['lexical', 'vector', 'hybrid']
+COLOURS = {'R': 'red', 'G': 'green', 'B': 'blue'}
+SHAPES = {'S': 'square', 'T': 'triangle', 'C': 'circle'}
+
+
+def source_file(name: str) -> str:
+    return f"""format = 1
+source = "{name}"
+key = "id"
+text_policy = "{name}-1"
+
+[[text]]
+kind = "name"
+path = "label"
+required = true
+exact = true
+
+[attributes]
+status = "state"
+
+[release]
+address = "https://{name}.test/releases"
+version = "[].version"
+date = "[].date"
+
+[pages]
+address = "https://{name}.test/{{release}}/items?size={{size}}&from={{offset}}"
+size = 2
+total = "total"
+records = "items"
+"""
+
+
+def raw(records: dict[str, str]) -> list[dict[str, str]]:
+    return [{'id': key, 'label': label, 'state': 'active'} for key, label in records.items()]
+
+
+# Functions of the operator
+
+PROVIDER = """
+from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+
+def make():
+    return HashingEmbeddingProvider()
+"""
+
+
+def provider_with(method: str, *, before: str = '') -> str:
+    """A provider with the identity of the hashing model, and one method of its own."""
+    return f"""
+from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+{before}
+
+class Provider(HashingEmbeddingProvider):
+{method}
+
+def make():
+    return Provider()
+"""
+
+
+def pages(records: dict[str, str], version: str = '2', *, before_answer: str = '') -> str:
+    """A request function that serves the newest release and its records, and keeps the addresses that it got."""
+    return f"""
+import json
+from urllib.parse import parse_qs, urlsplit
+
+asked = []
+RECORDS = {raw(records)!r}
+
+def make():
+    def request(address):
+        asked.append(address)
+{before_answer}
+        if address.endswith('/releases'):
+            return json.dumps([{{'version': '{version}', 'date': '2026-02-01'}}]).encode()
+        query = parse_qs(urlsplit(address).query)
+        begin, size = int(query['from'][0]), int(query['size'][0])
+        return json.dumps({{'total': len(RECORDS), 'items': RECORDS[begin:begin + size]}}).encode()
+    return request
+"""
+
+
+class Site:
+    """The files of an operator: ``etc`` holds the deployment, ``work`` is the current directory."""
+
+    def __init__(self, root: Path) -> None:
+        self.etc = root / 'etc'
+        self.work = root / 'work'
+        self.modules = root / 'modules'
+        self.package = f'tsi_operator_{uuid.uuid4().hex}'
+        for directory in (self.etc, self.work, self.modules / self.package):
+            directory.mkdir(parents=True)
+        _ = (self.modules / self.package / '__init__.py').write_text('')
+        for name in ('colours', 'shapes'):
+            _ = (self.etc / f'{name}.toml').write_text(source_file(name))
+        self.store = self.etc / 'index.sqlite3'
+
+    def function(self, module: str, body: str, name: str = 'make') -> str:
+        """Write a module of the operator, and give the name of its function as a deployment file writes it."""
+        _ = (self.modules / self.package / f'{module}.py').write_text(body)
+        invalidate_caches()
+        return f'{self.package}.{module}:{name}'
+
+    def provider(self) -> str:
+        return self.function('model', PROVIDER)
+
+    def deployment(  # noqa: PLR0913 - one argument for each key of the file
+        self,
+        *,
+        provider: str | None = '',
+        sources: Sequence[str] | None = ('colours.toml',),
+        request: str | None = None,
+        evaluation: str | None = None,
+        keep: str | None = None,
+        ranking: tuple[float, float] | None = None,
+        store: str = 'kind = "sqlite"\npath = "index.sqlite3"',
+        name: str = 'deployment.toml',
+    ) -> str:
+        """Write a deployment file, with the hashing model if ``provider`` is left out, and give its relative path."""
+        lines = ['format = 1']
+        if sources is not None:
+            lines.append(f'sources = {json.dumps(list(sources))}')
+        named = {
+            'provider': self.provider() if provider == '' else provider,
+            'request': request,
+            'evaluation': evaluation,
+        }
+        lines += [f'{key} = {json.dumps(value)}' for key, value in named.items() if value is not None]
+        if keep is not None:
+            lines.append(f'keep = {keep}')
+        lines.append(f'[store]\n{store}')
+        if ranking is not None:
+            lines.append(f'[ranking]\nlexical_weight = {ranking[0]}\nvector_weight = {ranking[1]}')
+        _ = (self.etc / name).write_text('\n'.join(lines) + '\n')
+        return f'../etc/{name}'
+
+    def records(self, records: dict[str, str], name: str = 'records.jsonl') -> str:
+        _ = (self.work / name).write_text(''.join(json.dumps(one) + '\n' for one in raw(records)))
+        return name
+
+    # What the library does before and after a step
+
+    def index(self, ranking: Ranking | None = None) -> SemanticIndex:
+        return SemanticIndex(SqliteStore(self.store), HashingEmbeddingProvider(), ranking=ranking or Ranking())
+
+    def built(
+        self,
+        records: dict[str, str] | None = None,
+        *,
+        version: str = '1',
+        kind: str = 'sample',
+        activate: bool = False,
+    ) -> str:
+        source = load_source(self.etc / 'colours.toml')
+        release = SourceRelease('colours', version)
+        lines = [json.dumps(one).encode() for one in raw(records or COLOURS)]
+        index = self.index()
+        manifest = index.build(
+            source.read_lines(lines, release),
+            [release],
+            profile_of([source]),
+            kind='production' if kind == 'production' else 'sample',
+        )
+        if activate:
+            if kind == 'production':
+                _ = index.evaluate(manifest.build_id, read_set(self.judged(manifest.build_id).read_bytes()))
+            _ = index.activate(manifest.build_id)
+        return manifest.build_id
+
+    def judged(
+        self, build_id: str, *, expected: str = 'R', releases: list[str] | None = None, name: str = 'set.json'
+    ) -> Path:
+        """An evaluation set for this build, with floors that every build with the expected record reaches."""
+        document = {
+            'format': 1,
+            'version': 'set-1',
+            'test_only': False,
+            'releases': {'colours': releases},
+            **self.index().evaluation_binding(build_id),
+            'floors': {'vector': NO_FLOOR, 'hybrid': NO_FLOOR},
+            'queries': [{'query': 'red', 'category': 'name', 'expected': [expected]}],
+        }
+        path = self.etc / name
+        _ = path.write_text(json.dumps(document))
+        return path
+
+    def listed(self) -> dict[str, dict[str, Any]]:
+        return {status.manifest.build_id: status.to_dict() for status in self.index().list_builds()}
+
+    def complete(self) -> set[str]:
+        return {build_id for build_id, status in self.listed().items() if status['state'] == 'complete'}
+
+
+@pytest.fixture
+def site(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Site]:
+    made = Site(tmp_path)
+    monkeypatch.syspath_prepend(str(made.modules))
+    monkeypatch.chdir(made.work)
+    yield made
+    for name in [name for name in sys.modules if name.split('.')[0] == made.package]:
+        del sys.modules[name]
+
+
+@dataclass(frozen=True)
+class Run:
+    code: int
+    out: str
+    err: str
+
+    @property
+    def result(self) -> Any:
+        """The one JSON document on standard output. Anything beside it does not parse."""
+        return json.loads(self.out)
+
+    @property
+    def events(self) -> list[dict[str, Any]]:
+        return [json.loads(line) for line in self.err.splitlines()]
+
+    def succeeded(self) -> Any:
+        assert self.code == 0, self.err
+        return self.result
+
+    def failed(self, exit_code: int, code: str) -> str:
+        """No result, and the error line last. It gives the message."""
+        assert (self.code, self.out) == (exit_code, ''), self.err
+        line = json.loads(self.err.splitlines()[-1])
+        assert line.keys() == {'event', 'code', 'message', 'details'}
+        assert (line['event'], line['code']) == ('error', code), line
+        assert isinstance(line['details'], dict)
+        return str(line['message'])
+
+
+type Tsi = Callable[..., Run]
+
+
+@pytest.fixture
+def tsi(capsys: pytest.CaptureFixture[str]) -> Tsi:
+    def run(*arguments: str) -> Run:
+        _ = capsys.readouterr()
+        try:
+            code = main(list(arguments))
+        except KeyboardInterrupt:  # would end the whole test run
+            pytest.fail('the interrupt left the command')
+        captured = capsys.readouterr()
+        return Run(code, captured.out, captured.err)
+
+    return run
+
+
+# The whole way
+
+
+def test_the_whole_way_from_the_first_release_to_the_return_from_the_second(site: Site, tsi: Tsi) -> None:
+    # Every path in the file is relative to the file, and the current directory is another one.
+    request = site.function('http', pages(COLOURS))
+    file = site.deployment(request=request, evaluation='set.json')
+    records = site.records({'R': 'red', 'G': 'green'})
+
+    built = tsi('build', file, '--records', records, '--release', '1', '--retrieved', RETRIEVED)
+    first = built.succeeded()
+    a = first['build_id']
+    assert first['kind'] == 'production'
+    assert first['releases'] == [{'source': 'colours', 'version': '1', 'date': None, 'retrieved_at': RETRIEVED}]
+    assert first['counts']['records'] == 2
+    assert first == site.listed()[a]['manifest']
+    assert site.store.is_file() and not list(site.work.glob('*.sqlite3'))
+
+    _ = site.judged(a)
+    report = tsi('evaluate', file, a).succeeded()
+    assert (report['build_id'], report['passed']) == (a, True)
+    assert list(site.listed()[a]['reports'].values()) == [report]
+
+    activated = tsi('activate', file, a)
+    assert activated.succeeded() == {'manifest': first, 'pending': []}
+    assert [event['event'] for event in activated.events] == ['index_activated']
+    assert activated.events[0]['details'] == {'build_id': a, 'releases': {'colours': '1'}}
+
+    # The second release comes from the pages of the newest one.
+    read = tsi('build', file)
+    second = read.succeeded()
+    b = second['build_id']
+    [release] = second['releases']
+    assert (release['version'], release['date']) == ('2', '2026-02-01')
+    assert release['retrieved_at'] is not None
+    assert second['counts']['records'] == 3
+    progress = [event['details'] for event in read.events if event['event'] == 'source_read']
+    assert progress[-1] == {'source': 'colours', 'pages': 2, 'records': 3, 'total': 3}
+
+    assert tsi('evaluate', file, b).succeeded()['passed'] is True
+    assert tsi('activate', file, b).succeeded()['manifest']['build_id'] == b
+    assert tsi('check', file).succeeded() == site.index().verify_active().to_dict()
+
+    back = tsi('rollback', file, b)
+    assert back.succeeded() == {'manifest': first, 'pending': []}
+    assert tsi('check', file).succeeded()['manifest']['build_id'] == a
+
+    discarded = tsi('discard', file, b)
+    assert discarded.succeeded() is None
+    assert site.complete() == {a}
+
+    listed = tsi('list', file).succeeded()
+    assert sorted(listed, key=lambda one: one['manifest']['build_id']) == [
+        status for _, status in sorted(site.listed().items())
+    ]
+
+
+def test_the_release_that_is_named_is_read_without_asking_for_the_newest(site: Site, tsi: Tsi) -> None:
+    request = site.function('http', pages(COLOURS))
+    file = site.deployment(request=request)
+
+    manifest = tsi('build', file, '--sample', '--release', '7').succeeded()
+
+    assert manifest['kind'] == 'sample'
+    assert [release['version'] for release in manifest['releases']] == ['7']
+    assert manifest['releases'][0]['retrieved_at'] is not None
+    assert import_module(request.partition(':')[0]).asked == [
+        f'https://colours.test/7/items?size=2&from={offset}' for offset in (0, 2)
+    ]
+
+
+def test_two_sources_are_built_into_one_collection_each_from_its_own_records(site: Site, tsi: Tsi) -> None:
+    file = site.deployment(sources=['colours.toml', 'shapes.toml'], request=site.function('http', pages(SHAPES)))
+    records = site.records(COLOURS)
+
+    manifest = tsi('build', file, '--sample', '--records', f'colours={records}', '--release', 'colours=1').succeeded()
+
+    assert {one['source']: one['version'] for one in manifest['releases']} == {'colours': '1', 'shapes': '2'}
+    assert manifest['counts']['records'] == 6
+    for query, found in (('red', ('colours', 'R')), ('circle', ('shapes', 'C'))):
+        [hit] = site.index().search_build(manifest['build_id'], query, mode='lexical').hits
+        assert (hit.record.source, hit.record.key) == found
+
+
+def test_a_value_can_hold_an_equals_sign_if_the_source_is_named(site: Site, tsi: Tsi) -> None:
+    records = site.records(COLOURS, 'a=b.jsonl')
+
+    named = tsi('build', site.deployment(), '--records', f'colours={records}', '--release', 'colours=1=2').succeeded()
+
+    assert named['releases'][0]['version'] == '1=2'
+
+
+def test_the_request_function_is_not_imported_if_every_record_comes_from_a_file(site: Site, tsi: Tsi) -> None:
+    file = site.deployment(request=site.function('http', 'raise RuntimeError("must not be imported")'))
+
+    manifest = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').succeeded()
+
+    assert manifest['counts']['records'] == 3
+
+
+def test_a_sample_grows_the_active_sample_and_a_build_can_be_rebuilt(site: Site, tsi: Tsi) -> None:
+    old = site.built({'R': 'red'}, activate=True)
+    file = site.deployment()
+    records = site.records({'G': 'green'})
+
+    grown = tsi('sample', file, '--records', records, '--release', '1', '--retrieved', RETRIEVED).succeeded()
+
+    assert grown['build_id'] != old
+    assert (grown['kind'], grown['counts']['records']) == ('sample', 2)
+    assert site.listed()[grown['build_id']]['active'] is True
+
+    again = tsi('rebuild', file, grown['build_id']).succeeded()
+
+    assert again['build_id'] != grown['build_id']
+    assert (again['releases'], again['counts']) == (grown['releases'], grown['counts'])
+    assert again == site.listed()[again['build_id']]['manifest']
+
+
+@pytest.mark.parametrize(
+    ('in_file', 'argument', 'earlier'),
+    [(None, None, 1), ('2', None, 2), ('2', '1', 1), (None, '2', 2)],
+    ids=['neither', 'file', 'argument-over-file', 'argument'],
+)
+def test_an_activation_keeps_as_many_earlier_builds_as_the_argument_or_else_the_file_says(
+    site: Site, tsi: Tsi, in_file: str | None, argument: str | None, earlier: int
+) -> None:
+    builds = [site.built()]
+    _ = site.index().activate(builds[0])
+    builds.append(site.built())
+    _ = site.index().activate(builds[1], keep=2)
+    builds.append(site.built())
+    file = site.deployment(keep=in_file)
+
+    _ = tsi('activate', file, builds[2], *([] if argument is None else ['--keep', argument])).succeeded()
+
+    assert site.complete() == set(builds[2 - earlier :])
+
+
+def test_the_binding_and_the_admission_are_those_of_the_ranking_of_the_file(site: Site, tsi: Tsi) -> None:
+    build_id = site.built(kind='production', activate=True)
+    file = site.deployment(ranking=(0.7, 0.3), sources=None, provider=None)
+
+    bound = tsi('binding', file, build_id).succeeded()
+    [status] = tsi('list', file).succeeded()
+
+    assert bound == site.index(Ranking(lexical_weight=0.7, vector_weight=0.3)).evaluation_binding(build_id)
+    assert bound['ranking']['lexical_weight'] == 0.7
+    assert status['admitted'] is False
+
+
+# Check and evaluate: a result that is not good enough
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'has_provider', 'exit_code', 'modes'),
+    [
+        ([], True, 0, ALL_MODES),
+        (['--mode', 'vector'], True, 0, ALL_MODES),
+        (['--without-provider'], True, 0, ['lexical']),
+        (['--without-provider', '--mode', 'lexical'], True, 0, ['lexical']),
+        (['--without-provider', '--mode', 'vector'], True, 5, ['lexical']),
+        (['--without-provider', '--mode', 'hybrid'], True, 5, ['lexical']),
+        ([], False, 0, ['lexical']),
+        (['--mode', 'vector'], False, 5, ['lexical']),
+    ],
+    ids=['any', 'vector', 'without', 'lexical', 'no-vector', 'no-hybrid', 'none-named', 'none-named-vector'],
+)
+def test_check_gives_the_modes_and_ends_with_5_if_the_wanted_one_cannot_be_served(  # noqa: PLR0913, PLR0917
+    site: Site, tsi: Tsi, arguments: list[str], has_provider: bool, exit_code: int, modes: list[str]
+) -> None:
+    build_id = site.built(activate=True)
+    file = site.deployment(sources=None, provider='' if has_provider else None)
+
+    run = tsi('check', file, *arguments)
+
+    assert run.code == exit_code, run.err
+    assert (run.result['manifest']['build_id'], run.result['modes']) == (build_id, modes)
+    assert run.events == []
+
+
+def test_an_evaluation_that_does_not_pass_prints_its_report_and_no_error_and_ends_with_5(site: Site, tsi: Tsi) -> None:
+    build_id = site.built(kind='production')
+    _ = site.judged(build_id, expected='Z')
+
+    run = tsi('evaluate', site.deployment(evaluation='set.json'), build_id)
+
+    assert run.code == 5, run.err
+    assert (run.result['build_id'], run.result['passed']) == (build_id, False)
+    assert all(event['event'] != 'error' for event in run.events)
+
+
+# Only what a step needs is imported
+
+WITHOUT_MODEL = {
+    'list': ['list'],
+    'activate': ['activate', 'next'],
+    'rollback': ['rollback', 'active'],
+    'discard': ['discard', 'next'],
+    'binding': ['binding', 'active'],
+    'check': ['check', '--without-provider'],
+}
+
+
+def broken_model(site: Site) -> tuple[str, Path]:
+    """A provider module that leaves a mark when it is imported, and fails."""
+    mark = site.work / 'imported'
+    body = f'from pathlib import Path\nPath({str(mark)!r}).touch()\nraise RuntimeError("the model cannot be loaded")\n'
+    return site.function('broken', body), mark
+
+
+@pytest.mark.parametrize('step', WITHOUT_MODEL.values(), ids=WITHOUT_MODEL)
+def test_a_step_that_needs_no_model_works_with_a_provider_that_cannot_be_imported(
+    site: Site, tsi: Tsi, step: list[str]
+) -> None:
+    _ = site.built(activate=True)
+    builds = {'active': site.built(activate=True), 'next': site.built()}
+    provider, mark = broken_model(site)
+    file = site.deployment(provider=provider)
+    name, *rest = step
+
+    run = tsi(name, file, *[builds.get(one, one) for one in rest])
+
+    _ = run.succeeded()
+    assert not mark.exists()
+
+
+def test_check_imports_the_provider_that_the_file_names(site: Site, tsi: Tsi) -> None:
+    _ = site.built(activate=True)
+    provider, mark = broken_model(site)
+
+    message = tsi('check', site.deployment(provider=provider)).failed(4, 'operator_function')
+
+    assert provider in message and 'the model cannot be loaded' in message
+    assert mark.exists()
+
+
+# What goes to which stream
+
+
+def test_what_a_function_of_the_operator_prints_goes_to_standard_error(site: Site, tsi: Tsi) -> None:
+    method = """
+    def embed(self, texts):
+        print('printed-by-embed')
+        return super().embed(texts)
+"""
+    provider = provider_with(method, before="print('printed-by-import')")
+    request = pages(COLOURS, before_answer="        print('printed-by-request')")
+    file = site.deployment(provider=site.function('loud', provider), request=site.function('http', request))
+
+    run = tsi('build', file, '--sample')
+
+    assert run.succeeded()['counts']['records'] == 3
+    for text in ('printed-by-import', 'printed-by-embed', 'printed-by-request'):
+        assert text in run.err
+
+
+# Wrong calls
+
+ONE_SOURCE = ['colours.toml']
+TWO_SOURCES = ['colours.toml', 'shapes.toml']
+FILE = ['--records', 'records.jsonl', '--release', '1']
+NAMED = ['--records', 'colours=records.jsonl', '--release', 'colours=1']
+WRONG_SOURCES = {
+    'records-without-source-of-two': (TWO_SOURCES, FILE),
+    'release-without-source-of-two': (TWO_SOURCES, ['--release', '1']),
+    'records-of-unknown': (ONE_SOURCE, ['--records', 'other=records.jsonl', '--release', 'other=1']),
+    'release-of-unknown': (ONE_SOURCE, [*FILE, '--release', 'other=1']),
+    'retrieved-of-unknown': (ONE_SOURCE, [*FILE, '--retrieved', f'other={RETRIEVED}']),
+    'records-twice': (TWO_SOURCES, [*NAMED, '--records', 'colours=records.jsonl']),
+    'release-twice': (ONE_SOURCE, [*FILE, '--release', 'colours=2']),
+    'retrieved-twice': (ONE_SOURCE, [*FILE, '--retrieved', RETRIEVED, '--retrieved', f'colours={RETRIEVED}']),
+    'file-without-release': (ONE_SOURCE, ['--records', 'records.jsonl']),
+    'retrieved-without-file': (ONE_SOURCE, ['--release', '1', '--retrieved', RETRIEVED]),
+}
+
+
+@pytest.mark.parametrize('step', ['build', 'sample'])
+@pytest.mark.parametrize(('sources', 'arguments'), WRONG_SOURCES.values(), ids=WRONG_SOURCES)
+def test_arguments_that_do_not_fit_the_sources_are_a_wrong_call(
+    site: Site, tsi: Tsi, step: str, sources: list[str], arguments: list[str]
+) -> None:
+    file = site.deployment(sources=sources, request=site.function('http', pages(SHAPES)))
+    _ = site.records(COLOURS)
+
+    _ = tsi(step, file, *arguments).failed(2, 'invalid_call')
+
+    assert not site.store.exists()
+
+
+@pytest.mark.parametrize(
+    ('arguments', 'pages_of_shapes', 'exit_code', 'code'),
+    [
+        (['--retrieved', 'shapes=2026-01-05'], True, 2, 'invalid_call'),
+        (['--retrieved', 'shapes=yesterday'], True, 2, 'invalid_call'),
+        ([], False, 2, 'invalid_configuration'),
+    ],
+    ids=['time-without-zone', 'no-time', 'no-pages'],
+)
+def test_what_is_wrong_for_the_second_source_is_told_before_the_first_is_read(  # noqa: PLR0913, PLR0917
+    site: Site, tsi: Tsi, arguments: list[str], pages_of_shapes: bool, exit_code: int, code: str
+) -> None:
+    request = site.function('http', pages(COLOURS))
+    file = site.deployment(sources=TWO_SOURCES, request=request)
+    _ = site.records(SHAPES)
+    if pages_of_shapes:
+        arguments = ['--records', 'shapes=records.jsonl', '--release', 'shapes=1', *arguments]
+    else:
+        path = site.etc / 'shapes.toml'
+        _ = path.write_text(path.read_text().split('[release]')[0])
+
+    message = tsi('build', file, *arguments).failed(exit_code, code)
+
+    assert 'shapes' in message
+    asked = import_module(request.partition(':')[0]).asked
+    assert asked == []
+
+
+WRONG_CALLS = {
+    'nothing': [],
+    'unknown-step': ['destroy', 'FILE'],
+    'no-file': ['list'],
+    'no-build-id': ['activate', 'FILE'],
+    'one-argument-too-many': ['list', 'FILE', 'more'],
+    'unknown-option': ['list', 'FILE', '--force'],
+    'unknown-mode': ['check', 'FILE', '--mode', 'fuzzy'],
+    'keep-zero': ['activate', 'FILE', 'ID', '--keep', '0'],
+    'keep-text': ['activate', 'FILE', 'ID', '--keep', 'all'],
+}
+
+
+@pytest.mark.parametrize('arguments', WRONG_CALLS.values(), ids=WRONG_CALLS)
+def test_a_wrong_call_returns_2_with_an_error_line(site: Site, tsi: Tsi, arguments: list[str]) -> None:
+    _ = site.built(activate=True)
+    given = {'FILE': site.deployment(), 'ID': site.built()}
+
+    _ = tsi(*[given.get(one, one) for one in arguments]).failed(2, 'invalid_call')
+
+
+@pytest.mark.parametrize(
+    'arguments',
+    [['--help'], ['build', '--help'], ['check', '--help'], ['activate', '--help']],
+    ids=['command', 'build', 'check', 'activate'],
+)
+def test_help_is_printed_and_ends_with_0(arguments: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as ended:
+        _ = main(arguments)
+
+    assert ended.value.code == 0
+    assert 'usage' in capsys.readouterr().out.lower()
+
+
+def test_without_arguments_in_the_call_those_of_the_process_are_read(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build_id = site.built()
+    monkeypatch.setattr(sys, 'argv', ['tsi', 'list', site.deployment()])
+
+    assert main() == 0
+
+    assert [status['manifest']['build_id'] for status in json.loads(capsys.readouterr().out)] == [build_id]
+
+
+# The deployment, source and set files
+
+SQLITE = 'kind = "sqlite"\npath = "index.sqlite3"'
+POSTGRES = 'kind = "postgresql"\nschema = "terms"\nconnection = "operator.database:connect"'
+HEAD = f'format = 1\n[store]\n{SQLITE}\n'
+
+
+def with_top(line: str) -> str:
+    return HEAD.replace('[store]', f'{line}\n[store]')
+
+
+WRONG_DEPLOYMENTS = {
+    'not-toml': 'format = ',
+    'no-format': HEAD.replace('format = 1\n', ''),
+    'format-2': HEAD.replace('format = 1', 'format = 2'),
+    'format-text': HEAD.replace('format = 1', 'format = "1"'),
+    'format-true': HEAD.replace('format = 1', 'format = true'),
+    'no-store': 'format = 1\n',
+    'no-kind': 'format = 1\n[store]\npath = "index.sqlite3"\n',
+    'unknown-kind': 'format = 1\n[store]\nkind = "files"\npath = "index.sqlite3"\n',
+    'sqlite-without-path': 'format = 1\n[store]\nkind = "sqlite"\n',
+    'sqlite-with-schema': HEAD + 'schema = "terms"\n',
+    'sqlite-with-connection': HEAD + 'connection = "operator.database:connect"\n',
+    'postgresql-without-schema': f'format = 1\n[store]\n{POSTGRES}\n'.replace('schema = "terms"\n', ''),
+    'postgresql-without-connection': 'format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\n',
+    'postgresql-with-path': f'format = 1\n[store]\n{POSTGRES}\npath = "index.sqlite3"\n',
+    'keep-zero': with_top('keep = 0'),
+    'keep-negative': with_top('keep = -1'),
+    'keep-float': with_top('keep = 1.0'),
+    'keep-text': with_top('keep = "1"'),
+    'keep-true': with_top('keep = true'),
+    'one-weight': HEAD + '[ranking]\nlexical_weight = 1.0\n',
+    'weights-sum': HEAD + '[ranking]\nlexical_weight = 0.9\nvector_weight = 0.9\n',
+    'weight-text': HEAD + '[ranking]\nlexical_weight = "1"\nvector_weight = 0\n',
+    'sources-text': with_top('sources = "a.toml"'),
+    'sources-number': with_top('sources = [1]'),
+    'schema-name': f'format = 1\n[store]\n{POSTGRES}\n'.replace('"terms"', '"no name"'),
+    'unknown-kind-with-connection': f'format = 1\n[store]\n{POSTGRES}\n'.replace('"postgresql"', '"mysql"'),
+    'function-without-colon': with_top('provider = "operator.model"'),
+    'function-without-module': with_top('provider = ":make"'),
+    'function-without-name': with_top('request = "operator.http:"'),
+    'provider-with-request': with_top('provider = "operator.one:model"\nrequest = "operator.one:request"'),
+    'provider-with-connection': f'format = 1\nprovider = "operator.database:model"\n[store]\n{POSTGRES}\n',
+}
+
+
+@pytest.mark.parametrize('content', WRONG_DEPLOYMENTS.values(), ids=WRONG_DEPLOYMENTS)
+def test_a_wrong_deployment_file_is_refused_and_named(site: Site, tsi: Tsi, content: str) -> None:
+    _ = (site.etc / 'wrong.toml').write_text(content)
+
+    message = tsi('list', '../etc/wrong.toml').failed(2, 'invalid_configuration')
+
+    assert 'wrong.toml' in message
+    assert not site.store.exists()
+
+
+@pytest.mark.parametrize(
+    ('content', 'key'),
+    [
+        ('format = 1\nstore = 1\n', 'store'),
+        ('format = 1\n[store]\nkind = " "\n', 'store.kind'),
+        ('format = 1\n[store]\nkind = "sqlite"\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = 3\n', 'store.path'),
+        (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"terms"', '"no name"'), 'store.schema'),
+        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnection = 1\n', 'store.connection'),
+        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnection = "x"\n', 'store.connection'),
+        (with_top('provider = " "'), 'provider'),
+        (with_top('evaluation = 1'), 'evaluation'),
+        (with_top('sources = [""]'), 'sources'),
+        (with_top('ranking = 1'), 'ranking'),
+        (HEAD + '[ranking]\nlexical_weight = 1.0\n', 'ranking.vector_weight'),
+    ],
+)
+def test_the_message_names_the_key_at_fault(site: Site, tsi: Tsi, content: str, key: str) -> None:
+    _ = (site.etc / 'wrong.toml').write_text(content)
+
+    assert f'wrong.toml: {key} ' in tsi('list', '../etc/wrong.toml').failed(2, 'invalid_configuration').replace(
+        f'{key}:', f'{key} '
+    )
+
+
+@pytest.mark.parametrize(
+    'content',
+    [
+        with_top(f'password = "{SENTINEL}"'),
+        HEAD + f'password = "{SENTINEL}"\n',
+        HEAD + f'[ranking]\nlexical_weight = 0.5\nvector_weight = 0.5\npassword = "{SENTINEL}"\n',
+    ],
+    ids=['top', 'store', 'ranking'],
+)
+def test_an_unknown_key_is_refused_by_name_and_its_value_never_appears(site: Site, tsi: Tsi, content: str) -> None:
+    _ = (site.etc / 'deployment.toml').write_text(content)
+
+    run = tsi('list', '../etc/deployment.toml')
+
+    assert 'password' in run.failed(2, 'invalid_configuration')
+    assert SENTINEL not in run.out + run.err
+
+
+def _no_source_file(site: Site) -> tuple[list[str], str]:
+    return ['build', site.deployment(sources=['absent.toml']), *FILE], 'absent.toml'
+
+
+def _wrong_source_file(site: Site) -> tuple[list[str], str]:
+    _ = (site.etc / 'wrong.toml').write_text('format = 2\n')
+    return ['build', site.deployment(sources=['wrong.toml']), *FILE], 'wrong.toml'
+
+
+def _no_records_file(site: Site) -> tuple[list[str], str]:
+    return ['build', site.deployment(), '--records', 'absent.jsonl', '--release', '1'], 'absent.jsonl'
+
+
+def _locked_records_file(site: Site) -> tuple[list[str], str]:
+    (site.work / 'records.jsonl').chmod(0)
+    return ['build', site.deployment(), *FILE], 'records.jsonl'
+
+
+def _no_set_file(site: Site) -> tuple[list[str], str]:
+    return ['evaluate', site.deployment(evaluation='absent.json'), site.built()], 'absent.json'
+
+
+def _wrong_set_file(site: Site) -> tuple[list[str], str]:
+    _ = (site.etc / 'wrong.json').write_text('{"format": 1}')
+    return ['evaluate', site.deployment(evaluation='wrong.json'), site.built()], 'wrong.json'
+
+
+def _no_deployment_file(site: Site) -> tuple[list[str], str]:
+    return ['list', 'absent-deployment.toml'], 'absent-deployment.toml'
+
+
+@pytest.mark.parametrize(
+    'make',
+    [
+        _no_deployment_file,
+        _no_source_file,
+        _wrong_source_file,
+        _no_records_file,
+        _locked_records_file,
+        _no_set_file,
+        _wrong_set_file,
+    ],
+    ids=['no-deployment', 'no-source', 'wrong-source', 'no-records', 'locked-records', 'no-set', 'wrong-set'],
+)
+def test_a_file_that_is_wrong_or_cannot_be_read_is_named(
+    site: Site, tsi: Tsi, make: Callable[[Site], tuple[list[str], str]]
+) -> None:
+    _ = site.records(COLOURS)
+    arguments, name = make(site)
+
+    assert name in tsi(*arguments).failed(2, 'invalid_configuration')
+
+
+LACKING = {
+    'sources': ('build', {'sources': None}, FILE),
+    'request': ('build', {'request': None}, ['--release', '1']),
+    'provider': ('build', {'provider': None}, FILE),
+    'evaluation': ('evaluate', {'evaluation': None}, ['ID']),
+}
+
+
+@pytest.mark.parametrize(('step', 'keys', 'arguments'), LACKING.values(), ids=LACKING)
+def test_a_step_that_needs_what_the_file_does_not_name_ends_with_2(
+    site: Site, tsi: Tsi, step: str, keys: dict[str, Any], arguments: list[str]
+) -> None:
+    build_id = site.built()
+    _ = site.records(COLOURS)
+
+    run = tsi(step, site.deployment(**keys), *[build_id if one == 'ID' else one for one in arguments])
+
+    _ = run.failed(2, 'invalid_configuration')
+    assert site.complete() == {build_id}
+
+
+# Refusals by a rule, and stores that cannot be used
+
+
+def _not_evaluated(site: Site) -> list[str]:
+    return ['activate', site.deployment(), site.built(kind='production')]
+
+
+def _nothing_active(site: Site) -> list[str]:
+    _ = site.built()
+    return ['check', site.deployment()]
+
+
+def _active_discarded(site: Site) -> list[str]:
+    return ['discard', site.deployment(), site.built(activate=True)]
+
+
+def _unknown_build(site: Site) -> list[str]:
+    _ = site.built()
+    return ['rebuild', site.deployment(), '0' * 32]
+
+
+def _sample_over_production(site: Site) -> list[str]:
+    _ = site.built(kind='production', activate=True)
+    return ['sample', site.deployment(), *FILE]
+
+
+def _record_without_name(site: Site) -> list[str]:
+    _ = (site.work / 'bad.jsonl').write_text('{"id": "R"}\n')
+    return ['build', site.deployment(), '--records', 'bad.jsonl', '--release', '1']
+
+
+def _page_without_total(site: Site) -> list[str]:
+    request = site.function('http', 'def make():\n    return lambda address: b"{}"\n')
+    return ['build', site.deployment(request=request), '--release', '1']
+
+
+def _set_of_another_release(site: Site) -> list[str]:
+    build_id = site.built()
+    _ = site.judged(build_id, releases=['9'])
+    return ['evaluate', site.deployment(evaluation='set.json'), build_id]
+
+
+def _another_model(site: Site) -> list[str]:
+    _ = site.built(activate=True)
+    body = PROVIDER.replace('Provider()\n', 'Provider(64)\n')
+    return ['check', site.deployment(provider=site.function('other', body))]
+
+
+REFUSALS = {
+    'evaluation_required': _not_evaluated,
+    'no_active_build': _nothing_active,
+    'build_state': _active_discarded,
+    'build_state-unknown': _unknown_build,
+    'evaluation_required-sample': _sample_over_production,
+    'invalid_record': _record_without_name,
+    'invalid_page': _page_without_total,
+    'calibration_mismatch': _set_of_another_release,
+    'incompatible': _another_model,
+}
+
+
+@pytest.mark.parametrize(('case', 'make'), REFUSALS.items(), ids=REFUSALS)
+def test_a_refusal_by_a_rule_ends_with_5_and_the_code_of_the_rule(
+    site: Site, tsi: Tsi, case: str, make: Callable[[Site], list[str]]
+) -> None:
+    _ = site.records(COLOURS)
+
+    _ = tsi(*make(site)).failed(5, case.partition('-')[0])
+
+
+def schema(number: int) -> Callable[[Site], None]:
+    def make(site: Site) -> None:
+        _ = site.built()
+        connection = sqlite3.connect(site.store)
+        _ = connection.execute(f'PRAGMA user_version = {number}').fetchall()
+        connection.close()
+
+    return make
+
+
+def _missing(site: Site) -> None:
+    pass
+
+
+def _damaged(site: Site) -> None:
+    _ = site.store.write_bytes(b'this is no database\n' * 100)
+
+
+UNUSABLE: dict[str, tuple[Callable[[Site], None], str, str]] = {
+    'missing-list': (_missing, 'list', 'storage'),
+    'missing-check': (_missing, 'check', 'storage'),
+    'damaged': (_damaged, 'list', 'storage'),
+    'older-schema': (schema(SCHEMA_VERSION - 1), 'list', 'unsupported_format'),
+    'newer-schema': (schema(SCHEMA_VERSION + 1), 'list', 'unsupported_format'),
+}
+
+
+@pytest.mark.parametrize(('make', 'step', 'code'), UNUSABLE.values(), ids=UNUSABLE)
+def test_a_store_that_cannot_be_used_ends_with_3_and_is_not_changed(
+    site: Site, tsi: Tsi, make: Callable[[Site], None], step: str, code: str
+) -> None:
+    make(site)
+    before = site.store.read_bytes() if site.store.exists() else None
+
+    _ = tsi(step, site.deployment()).failed(3, code)
+
+    assert (site.store.read_bytes() if site.store.exists() else None) == before
+
+
+# Failures of the functions of the operator
+
+MANY = {f'K{number:03}': f'name {number}' for number in range(70)}
+RAISES = 'def make():\n    raise RuntimeError("the service is gone")\n'
+EMBED_RAISES = """
+    def embed(self, texts):
+        raise RuntimeError('the service is gone')
+"""
+EMBED_LATER = """
+    def embed(self, texts):
+        raise RuntimeError('the service is gone')
+        yield
+"""
+REVISION_RAISES = """
+    @property
+    def revision(self):
+        raise RuntimeError('the service is gone')
+"""
+NO_IDENTITY = """
+from terminology_semantic_index.embeddings import EmbeddingProvider
+
+class Provider(EmbeddingProvider):
+    def embed(self, texts):
+        return [[1.0] for _ in texts]
+
+def make():
+    return Provider()
+"""
+REQUEST_RAISES = """
+def make():
+    def request(address):
+        raise RuntimeError('the service is gone')
+    return request
+"""
+FAILING_FUNCTIONS = {
+    'provider-no-module': ('provider', None, 'ModuleNotFoundError'),
+    'provider-no-function': ('provider', 'other = 1\n', 'AttributeError'),
+    'provider-raises': ('provider', RAISES, 'the service is gone'),
+    'provider-is-none-of-its-kind': ('provider', 'def make():\n    return object()\n', ''),
+    'embed-raises': ('provider', provider_with(EMBED_RAISES), 'the service is gone'),
+    'embed-raises-later': ('provider', provider_with(EMBED_LATER), 'the service is gone'),
+    'embed-ends-the-process': (
+        'provider',
+        provider_with(EMBED_RAISES.replace('RuntimeError', 'SystemExit')),
+        'SystemExit',
+    ),
+    'revision-raises': ('provider', provider_with(REVISION_RAISES), 'the service is gone'),
+    'provider-without-identity': ('provider', NO_IDENTITY, 'AttributeError'),
+    'request-is-no-function': ('request', 'def make():\n    return 1\n', ''),
+    'request-gives-text': ('request', 'def make():\n    return lambda address: "{}"\n', 'bytes'),
+    'request-no-module': ('request', None, 'ModuleNotFoundError'),
+    'request-no-function': ('request', 'other = 1\n', 'AttributeError'),
+    'request-raises': ('request', RAISES, 'the service is gone'),
+    'request-call-raises': ('request', REQUEST_RAISES, 'the service is gone'),
+}
+
+
+@pytest.mark.parametrize(('key', 'body', 'said'), FAILING_FUNCTIONS.values(), ids=FAILING_FUNCTIONS)
+def test_a_failing_function_of_the_operator_ends_with_4_and_is_named(
+    site: Site, tsi: Tsi, key: str, body: str | None, said: str
+) -> None:
+    kept = site.built()
+    name = f'{site.package}.absent:make' if body is None else site.function('failing', body)
+    keys: dict[str, Any] = {key: name}
+    arguments = ['--release', '1'] if key == 'request' else FILE
+    _ = site.records(COLOURS)
+
+    message = tsi('build', site.deployment(**keys), '--sample', *arguments).failed(4, 'operator_function')
+
+    assert name in message and said in message
+    if said == 'the service is gone' and 'SystemExit' not in str(body):
+        assert 'RuntimeError' in message
+    assert site.complete() == {kept}
+
+
+@pytest.mark.parametrize(
+    ('error', 'exit_code', 'code'),
+    [
+        ('store.CatalogConflictError', 3, 'catalog_conflict'),
+        ('errors.IndexStorageError', 3, 'storage'),
+        ('errors.IndexCompatibilityError', 5, 'incompatible'),
+    ],
+)
+def test_an_error_of_the_package_keeps_its_code_also_out_of_a_function(
+    site: Site, tsi: Tsi, error: str, exit_code: int, code: str
+) -> None:
+    module, _, name = error.partition('.')
+    method = f"""
+    def embed(self, texts):
+        from terminology_semantic_index import {module}
+        raise {module}.{name}('the reason')
+"""
+    _ = site.records(COLOURS)
+    provider = site.function('failing', provider_with(method))
+
+    message = tsi('build', site.deployment(provider=provider), *FILE).failed(exit_code, code)
+
+    assert 'the reason' in message
+
+
+def test_a_model_that_changes_during_a_build_is_noticed(site: Site, tsi: Tsi) -> None:
+    method = """
+    def embed(self, texts):
+        self.revision = f'after {getattr(self, "revision", "")}'
+        return super().embed(texts)
+"""
+    _ = site.records(MANY)
+
+    _ = tsi('build', site.deployment(provider=site.function('changing', provider_with(method))), *FILE).failed(
+        5, 'incompatible'
+    )
+
+
+def test_a_model_that_changes_during_an_evaluation_is_noticed(site: Site, tsi: Tsi) -> None:
+    build_id = site.built()
+    _ = site.judged(build_id)
+    method = """
+    def embed_query(self, text):
+        self.revision = 'another'
+        return super().embed_query(text)
+"""
+    provider = site.function('changing', provider_with(method))
+
+    _ = tsi('evaluate', site.deployment(provider=provider, evaluation='set.json'), build_id).failed(
+        5, 'model_revision_mismatch'
+    )
+
+
+def test_a_query_that_the_provider_cannot_embed_ends_an_evaluation_with_4(site: Site, tsi: Tsi) -> None:
+    build_id = site.built()
+    _ = site.judged(build_id)
+    method = """
+    def embed_query(self, text):
+        raise RuntimeError('the service is gone')
+"""
+    provider = site.function('failing', provider_with(method))
+
+    message = tsi('evaluate', site.deployment(provider=provider, evaluation='set.json'), build_id).failed(
+        4, 'operator_function'
+    )
+
+    assert provider in message and 'RuntimeError' in message and 'the service is gone' in message
+
+
+def connecting(connect: str = '', factory: str = '', module: str = '') -> str:
+    """A connection module that fails at one place, with the password in the message."""
+    return f"""
+class DatabaseError(Exception):
+    pass
+
+class OperationalError(DatabaseError):
+    pass
+
+{module}
+
+def make():
+    {factory}
+    def connect():
+        {connect or 'pass'}
+    return connect
+"""
+
+
+SECRET = f'raise RuntimeError("password={SENTINEL}")'
+CONNECTIONS = {
+    'no-module': (None, 4, 'operator_function', 'ModuleNotFoundError'),
+    'no-function': ('other = 1\n', 4, 'operator_function', 'AttributeError'),
+    'import': (connecting(module=SECRET), 4, 'operator_function', 'RuntimeError'),
+    'factory': (connecting(factory=SECRET), 4, 'operator_function', 'RuntimeError'),
+    'connect': (connecting(connect=SECRET), 4, 'operator_function', 'RuntimeError'),
+    'connect-gives-none': (connecting(), 4, 'operator_function', ''),
+    'driver-in-module': (
+        connecting(module=SECRET.replace('RuntimeError', 'OperationalError')),
+        3,
+        'storage',
+        'OperationalError',
+    ),
+    'driver-in-factory': (
+        connecting(factory=SECRET.replace('RuntimeError', 'OperationalError')),
+        3,
+        'storage',
+        'OperationalError',
+    ),
+    'driver': (
+        connecting(connect=SECRET.replace('RuntimeError', 'OperationalError')),
+        3,
+        'storage',
+        'OperationalError',
+    ),
+}
+
+
+@pytest.mark.parametrize(('body', 'exit_code', 'code', 'kind'), CONNECTIONS.values(), ids=CONNECTIONS)
+def test_a_failing_connection_is_told_by_its_type_and_never_by_its_message(  # noqa: PLR0913, PLR0917
+    site: Site, tsi: Tsi, body: str | None, exit_code: int, code: str, kind: str
+) -> None:
+    name = f'{site.package}.absent:make' if body is None else site.function('database', body)
+    store = f'kind = "postgresql"\nschema = "terms"\nconnection = "{name}"'
+
+    run = tsi('list', site.deployment(store=store, provider=None))
+
+    message = run.failed(exit_code, code)
+    assert name in message and kind in message
+    assert SENTINEL not in run.out + run.err
+
+
+# An interrupt, and what nobody expected
+
+INTERRUPTED_EMBED = """
+    def embed(self, texts):
+        calls.append(None)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return super().embed(texts)
+"""
+
+
+@pytest.mark.parametrize('place', ['embed', 'request'])
+def test_an_interrupted_build_ends_with_130_and_leaves_no_complete_build(site: Site, tsi: Tsi, place: str) -> None:
+    kept = site.built()
+    if place == 'embed':
+        provider = site.function('interrupted', provider_with(INTERRUPTED_EMBED, before='calls = []'))
+        file = site.deployment(provider=provider)
+        arguments = ['--records', site.records(MANY), '--release', '1']
+    else:
+        interrupt = "        if 'from=2' in address:\n            raise KeyboardInterrupt"
+        file = site.deployment(request=site.function('http', pages(COLOURS, before_answer=interrupt)))
+        arguments = ['--release', '1']
+
+    _ = tsi('build', file, '--sample', *arguments).failed(130, 'interrupted')
+
+    assert site.complete() == {kept}
+
+
+def test_an_unexpected_exception_ends_with_1(site: Site, tsi: Tsi) -> None:
+    method = """
+    def embed(self, texts):
+        return [['no number'] for _ in texts]
+"""
+    file = site.deployment(provider=site.function('odd', provider_with(method)))
+
+    _ = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(1, 'unexpected')
+
+
+# The installed command
+
+
+def test_the_package_installs_the_command_tsi() -> None:
+    commands = entry_points(group='console_scripts', name='tsi')
+
+    assert [command.value for command in commands] == ['terminology_semantic_index.command:main']
+
+
+def run_module(site: Site, *arguments: str, stdout: int = subprocess.PIPE) -> subprocess.CompletedProcess[str]:
+    environment = {key: value for key, value in os.environ.items() if key not in {'PYTHONPATH', 'PYTHONSAFEPATH'}}
+    return subprocess.run(  # noqa: S603 - our own interpreter and arguments
+        [sys.executable, '-P', '-m', 'terminology_semantic_index', *arguments],
+        cwd=site.work,
+        env=environment,
+        stdout=stdout,
+        stderr=subprocess.PIPE,
+        text=True,
+        check=False,
+    )
+
+
+def test_the_module_is_the_command(site: Site) -> None:
+    build_id = site.built()
+
+    done = run_module(site, 'list', site.deployment(provider=None))
+
+    assert done.returncode == 0, done.stderr
+    assert [status['manifest']['build_id'] for status in json.loads(done.stdout)] == [build_id]
+
+
+@pytest.mark.parametrize('closed', [True, False], ids=['closed-pipe', 'not-writable'])
+def test_a_result_that_cannot_be_written_is_an_error_and_not_a_success(site: Site, closed: bool) -> None:
+    _ = site.built()
+    reading, writing = os.pipe()
+    if closed:
+        os.close(reading)
+    else:
+        os.close(writing)
+
+    done = run_module(site, 'list', site.deployment(provider=None), stdout=writing if closed else reading)
+
+    os.close(writing if closed else reading)
+    assert done.returncode == 1, done.stderr
+    assert json.loads(done.stderr.splitlines()[-1])['code'] == 'unexpected'
+
+
+def test_a_module_in_the_current_directory_is_not_imported(site: Site) -> None:
+    _ = site.built(activate=True)
+    mark = site.work / 'imported'
+    name = f'tsi_here_{uuid.uuid4().hex}'
+    _ = (site.work / f'{name}.py').write_text(f'from pathlib import Path\nPath({str(mark)!r}).touch()\n{PROVIDER}')
+
+    done = run_module(site, 'check', site.deployment(provider=f'{name}:make'))
+
+    assert done.returncode == 4, done.stderr
+    assert 'ModuleNotFoundError' in json.loads(done.stderr.splitlines()[-1])['message']
+    assert not mark.exists()

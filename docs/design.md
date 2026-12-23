@@ -505,11 +505,12 @@ search and an evaluation need NumPy.
 | Step | Further arguments | Uses | Result |
 | --- | --- | --- | --- |
 | `list` | | Connection | All builds, and for each whether it is admitted under the ranking of the file |
+| `binding` | build id | Connection | The model, profile and ranking that an evaluation set for this build has to name |
 | `check` | `--mode MODE`, `--without-provider` | Connection; the provider if the file names one | The active build, its counts and the modes it can serve. Without `--mode` word search is enough |
 | `activate` | build id, `--keep N` | Connection | The active build, and builds that are not yet removed |
 | `rollback` | id of the build to leave | Connection | The same |
 | `discard` | build id | Connection | `null` |
-| `build` | `--sample`; for files `--records SOURCE=FILE`, `--release SOURCE=VERSION` and `--retrieved SOURCE=TIME` | Connection, provider; the request function for each source without a file | The new build with its id, for the next steps |
+| `build` | `--sample`, `--records SOURCE=FILE`, `--release SOURCE=VERSION`, `--retrieved SOURCE=TIME` | Connection, provider; the request function for each source without a file | The new build with its id, for the next steps |
 | `sample` | `--records`, `--release` and `--retrieved` as for `build` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
 | `rebuild` | build id | Connection, provider | The new build with its id |
 | `evaluate` | build id | Connection, provider | The report, also if it did not pass |
@@ -544,13 +545,21 @@ vector_weight = 0.45
 - **Ranking:** the activation checks the ranking of the file. An application with another ranking serves the build only
   if it is admitted under that one too. After a change of ranking, evaluate the kept builds under it as well, before the new one is
   activated; otherwise a rollback is refused.
-- **Sources in arguments:** the part `SOURCE=` can be left out if the file names one source.
+- **Sources in arguments:** the part `SOURCE=` can be left out if the file names one source. A file of records needs
+  `--release`, and `--retrieved` is for files only. A source without a file is read over HTTPS: the release that
+  `--release` names, or else the newest.
 - **Paths** in the file are relative to the file, and paths in arguments to the current directory.
 - **Trust:** the file is as trusted as code. It holds no secret, and neither does an argument: the functions get their
   own credentials. Unknown keys are refused, so a password that is entered there fails instead of being ignored. The
   error names the key, never its value.
-- **Output:** the result is JSON on standard output. Each event is one line of JSON on standard error, and an error is the
-  last such line, with code, message and details. What a function of the operator prints goes to standard error.
+- **Output:** the result is one JSON document on standard output. Each event is one line of JSON on standard error:
+  `{"event": "index_activated", "details": {...}}`. Every failure ends with such a line, and prints no result:
+  `{"event": "error", "code": "...", "message": "...", "details": {...}}`. What a function of the operator prints goes to
+  standard error. A process that it starts must not write to standard output.
+- **A result that is not good enough:** an evaluation that did not pass, and a check whose mode cannot be served, print their
+  result and no error, and end with 5. So a script can tell them from an evaluation or a check that was not possible.
+- **A failure in a function of the operator** names the function, and the type and message of its exception. For the
+  connection only the type, because a driver can put the password in its message.
 - **A copy for serving:** a step changes the store that the file names. If the application serves a copy of it, as in
   [Run a store safely](operations.md), publish the copy again, also after a rollback.
 
@@ -558,11 +567,15 @@ vector_weight = 0.45
 | --- | --- |
 | 0 | Success, also if superseded builds are not yet removed |
 | 1 | An unexpected error |
-| 2 | A wrong call or a wrong file |
+| 2 | A wrong call, deployment file, source file or evaluation set |
 | 3 | A store that is missing, locked, damaged or of an unsupported schema, or a change that lost the race ten times |
 | 4 | A failure in a function of the operator |
-| 5 | A refusal by a rule, also if no build is active, an evaluation did not pass or NumPy is missing for the mode |
+| 5 | A refusal by a rule, also of a record or page that does not fit, if no build is active, an evaluation did not pass or a mode cannot be served |
 | 130 | An interrupt from the keyboard |
+
+The exit code is the coarse signal and the code of the error the precise one: 3 stands for a lock, which is worth another
+try, and for a schema that this version will never read. After 1.0.0 a class can get more codes, but none moves to another
+class. A `build` that is interrupted leaves no build that is served, and can be repeated.
 
 ## SQLite schema 7
 

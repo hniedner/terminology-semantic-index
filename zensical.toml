@@ -5,4 +5,4 @@ site_url = "https://hniedner.github.io/terminology-semantic-index/"
 repo_url = "https://github.com/hniedner/terminology-semantic-index"
 docs_dir = "docs"
 site_dir = "site"
-nav = [{ "Overview" = "index.md" }, { "Operations" = "operations.md" }, { "Adoption" = "adopting.md" }]
+nav = [{ "Overview" = "index.md" }, { "Command" = "command.md" }, { "Operations" = "operations.md" }, { "Adoption" = "adopting.md" }]
