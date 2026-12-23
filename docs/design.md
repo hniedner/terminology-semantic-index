@@ -158,7 +158,8 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
 8. The number of candidates does not depend on the page. A page beyond the window is refused.
 9. A word is a run of letters and digits, compared without case and without stemming. The engine splits the
    query and limits its length, as today. Each store sets its own analyser or text configuration to match and
-   limits the number of words it searches.
+   limits the number of words it searches. Databases disagree about single characters, so the conformance suite
+   asks the running store which characters split a word, as the SQLite tests do today.
 
 ### What belongs to a store
 
@@ -172,13 +173,17 @@ So scores of two stores are not comparable, and evaluation floors are not portab
 
 ### Identity of a ranking
 
-The identity holds the version of the store's code, the analyser or text configuration, the weights, the number
+The identity holds the ranking version of the store, the analyser or text configuration, the weights, the number
 of candidates, the parameters of an approximate index and, for a remote store, the major version of the
 service. An upgrade to another major version can change scores: OpenSearch 3.0
 [changed the scale of BM25](https://docs.opensearch.org/latest/search-plugins/keyword-search/). It therefore
 needs a new evaluation. Minor versions are not included, because each of them would stop production builds from
 being served; the conformance suite runs on the lowest and the newest supported version instead. The SQLite
-version is not included for the same reason. The caller sets the weights and parameters on the handle. An evaluation
+version is not included for the same reason.
+
+The ranking version is a number of the store, not the version of the package. It is raised only by a change
+that alters scores or their order. A test compares recorded scores under that number, so a change without a
+new number fails. The caller sets the weights and parameters on the handle. An evaluation
 report stores the identity, and a production build is served only with a ranking that it was admitted with.
 The similarity, cosine or dot product, belongs to the model: the provider states it and the manifest stores it.
 
@@ -189,7 +194,10 @@ The similarity, cosine or dot product, belongs to the model: the provider states
 A profile lists the kinds of text in order of priority. For each kind it says whether a record can have
 only one, and whether the text is embedded, searched by words and used for exact matches. The caller builds
 joined texts or templates and passes them as a kind. A policy also has a name chosen by the caller, because
-the engine cannot see how the texts were selected. The manifest stores the name and the kinds; a search uses
+the engine cannot see how the texts were selected. A build that comes from a source configuration also stores a
+SHA-256 digest of the text and attribute sections, and a calibration is bound to both: a changed path under the
+same name does not pass. For records from the caller's own code there is only the name, so that binding rests on
+what the caller declares. The manifest stores the name and the kinds; a search uses
 the stored kinds, so a changed profile affects only new builds.
 
 ### Attributes
@@ -257,12 +265,20 @@ release = "version"
 - **Paths** name keys, with at most one step into a list. `[]` takes every entry; `[type=Semantic_Type]` takes
   the entries whose `type` is that text. There are no other expressions, conditions or templates. A caller who
   needs more, such as joined texts, creates `SourceRecord` values in their own code.
+- **Grammar:** a path is one or more steps joined by dots. A step is a key, and one step of the path may be followed
+  by `[]` or by `[key=text]`. A key holds ASCII letters, digits, `_` and `-`. The text holds any printable ASCII
+  characters except brackets and must match exactly; there are no quotes and no escapes. A record key with any
+  other character, such as a dot, cannot be named, and such a path is refused.
 - **Validation is strict.** Unknown keys, a wrong type at a path and a missing required text are refused, and the
   error names the path and the record. An optional path that is absent gives no text.
 - **Reading:** records come from JSON Lines files or from pages of JSON over HTTP. For pages, the
   configuration also gives the addresses for the release and for the pages, the page size, and the paths of the
   release, total and records. An address can contain the release, offset and size, and nothing else. The
   existing page reconciliation checks the pages. Other formats are the caller's code.
+- **Requests:** the caller passes a function that takes an address and returns the bytes. So licence keys, proxies,
+  trusted certificates, time limits and retries stay with the caller; the example script shows such a function with
+  the standard library. The package accepts only `https` addresses in a configuration and checks the size of each
+  page and the number of records against the total.
 - **Trust:** a configuration names addresses and paths. It is as trusted as code and must come from the
   operator, never from a user of the search.
 - **Evaluation sets** are files as well. Each names what it was measured with, so the table of bindings in
@@ -281,7 +297,8 @@ none, it raises. A build that was never activated is reachable only through `sea
 
 ## Calibration
 
-A set binds the sources, provider, model, revision, width, similarity, text policy and ranking identity. For
+A set binds the sources, provider, model, revision, width, similarity, text policy with its digest, and ranking
+identity. For
 releases it either lists them or accepts any. In both cases every production build is evaluated against
 the floors and needs all expected records before it can be activated.
 
@@ -329,4 +346,4 @@ expected values: the same records, built with schema 7, must give them to the la
 | --- | --- | --- |
 | Lexical formula for PostgreSQL | Measure a built-in function and BM25 computed in SQL | Issue of that store |
 | Lowest versions | PostgreSQL 15, pgvector 0.8, OpenSearch 2.19 | Issues of those stores |
-| Lowest Python version | 3.12 | Before 1.0.0 |
+| Lowest Python version | 3.12, with 3.12, 3.13 and 3.14 in CI | Before 1.0.0 |
