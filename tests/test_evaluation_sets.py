@@ -180,6 +180,13 @@ def test_a_wrong_value_is_refused_by_its_place(path: tuple[str | int, ...], valu
     assert place in str(refusal.value) or str(refusal.value) == "queries holds the query 'Neoplasm' twice"
 
 
+def test_a_set_that_code_changes_still_needs_the_revision_of_its_model() -> None:
+    judged = read_set(changed(('version',), 'set-1'))
+
+    with pytest.raises(EvaluationSetError, match=r'model\.revision'):
+        _ = replace(judged, model=replace(judged.model, revision=None))
+
+
 @pytest.mark.parametrize('name', ['hit_at_5', 'mrr_at_10'])
 def test_only_a_set_for_tests_may_have_a_floor_of_0(name: str) -> None:
     content = changed(('floors', 'vector', name), 0)

@@ -72,6 +72,9 @@ class EvaluationSet:
     judgments: tuple[Judgment, ...]
 
     def __post_init__(self) -> None:
+        # Also for a set that code made or changed: what is unknown on both sides would count as equal.
+        if self.model.revision is None:
+            raise EvaluationSetError('model.revision must be a text that is not blank')
         if not self.test_only:
             _require_above_0(self.vector, 'floors.vector')
             _require_above_0(self.hybrid, 'floors.hybrid')
