@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from contextlib import closing
+from contextlib import suppress
 import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
@@ -46,12 +48,17 @@ def embedded_texts_of(store: Store, manifest: Manifest) -> Generator[EmbeddedTex
     (vectors, dimensions), found = _shape(manifest), 0
     with closing(store.embedded(manifest.build_id)) as rows:
         for record, kind, text, packed in rows:
-            if len(packed) != 4 * dimensions or not 0 <= kind < len(manifest.profile.kinds):
+            if not _is_sound(packed, dimensions) or not 0 <= kind < len(manifest.profile.kinds):
                 raise IndexStorageError('A stored vector is damaged', location=store.location)
             found += 1
             yield EmbeddedText(*record, manifest.profile.kinds[kind].name, text, _vector(packed, manifest))
     if found != vectors:
         raise IndexStorageError(f'Build {manifest.build_id} has lost a vector', location=store.location)
+
+
+def _is_sound(packed: bytes, dimensions: int) -> bool:
+    numpy = load_numpy()
+    return len(packed) == 4 * dimensions and bool(numpy.isfinite(numpy.frombuffer(packed, dtype='<f4')).all())
 
 
 def _shape(manifest: Manifest) -> tuple[int, int]:
@@ -93,12 +100,22 @@ def write_vectors(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText
         _write_rows(begun, manifest, texts)
         about = _described(manifest) | {'sha256': {name: _digest(begun / name) for name in _FILES}}
         _ = (begun / 'manifest.json').write_text(json.dumps(about, indent=2) + '\n', encoding='utf-8')
-        try:
-            _ = begun.rename(folder)
-        except OSError as error:  # another one was faster
-            if folder.exists():
-                raise FileExistsError(errno.EEXIST, 'File exists', str(folder)) from error
-            raise
+        _publish(begun, folder)
+
+
+def _publish(begun: Path, folder: Path) -> None:
+    """Give the folder its name, or ``FileExistsError`` if somebody else has taken it meanwhile."""
+    if os.name == 'nt':
+        _ = begun.rename(folder)  # which replaces nothing there
+        return
+    # Elsewhere a rename would replace an empty folder of somebody else. It replaces this one in one step.
+    folder.mkdir()
+    try:
+        _ = begun.rename(folder)
+    except OSError:
+        with suppress(OSError):  # somebody has put files into it
+            folder.rmdir()
+        raise
 
 
 def _described(manifest: Manifest) -> dict[str, object]:
