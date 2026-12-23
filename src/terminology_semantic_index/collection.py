@@ -81,7 +81,7 @@ class Collection:
         return found is None
 
     def _absent(self) -> IndexStorageError:
-        """There is none at this place, such as before the first build. One that this handle has read is damage instead."""
+        """There is none at this place, such as before the first build. One that was read before is damage instead."""
         return IndexStorageError('The collection does not exist', location=self.store.location, code='no_collection')
 
     def damage(self, message: str) -> IndexStorageError:
