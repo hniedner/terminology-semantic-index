@@ -435,7 +435,9 @@ def made(
         anchor = f'{word} end'
         table[anchor] = (number, 0.0)
         records.append(record(f'z{number}', anchor))
-        for key, fields in zip((expected, f'y{number}'), shape, strict=False):
+        for key, fields in zip(
+            (expected, *(f'y{number}-{other}' for other in range(1, len(shape)))), shape, strict=True
+        ):
             texts = [' '.join([word] * times) for times, _ in fields]
             table |= {text: (number, cosine) for text, (_, cosine) in zip(texts, fields, strict=True)}
             if key != expected or number not in without:
@@ -480,6 +482,23 @@ def test_a_tie_goes_to_the_ranking_of_the_index_or_the_nearest_weight_and_none_i
     scored_names = [one['name'] for one in report['final']['rankings']]
     assert scored_names == list(dict.fromkeys(['index', chosen, 'lexical', 'vector']))
     assert report['final']['better'] is False
+
+
+def test_rankings_with_equal_sums_of_ranks_are_a_tie_also_if_their_ranks_differ() -> None:
+    """The index finds the answers at 1, 3, 3 and every other ranking at 1, 2, 6. In binary numbers these means differ."""
+    best = ((101, 1.0),)
+    behind_the_flat_one_with_the_index = ((100, 0.0), (19, 0.99))
+    flat = ((57, 0.56),)
+    second = (behind_the_flat_one_with_the_index, best, flat)
+    sixth = (flat, best, best, *[behind_the_flat_one_with_the_index] * 3)
+    index, build_id, judged = made([(shape, False, 1) for shape in (SAME, second, sixth)])
+
+    report: Any = index.compare(build_id, judged)
+
+    found = [one['ranks'] for one in report['answers']]
+    assert [ranks['index'] for ranks in found] == [1, 3, 3]
+    assert {tuple(ranks[name] for ranks in found) for name in NAMES if name != 'index'} == {(1, 2, 6)}
+    assert report['chosen'] == 'index'
 
 
 def all_draws(groups: Sequence[Sequence[Fraction]]) -> dict[Fraction, int]:
