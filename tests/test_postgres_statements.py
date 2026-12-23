@@ -250,6 +250,13 @@ def test_a_catalog_that_was_created_after_the_snapshot_is_read_again() -> None:
     assert store_on(pretended).read_catalog() == ('v', 'document')
 
 
+def test_a_collection_that_is_created_while_a_reader_asks_twice_is_no_damage() -> None:
+    """The reader sees no table. Had it asked again, it could have met the creation: the table without its row."""
+    pretended = server(**{'to_regclass': [[(False,)], [(True,)]], 'SELECT format': [[]]})
+
+    assert store_on(pretended).read_catalog() is None
+
+
 def test_a_catalog_without_its_row_is_damage_when_it_is_read_again() -> None:
     with pytest.raises(IndexStorageError, match='has lost its catalog'):
         _ = store_on(server(**{'SELECT format': [[]]})).read_catalog()

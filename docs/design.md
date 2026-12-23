@@ -608,8 +608,8 @@ create, because that can need more rights.
   counts at most 256 times in one field.
 
 **Measured** in a container with 2 GB of memory on a busy laptop, for 200,000 records with 900,000 fields and vectors of
-768 dimensions. The tables take 4.2 GB, so not all of them fit into memory. `words` was measured before it took its
-answer in pieces. Medians in seconds:
+768 dimensions. The tables take 4.2 GB, so not all of them fit into memory. `words` and `finish` were measured
+before `words` took its answer in pieces and `finish` counted the rows. Medians in seconds:
 
 | Operation | PostgreSQL 15, pgvector 0.8.0 | PostgreSQL 19, pgvector 1.0.0 |
 | --- | --- | --- |

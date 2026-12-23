@@ -245,9 +245,11 @@ class PostgresStore:
         return None if stored is None else StoredCatalog(*stored)
 
     def _catalog(self, columns: str) -> tuple[str, ...] | None:
-        # A second time if nothing was there. Another process may have created the collection meanwhile: `to_regclass`
-        # sees its table at once, but the snapshot, which was taken before, does not hold its row.
-        stored = self._stored(columns) or self._stored(columns)
+        stored = self._stored(columns)
+        if stored == ():
+            # Another process may have created the collection meanwhile: `to_regclass` sees its table at once, but the
+            # snapshot, which was taken before, does not hold its row. A new snapshot does.
+            stored = self._stored(columns)
         if stored is None:
             return None
         if not stored:
