@@ -11,8 +11,11 @@ from __future__ import annotations
 from importlib import import_module
 from pathlib import Path
 import sys
+from typing import IO
 from typing import TYPE_CHECKING
-from urllib.request import urlopen
+from typing import override
+from urllib.request import HTTPRedirectHandler
+from urllib.request import build_opener
 
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.sources import load_source
@@ -20,21 +23,32 @@ from terminology_semantic_index.sources import profile_of
 from terminology_semantic_index.sqlite_store import SqliteStore
 
 if TYPE_CHECKING:
+    from http.client import HTTPMessage
+    from urllib.request import Request
+
     from terminology_semantic_index.catalog import Manifest
-    from terminology_semantic_index.reading import Request
+    from terminology_semantic_index.reading import Request as Ask
 
 SOURCE = Path(__file__).with_name('ncit.toml')
 
 
+class NoRedirect(HTTPRedirectHandler):
+    """An answer that names another address, which could be one without encryption, is an error."""
+
+    @override
+    def redirect_request(
+        self, req: Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
+    ) -> None:
+        return None
+
+
 def request(address: str) -> bytes:
     """The answer to an address of the source. Proxies, retries and other certificates would be set here."""
-    with urlopen(address, timeout=60) as answer:  # noqa: S310 - the source file accepts only https
-        if not answer.url.startswith('https://'):
-            raise ValueError(f'{address} led to an address without encryption')
+    with build_opener(NoRedirect).open(address, timeout=60) as answer:
         return answer.read()
 
 
-def build(index: SemanticIndex, ask: Request = request) -> Manifest:
+def build(index: SemanticIndex, ask: Ask = request) -> Manifest:
     source = load_source(SOURCE)
     release = source.latest_release(ask)
     with source.read_pages(release, ask, progress=print) as records:

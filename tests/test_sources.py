@@ -223,6 +223,8 @@ INVALID = {
     'source-blank': (changed('source = "vocab"', 'source = " "'), 'source'),
     'key-list': (changed('key = "code"', 'key = ["code"]'), 'key'),
     'policy-blank': (changed('text_policy = "vocab-1"', 'text_policy = ""'), 'text_policy'),
+    'source-with-nul': (changed('source = "vocab"', 'source = "a\\u0000"'), 'source'),
+    'policy-with-nul': (changed('text_policy = "vocab-1"', 'text_policy = "a\\u0000"'), 'text_policy'),
     'pattern-number': (changed('key_pattern = "C[0-9]+"', 'key_pattern = 1'), 'key_pattern'),
     'pattern-invalid': (changed('key_pattern = "C[0-9]+"', 'key_pattern = "C["'), 'key_pattern'),
     'text-not-a-list': (HEAD + '\n[text]\nkind = "label"\npath = "label"\n', 'text'),
@@ -300,6 +302,7 @@ def test_an_unknown_key_is_refused_by_name_and_its_value_is_not_repeated(after: 
         'https://user@source.test/x',
         'https://user:word@source.test/x',
         'https://[::1/x',
+        'https://source.test/x?from={offset}#{release}',
     ],
 )
 def test_only_an_https_address_with_a_host_and_without_a_user_is_accepted(section: str, address: str) -> None:
@@ -755,6 +758,29 @@ def test_records_can_be_at_a_path_with_a_step_into_a_list_and_a_date_need_not_be
 
     assert len(asked) == 2
     assert source.latest_release(lambda _address: b'[{"version": "1", "date": "2026-01-01"}]').date is None
+
+
+@pytest.mark.parametrize('entry', [None, 'text', [raw('C2')]], ids=['null', 'text', 'list'])
+@pytest.mark.parametrize('path', ['found.items', 'found.items[]', 'found.items[].inner'])
+def test_an_entry_of_a_page_that_is_no_record_is_refused_and_not_left_out(path: str, entry: object) -> None:
+    inner = path.endswith('inner')
+    entries = [{'inner': raw('C1')} if inner else raw('C1'), {'inner': entry} if inner else entry]
+    content = json.dumps({'found': {'total': 1, 'items': entries}}).encode()
+    source = source_of(changed('"found.items"', json.dumps(path)))
+
+    with pytest.raises(IngestError) as refusal, source.read_pages(RELEASE, lambda _address: content):
+        pytest.fail('records were given although an entry is none')
+
+    assert (refusal.value.code, refusal.value.details['record']) == ('invalid_record', 2)
+
+
+def test_a_line_with_a_list_is_no_record_whatever_the_paths_are() -> None:
+    config = HEAD.replace('"code"', '"[].code"') + LABEL.replace('path = "label"', 'path = "[].label"')
+
+    with pytest.raises(IngestError) as refusal:
+        _ = list(source_of(config).read_lines([line([raw('C1')])], RELEASE))
+
+    assert refusal.value.code == 'invalid_record'
 
 
 def test_pages_whose_address_has_no_release_need_it_in_the_records() -> None:

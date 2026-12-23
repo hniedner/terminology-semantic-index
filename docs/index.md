@@ -110,7 +110,7 @@ with Path('colours.jsonl').open('rb') as lines:
 - **Optional keys:** `key_pattern` is a regular expression for the whole key. `[must_equal]` has the paths `source` and
   `release`, whose values must be those of the build.
 - **Pages over HTTPS** need `[pages]` with `address`, `size`, `total` and `records`, and to ask for the newest release `[release]`
-  with `address`, `version` and `date`. `{release}`, `{offset}` and `{size}` are filled in.
+  with `address`, `version` and `date`. `{release}`, `{offset}` and `{size}` are filled in. An address has no user name, password or fragment.
   `{release}` in the address or `release` in `[must_equal]` is needed, because only one of them shows a release that
   changes while its pages are read.
   `source.latest_release(request)` gives the release, and `with source.read_pages(release, request) as records` the records.

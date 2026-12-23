@@ -4,14 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import TYPE_CHECKING
 
 from .decoding import read_list
 from .decoding import read_object
 from .decoding import read_text
-
-if TYPE_CHECKING:
-    from collections.abc import Iterable
 
 __all__ = ['Path', 'read_path']
 
@@ -35,10 +31,14 @@ class Path:
 
     def find(self, document: object) -> list[object]:
         """What is there, without what is null. ``TypeError`` if a step meets a value of another type."""
+        return [value for value in self.every(document) if value is not None]
+
+    def every(self, document: object) -> list[object]:
+        """As ``find``, with None for each entry of the list that has nothing there."""
         value = _follow(document, self.before)
         if value is None or not self.entries:
-            return _present([value])
-        return _present(_follow(entry, self.after) for entry in read_list(value) if self._takes(entry))
+            return [value]
+        return [_follow(entry, self.after) for entry in read_list(value) if self._takes(entry)]
 
     def _takes(self, entry: object) -> bool:
         if self.condition is None:
@@ -46,10 +46,6 @@ class Path:
         key, text = self.condition
         found = read_object(entry).get(key)
         return found is not None and read_text(found) == text
-
-
-def _present(values: Iterable[object]) -> list[object]:
-    return [value for value in values if value is not None]
 
 
 def _follow(value: object, keys: tuple[str, ...]) -> object:

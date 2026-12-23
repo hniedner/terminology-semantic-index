@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from typing import cast
 
 from .errors import ConfigurationError
+from .words import is_storable
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -50,6 +51,6 @@ def entries_of(value: object, name: str) -> dict[str, object]:
 
 def text_of(table: Mapping[str, object], key: str, name: str = '') -> str:
     value = table[key]
-    if not isinstance(value, str) or not value.strip():
-        raise ConfigurationError(f'{name}{key} must be a text that is not blank')
+    if not isinstance(value, str) or not value.strip() or not is_storable(value):
+        raise ConfigurationError(f'{name}{key} must be a text that is not blank and has no NUL character')
     return value

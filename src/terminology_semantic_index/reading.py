@@ -105,7 +105,7 @@ class Source:
     def _page(self, pages: Pages, release: SourceRelease, request: Request, offset: int) -> SourcePage:
         answer = _answer(request(_filled(pages.address, release.version, offset, pages.size)))
         total = _read(pages.total, answer, lambda found: read_positive(_only(found)))
-        raw = _read(pages.records, answer, lambda found: found if pages.records.entries else read_list(_only(found)))
+        raw = _raw_records(pages.records, answer)
         end = offset + len(raw)
         return SourcePage(
             release,
@@ -139,6 +139,13 @@ def _read[Value](path: Path, answer: object, read: Callable[[list[object]], Valu
         return read(path.find(answer))
     except (TypeError, ValueError):
         raise _unreadable(path) from None
+
+
+def _raw_records(path: Path, answer: object) -> list[object]:
+    """All entries, also those that are no records, which are refused later and never left out."""
+    if not path.entries:
+        return _read(path, answer, lambda found: read_list(_only(found)))
+    return _read(path, answer, lambda _: path.every(answer))
 
 
 def _unreadable(path: Path) -> IngestError:

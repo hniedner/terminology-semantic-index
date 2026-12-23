@@ -219,13 +219,13 @@ def _pages(value: object) -> Pages | None:
 def _address(table: Mapping[str, object], name: str) -> str:
     address = text_of(table, 'address', name)
     if not _is_safe(address):
-        raise ConfigurationError(f'{name}address must be an https address without a user name or a password')
+        raise ConfigurationError(f'{name}address must be an https address without a user name, password or fragment')
     return address
 
 
 def _is_safe(address: str) -> bool:
     try:
         parts = urlsplit(address)
-        return parts.scheme == 'https' and bool(parts.hostname) and '@' not in parts.netloc
+        return parts.scheme == 'https' and bool(parts.hostname) and '@' not in parts.netloc and '#' not in address
     except ValueError:
         return False

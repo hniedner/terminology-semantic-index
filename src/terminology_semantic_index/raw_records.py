@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from typing import cast
 
-from .decoding import read_object
 from .decoding import read_text
 from .ingest import IngestError
 from .ingest import SourceRecord
@@ -34,13 +34,14 @@ class Layout:
 
     def read(self, raw: object, number: int, release: SourceRelease) -> SourceRecord:
         """The record, or ``IngestError``. ``number`` names it until its key is known."""
+        payload = _object(raw, number, self.key)
         key = self._key(raw, number)
         _require_equal(raw, key, self.source, release.source)
         _require_equal(raw, key, self.release, release.version)
         return SourceRecord(
             key,
             tuple((kind.name, text) for kind, path in self.texts for text in _of_kind(raw, key, kind, path)),
-            payload=read_object(raw),
+            payload=payload,
             source=release.source,
             attributes={name: tuple(_texts(raw, key, path)) for name, path in self.attributes.items()},
         )
@@ -52,6 +53,12 @@ class Layout:
         if self.key_pattern and not self.key_pattern.fullmatch(keys[0]):
             raise _refused(keys[0], self.key, 'has a key that does not match key_pattern')
         return keys[0]
+
+
+def _object(raw: object, number: int, key: Path) -> dict[str, object]:
+    if not isinstance(raw, dict):
+        raise _refused(number, key, 'is not an object')
+    return cast('dict[str, object]', raw)
 
 
 def _require_equal(raw: object, key: str, path: Path | None, expected: str) -> None:
