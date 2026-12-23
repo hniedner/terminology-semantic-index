@@ -1,0 +1,359 @@
+"""Several rankings on one build, measured with the same questions, and the interval of a difference.
+
+The section "Comparing rankings" of the overview says how to read a report.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import math
+from typing import TYPE_CHECKING
+from typing import Literal
+from typing import cast
+
+from .arrays import load_numpy
+from .errors import IndexEvaluationError
+from .evaluation import DEPTH
+from .evaluation import binding
+from .evaluation import expected_records
+from .evaluation import first_rank
+from .evaluation import missing_records
+from .evaluation import plain_records
+from .evaluation import rates
+from .evaluation import versions_of
+from .fusion import Ranking
+from .fusion import rank_by_places
+from .fusion import rank_candidates
+from .searching import Query
+from .searching import Search
+from .spool import stored_entries
+from .store import Filter
+from .store import RecordId
+from .words import split_words
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
+    from collections.abc import Iterable
+    from collections.abc import Mapping
+    from collections.abc import Sequence
+
+    from .catalog import Manifest
+    from .embeddings import EmbeddingProvider
+    from .evaluation_sets import Judgment
+    from .evaluation_sets import Questions
+    from .fusion import Ranked
+    from .fusion import Span
+    from .store import Candidates
+    from .store import Store
+
+__all__ = ['Measured', 'compare_rankings', 'difference']
+
+type Part = Literal['chosen_on', 'set_aside']
+type Result = dict[str, object]
+# The words of each stored text of a record.
+type _Texts = Mapping[RecordId, list[set[str]]]
+
+_WEIGHTED = {
+    f'weighted-{weight}': Ranking(lexical_weight=weight, vector_weight=1 - weight)
+    for weight in (number / 10 for number in range(1, 10))
+}
+_NAMES = ('lexical', 'vector', *_WEIGHTED, 'index', 'reciprocal-rank')
+# The usual constant of reciprocal rank fusion.
+_CONSTANT = 60
+_DRAWS, _SEED = 2000, 85
+# A multiple of every rank that counts.
+_WHOLE = math.lcm(*range(1, DEPTH + 1))
+
+
+@dataclass(frozen=True, slots=True)
+class _Answer:
+    """The rank of the first expected record in each ranking, for one question."""
+
+    judgment: Judgment
+    part: Part
+    shares_words: bool
+    ranks: Mapping[str, int | None]
+
+
+def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> Result:
+    """The report. The rankings are compared on the first part. The second is not searched unless ``final`` is true."""
+    held = index.store.read(index.manifest.build_id, expected_records(questions.judgments))
+    there = [one for one in questions.judgments if not held.keys().isdisjoint(one.expected)]
+    measured = index.without_exact(there)
+    parts = _parts(measured)
+    _require_questions(parts, final=final)
+    report = {
+        **index.described(),
+        'set': {'version': questions.version, 'digest': questions.digest},
+        'missing': missing_records(questions.judgments, held),
+        'skipped': len(questions.judgments) - len(there),
+        'exact': len(there) - len(measured),
+        'questions': _sizes(parts),
+    }
+    answers = index.answers(parts['chosen_on'], 'chosen_on', _NAMES)
+    chosen = _choose(answers, index.ranking)
+    report |= {'rankings': _measures(_NAMES, answers), 'chosen': chosen, 'final': None}
+    if final:
+        second = index.answers(parts['set_aside'], 'set_aside', dict.fromkeys(('index', chosen, 'lexical', 'vector')))
+        report['final'] = _final(second, chosen)
+        answers += second
+    return {**report, 'answers': _in_order(answers, questions)}
+
+
+@dataclass(frozen=True, slots=True)
+class Measured:
+    """The build that is searched, with the ranking and the model of the index."""
+
+    store: Store
+    manifest: Manifest
+    ranking: Ranking
+    provider: EmbeddingProvider
+
+    def search(self, judgment: Judgment) -> Search:
+        query = Query(text=judgment.query.strip(), limit=DEPTH, mode='hybrid', offset=0, condition=Filter())
+        return Search(self.store, self.manifest, query)
+
+    def without_exact(self, judgments: Iterable[Judgment]) -> list[Judgment]:
+        """The questions that equal no name. Every ranking puts the same records first for the others."""
+        return [one for one in judgments if not self.search(one).exact()]
+
+    def described(self) -> Result:
+        return {
+            'build_id': self.manifest.build_id,
+            'releases': versions_of(self.manifest),
+            **binding(self.manifest, self.ranking.identity(self.store.ranking)),
+            'window': self.store.window,
+        }
+
+    def answers(self, judgments: Sequence[Judgment], part: Part, names: Collection[str]) -> list[_Answer]:
+        """Ask every question once, and rank what comes back in each of the ways."""
+        texts = self._words_of_texts(expected_records(judgments))
+        answers: list[_Answer] = []
+        for one in judgments:
+            found = self._found(one)
+            ranks = {name: first_rank(one, found.first(name)) for name in names}
+            answers.append(_Answer(one, part, _shares_words(one, texts), ranks))
+        return answers
+
+    def _found(self, judgment: Judgment) -> _Found:
+        search = self.search(judgment)
+        vector = search.vector(self.provider)
+        words, _ = search.by_words()
+        return _Found(words, search.candidates('hybrid', vector), self.ranking, search.query.span)
+
+    def _words_of_texts(self, wanted: Iterable[RecordId]) -> _Texts:
+        """The words of each stored text of the wanted records."""
+        records = set(wanted)
+        return {
+            entry.id: [set(split_words(text)) for _, text in entry.texts]
+            for entry in stored_entries(self.store, self.manifest)
+            if entry.id in records
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class _Found:
+    """What the store gives for one question in each mode. No record equals the question."""
+
+    words: list[Ranked]
+    fields: Candidates
+    ranking: Ranking
+    span: Span
+
+    def first(self, name: str) -> list[RecordId]:
+        """The first records of the ranking with this name."""
+        if name == 'reciprocal-rank':
+            return rank_by_places(self.fields, _CONSTANT, self.span.limit)
+        return [one.record for one in self._ranked(name)]
+
+    def _ranked(self, name: str) -> list[Ranked]:
+        match name:
+            case 'lexical':
+                return self.words
+            case 'vector':
+                # Also with a window: the records that are best by vector alone are among the candidates of both.
+                return rank_candidates(self.fields, {}, self.ranking, 'vector', self.span)
+            case _:
+                return rank_candidates(self.fields, {}, _WEIGHTED.get(name, self.ranking), 'hybrid', self.span)
+
+
+def _parts(judgments: Iterable[Judgment]) -> dict[Part, list[Judgment]]:
+    parts: dict[Part, list[Judgment]] = {'chosen_on': [], 'set_aside': []}
+    for one in judgments:
+        parts[_part_of(one)].append(one)
+    return parts
+
+
+def _group(expected: Iterable[RecordId]) -> RecordId:
+    """The record that a question belongs to, whatever the order in the file."""
+    return min(expected)
+
+
+def _part_of(judgment: Judgment) -> Part:
+    """The half of a question. All questions about a record are in one, in every file."""
+    record = _group(judgment.expected)
+    digest = hashlib.sha256(f'{record.source}\0{record.key}'.encode()).digest()
+    return 'set_aside' if digest[0] % 2 else 'chosen_on'
+
+
+def _require_questions(parts: Mapping[Part, Sequence[Judgment]], *, final: bool) -> None:
+    if not parts['chosen_on'] or (final and not parts['set_aside']):
+        raise IndexEvaluationError(
+            'There are too few questions to compare rankings',
+            code='too_few_questions',
+            **_sizes(parts),
+        )
+
+
+def _sizes(parts: Mapping[Part, Sequence[Judgment]]) -> dict[str, object]:
+    return {part: len(ones) for part, ones in parts.items()}
+
+
+def _shares_words(judgment: Judgment, texts: _Texts) -> bool:
+    """Whether one text of an expected record holds all words of the question."""
+    words = set(split_words(judgment.query))
+    return bool(words) and any(words <= text for record in judgment.expected for text in texts.get(record, ()))
+
+
+# Measuring
+
+
+def _choose(answers: Sequence[_Answer], ranking: Ranking) -> str:
+    """The best ranking by MRR@10. Of equal ones that of the index, then the nearest weights, then the first."""
+    found = {name: sum(_worth(one.ranks[name]) for one in answers) for name in _NAMES}
+    highest = max(found.values())
+    return min((name for name in _NAMES if found[name] == highest), key=lambda name: _distance(name, ranking))
+
+
+def _distance(name: str, ranking: Ranking) -> float:
+    if name in _WEIGHTED:
+        return round(abs(_WEIGHTED[name].lexical_weight - ranking.lexical_weight), 9)
+    return -1.0 if name == 'index' else 1.0
+
+
+def _measures(names: Iterable[str], answers: Sequence[_Answer]) -> list[Result]:
+    return [_measure(name, answers) for name in names]
+
+
+def _measure(name: str, answers: Sequence[_Answer]) -> Result:
+    categories: dict[str, list[_Answer]] = {}
+    by_words: dict[bool, list[_Answer]] = {True: [], False: []}
+    for one in answers:
+        categories.setdefault(one.judgment.category, []).append(one)
+        by_words[one.shares_words].append(one)
+    return {
+        'name': name,
+        'all': _rates_of(name, answers),
+        'categories': {category: _rates_of(name, ones) for category, ones in sorted(categories.items())},
+        'shared_words': _rates_of(name, by_words[True]),
+        'other_words': _rates_of(name, by_words[False]),
+    }
+
+
+def _rates_of(name: str, answers: Sequence[_Answer]) -> Result | None:
+    return {'questions': len(answers), **rates([one.ranks[name] for one in answers])} if answers else None
+
+
+def _final(answers: Sequence[_Answer], chosen: str) -> Result:
+    apart = {name: _gain(name, answers) for name in answers[0].ranks if name != 'index'}
+    rankings = [{**_measure(name, answers), 'difference': apart.get(name)} for name in answers[0].ranks]
+    return {'rankings': rankings, 'better': chosen in apart and apart[chosen]['low'] > 0}
+
+
+def _gain(name: str, answers: Sequence[_Answer]) -> dict[str, float]:
+    groups = [_group(one.judgment.expected) for one in answers]
+    return _interval(groups, [(one.ranks[name], one.ranks['index']) for one in answers])
+
+
+def _interval(groups: Sequence[RecordId], pairs: Sequence[tuple[int | None, int | None]]) -> dict[str, float]:
+    """The mean difference of 1 / rank, and a 95 % interval from a bootstrap of records with all their questions."""
+    numpy = load_numpy()
+    gains = [_worth(one) - _worth(other) for one, other in pairs]
+    numbers = {group: number for number, group in enumerate(dict.fromkeys(groups))}
+    of = [numbers[group] for group in groups]
+    sums, sizes = numpy.bincount(of, gains), numpy.bincount(of)
+    draw = numpy.random.default_rng(_SEED)
+    means: list[float] = []
+    for _ in range(_DRAWS):
+        drawn = draw.integers(0, len(sums), len(sums))
+        means.append(float(sums[drawn].sum() / sizes[drawn].sum()) / _WHOLE)
+    low, high = cast('list[float]', numpy.percentile(means, (2.5, 97.5)).tolist())
+    return {'mrr_at_10': sum(gains) / len(gains) / _WHOLE, 'low': low, 'high': high}
+
+
+def _worth(rank: int | None) -> int:
+    """1 / rank in whole numbers, so that equal sums are equal and an interval that ends at 0 ends at 0."""
+    return 0 if rank is None else _WHOLE // rank
+
+
+def _in_order(answers: Iterable[_Answer], questions: Questions) -> list[Result]:
+    places = {one.query: place for place, one in enumerate(questions.judgments)}
+    return [_plain(one) for one in sorted(answers, key=lambda one: places[one.judgment.query])]
+
+
+def _plain(answer: _Answer) -> Result:
+    return {
+        'query': answer.judgment.query,
+        'category': answer.judgment.category,
+        'expected': plain_records(answer.judgment.expected),
+        'part': answer.part,
+        'ranks': dict(answer.ranks),
+    }
+
+
+# Two reports
+
+
+def difference(
+    one: Mapping[str, object],
+    other: Mapping[str, object],
+    *,
+    ranking: str = 'index',
+    other_ranking: str = 'index',
+    part: str = 'set_aside',
+) -> dict[str, object]:
+    """How much more ``one`` finds than ``other``: two reports of ``compare`` with the same questions on two builds.
+
+    So two models or stores are compared. The numbers are the difference in MRR@10 over the questions that both measured
+    in this part, with a 95 % interval. ``left_out`` counts those that only one of them measured: with two profiles they
+    can be many, and then the difference says little. ``chosen`` stands for the ranking that a report has chosen.
+
+    ``IndexEvaluationError`` if the reports have other questions, or did not score this part or ranking.
+    """
+    if one['set'] != other['set']:
+        raise IndexEvaluationError('The two reports were made with different questions', code='reports_differ')
+    mine, others = _scored(one, ranking, part), _scored(other, other_ranking, part)
+    both = sorted(mine.keys() & others.keys())
+    if not both:
+        raise IndexEvaluationError('The two reports have no question in common', code='too_few_questions')
+    pairs = [(mine[query][1], others[query][1]) for query in both]
+    apart = _interval([mine[query][0] for query in both], pairs)
+    return {'questions': len(both), 'left_out': len(mine.keys() ^ others.keys()), **apart}
+
+
+def _scored(report: Mapping[str, object], ranking: str, part: str) -> dict[str, tuple[RecordId, int | None]]:
+    """The record and the rank of each question in this part, by the text of the question."""
+    name = cast('str', report['chosen']) if ranking == 'chosen' else ranking
+    answers = _answers_of(report, part)
+    scored = {cast('str', one['query']): (_expected(one), _ranks(one).get(name)) for one in answers}
+    if name not in _names(answers):
+        raise IndexEvaluationError(f'A report has no ranks of {name!r} for the part {part!r}', code='not_scored')
+    return scored
+
+
+def _answers_of(report: Mapping[str, object], part: str) -> list[Result]:
+    return [one for one in cast('list[Result]', report['answers']) if one['part'] == part]
+
+
+def _names(answers: Sequence[Result]) -> Collection[str]:
+    """The rankings of a part. Each of its answers has all of them."""
+    return _ranks(answers[0]) if answers else ()
+
+
+def _ranks(answer: Result) -> dict[str, int | None]:
+    return cast('dict[str, int | None]', answer['ranks'])
+
+
+def _expected(answer: Result) -> RecordId:
+    return _group(RecordId(one['key'], one['source']) for one in cast('list[dict[str, str]]', answer['expected']))

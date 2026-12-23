@@ -25,6 +25,7 @@ import pytest
 from operator_site import PROVIDER
 from operator_site import Operator
 from operator_site import installed
+from terminology_semantic_index import evaluation_sets
 from terminology_semantic_index.command import main
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.engine import SemanticIndex
@@ -375,6 +376,51 @@ def test_an_evaluation_that_does_not_pass_prints_its_report_and_no_error_and_end
     assert run.code == 5, run.err
     assert (run.result['build_id'], run.result['passed']) == (build_id, False)
     assert all(event['event'] != 'error' for event in run.events)
+
+
+# Compare: rankings on the questions of a file
+
+MANY = {f'K{number:02}': f'colour K{number:02}' for number in range(12)}
+
+
+def question_file(site: Site) -> str:
+    """Questions in the current directory that equal no name, about enough records that both parts have some."""
+    queries = [{'query': f'{key} colour', 'category': 'name', 'expected': [key]} for key in MANY]
+    document = {'format': 1, 'version': 'questions-1', 'sources': ['colours'], 'queries': queries}
+    _ = (site.work / 'questions.json').write_text(json.dumps(document))
+    return 'questions.json'
+
+
+@pytest.mark.parametrize('final', [False, True], ids=['first-part', 'final'])
+def test_compare_prints_the_report_of_the_ranking_of_the_file_and_ends_with_0(
+    site: Site, tsi: Tsi, final: bool
+) -> None:
+    build_id = site.built(MANY)
+    questions = question_file(site)
+    file = site.deployment(sources=None, ranking=(0.7, 0.3))
+
+    run = tsi('compare', file, build_id, '--questions', questions, *(['--final'] if final else []))
+
+    report = run.succeeded()
+    index = site.index(Ranking(lexical_weight=0.7, vector_weight=0.3))
+    judged = evaluation_sets.load_questions(site.work / questions)
+    assert report == index.compare(build_id, judged, final=final)
+    assert report['ranking']['lexical_weight'] == 0.7
+    assert (report['final'] is not None) is final
+    assert run.events == []
+
+
+@pytest.mark.parametrize('content', [None, '{"format": 1}', 'not JSON'], ids=['absent', 'wrong', 'not-json'])
+def test_compare_names_a_file_of_questions_that_is_missing_or_wrong(site: Site, tsi: Tsi, content: str | None) -> None:
+    build_id = site.built(MANY)
+    if content is not None:
+        _ = (site.work / 'asked.json').write_text(content)
+
+    run = tsi('compare', site.deployment(sources=None), build_id, '--questions', 'asked.json')
+
+    assert (run.code, run.out) == (2, ''), run.err
+    error = run.events[-1]
+    assert error['code'] != 'invalid_call' and 'asked.json' in f'{error["message"]} {error["details"]}', error
 
 
 # Only what a step needs is imported
