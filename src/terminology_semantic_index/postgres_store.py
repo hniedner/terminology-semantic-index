@@ -413,7 +413,7 @@ class PostgresStore:
         with self._read(build_id) as run:
             # In pieces, because PostgreSQL would sort all the vectors with the records.
             order = run.run('SELECT number FROM {records} ORDER BY key, source').fetchall()
-            for some in batched(cast('list[tuple[int]]', order), _FETCHED):
+            for some in batched(cast('list[tuple[int]]', order), CHUNK):
                 rows = run.run(
                     'SELECT r.key, r.source, f.kind, f.text, v.embedding::text FROM {records} r '
                     'JOIN {fields} f ON f.record = r.number JOIN {vectors} v USING (record, position) '

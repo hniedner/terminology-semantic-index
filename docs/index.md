@@ -316,11 +316,12 @@ Embedding a terminology takes long, so another program can take the vectors of a
 
 - **Read it** with `numpy.load(path, mmap_mode='r', allow_pickle=False)`, which does not load all of it and runs no code out of the file. Compare
   the digests first.
-- **Text:** a line holds the text as the model was given it. A text that a record repeats was embedded once and has one line.
+- **Text:** a line holds the text as the model was given it. A text that a record repeats has one line, unless a later kind has a use that
+  the first copy does not have; then it was embedded for both.
 - **Length:** if the similarity of the model is `cosine`, every vector has the length 1 and `normalised` is `true`, whatever the store. A vector of
   zeros stays one. For `dot` the vectors are as the model gave them. Two stores agree to the precision of 32-bit numbers, not to the last bit.
 - **Use them only with the same model:** a query, or a text of the other program, needs the model, revision and parameters that the manifest names.
-- **Size:** 930,000 vectors of 768 numbers take 2.9 GB.
+- **Size:** 930,000 vectors of 768 numbers take 2.9 GB. If the process is killed, a hidden folder `.<name>-...` beside the target stays and can be deleted.
 
 It needs NumPy, but not the model.
 
