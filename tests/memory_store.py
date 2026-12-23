@@ -263,6 +263,7 @@ class MemoryStore:
     def _lexical(self, rows: list[RecordRow], words: Sequence[str]) -> dict[tuple[RecordId, int], float]:
         """The score of every field that holds a word, by record and position."""
         query = self._query(words)
+        asked = Counter(token for word in words for token in self._tokens(word))
         texts = {
             (row.id, at): text
             for row in rows
@@ -272,7 +273,9 @@ class MemoryStore:
         matched = {key: found for key, text in texts.items() if (found := self._occurrences(query, text))}
         holders = Counter(token for found in matched.values() for token in found)
         return {
-            key: sum(self._weight(len(texts), holders[token], count) for token, count in found.items())
+            key: sum(
+                max(asked[token], 1) * self._weight(len(texts), holders[token], count) for token, count in found.items()
+            )
             for key, found in matched.items()
         }
 

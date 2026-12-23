@@ -71,8 +71,21 @@ jobs:
       fail-fast: false
       matrix:
         python: ['3.12', '3.13', '3.14', '3.15']
+    # The newest supported PostgreSQL and pgvector; `minimum-versions` runs the same tests on the lowest.
+    services:
+      # Port 5432 answers only when the server is ready: the image runs its first setup without a network.
+      postgres:
+        image: docker.io/pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837
+        env:
+          POSTGRES_USER: tsi
+          POSTGRES_PASSWORD: only-for-the-tests
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s
+          --health-retries 30
     env:
       UV_PYTHON: ${{ matrix.python }}
+      TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -345,10 +358,23 @@ jobs:
           print(f'{wheel}: installed, imports from {where}, version {stated}')
           EOF
 
-  # With no runtime dependencies, Python is the only supported minimum to exercise outside the lock.
+  # With no runtime dependencies, Python, PostgreSQL and pgvector are the only supported minimums.
   minimum-versions:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      # Port 5432 answers only when the server is ready: the image runs its first setup without a network.
+      postgres:
+        image: docker.io/pgvector/pgvector:0.8.0-pg15@sha256:1dec32aaba982ea73c51e93bee0319abf54150110321e24101c3d9de0b88db98
+        env:
+          POSTGRES_USER: tsi
+          POSTGRES_PASSWORD: only-for-the-tests
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s
+          --health-retries 30
+    env:
+      TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
