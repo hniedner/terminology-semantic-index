@@ -8,6 +8,7 @@ from functools import partial
 from importlib import import_module
 import re
 from typing import TYPE_CHECKING
+from typing import NamedTuple
 from typing import cast
 from typing import override
 
@@ -35,7 +36,7 @@ if TYPE_CHECKING:
     from .embeddings import Similarity
     from .evaluation_sets import EvaluationSet
     from .postgres_connection import Connection
-    from .reading import Request
+    from .reading import Fetch
     from .reading import Source
     from .store import Store
 
@@ -60,7 +61,7 @@ class Deployment:
     sources: tuple[pathlib.Path, ...]
     evaluation: pathlib.Path | None
     provider: str | None
-    request: str | None
+    fetch: str | None
 
     def open(self, on_event: Callable[[str, dict[str, object]], None], *, with_provider: bool) -> SemanticIndex:
         """The index. ``with_provider`` loads the model, if the file names one."""
@@ -77,18 +78,19 @@ class Deployment:
             raise ConfigurationError('evaluation is missing, and this step needs it')
         return _read(self.evaluation, load_set)
 
-    def load_request(self) -> Request:
-        if self.request is None:
-            raise ConfigurationError('request is missing, and a source without a file of records needs it')
-        name, request = self.request, cast('Request', _guarded(self.request, partial(_called, self.request))())
+    def load_fetch(self) -> Fetch:
+        if self.fetch is None:
+            raise ConfigurationError('fetch is missing, and a source without a file of records needs it')
+        named = _Named(self.fetch, 'fetch must name a function that takes an address and returns bytes')
+        function = cast('Callable[[str], object]', named.guarded(named.load)())
 
-        def ask(address: str) -> bytes:
-            answer = cast('object', request(address))
+        def fetch(address: str) -> bytes:
+            answer = function(address)
             if not isinstance(answer, bytes):
                 raise TypeError('it returned no bytes')
             return answer
 
-        return _guarded(name, ask)
+        return named.guarded(fetch)
 
 
 def _read[Content](path: pathlib.Path, read: Callable[[pathlib.Path], Content]) -> Content:
@@ -103,51 +105,60 @@ def _read[Content](path: pathlib.Path, read: Callable[[pathlib.Path], Content]) 
 # Functions of the operator
 
 
-def _called(name: str) -> object:
-    """Imports the module of the function, and calls it."""
-    module, _, function = name.partition(':')
-    return cast('Callable[[], object]', getattr(import_module(module), function))()
+class _Named(NamedTuple):
+    """A function that the file names, and in words how it is called, which the details of an error repeat."""
 
+    name: str
+    contract: str
 
-def _guarded[**Given, Result](name: str, function: Callable[Given, Result]) -> Callable[Given, Result]:
-    """The function, whose errors say which one it is. Those of the package keep their meaning."""
+    def load(self) -> Callable[..., object]:
+        module, _, attribute = self.name.partition(':')
+        function = cast('object', getattr(import_module(module), attribute))
+        if not callable(function):
+            raise TypeError('it is no function')
+        return function
 
-    def call(*args: Given.args, **kwargs: Given.kwargs) -> Result:
-        try:
-            return function(*args, **kwargs)
-        except SemanticIndexError:
-            raise
-        except (Exception, SystemExit) as error:
-            raise OperatorFunctionError(f'{name} failed with {type(error).__name__}: {error}') from error
+    def failed(self, reason: str) -> OperatorFunctionError:
+        return OperatorFunctionError(f'{self.name} failed with {reason}', expected=self.contract)
 
-    return call
+    def guarded[**Given, Result](self, function: Callable[Given, Result]) -> Callable[Given, Result]:
+        """The function, whose errors say which one it is. Those of the package keep their meaning."""
 
+        def call(*args: Given.args, **kwargs: Given.kwargs) -> Result:
+            try:
+                return function(*args, **kwargs)
+            except SemanticIndexError:
+                raise
+            except (Exception, SystemExit) as error:
+                raise self.failed(f'{type(error).__name__}: {error}') from error
 
-def _connecting[Result](name: str, function: Callable[[], Result]) -> Callable[[], Result]:
-    """As ``_guarded`` for the connection, whose errors are told by their type only: the text can hold a password.
+        return call
 
-    An error of the driver, or of the store, means that the store cannot be used.
-    """
+    def connecting[Result](self, function: Callable[[], Result]) -> Callable[[], Result]:
+        """As ``guarded``, but an error is told by its type only: its text can hold a password.
 
-    def call() -> Result:
-        try:
-            return function()
-        except (Exception, SystemExit) as error:
-            kind = type(error).__name__
-            if isinstance(error, IndexStorageError) or is_from_driver(error):
-                raise IndexStorageError(f'{name} got no connection: {kind}') from None
-            raise OperatorFunctionError(f'{name} failed with {kind}') from None
+        An error of the driver, or of the store, means that the store cannot be used.
+        """
 
-    return call
+        def call() -> Result:
+            try:
+                return function()
+            except (Exception, SystemExit) as error:
+                kind = type(error).__name__
+                if isinstance(error, IndexStorageError) or is_from_driver(error):
+                    raise IndexStorageError(f'{self.name} got no connection: {kind}') from None
+                raise self.failed(kind) from None
+
+        return call
 
 
 class _Provider(EmbeddingProvider):
     """The provider of the operator. Its identity is taken again after each call, because the index compares it."""
 
-    def __init__(self, name: str, inner: EmbeddingProvider) -> None:
-        self._name: str = name
+    def __init__(self, named: _Named, inner: EmbeddingProvider) -> None:
+        self._named: _Named = named
         self._inner: EmbeddingProvider = inner
-        _guarded(name, self._identify)()
+        named.guarded(self._identify)()
 
     def _identify(self) -> None:
         self.name: str = self._inner.name
@@ -162,7 +173,7 @@ class _Provider(EmbeddingProvider):
             self._identify()
             return vectors
 
-        return _guarded(self._name, call)()
+        return self._named.guarded(call)()
 
     @override
     def embed_query(self, text: str) -> Sequence[float]:
@@ -171,14 +182,15 @@ class _Provider(EmbeddingProvider):
             self._identify()
             return vector
 
-        return _guarded(self._name, call)()
+        return self._named.guarded(call)()
 
 
 def _provider(name: str) -> EmbeddingProvider:
-    made = _guarded(name, partial(_called, name))()
+    named = _Named(name, 'provider must name a function without arguments that returns an EmbeddingProvider')
+    made = named.guarded(named.guarded(named.load)())()
     if not isinstance(made, EmbeddingProvider):
-        raise OperatorFunctionError(f'{name} returned no embedding provider')
-    return _Provider(name, made)
+        raise named.failed('a value of another kind')
+    return _Provider(named, made)
 
 
 # The file
@@ -191,21 +203,21 @@ def load_deployment(path: pathlib.Path) -> Deployment:
 
 def _deployment(content: bytes, folder: pathlib.Path) -> Deployment:
     table = read_format_1(
-        content, needed=('store',), optional=('sources', 'evaluation', 'provider', 'request', 'keep', 'ranking')
+        content, needed=('store',), optional=('sources', 'evaluation', 'provider', 'fetch', 'keep', 'ranking')
     )
-    store = read_table(table['store'], 'store.', needed=('kind',), optional=('path', 'schema', 'connection'))
-    provider, request = _function(table, 'provider'), _function(table, 'request')
-    connection = _function(store, 'connection', 'store.')
-    _require_own_module(provider, (request, connection))
+    store = read_table(table['store'], 'store.', needed=('kind',), optional=('path', 'schema', 'connect'))
+    provider, fetch = _function(table, 'provider'), _function(table, 'fetch')
+    connect = _function(store, 'connect', 'store.')
+    _require_own_module(provider, (fetch, connect))
     evaluation = _optional_text(table, 'evaluation')
     return Deployment(
-        store=_store(store, connection, folder),
+        store=_store(store, connect, folder),
         ranking=_ranking(table.get('ranking')),
         keep=_keep(table.get('keep', 1)),
         sources=tuple(folder / name for name in _names(table.get('sources', []))),
         evaluation=None if evaluation is None else folder / evaluation,
         provider=provider,
-        request=request,
+        fetch=fetch,
     )
 
 
@@ -254,15 +266,15 @@ def _ranking(value: object) -> Ranking:
         raise ConfigurationError(f'ranking: {error}') from error
 
 
-def _store(table: Mapping[str, object], connection: str | None, folder: pathlib.Path) -> Callable[[], Store]:
+def _store(table: Mapping[str, object], connect: str | None, folder: pathlib.Path) -> Callable[[], Store]:
     kind = text_of(table, 'kind', 'store.')
     if kind == 'sqlite':
         [path] = _exactly(table, 'path')
         return partial(SqliteStore, folder / path)
-    if kind == 'postgresql' and connection is not None:
-        schema, _ = _exactly(table, 'schema', 'connection')
-        return _postgres(connection, schema)
-    raise ConfigurationError('store.kind must be sqlite, or postgresql with a connection')
+    if kind == 'postgresql' and connect is not None:
+        schema, _ = _exactly(table, 'schema', 'connect')
+        return _postgres(connect, schema)
+    raise ConfigurationError('store.kind must be sqlite, or postgresql with connect')
 
 
 def _exactly(table: Mapping[str, object], *keys: str) -> list[str]:
@@ -271,25 +283,21 @@ def _exactly(table: Mapping[str, object], *keys: str) -> list[str]:
     return [text_of(settings, key, 'store.') for key in keys]
 
 
-def _postgres(connection: str, schema: str) -> Callable[[], Store]:
+def _postgres(connect: str, schema: str) -> Callable[[], Store]:
+    named = _Named(connect, 'store.connect must name a function without arguments that returns a DB-API connection')
     try:
-        _ = PostgresStore(partial(_checked_connection, _none), schema)
+        _ = PostgresStore(partial(_connection, dict), schema)  # which loads and connects nothing
     except ValueError as error:
         raise ConfigurationError(f'store.schema: {error}') from error
-    return partial(_postgres_store, connection, schema)
+
+    def opened() -> Store:
+        return PostgresStore(named.connecting(partial(_connection, named.connecting(named.load)())), schema)
+
+    return opened
 
 
-def _none() -> None:
-    """In place of the function of the operator, which is not loaded to read the file."""
-
-
-def _postgres_store(connection: str, schema: str) -> Store:
-    make = cast('Callable[[], object]', _connecting(connection, partial(_called, connection))())
-    return PostgresStore(_connecting(connection, partial(_checked_connection, make)), schema)
-
-
-def _checked_connection(make: Callable[[], object]) -> Connection:
-    made = make()
+def _connection(function: Callable[[], object]) -> Connection:
+    made = function()
     if not hasattr(made, 'cursor'):
         raise TypeError
     return cast('Connection', made)

@@ -475,7 +475,7 @@ the index is opened:
 | `rollback` | build id to leave | The same |
 | `discard_build` | build id | Nothing |
 | `load_source` | A path | Source configuration with its profile |
-| `read_pages`, `read_lines` | A source configuration, and a request function, or a file with its release version and, if known, its retrieval time | Release and records |
+| `read_pages`, `read_lines` | A source configuration, and the function `fetch`, or a file with its release version and, if known, its retrieval time | Release and records |
 | `load_set` | A path | Evaluation set |
 
 **Rollback** names the build to leave, so that a repeated call is harmless:
@@ -510,7 +510,7 @@ search and an evaluation need NumPy.
 | `activate` | build id, `--keep N` | Connection | The active build, and builds that are not yet removed |
 | `rollback` | id of the build to leave | Connection | The same |
 | `discard` | build id | Connection | `null` |
-| `build` | `--sample`, `--records SOURCE=FILE`, `--release SOURCE=VERSION`, `--retrieved SOURCE=TIME` | Connection, provider; the request function for each source without a file | The new build with its id, for the next steps |
+| `build` | `--sample`, `--records SOURCE=FILE`, `--release SOURCE=VERSION`, `--retrieved SOURCE=TIME` | Connection, provider; `fetch` for each source without a file | The new build with its id, for the next steps |
 | `sample` | `--records`, `--release` and `--retrieved` as for `build` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
 | `rebuild` | build id | Connection, provider | The new build with its id |
 | `evaluate` | build id | Connection, provider | The report, also if it did not pass |
@@ -520,7 +520,7 @@ format = 1
 sources = ["ncit.toml"]                      # all sources of the collection
 evaluation = "ncit-26.11e.json"
 provider = "evs_index.model:provider"
-request = "evs_index.http:request"
+fetch = "evs_index.http:fetch"
 keep = 1                                     # earlier builds that an activation keeps
 
 [store]
@@ -537,11 +537,13 @@ vector_weight = 0.45
   provider therefore needs a module of its own: a file that names the same module for `provider` and another function
   is refused. The command cannot see what a module imports in turn: the module of the connection, and the package
   around it, must not import the model either.
-- **Functions:** a name such as `package.module:function` is imported and called without arguments; it returns the
-  provider, the connection function or the request function. The module must be installed. The command does not add
+- **Functions** are named as `package.module:function`. `provider` is called once without arguments and returns the
+  provider, because loading a model is work that happens once. The others are used as they are, under the names that they have in
+  Python: `fetch` takes an address and returns bytes, `connect` returns a connection, and `send` sends one request to
+  OpenSearch. An error names the function and says how it is called. The module must be installed. The command does not add
   the current directory to the import path, so a file that lies there cannot become code.
-- **Remote stores** have `kind = "postgresql"` with `schema`, or `kind = "opensearch"` with `prefix`, and a
-  `connection` function instead of `path`.
+- **Remote stores** have `kind = "postgresql"` with `schema` and `connect`, or `kind = "opensearch"` with `prefix` and
+  `send`, instead of `path`.
 - **Ranking:** the activation checks the ranking of the file. An application with another ranking serves the build only
   if it is admitted under that one too. After a change of ranking, evaluate the kept builds under it as well, before the new one is
   activated; otherwise a rollback is refused.
@@ -559,7 +561,7 @@ vector_weight = 0.45
 - **A result that is not good enough:** an evaluation that did not pass, and a check whose mode cannot be served, print their
   result and no error, and end with 5. So a script can tell them from an evaluation or a check that was not possible.
 - **A failure in a function of the operator** names the function, and the type and message of its exception. For the
-  connection only the type, because a driver can put the password in its message.
+  connection only the type, because a driver can put the password in its message. The details say how the function is called.
 - **A copy for serving:** a step changes the store that the file names. If the application serves a copy of it, as in
   [Run a store safely](operations.md), publish the copy again, also after a rollback.
 

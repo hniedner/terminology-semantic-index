@@ -30,9 +30,9 @@ if TYPE_CHECKING:
     from .profile import TextPolicy
     from .raw_records import Layout
 
-__all__ = ['Pages', 'Releases', 'Request', 'Source']
+__all__ = ['Fetch', 'Pages', 'Releases', 'Source']
 
-type Request = Callable[[str], bytes]
+type Fetch = Callable[[str], bytes]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -71,12 +71,12 @@ class Source:
         self._require_own(release)
         return (self.layout.read(_line(line, number), number, release) for number, line in enumerate(lines, start=1))
 
-    def latest_release(self, request: Request) -> SourceRelease:
-        """The release that the source offers now. ``request`` takes an address and returns the bytes of the answer."""
+    def latest_release(self, fetch: Fetch) -> SourceRelease:
+        """The release that the source offers now. ``fetch`` takes an address and returns the bytes of the answer."""
         if self.releases is None:
             raise ConfigurationError(f'The file of the source {self.name!r} has no [release]')
         began = utc_now()
-        answer = _answer(request(self.releases.address))
+        answer = _answer(fetch(self.releases.address))
         version = _optional_text(answer, self.releases.version)
         if version is None:
             raise _unreadable(self.releases.version)
@@ -86,7 +86,7 @@ class Source:
     def read_pages(
         self,
         release: SourceRelease,
-        request: Request,
+        fetch: Fetch,
         *,
         progress: Callable[[int, int, int], None] | None = None,
     ) -> AbstractContextManager[Iterator[SourceRecord]]:
@@ -99,11 +99,11 @@ class Source:
             raise ConfigurationError(f'The file of the source {self.name!r} has no [pages]')
         pages = self.pages
         return reconcile_pages(
-            release, lambda cursor: self._page(pages, release, request, int(cursor or 0)), progress=progress
+            release, lambda cursor: self._page(pages, release, fetch, int(cursor or 0)), progress=progress
         )
 
-    def _page(self, pages: Pages, release: SourceRelease, request: Request, offset: int) -> SourcePage:
-        answer = _answer(request(_filled(pages.address, release.version, offset, pages.size)))
+    def _page(self, pages: Pages, release: SourceRelease, fetch: Fetch, offset: int) -> SourcePage:
+        answer = _answer(fetch(_filled(pages.address, release.version, offset, pages.size)))
         total = _read(pages.total, answer, lambda found: read_positive(_only(found)))
         raw = _raw_records(pages.records, answer)
         end = offset + len(raw)

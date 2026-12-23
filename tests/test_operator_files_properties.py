@@ -27,13 +27,13 @@ _SOURCE = {
     'release': {'address': 'https://source.test/', 'version': '[].version', 'date': '[].date'},
     'pages': {'address': 'https://source.test/{release}', 'size': 2, 'total': 'total', 'records': 'records'},
 }
-_POSTGRES = {'kind': 'postgresql', 'schema': 'terms', 'connection': 'own.database:connection'}
+_POSTGRES = {'kind': 'postgresql', 'schema': 'terms', 'connect': 'own.database:connect'}
 _DEPLOYMENT = {
     'format': 1,
     'sources': ['a.toml', 'b.toml'],
     'evaluation': 'set.json',
     'provider': 'own.model:provider',
-    'request': 'own.http:request',
+    'fetch': 'own.http:fetch',
     'keep': 2,
     'ranking': {'lexical_weight': 0.5, 'vector_weight': 0.5},
 }
@@ -84,4 +84,4 @@ def test_any_deployment_file_is_read_or_refused_and_loads_no_function(document: 
             return
 
     assert deployment.keep >= 1
-    assert all(name is None or name.count(':') == 1 for name in (deployment.provider, deployment.request))
+    assert all(name is None or name.count(':') == 1 for name in (deployment.provider, deployment.fetch))

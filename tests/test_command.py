@@ -102,7 +102,7 @@ def make():
 
 
 def pages(records: dict[str, str], version: str = '2', *, before_answer: str = '') -> str:
-    """A request function that serves the newest release and its records, and keeps the addresses that it got."""
+    """A function that serves the newest release and its records, and keeps the addresses that it got."""
     return f"""
 import json
 from urllib.parse import parse_qs, urlsplit
@@ -110,16 +110,14 @@ from urllib.parse import parse_qs, urlsplit
 asked = []
 RECORDS = {raw(records)!r}
 
-def make():
-    def request(address):
-        asked.append(address)
+def make(address):
+    asked.append(address)
 {before_answer}
-        if address.endswith('/releases'):
-            return json.dumps([{{'version': '{version}', 'date': '2026-02-01'}}]).encode()
-        query = parse_qs(urlsplit(address).query)
-        begin, size = int(query['from'][0]), int(query['size'][0])
-        return json.dumps({{'total': len(RECORDS), 'items': RECORDS[begin:begin + size]}}).encode()
-    return request
+    if address.endswith('/releases'):
+        return json.dumps([{{'version': '{version}', 'date': '2026-02-01'}}]).encode()
+    query = parse_qs(urlsplit(address).query)
+    begin, size = int(query['from'][0]), int(query['size'][0])
+    return json.dumps({{'total': len(RECORDS), 'items': RECORDS[begin:begin + size]}}).encode()
 """
 
 
@@ -152,7 +150,7 @@ class Site:
         *,
         provider: str | None = '',
         sources: Sequence[str] | None = ('colours.toml',),
-        request: str | None = None,
+        fetch: str | None = None,
         evaluation: str | None = None,
         keep: str | None = None,
         ranking: tuple[float, float] | None = None,
@@ -165,7 +163,7 @@ class Site:
             lines.append(f'sources = {json.dumps(list(sources))}')
         named = {
             'provider': self.provider() if provider == '' else provider,
-            'request': request,
+            'fetch': fetch,
             'evaluation': evaluation,
         }
         lines += [f'{key} = {json.dumps(value)}' for key, value in named.items() if value is not None]
@@ -264,13 +262,13 @@ class Run:
         return self.result
 
     def failed(self, exit_code: int, code: str) -> str:
-        """No result, and the error line last. It gives the message."""
+        """No result, and the error line last. It gives the message with the details."""
         assert (self.code, self.out) == (exit_code, ''), self.err
         line = json.loads(self.err.splitlines()[-1])
         assert line.keys() == {'event', 'code', 'message', 'details'}
         assert (line['event'], line['code']) == ('error', code), line
         assert isinstance(line['details'], dict)
-        return str(line['message'])
+        return ' '.join([line['message'], *map(str, line['details'].values())])
 
 
 type Tsi = Callable[..., Run]
@@ -295,8 +293,8 @@ def tsi(capsys: pytest.CaptureFixture[str]) -> Tsi:
 
 def test_the_whole_way_from_the_first_release_to_the_return_from_the_second(site: Site, tsi: Tsi) -> None:
     # Every path in the file is relative to the file, and the current directory is another one.
-    request = site.function('http', pages(COLOURS))
-    file = site.deployment(request=request, evaluation='set.json')
+    fetch = site.function('http', pages(COLOURS))
+    file = site.deployment(fetch=fetch, evaluation='set.json')
     records = site.records({'R': 'red', 'G': 'green'})
 
     built = tsi('build', file, '--records', records, '--release', '1', '--retrieved', RETRIEVED)
@@ -348,21 +346,21 @@ def test_the_whole_way_from_the_first_release_to_the_return_from_the_second(site
 
 
 def test_the_release_that_is_named_is_read_without_asking_for_the_newest(site: Site, tsi: Tsi) -> None:
-    request = site.function('http', pages(COLOURS))
-    file = site.deployment(request=request)
+    fetch = site.function('http', pages(COLOURS))
+    file = site.deployment(fetch=fetch)
 
     manifest = tsi('build', file, '--sample', '--release', '7').succeeded()
 
     assert manifest['kind'] == 'sample'
     assert [release['version'] for release in manifest['releases']] == ['7']
     assert manifest['releases'][0]['retrieved_at'] is not None
-    assert import_module(request.partition(':')[0]).asked == [
+    assert import_module(fetch.partition(':')[0]).asked == [
         f'https://colours.test/7/items?size=2&from={offset}' for offset in (0, 2)
     ]
 
 
 def test_two_sources_are_built_into_one_collection_each_from_its_own_records(site: Site, tsi: Tsi) -> None:
-    file = site.deployment(sources=['colours.toml', 'shapes.toml'], request=site.function('http', pages(SHAPES)))
+    file = site.deployment(sources=['colours.toml', 'shapes.toml'], fetch=site.function('http', pages(SHAPES)))
     records = site.records(COLOURS)
 
     manifest = tsi('build', file, '--sample', '--records', f'colours={records}', '--release', 'colours=1').succeeded()
@@ -382,8 +380,8 @@ def test_a_value_can_hold_an_equals_sign_if_the_source_is_named(site: Site, tsi:
     assert named['releases'][0]['version'] == '1=2'
 
 
-def test_the_request_function_is_not_imported_if_every_record_comes_from_a_file(site: Site, tsi: Tsi) -> None:
-    file = site.deployment(request=site.function('http', 'raise RuntimeError("must not be imported")'))
+def test_the_function_that_fetches_is_not_imported_if_every_record_comes_from_a_file(site: Site, tsi: Tsi) -> None:
+    file = site.deployment(fetch=site.function('http', 'raise RuntimeError("must not be imported")'))
 
     manifest = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').succeeded()
 
@@ -536,13 +534,13 @@ def test_what_a_function_of_the_operator_prints_goes_to_standard_error(site: Sit
         return super().embed(texts)
 """
     provider = provider_with(method, before="print('printed-by-import')")
-    request = pages(COLOURS, before_answer="        print('printed-by-request')")
-    file = site.deployment(provider=site.function('loud', provider), request=site.function('http', request))
+    fetch = pages(COLOURS, before_answer="    print('printed-by-fetch')")
+    file = site.deployment(provider=site.function('loud', provider), fetch=site.function('http', fetch))
 
     run = tsi('build', file, '--sample')
 
     assert run.succeeded()['counts']['records'] == 3
-    for text in ('printed-by-import', 'printed-by-embed', 'printed-by-request'):
+    for text in ('printed-by-import', 'printed-by-embed', 'printed-by-fetch'):
         assert text in run.err
 
 
@@ -571,7 +569,7 @@ WRONG_SOURCES = {
 def test_arguments_that_do_not_fit_the_sources_are_a_wrong_call(
     site: Site, tsi: Tsi, step: str, sources: list[str], arguments: list[str]
 ) -> None:
-    file = site.deployment(sources=sources, request=site.function('http', pages(SHAPES)))
+    file = site.deployment(sources=sources, fetch=site.function('http', pages(SHAPES)))
     _ = site.records(COLOURS)
 
     _ = tsi(step, file, *arguments).failed(2, 'invalid_call')
@@ -591,8 +589,8 @@ def test_arguments_that_do_not_fit_the_sources_are_a_wrong_call(
 def test_what_is_wrong_for_the_second_source_is_told_before_the_first_is_read(  # noqa: PLR0913, PLR0917
     site: Site, tsi: Tsi, arguments: list[str], pages_of_shapes: bool, exit_code: int, code: str
 ) -> None:
-    request = site.function('http', pages(COLOURS))
-    file = site.deployment(sources=TWO_SOURCES, request=request)
+    fetch = site.function('http', pages(COLOURS))
+    file = site.deployment(sources=TWO_SOURCES, fetch=fetch)
     _ = site.records(SHAPES)
     if pages_of_shapes:
         arguments = ['--records', 'shapes=records.jsonl', '--release', 'shapes=1', *arguments]
@@ -603,7 +601,7 @@ def test_what_is_wrong_for_the_second_source_is_told_before_the_first_is_read(  
     message = tsi('build', file, *arguments).failed(exit_code, code)
 
     assert 'shapes' in message
-    asked = import_module(request.partition(':')[0]).asked
+    asked = import_module(fetch.partition(':')[0]).asked
     assert asked == []
 
 
@@ -655,7 +653,7 @@ def test_without_arguments_in_the_call_those_of_the_process_are_read(
 # The deployment, source and set files
 
 SQLITE = 'kind = "sqlite"\npath = "index.sqlite3"'
-POSTGRES = 'kind = "postgresql"\nschema = "terms"\nconnection = "operator.database:connect"'
+POSTGRES = 'kind = "postgresql"\nschema = "terms"\nconnect = "operator.database:connect"'
 HEAD = f'format = 1\n[store]\n{SQLITE}\n'
 
 
@@ -674,9 +672,9 @@ WRONG_DEPLOYMENTS = {
     'unknown-kind': 'format = 1\n[store]\nkind = "files"\npath = "index.sqlite3"\n',
     'sqlite-without-path': 'format = 1\n[store]\nkind = "sqlite"\n',
     'sqlite-with-schema': HEAD + 'schema = "terms"\n',
-    'sqlite-with-connection': HEAD + 'connection = "operator.database:connect"\n',
+    'sqlite-with-connect': HEAD + 'connect = "operator.database:connect"\n',
     'postgresql-without-schema': f'format = 1\n[store]\n{POSTGRES}\n'.replace('schema = "terms"\n', ''),
-    'postgresql-without-connection': 'format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\n',
+    'postgresql-without-connect': 'format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\n',
     'postgresql-with-path': f'format = 1\n[store]\n{POSTGRES}\npath = "index.sqlite3"\n',
     'keep-zero': with_top('keep = 0'),
     'keep-negative': with_top('keep = -1'),
@@ -689,17 +687,17 @@ WRONG_DEPLOYMENTS = {
     'sources-text': with_top('sources = "a.toml"'),
     'sources-number': with_top('sources = [1]'),
     'schema-name': f'format = 1\n[store]\n{POSTGRES}\n'.replace('"terms"', '"no name"'),
-    'unknown-kind-with-connection': f'format = 1\n[store]\n{POSTGRES}\n'.replace('"postgresql"', '"mysql"'),
+    'unknown-kind-with-connect': f'format = 1\n[store]\n{POSTGRES}\n'.replace('"postgresql"', '"mysql"'),
     'function-without-colon': with_top('provider = "operator.model"'),
     'function-without-module': with_top('provider = ":make"'),
-    'function-without-name': with_top('request = "operator.http:"'),
-    'provider-with-request': with_top('provider = "operator.one:model"\nrequest = "operator.one:request"'),
-    'provider-with-connection-below': (
+    'function-without-name': with_top('fetch = "operator.http:"'),
+    'provider-with-fetch': with_top('provider = "operator.one:model"\nfetch = "operator.one:fetch"'),
+    'provider-with-connect-below': (
         f'format = 1\nprovider = "operator.database:model"\n[store]\n{POSTGRES}\n'.replace(
             'operator.database:connect', 'operator.database.pool:connect'
         )
     ),
-    'provider-with-connection': f'format = 1\nprovider = "operator.database:model"\n[store]\n{POSTGRES}\n',
+    'provider-with-connect': f'format = 1\nprovider = "operator.database:model"\n[store]\n{POSTGRES}\n',
 }
 
 
@@ -721,8 +719,8 @@ def test_a_wrong_deployment_file_is_refused_and_named(site: Site, tsi: Tsi, cont
         ('format = 1\n[store]\nkind = "sqlite"\n', 'store.path'),
         ('format = 1\n[store]\nkind = "sqlite"\npath = 3\n', 'store.path'),
         (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"terms"', '"no name"'), 'store.schema'),
-        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnection = 1\n', 'store.connection'),
-        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnection = "x"\n', 'store.connection'),
+        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = 1\n', 'store.connect'),
+        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = "x"\n', 'store.connect'),
         (with_top('provider = " "'), 'provider'),
         (with_top('evaluation = 1'), 'evaluation'),
         (with_top('sources = [""]'), 'sources[0]'),
@@ -812,7 +810,7 @@ def test_a_file_that_is_wrong_or_cannot_be_read_is_named(
 
 LACKING = {
     'sources': ('build', {'sources': None}, FILE),
-    'request': ('build', {'request': None}, ['--release', '1']),
+    'fetch': ('build', {'fetch': None}, ['--release', '1']),
     'provider': ('build', {'provider': None}, FILE),
     'evaluation': ('evaluate', {'evaluation': None}, ['ID']),
 }
@@ -863,8 +861,8 @@ def _record_without_name(site: Site) -> list[str]:
 
 
 def _page_without_total(site: Site) -> list[str]:
-    request = site.function('http', 'def make():\n    return lambda address: b"{}"\n')
-    return ['build', site.deployment(request=request), '--release', '1']
+    fetch = site.function('http', 'def make(address):\n    return b"{}"\n')
+    return ['build', site.deployment(fetch=fetch), '--release', '1']
 
 
 def _set_of_another_release(site: Site) -> list[str]:
@@ -968,17 +966,15 @@ class Provider(EmbeddingProvider):
 def make():
     return Provider()
 """
-REQUEST_RAISES = """
-def make():
-    def request(address):
-        raise RuntimeError('the service is gone')
-    return request
+FETCH_RAISES = """
+def make(address):
+    raise RuntimeError('the service is gone')
 """
 FAILING_FUNCTIONS = {
     'provider-no-module': ('provider', None, 'ModuleNotFoundError'),
     'provider-no-function': ('provider', 'other = 1\n', 'AttributeError'),
     'provider-raises': ('provider', RAISES, 'the service is gone'),
-    'provider-is-none-of-its-kind': ('provider', 'def make():\n    return object()\n', ''),
+    'provider-is-none-of-its-kind': ('provider', 'def make():\n    return object()\n', 'returns an EmbeddingProvider'),
     'embed-raises': ('provider', provider_with(EMBED_RAISES), 'the service is gone'),
     'embed-raises-later': ('provider', provider_with(EMBED_LATER), 'the service is gone'),
     'embed-ends-the-process': (
@@ -988,12 +984,13 @@ FAILING_FUNCTIONS = {
     ),
     'revision-raises': ('provider', provider_with(REVISION_RAISES), 'the service is gone'),
     'provider-without-identity': ('provider', NO_IDENTITY, 'AttributeError'),
-    'request-is-no-function': ('request', 'def make():\n    return 1\n', ''),
-    'request-gives-text': ('request', 'def make():\n    return lambda address: "{}"\n', 'bytes'),
-    'request-no-module': ('request', None, 'ModuleNotFoundError'),
-    'request-no-function': ('request', 'other = 1\n', 'AttributeError'),
-    'request-raises': ('request', RAISES, 'the service is gone'),
-    'request-call-raises': ('request', REQUEST_RAISES, 'the service is gone'),
+    'fetch-is-no-function': ('fetch', 'make = 1\n', 'takes an address and returns bytes'),
+    'fetch-gives-text': ('fetch', 'def make(address):\n    return "{}"\n', 'takes an address and returns bytes'),
+    'fetch-no-module': ('fetch', None, 'ModuleNotFoundError'),
+    'fetch-no-function': ('fetch', 'other = 1\n', 'AttributeError'),
+    'fetch-without-argument': ('fetch', RAISES, 'takes an address and returns bytes'),
+    'provider-is-no-function': ('provider', 'make = 1\n', 'without arguments that returns an EmbeddingProvider'),
+    'fetch-call-raises': ('fetch', FETCH_RAISES, 'the service is gone'),
 }
 
 
@@ -1004,7 +1001,7 @@ def test_a_failing_function_of_the_operator_ends_with_4_and_is_named(
     kept = site.built()
     name = f'{site.package}.absent:make' if body is None else site.function('failing', body)
     keys: dict[str, Any] = {key: name}
-    arguments = ['--release', '1'] if key == 'request' else FILE
+    arguments = ['--release', '1'] if key == 'fetch' else FILE
     _ = site.records(COLOURS)
 
     message = tsi('build', site.deployment(**keys), '--sample', *arguments).failed(4, 'operator_function')
@@ -1084,8 +1081,8 @@ def test_a_query_that_the_provider_cannot_embed_ends_an_evaluation_with_4(site: 
     assert provider in message and 'RuntimeError' in message and 'the service is gone' in message
 
 
-def connecting(connect: str = '', factory: str = '', module: str = '') -> str:
-    """A connection module that fails at one place, with the password in the message."""
+def connecting(connect: str = 'pass', module: str = '') -> str:
+    """A module with the function of the connection, which fails at one place with the password in the message."""
     return f"""
 class DatabaseError(Exception):
     pass
@@ -1096,10 +1093,7 @@ class OperationalError(DatabaseError):
 {module}
 
 def make():
-    {factory}
-    def connect():
-        {connect or 'pass'}
-    return connect
+    {connect}
 """
 
 
@@ -1108,9 +1102,15 @@ CONNECTIONS = {
     'no-module': (None, 4, 'operator_function', 'ModuleNotFoundError'),
     'no-function': ('other = 1\n', 4, 'operator_function', 'AttributeError'),
     'import': (connecting(module=SECRET), 4, 'operator_function', 'RuntimeError'),
-    'factory': (connecting(factory=SECRET), 4, 'operator_function', 'RuntimeError'),
+    'no-function-at-the-name': ('make = 1\n', 4, 'operator_function', 'returns a DB-API connection'),
+    'function-that-makes-the-function': (
+        connecting(connect='return lambda: None'),
+        4,
+        'operator_function',
+        'without arguments that returns a DB-API connection',
+    ),
     'connect': (connecting(connect=SECRET), 4, 'operator_function', 'RuntimeError'),
-    'connect-gives-none': (connecting(), 4, 'operator_function', ''),
+    'connect-gives-none': (connecting(), 4, 'operator_function', 'returns a DB-API connection'),
     'package-error': (
         connecting(
             connect=f'from terminology_semantic_index import errors; raise errors.IndexStorageError("{SENTINEL}")'
@@ -1133,12 +1133,6 @@ CONNECTIONS = {
         'storage',
         'OperationalError',
     ),
-    'driver-in-factory': (
-        connecting(factory=SECRET.replace('RuntimeError', 'OperationalError')),
-        3,
-        'storage',
-        'OperationalError',
-    ),
     'driver': (
         connecting(connect=SECRET.replace('RuntimeError', 'OperationalError')),
         3,
@@ -1153,7 +1147,7 @@ def test_a_failing_connection_is_told_by_its_type_and_never_by_its_message(  # n
     site: Site, tsi: Tsi, body: str | None, exit_code: int, code: str, kind: str
 ) -> None:
     name = f'{site.package}.absent:make' if body is None else site.function('database', body)
-    store = f'kind = "postgresql"\nschema = "terms"\nconnection = "{name}"'
+    store = f'kind = "postgresql"\nschema = "terms"\nconnect = "{name}"'
 
     run = tsi('list', site.deployment(store=store, provider=None))
 
@@ -1173,7 +1167,7 @@ INTERRUPTED_EMBED = """
 """
 
 
-@pytest.mark.parametrize('place', ['embed', 'request'])
+@pytest.mark.parametrize('place', ['embed', 'fetch'])
 def test_an_interrupted_build_ends_with_130_and_leaves_no_complete_build(site: Site, tsi: Tsi, place: str) -> None:
     kept = site.built()
     if place == 'embed':
@@ -1181,8 +1175,8 @@ def test_an_interrupted_build_ends_with_130_and_leaves_no_complete_build(site: S
         file = site.deployment(provider=provider)
         arguments = ['--records', site.records(MANY), '--release', '1']
     else:
-        interrupt = "        if 'from=2' in address:\n            raise KeyboardInterrupt"
-        file = site.deployment(request=site.function('http', pages(COLOURS, before_answer=interrupt)))
+        interrupt = "    if 'from=2' in address:\n        raise KeyboardInterrupt"
+        file = site.deployment(fetch=site.function('http', pages(COLOURS, before_answer=interrupt)))
         arguments = ['--release', '1']
 
     _ = tsi('build', file, '--sample', *arguments).failed(130, 'interrupted')
