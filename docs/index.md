@@ -108,10 +108,10 @@ with Path('colours.jsonl').open('rb') as lines:
 
 - **Paths** are keys joined by dots. One of them can be followed by `[]` for every entry of a list, or by `[key=text]` for the
   entries that have this text there. What is absent, null or blank gives no text; a value of another type is refused, also where a text is compared.
-  Nothing joins two fields or fills a template. If a text needs that, make the records in Python, or prepare a file of records before.
   So a wrong path gives a kind without texts and no error. The manifest of a build has in `texts` how many texts it holds of each kind, and the index
   reports `index_kinds_without_texts` with the names of the empty ones. A text that repeats one of an earlier kind is not counted again unless
   the build keeps a copy of it.
+  Nothing joins two fields or fills a template. If a text needs that, make the records in Python, or prepare a file of records before.
 - **Optional keys:** `key_pattern` is a regular expression for the whole key. `[must_equal]` has the paths `source` and
   `release`, whose values must be those of the build.
 - **Pages over HTTPS** need `[pages]` with `address`, `size`, `total` and `records`, and to ask for the newest release `[release]`
@@ -308,7 +308,7 @@ provider's identity with every build and compares it:
 found by meaning. The package neither cuts nor refuses such a text. A provider that can tell overrides two things:
 
 - **`shortened(texts)`** returns for each text whether the model takes only a part of it. A build asks with exactly the texts that it embeds.
-  Any other answer than true or false for a text is refused. If you cannot tell for each of them, return `None` instead of a list.
+  The answers are booleans of Python or NumPy, and everything else is refused; call `.tolist()` on a tensor of another library. If you cannot tell for each of them, return `None` instead of a list.
 - **`longest_input`** names the limit in your words, such as `512 tokens`.
 
 ```python
