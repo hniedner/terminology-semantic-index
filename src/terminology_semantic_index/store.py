@@ -190,7 +190,8 @@ class Store(Protocol):
     def lease(self, build_id: str) -> AbstractContextManager[None]:
         """Held while a build runs, so that ``is_abandoned`` can tell whether its builder is alive.
 
-        A store that cannot tell gives a context that does nothing.
+        A store that cannot tell gives a context that does nothing. Leaving it raises no error, which would hide the
+        result of the build.
         """
         ...
 

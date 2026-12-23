@@ -133,7 +133,7 @@ class SqliteStore:
                 return None
             stored = _row(conn, f'SELECT version, {document} FROM catalog')  # noqa: S608 - from above
         if stored is None:
-            raise IndexStorageError('The store has lost its catalog', index_file=self.path)
+            raise IndexStorageError('The store has lost its catalog', location=str(self.path))
         return StoredCatalog(*cast('tuple[str, str]', stored))
 
     def _exists(self, file: Path | None = None) -> bool:
@@ -142,7 +142,7 @@ class SqliteStore:
         except FileNotFoundError:
             return False
         except OSError as error:
-            raise IndexStorageError('The data directory is not usable', index_file=self.path) from error
+            raise IndexStorageError('The data directory is not usable', location=str(self.path)) from error
         return True
 
     def replace_catalog(self, document: str, expected: str | None) -> str:
@@ -167,7 +167,7 @@ class SqliteStore:
         for _ in range(_ATTEMPTS):
             if self._created(version, document):
                 return version
-        raise IndexStorageError('Another program uses the new file; try again', index_file=self.path)
+        raise IndexStorageError('Another program uses the new file; try again', location=str(self.path))
 
     def _created(self, version: str, document: str) -> bool:
         """Whether the file was free to become this collection."""
@@ -189,7 +189,7 @@ class SqliteStore:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
         except OSError as error:
-            raise IndexStorageError('The data directory is not usable', index_file=self.path) from error
+            raise IndexStorageError('The data directory is not usable', location=str(self.path)) from error
 
     # Connections
 
@@ -243,7 +243,7 @@ class SqliteStore:
             yield
         finally:
             lock.close()
-            file.unlink(missing_ok=True)
+            _delete(file)
 
     def is_abandoned(self, build_id: str) -> bool:
         file = self._lease_file(build_id)
@@ -326,7 +326,7 @@ class SqliteStore:
             totals = _totals(conn, build_id, build)
             written = _row(conn, 'SELECT totals FROM builds WHERE id = ?', (build,))
         if written != (totals,):
-            raise IndexStorageError(f'Build {build_id} has lost rows since it was finished', index_file=self.path)
+            raise IndexStorageError(f'Build {build_id} has lost rows since it was finished', location=str(self.path))
         numbers = cast('dict[str, int]', json.loads(totals))
         return Counts(records=numbers['records'], fields=numbers['fields'], vectors=numbers['vectors'])
 
@@ -341,7 +341,7 @@ class SqliteStore:
             _ = conn.execute('DELETE FROM builds WHERE name = ?', (build_id,))
             _ = conn.execute(f'DROP TABLE IF EXISTS {table}')
         if self.is_abandoned(build_id):
-            self._lease_file(build_id).unlink(missing_ok=True)
+            _delete(self._lease_file(build_id))
 
     # Reading
 
@@ -485,6 +485,12 @@ def _prepare_file(conn: sqlite3.Connection) -> bool:
         if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
             raise
         return False
+
+
+def _delete(lease: Path) -> None:
+    """A lease that nobody holds. One that stays, because its directory cannot be written, says nothing else."""
+    with suppress(OSError):
+        lease.unlink()
 
 
 def _new_version() -> str:

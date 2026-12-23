@@ -69,7 +69,7 @@ from .storage import migrate
 from .storage import projected
 from .storage import require_migratable
 from .storage import require_own_file
-from .storage import vector_bytes
+from .vectors import vector_bytes
 from .words import name_key
 
 if TYPE_CHECKING:
@@ -331,7 +331,7 @@ class LocalIndex:
         try:
             self.data_dir.mkdir(parents=True, exist_ok=True)
         except OSError as error:
-            raise IndexStorageError('The data directory is not usable', index_file=self.db_path) from error
+            raise IndexStorageError('The data directory is not usable', location=str(self.db_path)) from error
         self._identity: IdentityRule = IdentityRule(profile.identity_paths)
         self._serving_identity: ServingIdentity = serving_identity(self.db_path, profile.identity_paths, self._identity)
         self._init_db()

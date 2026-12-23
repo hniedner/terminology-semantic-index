@@ -29,9 +29,11 @@ if TYPE_CHECKING:
     from .store import Candidates
     from .store import RecordId
 
-__all__ = ['Mode', 'Ranked', 'Ranking', 'Span', 'rank_candidates', 'rank_matches']
+__all__ = ['MODES', 'Mode', 'Ranked', 'Ranking', 'Span', 'rank_candidates', 'rank_matches']
 
 type Mode = Literal['lexical', 'vector', 'hybrid']
+
+MODES: tuple[Mode, ...] = ('lexical', 'vector', 'hybrid')
 
 # Part of the identity of a ranking. Raise it with every change of this module that alters a score or an order.
 _VERSION = 1

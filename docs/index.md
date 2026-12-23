@@ -228,7 +228,7 @@ cleanup deletes only inactive builds still marked `building` or `superseded`.
 
 ## Damaged and missing stores
 
-A store that cannot be used raises `IndexStorageError`, whose `index_file` is the file that is
+A store that cannot be used raises `IndexStorageError`, whose `location` is the file that is
 open, also after it was copied from where it was built:
 
 - the file is not readable, not a database or full, or the data directory cannot be created;

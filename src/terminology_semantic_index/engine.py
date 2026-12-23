@@ -1,0 +1,488 @@
+"""The index over one collection of any store: builds, their evaluation and activation, and the search."""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from dataclasses import replace
+from datetime import datetime
+from functools import partial
+from itertools import chain
+from typing import TYPE_CHECKING
+from typing import Protocol
+from uuid import uuid4
+
+from .building import require_known_similarity
+from .building import require_same_model
+from .building import without_repeated_keys
+from .building import write_build
+from .catalog import Catalog
+from .catalog import Manifest
+from .catalog import Pin
+from .catalog import activate
+from .catalog import choose
+from .catalog import complete
+from .catalog import complete_and_activate
+from .catalog import discard
+from .catalog import find_complete
+from .catalog import is_admitted
+from .catalog import rollback
+from .catalog import start
+from .collection import Collection
+from .entries import prepare
+from .errors import IndexBuildError
+from .errors import IndexCapabilityError
+from .errors import IndexCompatibilityError
+from .errors import IndexEvaluationError
+from .errors import IndexStateError
+from .errors import IndexStorageError
+from .fusion import MODES
+from .fusion import Ranking
+from .ranking import load_numpy
+from .records import utc_now_iso
+from .results import Activation
+from .results import BuildStatus
+from .results import Page
+from .results import Readiness
+from .results import RecordSnapshot
+from .searching import Query
+from .searching import find_page
+from .searching import find_record
+from .spool import spooled
+from .spool import stored_entries
+from .store import BuildGoneError
+from .store import Filter
+from .words import is_storable
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from collections.abc import Container
+    from collections.abc import Generator
+    from collections.abc import Iterable
+    from collections.abc import Mapping
+    from collections.abc import Sequence
+
+    from .catalog import Build
+    from .catalog import BuildKind
+    from .embeddings import EmbeddingProvider
+    from .entries import Entry
+    from .fusion import Mode
+    from .ingest import SourceRecord
+    from .ingest import SourceRelease
+    from .profile import Profile
+    from .store import RecordId
+    from .store import Store
+
+__all__ = ['IndexReader', 'SemanticIndex']
+
+_RANKING = Ranking()
+_ANY = Filter()
+_ACTIVE = Pin()
+
+
+class IndexReader(Protocol):
+    """What a search application needs. A local index, a client of a remote one and a stub can take each other's place.
+
+    All arguments are plain values. An application that runs without an index has a stub of its own, whose operations
+    raise ``IndexCapabilityError`` with the code ``switched_off``.
+    """
+
+    def get_active_manifest(self) -> Manifest | None:
+        """The active build, or None if there is none. It says nothing about whether this index can serve it."""
+        ...
+
+    def verify_active(self, *, pin: Pin = ...) -> Readiness:
+        """Check the build that serves, without embedding anything, or raise the reason why it cannot be served."""
+        ...
+
+    def get_record_snapshot(self, key: str, *, source: str | None = None, pin: Pin = ...) -> RecordSnapshot:
+        """One record of the build that serves. The source can be left out if the build has only one.
+
+        No model is involved, so that of the index is not compared with that of the build.
+        """
+        ...
+
+    def search_page(  # noqa: PLR0913 - plain values
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        mode: Mode = 'hybrid',
+        offset: int = 0,
+        condition: Filter = ...,
+        pin: Pin = ...,
+    ) -> Page:
+        """A page of the build that serves. The build id in its manifest, as a pin, keeps the next page on it."""
+        ...
+
+
+class SemanticIndex:
+    """An index over the collection that ``store`` opens.
+
+    ``provider`` is the model. Without one, listing, checking, activating, rolling back, discarding and the search by
+    words work. ``on_event`` gets the name of an event and its details as plain data. An error in it ends the operation,
+    but undoes nothing that is done. An event is sent at most once: if the answer of the database is lost, a repeated
+    activation finds its work done and says nothing. The numbers of the activations in ``list_builds`` are complete.
+    """
+
+    def __init__(
+        self,
+        store: Store,
+        provider: EmbeddingProvider | None = None,
+        *,
+        ranking: Ranking = _RANKING,
+        on_event: Callable[[str, dict[str, object]], None] | None = None,
+    ) -> None:
+        if provider is not None:
+            require_known_similarity(provider)
+        self.store: Store = store
+        self.provider: EmbeddingProvider | None = provider
+        self.ranking: Ranking = ranking
+        self._on_event: Callable[[str, dict[str, object]], None] | None = on_event
+        self._collection: Collection = Collection(store, self._notify)
+        # Builds whose rows this handle has counted, and events that it has reported once for a build.
+        self._counted: set[str] = set()
+        self._noted: set[str] = set()
+
+    def _notify(self, event: str, details: dict[str, object]) -> None:
+        if self._on_event is not None:
+            self._on_event(event, details)
+
+    # Reading
+
+    def get_active_manifest(self) -> Manifest | None:
+        catalog = self._collection.read()
+        return None if catalog.active is None else deepcopy(catalog.builds[catalog.active].manifest)
+
+    def verify_active(self, *, pin: Pin = _ACTIVE) -> Readiness:
+        build = self._serving(pin)
+        self._require_served(build)
+        return Readiness(manifest=deepcopy(build.manifest), modes=self._modes())
+
+    def _modes(self) -> tuple[Mode, ...]:
+        if self.provider is None:
+            return ('lexical',)
+        try:
+            _ = load_numpy()
+        except IndexCapabilityError:
+            return ('lexical',)
+        return MODES
+
+    def get_record_snapshot(self, key: str, *, source: str | None = None, pin: Pin = _ACTIVE) -> RecordSnapshot:
+        build = self._serving(pin)
+        record = self._read(build, lambda: find_record(self.store, build.manifest, key, source))
+        return RecordSnapshot(manifest=deepcopy(build.manifest), record=record)
+
+    def search_page(  # noqa: PLR0913 - plain values
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        mode: Mode = 'hybrid',
+        offset: int = 0,
+        condition: Filter = _ANY,
+        pin: Pin = _ACTIVE,
+    ) -> Page:
+        asked = Query(text=query, limit=limit, mode=mode, offset=offset, condition=condition)
+        return self._page(self._serving(pin), asked)
+
+    def search_build(
+        self, build_id: str, query: str, *, limit: int = 10, mode: Mode = 'hybrid', condition: Filter = _ANY
+    ) -> Page:
+        """Search one complete build, also one that is not active or not admitted, such as one to be evaluated."""
+        asked = Query(text=query, limit=limit, mode=mode, offset=0, condition=condition)
+        return self._page(find_complete(self._collection.read(), build_id), asked)
+
+    def _page(self, build: Build, query: Query) -> Page:
+        self._require_model_of(build.manifest)
+        hits, total = self._read(
+            build, lambda: find_page(self.store, build.manifest, query, self.ranking, self.provider)
+        )
+        return Page(hits=hits, total=total, window=self.store.window, manifest=deepcopy(build.manifest))
+
+    def _serving(self, pin: Pin) -> Build:
+        build = choose(self._collection.read(), pin)
+        if not is_admitted(build, self._identity):
+            raise IndexEvaluationError(
+                f'Build {build.manifest.build_id} has not passed an evaluation with the ranking of this index'
+            )
+        return build
+
+    @property
+    def _identity(self) -> str:
+        return self.ranking.identity(self.store.ranking)
+
+    def _require_served(self, build: Build) -> None:
+        self._require_model_of(build.manifest)
+        _ = self._read(build, lambda: None)
+
+    def _read[Result](self, build: Build, answer: Callable[[], Result]) -> Result:
+        """Read rows of a build that is complete before and after. Otherwise a removal may have left only a part."""
+        build_id = build.manifest.build_id
+        try:
+            if build_id not in self._counted:
+                self._collection.require_rows(build.manifest)
+                self._counted.add(build_id)
+            result = answer()
+        except (BuildGoneError, IndexStorageError) as error:
+            self._require_kept(build_id)
+            if isinstance(error, BuildGoneError):
+                raise self._collection.damage(f'The store has lost build {build_id}') from error
+            raise
+        self._require_kept(build_id)
+        return result
+
+    def _require_kept(self, build_id: str) -> None:
+        build = self._collection.read().builds.get(build_id)
+        if build is None or build.state != 'complete':
+            raise IndexStateError(f'Build {build_id} was removed while it was read; repeat the search')
+
+    # The model
+
+    def _require_provider(self) -> EmbeddingProvider:
+        if self.provider is None:
+            raise IndexCapabilityError('This index has no embedding provider')
+        return self.provider
+
+    def _require_model_of(self, manifest: Manifest) -> None:
+        """Refuse a provider with another model than that of the build, in every mode."""
+        if self.provider is not None and manifest.embedding is not None:
+            revision = require_same_model(self.provider, manifest.build_id, manifest.embedding)
+            if manifest.embedding.revision is None:
+                self._note('index_model_revision_unknown', manifest.build_id, revision)
+
+    def _note(self, event: str, build_id: str, revision: str | None) -> None:
+        if build_id not in self._noted:
+            self._noted.add(build_id)
+            self._notify(event, {'build_id': build_id, 'runtime_revision': revision})
+
+    # Builds
+
+    def list_builds(self) -> tuple[BuildStatus, ...]:
+        """Every build in the catalog, in no particular order."""
+        catalog, ranking = self._collection.read(), self._identity
+        abandoned = {
+            build_id: self.store.is_abandoned(build_id)
+            for build_id, build in catalog.builds.items()
+            if build.state == 'building'
+        }
+        if True in abandoned.values():
+            # Its builder may just have completed it.
+            catalog = self._collection.read()
+        return tuple(self._status(catalog, build, ranking, abandoned) for build in catalog.builds.values())
+
+    @staticmethod
+    def _status(catalog: Catalog, build: Build, ranking: str, abandoned: Mapping[str, bool | None]) -> BuildStatus:
+        build_id = build.manifest.build_id
+        return BuildStatus(
+            manifest=deepcopy(build.manifest),
+            state=build.state,
+            active=build_id == catalog.active,
+            activation=build.activation,
+            withdrawn=build.withdrawn,
+            admitted=is_admitted(build, ranking),
+            reports=deepcopy(dict(build.latest)),
+            abandoned=abandoned.get(build_id) if build.state == 'building' else None,
+        )
+
+    def build(
+        self,
+        records: Iterable[SourceRecord],
+        releases: Sequence[SourceRelease],
+        profile: Profile,
+        *,
+        kind: BuildKind = 'sample',
+    ) -> Manifest:
+        """Embed and store the records as a new complete build, which is not active yet.
+
+        A build that fails or is interrupted is discarded. After an interrupt in the very last moment the list can hold
+        it as complete; the next activation removes it, like every other build that is not activated.
+        """
+        _ = self._require_provider()
+        manifest = _new_manifest(releases, profile, kind)
+        entries = _nonempty(prepare(record, manifest.profile) for record in records)
+        _, after = self._build(manifest, entries, complete)
+        return deepcopy(after.builds[manifest.build_id].manifest)
+
+    def _build(
+        self, manifest: Manifest, entries: Iterable[Entry], publish: Callable[[Catalog, Manifest], Catalog]
+    ) -> tuple[Catalog, Catalog]:
+        """Write the entries, and give the catalog before and after ``publish``, the last step."""
+        provider, collection = self._require_provider(), self._collection
+        with self.store.lease(manifest.build_id):
+            collection.tidy()
+            with collection.giving_up(manifest.build_id):
+                _ = collection.step(partial(start, manifest=manifest), creates=True)
+                finished = write_build(collection, provider, manifest, without_repeated_keys(entries))
+                return collection.step(lambda catalog: publish(catalog, finished))
+
+    def rebuild(self, build_id: str) -> Manifest:
+        """Embed the stored records of a complete build again, such as with another model, as a new build."""
+        _ = self._require_provider()
+        old = find_complete(self._collection.read(), build_id)
+        with spooled(self._stored(old)) as entries:
+            manifest = _new_manifest(old.manifest.releases, old.manifest.profile, old.manifest.kind)
+            _, after = self._build(manifest, entries, complete)
+        return deepcopy(after.builds[manifest.build_id].manifest)
+
+    def _stored(self, build: Build) -> Generator[Entry]:
+        """The records of the build, and at the end the check that the build was there all the time."""
+        self._collection.require_rows(build.manifest)
+        yield from stored_entries(self.store, build.manifest)
+        self._require_kept(build.manifest.build_id)
+
+    def upsert_records(
+        self, records: Iterable[SourceRecord], releases: Sequence[SourceRelease], profile: Profile
+    ) -> Manifest:
+        """Add records to the active sample, or replace them there, and activate the result.
+
+        Of several records with one key the last one counts. If no sample of these releases is active, the records are a
+        new sample. It is refused if a production build is active, or if another build becomes active meanwhile.
+        """
+        _ = self._require_provider()
+        manifest = _new_manifest(releases, profile, 'sample')
+        supplied = {entry.id: entry for entry in _nonempty(prepare(record, manifest.profile) for record in records)}
+        active = self._active_sample()
+        old = _of_same_releases(active, manifest)
+        if old is not None:
+            manifest = self._extending(old.manifest, manifest)
+        with spooled(self._kept(old, supplied)) as kept:
+            before, after = self._build(
+                manifest,
+                chain(kept, supplied.values()),
+                partial(_publish_sample, active=active, extended=old is not None),
+            )
+        return self._announced(before, after).manifest
+
+    def _kept(self, old: Build | None, supplied: Container[RecordId]) -> Generator[Entry]:
+        """The records of the sample that nothing replaces."""
+        if old is not None:
+            yield from (entry for entry in self._stored(old) if entry.id not in supplied)
+
+    def _active_sample(self) -> Build | None:
+        catalog = self._collection.read() if self._collection.exists() else Catalog()
+        if catalog.active is None:
+            return None
+        active = catalog.builds[catalog.active]
+        if active.manifest.kind != 'sample':
+            raise IndexEvaluationError(f'A sample cannot replace production build {catalog.active}')
+        return active
+
+    def _extending(self, base: Manifest, manifest: Manifest) -> Manifest:
+        if base.profile != manifest.profile:
+            raise IndexCompatibilityError(f'Sample {base.build_id} has another profile; build a new sample')
+        self._require_model_of(base)
+        if base.embedding is not None and base.embedding.revision != self._require_provider().revision:
+            raise _other_vectors(base.build_id)
+        return replace(manifest, releases=_merged(base.releases, manifest.releases))
+
+    def activate(self, build_id: str, *, keep: int = 1) -> Activation:
+        """Serve a build from now on, and keep the ``keep`` builds that were active last for a rollback.
+
+        A production build needs a passing evaluation with the ranking of this index. Every other complete build is
+        superseded, and its rows are deleted.
+        """
+
+        def change(catalog: Catalog) -> Catalog:
+            changed = activate(catalog, build_id, self._identity, keep=keep)
+            self._collection.require_rows(changed.builds[build_id].manifest)
+            return changed
+
+        return self._announced(*self._collection.step(change))
+
+    def rollback(self, build_id: str) -> Activation:
+        """Withdraw this build, which is active, and serve the one that was active before it.
+
+        A repeated call changes nothing.
+        """
+
+        def change(catalog: Catalog) -> Catalog:
+            changed = rollback(catalog, build_id, self._identity)
+            if changed.active is not None:
+                self._collection.require_rows(changed.builds[changed.active].manifest)
+            return changed
+
+        return self._announced(*self._collection.step(change))
+
+    def _announced(self, before: Catalog, after: Catalog) -> Activation:
+        """Report the switch, which is done, and delete what it superseded. A failure of that does not undo it."""
+        if after.active is None:
+            raise IndexStateError('No build is active')
+        manifest = deepcopy(after.builds[after.active].manifest)
+        if before.active != after.active:
+            self._notify('index_activated', {'build_id': manifest.build_id, 'releases': _versions(manifest)})
+        return Activation(manifest=manifest, pending=self._collection.remove_leftovers(after))
+
+    def discard_build(self, build_id: str) -> None:
+        """Give up a build that is neither active nor kept for a rollback, and delete its rows."""
+        _, after = self._collection.step(partial(discard, build_id=build_id))
+        _ = self._collection.remove_leftovers(after)
+
+
+def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
+    remaining = iter(entries)
+    first = next(remaining, None)
+    if first is None:
+        raise IndexBuildError('No records were provided for indexing')
+    return chain((first,), remaining)
+
+
+def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: BuildKind) -> Manifest:
+    for release in releases:
+        _require_release(release)
+    return Manifest(
+        build_id=uuid4().hex, kind=kind, releases=tuple(releases), started_at=utc_now_iso(), profile=deepcopy(profile)
+    )
+
+
+def _require_release(release: SourceRelease) -> None:
+    if not release.source.strip() or not release.version.strip():
+        raise IndexBuildError('A release needs a source and a version')
+    if not is_storable(release.source + release.version):
+        raise IndexBuildError('A release cannot contain a NUL character or a lone surrogate')
+    if release.retrieved_at is not None:
+        _ = _moment(release.retrieved_at)
+
+
+def _moment(text: str) -> datetime:
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError as error:
+        raise IndexBuildError('The time of a retrieval must be in the form of ISO 8601') from error
+    if moment.tzinfo is None:
+        raise IndexBuildError('The time of a retrieval needs a time zone')
+    return moment
+
+
+def _versions(manifest: Manifest) -> dict[str, str]:
+    return {release.source: release.version for release in manifest.releases}
+
+
+def _of_same_releases(active: Build | None, manifest: Manifest) -> Build | None:
+    return active if active is not None and _versions(active.manifest) == _versions(manifest) else None
+
+
+def _merged(old: Iterable[SourceRelease], new: Iterable[SourceRelease]) -> tuple[SourceRelease, ...]:
+    """The new releases, each read from the earlier of the two times on, or from none if one is not known."""
+    times = {release.source: release.retrieved_at for release in old}
+    return tuple(
+        replace(release, retrieved_at=_earlier(times[release.source], release.retrieved_at)) for release in new
+    )
+
+
+def _earlier(first: str | None, second: str | None) -> str | None:
+    return None if first is None or second is None else min(first, second, key=_moment)
+
+
+def _other_vectors(build_id: str) -> IndexCompatibilityError:
+    return IndexCompatibilityError(
+        f'Sample {build_id} has vectors of another model, revision or width; rebuild it and activate the result'
+    )
+
+
+def _publish_sample(catalog: Catalog, manifest: Manifest, active: Build | None, *, extended: bool) -> Catalog:
+    if active is None:
+        return complete_and_activate(catalog, manifest, expected=None)
+    build_id = active.manifest.build_id
+    if extended and manifest.embedding != active.manifest.embedding:
+        raise _other_vectors(build_id)
+    return complete_and_activate(catalog, manifest, expected=build_id)

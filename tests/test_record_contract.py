@@ -371,7 +371,7 @@ def test_field_rows_that_do_not_match_the_stored_vectors_are_not_copied(
             )
         embed.assert_not_called()
 
-    assert refused.value.index_file == store.db_path
+    assert refused.value.location == str(store.db_path)
     assert store.list_builds() == before
 
 

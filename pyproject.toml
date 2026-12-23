@@ -190,9 +190,12 @@ forbidden_modules = ["nci_sip_mcp", "mcp"]
 name = "The engine does not import a source adapter"
 type = "forbidden"
 source_modules = [
+    "terminology_semantic_index.building",
     "terminology_semantic_index.catalog",
+    "terminology_semantic_index.collection",
     "terminology_semantic_index.decoding",
     "terminology_semantic_index.embeddings",
+    "terminology_semantic_index.engine",
     "terminology_semantic_index.entries",
     "terminology_semantic_index.errors",
     "terminology_semantic_index.evaluation",
@@ -207,13 +210,17 @@ source_modules = [
     "terminology_semantic_index.profile",
     "terminology_semantic_index.ranking",
     "terminology_semantic_index.records",
+    "terminology_semantic_index.results",
     "terminology_semantic_index.scoring",
+    "terminology_semantic_index.searching",
     "terminology_semantic_index.sources",
+    "terminology_semantic_index.spool",
     "terminology_semantic_index.sqlite_errors",
     "terminology_semantic_index.sqlite_scan",
     "terminology_semantic_index.sqlite_store",
     "terminology_semantic_index.storage",
     "terminology_semantic_index.store",
+    "terminology_semantic_index.vectors",
     "terminology_semantic_index.words",
 ]
 forbidden_modules = ["terminology_semantic_index.ncit"]
@@ -222,13 +229,20 @@ forbidden_modules = ["terminology_semantic_index.ncit"]
 name = "The rules of the engine and the store interface do not depend on SQLite"
 type = "forbidden"
 source_modules = [
+    "terminology_semantic_index.building",
     "terminology_semantic_index.catalog",
+    "terminology_semantic_index.collection",
     "terminology_semantic_index.decoding",
+    "terminology_semantic_index.engine",
     "terminology_semantic_index.entries",
     "terminology_semantic_index.fusion",
     "terminology_semantic_index.profile",
     "terminology_semantic_index.ranking",
+    "terminology_semantic_index.results",
+    "terminology_semantic_index.searching",
+    "terminology_semantic_index.spool",
     "terminology_semantic_index.store",
+    "terminology_semantic_index.vectors",
     "terminology_semantic_index.words",
 ]
 forbidden_modules = ["sqlite3", "terminology_semantic_index.storage"]

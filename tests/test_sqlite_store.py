@@ -352,7 +352,7 @@ def test_an_unusable_data_directory_is_a_storage_error_that_names_the_index_file
     with pytest.raises(IndexStorageError) as refused:
         _ = operation(SqliteStore(path))
 
-    assert refused.value.index_file == path
+    assert refused.value.location == str(path)
     assert str(path) in str(refused.value)
 
 
@@ -517,7 +517,7 @@ def test_damage_in_a_finished_build_is_a_storage_error(tmp_path: Path, damage: D
     with pytest.raises(IndexStorageError) as refused:
         _ = SEARCHES[operation](store)
 
-    assert refused.value.index_file == store.path
+    assert refused.value.location == str(store.path)
 
 
 @pytest.mark.parametrize('operation', SCORED)
@@ -1014,7 +1014,7 @@ def test_a_collection_is_not_created_without_its_log(
         with pytest.raises(IndexStorageError, match=r'^Another program uses the new file; try again \(') as raised:
             _ = store.replace_catalog('{}', None)
 
-    assert raised.value.index_file == store.path
+    assert raised.value.location == str(store.path)
     assert store.read_catalog() is None
     assert store.replace_catalog('{}', None) == store.catalog_version()
 
@@ -1246,9 +1246,9 @@ def test_an_error_inside_a_lease_keeps_the_file_that_it_names(tmp_path: Path) ->
     other = tmp_path / 'other.sqlite3'
 
     with pytest.raises(IndexStorageError) as raised, SqliteStore(tmp_path / 'index.sqlite3').lease(BUILD):
-        raise IndexStorageError('damaged', index_file=other)
+        raise IndexStorageError('damaged', location=str(other))
 
-    assert raised.value.index_file == other
+    assert raised.value.location == str(other)
 
 
 def test_removing_an_abandoned_build_removes_its_lease_file(tmp_path: Path) -> None:

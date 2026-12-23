@@ -1,0 +1,499 @@
+"""What a search application sees of ``SemanticIndex``: the reads of ``IndexReader`` and ``search_build``."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from collections.abc import Iterable
+from collections.abc import Mapping
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING
+from typing import Any
+from typing import cast
+
+import pytest
+
+from index_subject import KINDS
+from index_subject import PROFILE
+from index_subject import SOURCE
+from index_subject import VERSION
+from index_subject import Events
+from index_subject import Hooked
+from index_subject import Model
+from index_subject import admit
+from index_subject import built
+from index_subject import edit
+from index_subject import opened
+from index_subject import record
+from index_subject import records
+from index_subject import served
+from memory_store import Database
+from memory_store import MemoryStore
+from terminology_semantic_index import catalog
+from terminology_semantic_index.catalog import Pin
+from terminology_semantic_index.engine import SemanticIndex
+from terminology_semantic_index.errors import IndexCapabilityError
+from terminology_semantic_index.errors import IndexCompatibilityError
+from terminology_semantic_index.errors import IndexEvaluationError
+from terminology_semantic_index.errors import IndexModelRevisionError
+from terminology_semantic_index.errors import IndexQueryError
+from terminology_semantic_index.errors import IndexStateError
+from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.errors import NoActiveIndexError
+from terminology_semantic_index.errors import SemanticIndexError
+from terminology_semantic_index.fusion import MODES
+from terminology_semantic_index.fusion import Ranking
+from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.profile import Profile
+from terminology_semantic_index.profile import TextPolicy
+from terminology_semantic_index.sqlite_store import SqliteStore
+from terminology_semantic_index.store import Filter
+from terminology_semantic_index.store import RecordId
+
+if TYPE_CHECKING:
+    from terminology_semantic_index.fusion import Mode
+    from terminology_semantic_index.results import Page
+
+RECORDED = json.loads((Path(__file__).parent / 'fixtures' / 'engine' / 'expected.json').read_text(encoding='utf-8'))
+READS: dict[str, Callable[[SemanticIndex, str], object]] = {
+    'get_active_manifest': lambda index, build: index.get_active_manifest(),
+    'verify_active': lambda index, build: index.verify_active(),
+    'get_record_snapshot': lambda index, build: index.get_record_snapshot('C1'),
+    'search_page': lambda index, build: index.search_page('alpha'),
+    'search_build': lambda index, build: index.search_build(build, 'alpha'),
+    'list_builds': lambda index, build: index.list_builds(),
+}
+
+
+def keys(page: Page) -> list[str]:
+    return [hit.record.key for hit in page.hits]
+
+
+def recorded_rows(page: Page) -> list[list[object]]:
+    return [
+        [
+            hit.record.key,
+            hit.rank,
+            hit.matched_on,
+            hit.score.hex(),
+            [['bm25', hit.lexical.hex()], ['vector', hit.vector.hex()]],
+        ]
+        for hit in page.hits
+    ]
+
+
+def test_sqlite_pages_keep_the_recorded_scores_to_the_last_bit(tmp_path: Path) -> None:
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    build = served(index).build_id
+
+    found = []
+    for old, mode in zip(('bm25', 'vector', 'hybrid'), MODES, strict=True):
+        for offset in (0, 2, 4):
+            page = index.search_page('alpha', limit=2, mode=mode, offset=offset)
+            assert page.manifest.build_id == build and page.window is None
+            found.append((old, offset, page.total, recorded_rows(page)))
+
+    assert found == [(one['mode'], one['offset'], one['total'], one['rows']) for one in RECORDED['initial_pages']]
+
+
+def test_sqlite_vector_search_of_two_words_keeps_the_donor_scores(tmp_path: Path) -> None:
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    _ = served(index)
+
+    hits = index.search_page('alpha delta', mode='vector').hits
+
+    assert [(hit.record.key, hit.matched_on, hit.score.hex(), hit.vector.hex()) for hit in hits] == [
+        ('C1', 'definition', '0x1.0000000000000p+0', '0x1.0000000000000p+0'),
+        ('C2', 'definition', '0x1.0000000000000p+0', '0x1.0000000000000p+0'),
+        ('C3', 'synonym', '0x1.6a09e52bec35bp-1', '0x1.6a09e52bec35bp-1'),
+        ('C4', 'definition', '0x1.0000000000000p-1', '0x1.0000000000000p-1'),
+    ]
+
+
+@pytest.mark.parametrize('read', READS)
+def test_a_read_of_a_collection_that_does_not_exist_raises_and_creates_nothing(read: str) -> None:
+    database = Database('empty')
+
+    with pytest.raises(IndexStorageError):
+        _ = READS[read](opened(MemoryStore(database)), '0' * 32)
+
+    assert database.catalog is None and database.builds == {}
+
+
+def test_without_an_active_build_there_is_no_manifest_and_no_page() -> None:
+    index = opened(MemoryStore(Database('first')))
+    build = built(index).build_id
+
+    assert index.get_active_manifest() is None
+    for read in ('verify_active', 'get_record_snapshot', 'search_page'):
+        with pytest.raises(NoActiveIndexError):
+            _ = READS[read](index, build)
+    assert index.search_build(build, 'alpha').total == 4
+
+
+def test_a_record_snapshot_holds_the_record_as_supplied_or_none_for_a_missing_key() -> None:
+    index = opened(MemoryStore(Database('first')))
+    manifest = served(index)
+
+    found = index.get_record_snapshot('C3')
+    missing = index.get_record_snapshot('C9')
+
+    assert found.manifest == missing.manifest == manifest
+    assert missing.record is None and found.record is not None
+    assert (found.record.key, found.record.source, found.record.release) == ('C3', SOURCE, VERSION)
+    assert found.record.payload == {'label': 'beta', 'nested': {'list': [1]}}
+
+
+def test_with_several_sources_a_record_is_found_by_source_and_key_only() -> None:
+    index = opened(MemoryStore(Database('first')))
+    releases = (SourceRelease('one', '1'), SourceRelease('two', '2'))
+    profile = Profile(
+        kinds=KINDS, policies={name: TextPolicy(name='p') for name in ('one', 'two')}, attributes=('status',)
+    )
+    supplied = [record('C1', 'first', source='one'), record('C1', 'second', source='two')]
+    _ = index.activate(built(index, supplied, releases, profile).build_id)
+
+    found = index.get_record_snapshot('C1', source='two').record
+
+    assert found is not None
+    assert (found.source, found.release, found.payload['label']) == ('two', '2', 'second')
+    assert [hit.record.source for hit in index.search_page('second', mode='lexical').hits] == ['two']
+    for source in (None, 'three'):
+        with pytest.raises(IndexQueryError):
+            _ = index.get_record_snapshot('C1', source=source)
+
+
+@pytest.mark.parametrize(
+    ('identity', 'error'),
+    [
+        ({'name': 'other'}, IndexCompatibilityError),
+        ({'model': 'other'}, IndexCompatibilityError),
+        ({'similarity': 'dot'}, IndexCompatibilityError),
+        ({'revision': 'hashing-v2'}, IndexModelRevisionError),
+    ],
+    ids=['name', 'model', 'similarity', 'revision'],
+)
+def test_another_model_is_refused_in_every_mode_before_anything_is_embedded(
+    identity: dict[str, Any], error: type[Exception]
+) -> None:
+    database = Database('first')
+    build = served(opened(MemoryStore(database))).build_id
+    other = Model(**identity)
+    index = opened(MemoryStore(database), other)
+    reads: list[Callable[[], object]] = [index.verify_active]
+    for mode in MODES:
+        reads.append(lambda mode=mode: index.search_page('alpha', mode=mode))
+        reads.append(lambda mode=mode: index.search_build(build, 'alpha', mode=mode))
+
+    for read in reads:
+        with pytest.raises(IndexCompatibilityError) as refused:
+            _ = read()
+        assert type(refused.value) is error
+
+    assert other.calls == 0
+
+
+def test_a_build_of_an_unknown_revision_is_served_and_reported_once_per_handle_and_build() -> None:
+    database = Database('first')
+    model = Model(revision=None)
+    builder = opened(MemoryStore(database), model)
+    first = served(builder).build_id
+    events = Events()
+    index = opened(MemoryStore(database), model, on_event=events)
+
+    _ = index.verify_active()
+    assert index.search_page('alpha').total == index.search_page('beta').total == 4
+    assert len(events.named('index_model_revision_unknown')) == 1
+
+    second = built(builder).build_id
+    _ = index.search_build(second, 'alpha')
+    _ = index.search_build(second, 'alpha')
+    _ = index.search_build(first, 'alpha')
+    assert len(events.named('index_model_revision_unknown')) == 2
+
+
+@pytest.mark.parametrize('operation', ['search', 'build'])
+def test_a_model_with_an_unknown_similarity_is_refused(operation: str) -> None:
+    database = Database('first')
+    _ = served(opened(MemoryStore(database)))
+    before = database.catalog
+    model = Model(similarity='euclidean')
+
+    with pytest.raises(SemanticIndexError) as refused:
+        index = opened(MemoryStore(database), model)
+        _ = index.search_page('alpha') if operation == 'search' else built(index)
+
+    assert refused.value.code == 'unknown_similarity'
+    assert database.catalog == before and model.calls == 0
+
+
+def test_without_a_model_checking_and_word_search_work_and_vectors_are_refused() -> None:
+    database = Database('first')
+    build = served(opened(MemoryStore(database))).build_id
+    index = SemanticIndex(MemoryStore(database))
+
+    assert index.verify_active().modes == ('lexical',)
+    assert keys(index.search_page('gamma', mode='lexical')) == ['C4']
+    assert keys(index.search_build(build, 'gamma', mode='lexical')) == ['C4']
+    for mode in ('vector', 'hybrid'):
+        with pytest.raises(IndexCapabilityError):
+            _ = index.search_page('gamma', mode=mode)
+        with pytest.raises(IndexCapabilityError):
+            _ = index.search_build(build, 'gamma', mode=mode)
+
+
+def test_checking_the_active_build_names_every_mode_and_embeds_nothing() -> None:
+    database = Database('first')
+    manifest = served(opened(MemoryStore(database)))
+    model = Model()
+
+    ready = opened(MemoryStore(database), model).verify_active()
+
+    assert ready.manifest == manifest and sorted(ready.modes) == sorted(MODES)
+    assert model.calls == 0
+
+
+REFUSED: dict[str, dict[str, Any]] = {
+    'undeclared any_of': {'condition': Filter(any_of={'colour': ('red',)})},
+    'undeclared none_of': {'condition': Filter(none_of={'colour': ('red',)})},
+    'text for a tuple': {'condition': Filter(any_of={'status': cast('Any', 'Active')})},
+    'NUL in a value': {'condition': Filter(none_of={'status': ('a\0b',)})},
+    'surrogate in a value': {'condition': Filter(any_of={'status': ('\ud800',)})},
+    'NUL in the query': {'query': 'al\0pha'},
+    'surrogate in the query': {'query': 'alpha \udc00'},
+    'query too long': {'query': 'a' * 10_001},
+    'limit 0': {'limit': 0},
+    'negative offset': {'offset': -1},
+    'unknown mode': {'mode': 'bm25'},
+}
+
+
+@pytest.mark.parametrize('case', REFUSED)
+def test_a_search_that_cannot_be_answered_as_asked_is_refused(case: str) -> None:
+    index = opened(MemoryStore(Database('first')))
+    build = served(index).build_id
+    asked: dict[str, Any] = {'query': 'alpha'} | REFUSED[case]
+    query = asked.pop('query')
+
+    with pytest.raises(IndexQueryError):
+        _ = index.search_page(query, **asked)
+    if 'offset' not in asked:
+        with pytest.raises(IndexQueryError):
+            _ = index.search_build(build, query, **asked)
+
+
+def test_a_filter_narrows_the_page_and_the_total_in_every_mode() -> None:
+    index = opened(MemoryStore(Database('first')))
+    build = served(index).build_id
+    active = Filter(any_of={'status': ('Active',)})
+    retired = Filter(none_of={'status': ('Active',)})
+
+    for mode in MODES:
+        page = index.search_page('alpha', mode=mode, condition=active)
+        assert (page.total, keys(page)) == (3, ['C1', 'C2', 'C3'])
+        assert keys(index.search_build(build, 'alpha', mode=mode, condition=retired)) == ['C4']
+
+
+def test_a_query_of_the_longest_length_is_answered() -> None:
+    index = opened(MemoryStore(Database('first')))
+    _ = served(index)
+
+    assert index.search_page(('gamma ' * 2000)[:10_000], mode='lexical').total == 1
+
+
+@pytest.mark.parametrize(('before', 'total'), [(63, 1), (64, 0)], ids=['the 64th word', 'the 65th word'])
+def test_only_the_first_64_words_of_a_query_are_searched(before: int, total: int) -> None:
+    index = opened(MemoryStore(Database('first')))
+    _ = served(index)
+
+    query = ' '.join([*(f'w{number}' for number in range(before)), 'gamma'])
+
+    assert index.search_page(query, mode='lexical').total == total
+
+
+def test_a_blank_query_by_words_gives_an_empty_page() -> None:
+    index = opened(MemoryStore(Database('first')))
+    _ = served(index)
+
+    page = index.search_page(' \t ', mode='lexical')
+
+    assert (page.hits, page.total) == ((), 0)
+
+
+def test_a_query_without_words_can_still_be_an_exact_name() -> None:
+    index = opened(MemoryStore(Database('first')))
+    _ = served(index, [*records(), record('C5', '++')])
+
+    page = index.search_page(' ++ ', mode='lexical')
+
+    assert (page.total, keys(page), page.hits[0].score, page.hits[0].matched_on) == (1, ['C5'], 1.0, 'name')
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_a_store_with_a_window_names_it_counts_all_matches_and_refuses_a_page_beyond_it(mode: Mode) -> None:
+    index = opened(MemoryStore(Database('first'), window=2))
+    build = served(index).build_id
+
+    page = index.search_page('alpha', mode=mode, limit=1, offset=1)
+
+    assert (page.window, page.total, keys(page)) == (2, 4, ['C2'])
+    for read in (
+        lambda: index.search_page('alpha', mode=mode, limit=2, offset=1),
+        lambda: index.search_build(build, 'alpha', mode=mode, limit=3),
+    ):
+        with pytest.raises(IndexQueryError):
+            _ = read()
+
+
+def test_without_a_window_a_page_behind_the_last_record_is_empty_with_the_total() -> None:
+    index = opened(MemoryStore(Database('first')))
+    _ = served(index)
+
+    page = index.search_page('gamma', mode='lexical', limit=5, offset=100)
+
+    assert (page.hits, page.total, page.window) == ((), 1, None)
+
+
+def test_a_pin_keeps_every_read_on_the_build_before_an_activation() -> None:
+    index = opened(MemoryStore(Database('first')))
+    old = served(index)
+    new = served(index, [record('C9', 'alpha')], releases=(SourceRelease(SOURCE, 'release/b'),))
+
+    for pin in (Pin(build_id=old.build_id), Pin(releases={SOURCE: VERSION})):
+        assert index.search_page('alpha', pin=pin).manifest == old
+        assert index.verify_active(pin=pin).manifest == old
+        assert index.get_record_snapshot('C9', pin=pin).record is None
+    assert index.search_page('alpha').manifest == new
+
+
+def test_a_production_build_is_served_only_with_an_admitted_ranking() -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    build = built(index, kind='production').build_id
+    admit(database, build)
+    _ = index.activate(build)
+    other = opened(MemoryStore(database), ranking=Ranking(lexical_weight=0.5, vector_weight=0.5))
+
+    assert index.verify_active().manifest.build_id == build and index.search_page('alpha').total == 4
+    assert other.get_active_manifest() == index.get_active_manifest()
+    assert other.search_build(build, 'alpha').total == 4
+    for read in (other.verify_active, lambda: other.search_page('alpha')):
+        with pytest.raises(IndexEvaluationError):
+            _ = read()
+
+
+def test_a_change_of_what_a_caller_got_changes_no_later_answer() -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    build = built(index, kind='production').build_id
+    admit(database, build)
+    activated = index.activate(build).manifest
+
+    for manifest in (activated, index.get_active_manifest(), index.search_page('alpha').manifest):
+        assert manifest is not None
+        cast('dict[str, object]', manifest.profile.policies).clear()
+    for found in (index.get_record_snapshot('C1').record, index.search_page('alpha').hits[0].record):
+        assert found is not None
+        found.payload.clear()
+    for report in index.list_builds()[0].reports.values():
+        cast('dict[str, object]', report)['passed'] = False
+
+    assert index.verify_active().manifest.profile == PROFILE
+    assert index.search_page('alpha').manifest.profile == PROFILE
+    kept = index.get_record_snapshot('C1').record
+    assert kept is not None and kept.payload == {'label': 'alpha', 'nested': {'list': [1]}}
+    assert [report['passed'] for report in index.list_builds()[0].reports.values()] == [True]
+
+
+def test_the_rows_are_counted_once_for_each_handle_and_build() -> None:
+    database = Database('first')
+    build = served(opened(MemoryStore(database))).build_id
+    store = Hooked(database)
+    index = opened(store)
+
+    _ = index.verify_active()
+    _ = index.search_page('alpha')
+    _ = index.get_record_snapshot('C1')
+    _ = index.search_build(build, 'alpha')
+    assert store.counted == [build]
+
+    other = Hooked(database)
+    _ = opened(other).search_page('alpha')
+    assert other.counted == [build]
+
+
+def test_an_unchanged_catalog_is_not_read_again_for_a_search() -> None:
+    store = Hooked(Database('first'))
+    index = opened(store)
+    _ = served(index)
+    _ = index.search_page('alpha')
+    reads = store.catalog_reads
+
+    _ = index.search_page('beta')
+
+    assert store.catalog_reads == reads
+
+
+@pytest.mark.parametrize('read', ['verify_active', 'get_record_snapshot', 'search_page', 'search_build'])
+def test_a_build_that_has_lost_a_record_is_not_served(read: str) -> None:
+    database = Database('first')
+    build = served(opened(MemoryStore(database))).build_id
+    database.lose_record(build, RecordId('C4', SOURCE))
+
+    with pytest.raises(IndexStorageError):
+        _ = READS[read](opened(MemoryStore(database)), build)
+
+
+class Lagging(MemoryStore):
+    lost: RecordId | None = None
+
+    def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
+        return {one: text for one, text in super().read(build_id, records).items() if one != self.lost}
+
+
+def test_a_hit_whose_record_is_gone_is_damage_also_after_the_count() -> None:
+    store = Lagging(Database('first'))
+    index = opened(store)
+    _ = served(index)
+    _ = index.verify_active()
+    # The store still finds the record, as an index that lags behind its documents, but has no payload for it.
+    store.lost = RecordId('C1', SOURCE)
+
+    with pytest.raises(IndexStorageError):
+        _ = index.search_page('alpha')
+
+
+@pytest.mark.parametrize('read', ['get_record_snapshot', 'search_page', 'search_build'])
+def test_a_build_that_is_superseded_while_it_is_read_raises(read: str) -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    first = served(index).build_id
+    second, third = built(index).build_id, built(index).build_id
+    _ = index.verify_active()
+    ranking = Ranking().identity(MemoryStore(database).ranking)
+
+    def supersede() -> None:
+        edit(database, lambda held: catalog.activate(catalog.activate(held, second, ranking), third, ranking))
+
+    database.during_next_read(supersede)
+
+    with pytest.raises(IndexStateError):
+        _ = READS[read](index, first)
+
+
+def test_one_activation_during_a_search_leaves_the_page_of_the_predecessor() -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    first = served(index)
+    second = built(index, [record('C9', 'alpha')]).build_id
+    _ = index.verify_active()
+
+    def activate_the_next() -> None:
+        _ = opened(MemoryStore(database)).activate(second)
+
+    database.during_next_read(activate_the_next)
+
+    page = index.search_page('alpha')
+
+    assert (page.manifest, page.total) == (first, 4)
+    assert keys(index.search_page('alpha')) == ['C9']

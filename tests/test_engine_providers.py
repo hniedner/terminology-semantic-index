@@ -30,7 +30,7 @@ from terminology_semantic_index.index import PageQuery
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.sources import SourceProfile
-from terminology_semantic_index.storage import vector_bytes
+from terminology_semantic_index.vectors import vector_bytes
 
 if TYPE_CHECKING:
     from collections.abc import Callable

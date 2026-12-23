@@ -1,0 +1,55 @@
+"""How a vector of any provider is packed for a store."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from collections.abc import Sequence
+from importlib import import_module
+import math
+import struct
+from typing import TYPE_CHECKING
+from typing import Protocol
+from typing import cast
+from typing import runtime_checkable
+
+from .errors import IndexCompatibilityError
+
+if TYPE_CHECKING:
+    from numpy import errstate
+
+__all__ = ['vector_bytes']
+
+
+@runtime_checkable
+class _ArrayRow(Protocol):
+    def astype(self, _dtype: str, /) -> _ArrayRow: ...
+    def tobytes(self) -> bytes: ...
+
+
+class _FiniteMask(Protocol):
+    def all(self) -> bool: ...
+
+
+def vector_bytes(vector: Sequence[float]) -> bytes:
+    """Round all providers consistently to the stored little-endian float32 format."""
+    if isinstance(vector, _ArrayRow):  # NumPy row, not just a byte-exporting sequence
+        return _array_bytes(vector)
+    if not all(math.isfinite(value) for value in vector):
+        raise IndexCompatibilityError('An embedding contains non-finite values')
+    try:
+        return struct.pack(f'<{len(vector)}f', *vector)
+    except (OverflowError, struct.error):
+        raise IndexCompatibilityError('An embedding value cannot be stored as float32') from None
+
+
+def _array_bytes(vector: _ArrayRow) -> bytes:
+    np = import_module('numpy')  # an array exists only where NumPy is installed
+    isfinite: Callable[[_ArrayRow], _FiniteMask] = cast('Callable[[_ArrayRow], _FiniteMask]', np.isfinite)
+    suppress_overflow = cast('type[errstate]', np.errstate)
+    if not isfinite(vector).all():
+        raise IndexCompatibilityError('An embedding contains non-finite values')
+    with suppress_overflow(over='ignore'):
+        rounded = vector.astype('<f4')
+    if not isfinite(rounded).all():
+        raise IndexCompatibilityError('An embedding value cannot be stored as float32')
+    return rounded.tobytes()

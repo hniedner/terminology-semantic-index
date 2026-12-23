@@ -3,7 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import json
+import math
 from typing import cast
+
+
+def read_json(document: str) -> object:
+    """The value of a JSON text. ``ValueError`` if it is not JSON, and ``RecursionError`` if it is nested too deeply."""
+    return cast('object', json.loads(document, parse_constant=_finite, parse_float=_finite))
+
+
+def _finite(text: str) -> float:
+    """Python also reads NaN and Infinity, and a number that is too large as infinity."""
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError
+    return number
 
 
 def read_values(value: object, *keys: str) -> list[object]:
