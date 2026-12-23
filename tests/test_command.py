@@ -954,8 +954,8 @@ def _damaged(site: Site) -> None:
 
 
 UNUSABLE: dict[str, tuple[Callable[[Site], None], str, str]] = {
-    'missing-list': (_missing, 'list', 'storage'),
-    'missing-check': (_missing, 'check', 'storage'),
+    'missing-list': (_missing, 'list', 'no_collection'),
+    'missing-check': (_missing, 'check', 'no_collection'),
     'damaged': (_damaged, 'list', 'storage'),
     'older-schema': (schema(SCHEMA_VERSION - 1), 'list', 'unsupported_format'),
     'newer-schema': (schema(SCHEMA_VERSION + 1), 'list', 'unsupported_format'),

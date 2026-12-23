@@ -37,7 +37,7 @@ records = [
 ]
 
 index = SemanticIndex(SqliteStore(Path('colours.sqlite3')), HashingEmbeddingProvider())
-build = index.build(records, [SourceRelease('colours', '2026-01')], profile)
+build = index.build(records, [SourceRelease('colours', '2026-01')], profile, kind='sample')
 index.activate(build.build_id)
 
 page = index.search_page('colour of grass', limit=1, mode='lexical')
@@ -63,13 +63,13 @@ A **profile** says what a build indexes:
 A build stores its profile, so searches need none, and a changed profile affects only new builds.
 
 A **record** is a `SourceRecord` with a key, its texts as pairs of kind and text, attributes with one or more values each,
-and a payload that comes back unchanged with every hit.
+and a payload that comes back with every hit. It is stored as JSON: a tuple comes back as a list, and everything else unchanged.
 
 - With several sources in one build, each record names its `source`. The same key in two sources is two records.
 - Blank texts are dropped. A text that a record repeats is stored once, under the first of its kinds; a later kind keeps
   a copy only if it has a use that no stored copy has.
 - Refused with `IndexBuildError`: a record twice, an unknown kind, attribute or source, a missing required text, a second
-  text of a single kind, no text that is embedded, a payload that is not JSON, a NUL character or half a surrogate
+  text of a single kind, no text that is embedded, a payload that is not JSON or has a key that is no text, a NUL character or half a surrogate
   pair in a key, a text or a value, and a key that has more than 2,048 bytes in UTF-8 together with its source.
 
 `reconcile_pages` turns pages of a source into records and gives them only after all pages fit to one release.
@@ -103,7 +103,7 @@ status = "state"
 source = load_source(Path('colours.toml'))
 release = SourceRelease('colours', '2026-01')
 with Path('colours.jsonl').open('rb') as lines:
-    build = index.build(source.read_lines(lines, release), [release], profile_of([source]))
+    build = index.build(source.read_lines(lines, release), [release], profile_of([source]), kind='sample')
 ```
 
 - **Paths** are keys joined by dots. One of them can be followed by `[]` for every entry of a list, or by `[key=text]` for the
@@ -145,7 +145,7 @@ An operator can do all of this with the command [`tsi`](command.md).
 **An activation deletes every complete build that it does not keep**, also one that was never activated and one that waits for its
 evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one.
 
-A build is a `sample` or for `production`. A production build needs an [evaluation](#evaluation) that it passed with the ranking
+A build is for `production`, unless you call it a `sample` with `kind='sample'`. A production build needs an [evaluation](#evaluation) that it passed with the ranking
 in use. A sample needs none, so it never takes the place of a production build: `activate` and `upsert_records` refuse it, and
 a rollback from a production build does not go to a sample. Keep samples in a collection of their own.
 

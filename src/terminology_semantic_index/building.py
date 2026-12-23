@@ -75,14 +75,28 @@ def embedding_of(provider: EmbeddingProvider, dimensions: int) -> Embedding:
 def require_same_model(provider: EmbeddingProvider, build_id: str, stored: Embedding) -> str | None:
     """Refuse a model other than that of the build, and give its revision. A build can have an unknown revision."""
     runtime = embedding_of(provider, stored.dimensions)
-    if replace(runtime, revision=stored.revision) != stored:
-        raise IndexCompatibilityError(f'Build {build_id} was embedded with another model than that of the provider')
+    differs = _differences(stored, runtime)
+    if differs.keys() - {'revision'}:
+        named = ', '.join(f'{name} {one["build"]!r} and not {one["provider"]!r}' for name, one in differs.items())
+        raise IndexCompatibilityError(
+            f'Build {build_id} was embedded with another model than that of the provider: {named}',
+            build_id=build_id,
+            differs=differs,
+        )
     if stored.revision not in {None, runtime.revision}:
         raise IndexModelRevisionError(
             f'Build {build_id} was embedded with revision {stored.revision} of the model, '
-            f'and the provider has {runtime.revision or "one that it does not know"}'
+            f'and the provider has {runtime.revision or "one that it does not know"}',
+            build_id=build_id,
+            differs=differs,
         )
     return runtime.revision
+
+
+def _differences(stored: Embedding, runtime: Embedding) -> dict[str, dict[str, object]]:
+    """What the model of a build and that of the provider do not have in common."""
+    ours, theirs = asdict(stored), asdict(runtime)
+    return {name: {'build': ours[name], 'provider': theirs[name]} for name in ours if ours[name] != theirs[name]}
 
 
 def without_repeated_keys(entries: Iterable[Entry]) -> Generator[Entry]:

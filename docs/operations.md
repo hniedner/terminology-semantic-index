@@ -117,7 +117,7 @@ Python both use it. On a read-only root file system, mount a small writable volu
 **Full disk:** a build stops with `IndexStorageError` and `database or disk is full`. The active
 build is not lost, but searches in the build store can fail too until there is space, because SQLite
 may have to create its `-shm` file. The unfinished build is removed at once if that is possible, and otherwise by the next
-build or activation; the event `index_build_removal_pending` says so. Add space and build again.
+build; an activation may leave it. The event `index_build_removal_pending` says so. Add space and build again.
 
 **A process that is killed** during a build leaves its unfinished build and a file named `index.sqlite3.<build id>.lease`.
 The next build removes both. A process that is killed just before it lists its build can leave an empty file of this kind;

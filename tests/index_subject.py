@@ -22,6 +22,7 @@ from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
 
 if TYPE_CHECKING:
+    from terminology_semantic_index.catalog import BuildKind
     from terminology_semantic_index.catalog import Catalog
     from terminology_semantic_index.catalog import Manifest
     from terminology_semantic_index.store import Store
@@ -173,9 +174,9 @@ def built(
     supplied: Iterable[SourceRecord] | None = None,
     releases: Sequence[SourceRelease] = (RELEASE,),
     profile: Profile = PROFILE,
-    **options: Any,
+    kind: BuildKind = 'sample',
 ) -> Manifest:
-    return index.build(records() if supplied is None else supplied, releases, profile, **options)
+    return index.build(records() if supplied is None else supplied, releases, profile, kind=kind)
 
 
 def served(index: SemanticIndex, supplied: Iterable[SourceRecord] | None = None, **options: Any) -> Manifest:

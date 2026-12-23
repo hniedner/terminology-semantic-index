@@ -76,6 +76,12 @@ def leave_a_build(database: Database) -> None:
     MemoryStore(database).create(LEFT, Layout(attributes=('status',), dimensions=128, similarity='cosine'))
 
 
+def test_a_build_is_for_production_unless_it_is_called_a_sample() -> None:
+    index = opened(MemoryStore(Database('m')))
+
+    assert index.build(records(), [RELEASE], PROFILE).kind == 'production'
+
+
 CODE = TextKind(name='code', embedded=False, words=False, exact=True)
 
 
