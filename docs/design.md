@@ -627,6 +627,9 @@ create, because that can need more rights.
   pool can lend them if `close` gives them back. Its driver takes `%s` parameters. The conformance suite passed with
   psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Time
   limits, such as `lock_timeout` for a removal, are settings of the connection.
+- **Repeated statements:** psycopg 3 prepares a statement that one connection repeats, so with a pool PostgreSQL could take
+  one plan for all values, which made some searches up to twice as slow. Each read of a build therefore asks for plans
+  for its own values (`plan_cache_mode`), until the end of its transaction.
 - **Rights:** a reader needs `USAGE` on the schema and `SELECT` on its tables, which `ALTER DEFAULT PRIVILEGES` can
   grant for the tables of later builds. Builds are made and removed by the role that owns the tables.
 - **A read** is one transaction with one snapshot. It first locks the build against a removal, and nothing else.

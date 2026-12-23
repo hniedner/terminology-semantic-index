@@ -233,6 +233,9 @@ class PostgresStore:
         with self._build(build, READ) as run:
             # The first table that `remove` drops. The snapshot is taken after the lock, by the first query.
             _ = run.run('LOCK TABLE {records} IN ACCESS SHARE MODE')
+            # If a connection repeats a statement, PostgreSQL can keep one plan for all values. That one normalises the
+            # vector of the query again for each row, and does not know how many records pass a filter.
+            _ = run.run('SET LOCAL plan_cache_mode = force_custom_plan')
             yield run
 
     # The catalog
