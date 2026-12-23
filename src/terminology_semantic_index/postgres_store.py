@@ -409,6 +409,21 @@ class PostgresStore:
             )
             yield from map(_record, cast('Iterator[tuple[str, str, str, str, str | None]]', _fetched(run)))
 
+    def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
+        with self._read(build_id) as run:
+            # In pieces, because PostgreSQL would sort all the vectors with the records.
+            order = run.run('SELECT number FROM {records} ORDER BY key, source').fetchall()
+            for some in batched(cast('list[tuple[int]]', order), CHUNK):
+                rows = run.run(
+                    'SELECT r.key, r.source, f.kind, f.text, v.embedding::text FROM {records} r '
+                    'JOIN {fields} f ON f.record = r.number JOIN {vectors} v USING (record, position) '
+                    'WHERE r.number = ANY(%s::integer[]) AND v.embedding IS NOT NULL '
+                    'ORDER BY r.key, r.source, f.position',
+                    [number for (number,) in some],
+                ).fetchall()
+                for key, source, kind, text, vector in cast('list[tuple[str, str, int, str, str]]', rows):
+                    yield RecordId(key, source), kind, text, _packed(vector)
+
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         passes = _condition(condition)
         with self._read(build_id) as run:
@@ -586,6 +601,11 @@ def _vector(packed: bytes) -> str:
     """The text of a vector. Nine digits are enough to give the same number again."""
     numbers = struct.unpack(f'<{len(packed) // 4}f', packed)
     return f'[{",".join(["%.9g"] * len(numbers)) % numbers}]'
+
+
+def _packed(text: str) -> bytes:
+    numbers = cast('list[float]', json.loads(text))
+    return struct.pack(f'<{len(numbers)}f', *numbers)
 
 
 def _columns(rows: Iterable[Sequence[object]]) -> list[list[object]]:

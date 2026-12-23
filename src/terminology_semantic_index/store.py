@@ -267,6 +267,13 @@ class Store(Protocol):
         """
         ...
 
+    def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
+        """Every field with a vector, in the order of ``RecordId`` and then as written: record, kind, text and vector.
+
+        The vector holds little-endian float32 numbers. In a build for the cosine a store may have changed its length.
+        """
+        ...
+
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         """The records with a field of this name, and the first kind in the order of priority that has it.
 

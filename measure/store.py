@@ -1,6 +1,6 @@
 """Step 3: build and search in one store.
 
-python measure/store.py FOLDER VECTORS STORE check|build|time|rank|memory|evaluate [MODE] [QUERIES]
+python measure/store.py FOLDER VECTORS STORE check|build|time|rank|memory|evaluate|export|segments|merge [MODE] [QUERIES]
 
 STORE is sqlite, postgres or opensearch. Each step is a process of its own.
 """
@@ -129,6 +129,30 @@ elif step == 'evaluate':
     Path('judged.json').write_text(json.dumps(judged))
     active = index.get_active_manifest()
     say(step='evaluate', store=name, report=index.evaluate(active.build_id, load_set(Path('judged.json'))))
+elif step == 'export':
+    target = Path('exported')
+    start = time.perf_counter()
+    index.export_vectors(index.get_active_manifest().build_id, target)
+    took = time.perf_counter() - start
+    say(step='export', store=name, seconds=round(took), peak_mb=peak(), peak_mb_before=before,
+        bytes={one.name: one.stat().st_size for one in target.iterdir()})
+elif step in {'segments', 'merge'}:
+    # What takes the space in OpenSearch: the files of all segments by their kind, before and after a merge into one.
+    import opensearch_client
+
+    def ask(method, path):
+        status, answer = opensearch_client.send(os.environ['TSI_TEST_OPENSEARCH'], method, path, None)
+        return json.loads(answer) | {'status': status}
+
+    start = time.perf_counter()
+    if step == 'merge':
+        ask('POST', '/measured*/_forcemerge?max_num_segments=1&wait_for_completion=false')
+        while ask('GET', '/_tasks?actions=*forcemerge*&group_by=none')['tasks']:
+            time.sleep(5)
+    stats = ask('GET', '/_stats/store,segments,docs?include_segment_file_sizes=true')['_all']['total']
+    files = {kind: one['size_in_bytes'] for kind, one in stats['segments']['file_sizes'].items()}
+    say(step=step, store=name, seconds=round(time.perf_counter() - start), bytes=stats['store']['size_in_bytes'],
+        segments=stats['segments']['count'], documents=stats['docs']['count'], files=files)
 else:
     mode = sys.argv[5]
     index.search_page(asked['queries'][0], mode=mode)

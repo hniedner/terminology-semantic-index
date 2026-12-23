@@ -512,6 +512,82 @@ class NamesFromTheWordIndex(MemoryStore):
         return one.words is not None and super()._is_named(one, name)
 
 
+# The vectors of a build.
+
+
+type Embedded = tuple[RecordId, int, str, bytes]
+type Numbers = np.ndarray[Any, np.dtype[Any]]
+
+
+@breaks('embedded_gives_the_fields_with_a_vector_in_their_order')
+class EmbedsInTheOrderOfKinds(MemoryStore):
+    @override
+    def embedded(self, build_id: str) -> Generator[Embedded]:
+        return (one for one in sorted(super().embedded(build_id), key=lambda one: (one[0], one[1])))
+
+
+@breaks('embedded_gives_the_fields_with_a_vector_in_their_order')
+class EmbedsZerosForAMissingVector(MemoryStore):
+    @override
+    def embedded(self, build_id: str) -> Generator[Embedded]:
+        zeros = bytes(4 * self._index(build_id).layout.dimensions)
+        return ((row.id, one.kind, one.text, one.vector or zeros) for row in self._rows(build_id) for one in row.fields)
+
+
+@breaks('embedded_is_in_the_order_of_record_id_by_code_point')
+class EmbedsInUtf16Order(MemoryStore):
+    @override
+    def embedded(self, build_id: str) -> Generator[Embedded]:
+        found = super().embedded(build_id)
+        return (one for one in sorted(found, key=lambda one: (one[0].key.encode('utf-16-be'), one[0].source)))
+
+
+class Revectoring(MemoryStore):
+    """Gives other vectors than the ones it holds."""
+
+    def _revectored(self, vector: Numbers) -> Numbers:
+        return vector
+
+    @override
+    def embedded(self, build_id: str) -> Generator[Embedded]:
+        return (
+            (record, kind, text, self._revectored(np.frombuffer(vector, dtype='<f4')).astype('<f4').tobytes())
+            for record, kind, text, vector in super().embedded(build_id)
+        )
+
+
+@breaks('embedded_gives_the_vectors_of_a_dot_build_as_written')
+class EmbedsUnitVectorsOfEveryBuild(Revectoring):
+    @override
+    def _revectored(self, vector: Numbers) -> Numbers:
+        length = float(np.linalg.norm(vector))
+        return vector / length if length else vector
+
+
+@breaks('embedded_keeps_the_direction_of_the_vectors_of_a_cosine_build')
+class EmbedsNanForAVectorOfZeros(Revectoring):
+    @override
+    def _revectored(self, vector: Numbers) -> Numbers:
+        with np.errstate(invalid='ignore'):
+            return vector / np.linalg.norm(vector)
+
+
+@breaks('embedded_keeps_the_direction_of_the_vectors_of_a_cosine_build')
+class EmbedsInHalfPrecision(Revectoring):
+    @override
+    def _revectored(self, vector: Numbers) -> Numbers:
+        with np.errstate(over='ignore'):
+            return vector.astype(np.float16)
+
+
+@breaks('embedded_gives_more_fields_of_a_record_than_one_answer_holds')
+class EmbedsAPageOfTheFieldsOfARecord(MemoryStore):
+    @override
+    def embedded(self, build_id: str) -> Generator[Embedded]:
+        grouped = itertools.groupby(super().embedded(build_id), key=lambda one: one[0])
+        return (one for _, fields in grouped for one in itertools.islice(fields, 1000))
+
+
 # Candidates.
 
 
@@ -969,6 +1045,10 @@ class Cuts(MemoryStore):
         return (one for one in itertools.islice(super().words(build_id, words, condition), self._end('words')))
 
     @override
+    def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
+        return (one for one in itertools.islice(super().embedded(build_id), self._end('embedded')))
+
+    @override
     def counts(self, build_id: str) -> Counts:
         found = super().counts(build_id)
         return replace(found, records=min(found.records, self._end('counts') or found.records))
@@ -1001,7 +1081,7 @@ def cutting(read: str, limit: int) -> Subject:
 
 
 for _limit in (10, 100, 1000):
-    for _read in ('exact', 'scan', 'words', 'counts', 'total', 'candidates'):
+    for _read in ('exact', 'scan', 'words', 'counts', 'total', 'candidates', 'embedded'):
         add(
             f'{_read}_cut_at_{_limit}',
             Broken('no_result_is_cut_without_a_word', lambda read=_read, limit=_limit: cutting(read, limit)),

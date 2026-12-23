@@ -139,6 +139,7 @@ A store implements these operations and nothing else:
 | `counts(build)` | Records, fields and vectors as a search would find them |
 | `read(build, ids)` | The stored records, without the missing ones |
 | `scan(build)` | Every record with its fields in the order of key and source, without words and vectors, for a rebuild |
+| `embedded(build)` | Every field that has a vector, with it, in the same order, for other programs |
 | `exact(build, name, filter)` | Records with a field that equals the name, and the kind of that field |
 | `words(build, words, filter)` | For lexical mode, which needs no NumPy: record, kind and lexical score of the fields that hold a word |
 | `candidates(build, words, vector, filter)` | For vector and hybrid mode, as arrays, not objects: record, kind, lexical score and similarity of every field of the candidate records |
@@ -223,8 +224,9 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    embedded has no similarity: it adds nothing to the vector part and does not compete in vector mode. Every
    record needs at least one embedded text.
 8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
-   these are all matching fields. Without a filter, today's scores do not change for ordinary text;
-   rule 10 names the exceptions. With a filter, lexical scores
+   these are all matching fields. Without a filter, today's scores do not change for ordinary text; rule 10 names the exceptions.
+   One more is rounding: any similarity can differ from the original in its last bits. Equal vectors now have equal similarities, so such records can
+   change places, and if all vectors found are equal, their scaled scores are all 1 and no longer 0 to 1. With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page that ends beyond the window is refused. Each page names
    the window beside the total, so that a caller can stop in time.
@@ -479,6 +481,8 @@ the index is opened:
 | `rebuild` | build id | Manifest |
 | `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |
 | `evaluate` | build id, evaluation set | Report |
+| `read_vectors` | build id | Every embedded text with its vector |
+| `export_vectors` | build id, a new folder | Manifest |
 | `compare` | build id, questions, `final` | Report on other rankings; nothing is stored |
 | `activate` | build id, keep | Manifest, and the builds that are not yet removed |
 | `rollback` | build id to leave | The same |
@@ -523,6 +527,7 @@ search, an evaluation and a comparison need NumPy.
 | `sample` | `--records`, `--release` and `--retrieved` as for `build` | Connection, provider | Adds the records to the active sample of the same release, or starts a new sample, and activates it. Refused if a production build is active |
 | `rebuild` | build id | Connection, provider | The new build with its id |
 | `evaluate` | build id | Connection, provider | The report, also if it did not pass |
+| `export` | build id, `--to FOLDER` | Connection | The folder and the manifest |
 | `compare` | build id, `--questions FILE`, `--final` | Connection, provider | The report on other rankings |
 
 ```toml
@@ -613,7 +618,7 @@ numbers, as every version does today, so no development store is ever read as sc
 
 A store with schema 6 or lower is not migrated. It is refused with its schema number and the advice to build
 again from the source, and it is never opened for writing. The recorded scores of the original code stay as
-expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter, for ordinary text (rule 10).
+expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter, for ordinary text (rules 8 and 10).
 
 ## PostgreSQL format 1
 
