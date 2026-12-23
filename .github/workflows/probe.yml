@@ -4,34 +4,36 @@ on:
     branches: [probe/opensearch]
 permissions:
   contents: read
-env:
-  PYTHONPATH: measure
 jobs:
-  collect:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+  cluster:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      IMAGE: docker.io/opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
+      OPENSEARCH_INITIAL_ADMIN_PASSWORD: For-a-throwaway-Server-7
+      TSI_TEST_OPENSEARCH_CLUSTER: http://admin:For-a-throwaway-Server-7@127.0.0.1:9201,http://admin:For-a-throwaway-Server-7@127.0.0.1:9202
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - run: |
-          pip install -q uv
-          uv run --frozen python measure/collect.py material
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: material, path: material, retention-days: 14, if-no-files-found: error }
-  embed:
-    needs: collect
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    strategy:
-      matrix:
-        part: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - env: { GH_TOKEN: '${{ github.token }}' }
-        run: gh run download ${{ github.run_id }} -n material -D material
-      - run: |
-          pip install -q uv; lscpu | grep 'Model name'
-          uv run --frozen --with sentence-transformers==6.3.0 --with torch --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match python measure/embed.py material ${{ matrix.part }} vectors
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: 'vectors-${{ matrix.part }}', path: vectors, retention-days: 14, compression-level: 0, if-no-files-found: error }
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv sync --locked
+      - name: Start two nodes with the security plugin
+        run: |
+          sudo sysctl -w vm.max_map_count=262144
+          docker network create cluster
+          start() {
+            docker run --detach --name "$1" --network cluster --publish "127.0.0.1:$2:9200" \
+              --env OPENSEARCH_INITIAL_ADMIN_PASSWORD --env OPENSEARCH_JAVA_OPTS='-Xms1g -Xmx1g' \
+              --env cluster.name=tsi --env "node.name=$1" --env discovery.seed_hosts=one,two \
+              --env cluster.initial_cluster_manager_nodes=one,two --env plugins.security.ssl.http.enabled=false "$IMAGE"
+          }
+          start one 9201
+          start two 9202
+          for port in 9201 9202; do
+            timeout 180 bash -c "until curl --silent --fail --user 'admin:$OPENSEARCH_INITIAL_ADMIN_PASSWORD' \
+              'http://127.0.0.1:$port/_cluster/health?wait_for_nodes=2&timeout=5s'; do sleep 2; done"
+          done
+      - run: uv run --frozen pytest -q tests/test_opensearch_cluster.py --durations=5
+      - if: failure()
+        run: for node in one two; do docker logs "$node" 2>&1 | tail -40; done

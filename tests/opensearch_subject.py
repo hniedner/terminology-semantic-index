@@ -55,11 +55,15 @@ class Server:
     instead: Callable[[str, str, bytes | None, Callable[[bytes | None], Answer]], Answer] | None = None
     prefixes: list[str] = field(default_factory=list[str])
 
+    def forward(self, method: str, path: str, body: bytes | None) -> Answer:
+        """One request of the store reaches the server."""
+        return opensearch_client.send(self.address, method, path, body)
+
     def send(self, method: str, path: str, body: bytes | None) -> Answer:
         """What the store is given."""
 
         def on(sent: bytes | None) -> Answer:
-            return opensearch_client.send(self.address, method, path, sent)
+            return self.forward(method, path, sent)
 
         return on(body) if self.instead is None else self.instead(method, path, body, on)
 
