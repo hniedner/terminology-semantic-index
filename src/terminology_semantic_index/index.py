@@ -145,10 +145,7 @@ def _embed(embedding_provider: EmbeddingProvider, texts: list[str]) -> Sequence[
 
 def _query_vector(embedding_provider: EmbeddingProvider, manifest: IndexManifest, query: str) -> Sequence[float]:
     with caller_code():
-        query_vectors = embedding_provider.embed([query])
-    if len(query_vectors) != 1:
-        raise IndexCompatibilityError('Embedding provider returned an unexpected query vector count')
-    query_vector = query_vectors[0]
+        query_vector = embedding_provider.embed_query(query)
     if not manifest.embedding_matches(embedding_provider.name, embedding_provider.model, len(query_vector)):
         raise IndexCompatibilityError('Query embedding dimensions do not match the active index')
     return query_vector

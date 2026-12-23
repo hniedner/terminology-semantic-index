@@ -10,13 +10,16 @@ import hashlib
 import math
 from typing import override
 
+from .errors import IndexCompatibilityError
+
 
 class EmbeddingProvider(ABC):
     """The caller's model. A build stores this identity, and searches and evaluations must match it.
 
     ``name`` is the kind of provider and ``model`` the public name of the model, never the place it was loaded from.
     ``revision`` stands for everything else that changes a vector: the weights and how they are used, such as pooling,
-    normalisation, maximum length, precision or a text prefix. It is None when it is not known.
+    normalisation, maximum length, precision, or a prefix or instruction for records or queries. It is None when it is
+    not known.
     """
 
     name: str
@@ -26,6 +29,13 @@ class EmbeddingProvider(ABC):
     @abstractmethod
     def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
         """Return one vector per text, in order and all of one length, for however many texts are passed."""
+
+    def embed_query(self, text: str) -> Sequence[float]:
+        """Return the vector of one search query. Override it for a model that treats queries unlike records."""
+        vectors = self.embed([text])
+        if len(vectors) != 1:
+            raise IndexCompatibilityError('Embedding provider returned an unexpected query vector count')
+        return vectors[0]
 
 
 class HashingEmbeddingProvider(EmbeddingProvider):
