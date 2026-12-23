@@ -72,16 +72,6 @@ class BuildGoneError(IndexStateError):
     code: str = 'build_gone'
 
 
-def require_build_id(value: str) -> None:
-    """``ValueError`` for any other text. Only a hexadecimal id can become part of a statement or of a name."""
-    if not is_build_id(value):
-        raise ValueError('A build id has 32 lowercase hexadecimal characters')
-
-
-def gone(build_id: str) -> BuildGoneError:
-    return BuildGoneError(f'The store holds no build {build_id}')
-
-
 class RecordId(NamedTuple):
     """A record of a build. The order of the fields is the order of records with equal scores."""
 

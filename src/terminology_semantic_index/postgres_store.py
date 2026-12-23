@@ -34,8 +34,7 @@ from .store import FieldRow
 from .store import RecordId
 from .store import RecordRow
 from .store import StoredCatalog
-from .store import gone
-from .store import require_build_id
+from .store import is_build_id
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -218,7 +217,7 @@ class PostgresStore:
     @contextmanager
     def _build(self, build: str, mode: str) -> Generator[Statements]:
         """A transaction on the tables of a build. If it fails and nothing is left of the build, the error says so."""
-        require_build_id(build)
+        _require_id(build)
         try:
             with self._transaction(mode, build) as run:
                 yield run
@@ -226,7 +225,7 @@ class PostgresStore:
             with self._transaction(READ) as run:
                 if self._knows(run, build):
                     raise
-            raise gone(build) from None
+            raise _gone(build) from None
 
     @contextmanager
     def _read(self, build: str) -> Generator[Statements]:
@@ -303,16 +302,16 @@ class PostgresStore:
 
     def lease(self, build_id: str) -> AbstractContextManager[None]:
         """Does nothing: the builder can run on another host, and a lost connection would not prove that it is dead."""
-        require_build_id(build_id)
+        _require_id(build_id)
         return nullcontext()
 
     def is_abandoned(self, build_id: str) -> bool | None:
         """Unknown, for the same reason."""
-        require_build_id(build_id)
+        _require_id(build_id)
         return None
 
     def create(self, build_id: str, layout: Layout) -> None:
-        require_build_id(build_id)
+        _require_id(build_id)
         with self._transaction(WRITE, build_id) as run:
             added = run.run(
                 'INSERT INTO {builds} (build, dimensions, similarity) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING',
@@ -449,6 +448,16 @@ class PostgresStore:
         with self._read(build_id) as run:
             (total,) = cast('tuple[int]', run.row(query, *values))
         return total
+
+
+def _require_id(build: str) -> None:
+    """Only a hexadecimal id can become part of a statement."""
+    if not is_build_id(build):
+        raise ValueError('A build id has 32 lowercase hexadecimal characters')
+
+
+def _gone(build: str) -> BuildGoneError:
+    return BuildGoneError(f'The store holds no build {build}')
 
 
 def _server(run: Statements) -> tuple[int, int]:
