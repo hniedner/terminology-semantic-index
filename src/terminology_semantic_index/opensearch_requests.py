@@ -57,7 +57,8 @@ class Requests:
         except OSError as error:
             # Not the cause, whose text can hold the address with a password.
             raise IndexStorageError(f'{self._location} gave no answer: {type(error).__name__}') from None
-        answer = _parsed(content)
+        # An answer to HEAD never has a body.
+        answer = _parsed(b'{}' if method == 'HEAD' else content)
         if status not in _DONE:
             raise RefusedRequestError(f'{self._location} refused a request', status, _kind(answer))
         if answer is None:
@@ -69,7 +70,7 @@ class Requests:
 
         The alias must exist, or else the server would make an index with this name.
         """
-        path = f'/{alias}/_bulk?require_alias=true&filter_path=items.*.status,items.*.error.type'
+        path = f'/{alias}/_bulk?require_alias=true'
         for chunk in _chunks(documents):
             self._create(path, chunk)
 
@@ -87,21 +88,21 @@ class Requests:
     def _refused(self, path: str, chunk: list[bytes]) -> list[bytes]:
         """The documents of this request that the server had no time for."""
         items = cast('list[dict[str, Json]]', self._answer('POST', path, b''.join(chunk)).get('items', []))
-        results = [item['create'] for item in items]
-        if len(results) != len(chunk):
-            raise IndexStorageError(f'{self._location} answered for {len(results)} of {len(chunk)} documents')
-        for result in results:
-            if result['status'] not in {_CREATED, _EXISTS, _BUSY}:
-                raise RefusedRequestError(
-                    f'{self._location} refused a document', cast('int', result['status']), _kind(result)
-                )
-        return list(compress(chunk, (result['status'] == _BUSY for result in results)))
+        if len(items) != len(chunk):
+            raise IndexStorageError(f'{self._location} answered for {len(items)} of {len(chunk)} documents')
+        return list(compress(chunk, [self._is_refused_for_now(item['create']) for item in items]))
+
+    def _is_refused_for_now(self, result: Json) -> bool:
+        status = cast('int', result['status'])
+        if status not in {_CREATED, _EXISTS, _BUSY}:
+            raise RefusedRequestError(f'{self._location} refused a document', status, _kind(result))
+        return status == _BUSY
 
 
 def _parsed(content: bytes) -> Json | None:
-    """An empty body, as of an answer to HEAD, is an empty object."""
+    """The object, or None for anything else, such as the page of a proxy."""
     try:
-        answer = cast('object', json.loads(content or b'{}'))
+        answer = cast('object', json.loads(content))
     except (ValueError, RecursionError):
         return None
     return cast('Json', answer) if isinstance(answer, dict) else None

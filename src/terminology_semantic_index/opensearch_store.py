@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextlib import nullcontext
+from itertools import batched
 import json
 import re
 from typing import TYPE_CHECKING
@@ -236,14 +237,7 @@ class OpenSearchStore:
     def replace_catalog(self, document: str, expected: str | None) -> str:
         # Not the number that OpenSearch counts up: that would come back after an old copy was restored.
         version = str(uuid.uuid4())
-        if expected is None:
-            self._create_catalog_index()
-            condition = 'op_type=create'
-        else:
-            stored = self._catalog('&_source_includes=version,format')
-            if stored is None or _source(stored)['version'] != expected:
-                raise _changed()
-            condition = f'if_seq_no={stored["_seq_no"]}&if_primary_term={stored["_primary_term"]}'
+        condition = self._if_still(expected)
         body = {'format': FORMAT, 'version': version, 'document': document}
         try:
             # Through an alias that must exist, or else the server would make an index that was deleted meanwhile.
@@ -254,6 +248,16 @@ class OpenSearchStore:
                 raise _changed() from None
             raise
         return version
+
+    def _if_still(self, expected: str | None) -> str:
+        """The condition of a write that the catalog has this version, in the terms of OpenSearch."""
+        if expected is None:
+            self._create_catalog_index()
+            return 'op_type=create'
+        stored = self._catalog('&_source_includes=version,format')
+        if stored is None or _source(stored)['version'] != expected:
+            raise _changed()
+        return f'if_seq_no={stored["_seq_no"]}&if_primary_term={stored["_primary_term"]}'
 
     def _create_catalog_index(self) -> None:
         self._require_server()
@@ -375,8 +379,8 @@ class OpenSearchStore:
 
     def _written_totals(self, name: str) -> dict[str, int] | None:
         """What `finish` counted, or None before that. It is read by its id, so it needs no refresh."""
-        [found] = self._documents_by_id(name, ['totals'])
-        return cast('dict[str, int] | None', found)
+        found = dict(self._stored_under(name, ['totals']))
+        return cast('dict[str, int] | None', found.get('totals'))
 
     def counts(self, build_id: str) -> Counts:
         name = self._name(build_id)
@@ -447,25 +451,22 @@ class OpenSearchStore:
                 return
             after = {'search_after': hits[-1]['sort']}
 
-    def _documents_by_id(self, name: str, ids: Sequence[str]) -> Iterator[Json | None]:
-        """What was stored under each id, or None."""
-        found = self._requests.ask('POST', f'/{name}/_mget?preference={name}', {'ids': ids})
-        for document in cast('list[Json]', found['docs']):
-            if 'error' in document:
-                raise IndexStorageError(f'{self.location} could not read a document')
-            yield cast('Json', _source(document)['stored']) if document['found'] else None
+    def _stored_under(self, name: str, ids: Sequence[str]) -> Iterator[tuple[str, Json]]:
+        """Each id that a document has, with what it stores."""
+        for part in batched(ids, _READ):
+            found = self._requests.ask('POST', f'/{name}/_mget?preference={name}', {'ids': part})
+            for document in cast('list[Json]', found['docs']):
+                if 'error' in document:
+                    raise IndexStorageError(f'{self.location} could not read a document')
+                if document['found']:
+                    yield cast('str', document['_id']), cast('Json', _source(document)['stored'])
 
     def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
-        name, asked = self._name(build_id), list(records)
-        payloads = dict[RecordId, str]()
+        asked = {digest(record_text(record)): record for record in records}
         with self._build(build_id):
-            for at in range(0, max(len(asked), 1), _READ):
-                part = asked[at : at + _READ]
-                # An empty question is one for the totals, because a build that is not there must raise.
-                ids = [digest(record_text(record)) for record in part] or ['totals']
-                found = zip(part, self._documents_by_id(name, ids), strict=False)
-                payloads |= {record: cast('str', stored['payload']) for record, stored in found if stored is not None}
-        return payloads
+            # With the id of the totals, so that a build that is not there raises also if no record is asked for.
+            found = self._stored_under(self._name(build_id), [*asked, 'totals'])
+            return {asked[name]: cast('str', stored['payload']) for name, stored in found if name in asked}
 
     def scan(self, build_id: str) -> Generator[RecordRow]:
         body: Json = {'query': all_of([_role('record')]), 'sort': ['record'], '_source': ['stored']}
@@ -491,6 +492,8 @@ class OpenSearchStore:
 
     def _best_by(self, build_id: str, words: Sequence[str], condition: Filter) -> list[str]:
         """The records with the best fields by words, as many as the window holds."""
+        if not words:
+            return []
         return self._best(build_id, all_of(passing(condition), scored=any_word('words', words)))
 
     def _best(self, build_id: str, query: Json) -> list[str]:
@@ -499,6 +502,9 @@ class OpenSearchStore:
         return [cast('tuple[float, str]', hit['sort'])[1] for hit in _hits(found)]
 
     def _lexical(self, build_id: str, words: Sequence[str], records: Iterable[str]) -> Iterator[tuple[Place, float]]:
+        """The fields of these records that hold one of the words."""
+        if not words:
+            return iter(())
         return self._scored(build_id, all_of([one_of('record', records)], scored=any_word('words', words)))
 
     def _scored(self, build_id: str, query: Json) -> Iterator[tuple[Place, float]]:
@@ -512,14 +518,13 @@ class OpenSearchStore:
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
             numbers = numbers_of(vector, similarity)
-            by_words = self._best_by(build_id, words, condition) if words else []
-            records = sorted({*by_words, *self._best(build_id, compared(numbers, passing(condition)))})
+            by_vector = self._best(build_id, compared(numbers, passing(condition)))
+            records = sorted({*self._best_by(build_id, words, condition), *by_vector})
             chosen = one_of('record', records)
             # Every field of these records, also without a vector: that clause only adds a score.
             query: Json = {'bool': {'filter': [chosen, _role('field')], 'should': [compared(numbers, [chosen])]}}
             fields = list(self._scored(build_id, query))
-            lexical = self._lexical(build_id, words, records) if words else ()
-            return assembled([place for place, _ in fields], [score for _, score in fields], lexical)
+            return assembled(fields, self._lexical(build_id, words, records))
 
     def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
         clauses = [_role('record'), *passing(condition)]
@@ -570,23 +575,30 @@ def _documents(row: RecordRow, similarity: str) -> Iterator[tuple[str, bytes]]:
         'siblings': len(row.fields),
         'attributes': [attribute_token(name, value) for name, values in row.attributes.items() for value in values],
     }
-    names, words = dict[str, None](), dict[str, None]()
     for position, field in enumerate(row.fields):
-        document = {**shared, 'role': 'field', 'position': position, 'kind': field.kind}
-        if field.words is not None:
-            document['words'] = ' '.join(field.words)
-            words |= dict.fromkeys(field.words)
-        if field.name is not None:
-            document['name'] = digest(field.name)
-            names[digest(field.name)] = None
+        document = {**shared, 'role': 'field', 'position': position, 'kind': field.kind, **_searched(field)}
         yield f'{digest(text)}-{position}', _packed(document, field.vector, similarity)
-    stored = {
-        'payload': row.payload,
-        'fields': [(field.kind, field.text, field.name) for field in row.fields],
-        'attributes': dict(row.attributes),
+    yield digest(text), json.dumps({**shared, 'role': 'record', **_whole(row)}).encode()
+
+
+def _whole(row: RecordRow) -> Json:
+    """All that is searched in any field of a record, and what is read back."""
+    searched = [_searched(field) for field in row.fields]
+    return {
+        'all_words': [each.get('words') for each in searched],
+        'all_names': [each.get('name') for each in searched],
+        'stored': {
+            'payload': row.payload,
+            'fields': [(field.kind, field.text, field.name) for field in row.fields],
+            'attributes': dict(row.attributes),
+        },
     }
-    record = {**shared, 'role': 'record', 'all_words': ' '.join(words), 'all_names': list(names), 'stored': stored}
-    yield digest(text), json.dumps(record).encode()
+
+
+def _searched(field: FieldRow) -> dict[str, str]:
+    """What the server indexes of a field beside its vector."""
+    words = {} if field.words is None else {'words': ' '.join(field.words)}
+    return words if field.name is None else {**words, 'name': digest(field.name)}
 
 
 def _packed(document: Json, vector: bytes | None, similarity: str) -> bytes:

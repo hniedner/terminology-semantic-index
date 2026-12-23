@@ -23,6 +23,9 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from collections.abc import Sequence
 
+    import numpy as np
+
+    from .arrays import Array
     from .opensearch_requests import Json
     from .store import Filter
 
@@ -127,28 +130,33 @@ def compared(vector: Sequence[float], clauses: Sequence[Json]) -> Json:
     return {'script_score': {'query': all_of([{'exists': {'field': 'vector'}}, *clauses]), 'script': script}}
 
 
-def assembled(
-    places: Sequence[Place], similarities: Sequence[float], lexical: Iterable[tuple[Place, float]]
-) -> Candidates:
-    """The fields in the order of ``places``. A score of 0 means that a field has no vector: a script gives none."""
+def assembled(fields: Sequence[tuple[Place, float]], lexical: Iterable[tuple[Place, float]]) -> Candidates:
+    """The fields in their order, each with its similarity as the script gives it, or 0 if it has no vector."""
     numpy = load_numpy()
-    texts = list(dict.fromkeys(record for record, *_ in places))
-    numbers = {text: number for number, text in enumerate(texts)}
-    record = numpy.array([numbers[text] for text, *_ in places], dtype=numpy.int32)
-    held = numpy.array([siblings for *_, siblings in places], dtype=numpy.int64)
-    if not numpy.array_equal(numpy.bincount(record, minlength=len(texts))[record], held):
+    places = [place for place, _ in fields]
+    numbers = _numbered(places)
+    by_words = dict(lexical)
+    return Candidates(
+        records=list(map(record_id, numbers)),
+        record=numpy.array([numbers[text] for text, *_ in places], dtype=numpy.int32),
+        kind=numpy.array([kind for _, _, kind, _ in places], dtype=numpy.int8),
+        lexical=numpy.array([by_words.get(place, math.nan) for place in places], dtype=numpy.float64),
+        similarity=_products(fields),
+    )
+
+
+def _numbered(places: Sequence[Place]) -> dict[str, int]:
+    """The records in their order, each with its number, if all their fields are there."""
+    sizes = Counter(text for text, *_ in places)
+    if any(sizes[text] != siblings for text, _, _, siblings in places):
         raise IndexStorageError('A record of the build has lost a field')
-    at = {place: number for number, place in enumerate(places)}
-    words = numpy.full(len(places), numpy.nan, dtype=numpy.float64)
-    for place, score in lexical:
-        words[at[place]] = score
-    moved = numpy.array(similarities, dtype=numpy.float64)
+    return {text: number for number, text in enumerate(sizes)}
+
+
+def _products(fields: Sequence[tuple[Place, float]]) -> Array[np.float32]:
+    """What the script compared, or NaN for 0, which it never gives."""
+    numpy = load_numpy()
+    moved = numpy.array([score for _, score in fields], dtype=numpy.float64)
     with numpy.errstate(divide='ignore'):
         product = numpy.where(moved >= 1, moved - 1, 1 - 1 / moved)
-    return Candidates(
-        records=[record_id(text) for text in texts],
-        record=record,
-        kind=numpy.array([kind for _, _, kind, _ in places], dtype=numpy.int8),
-        lexical=words,
-        similarity=numpy.where(numpy.equal(moved, 0), numpy.nan, product).astype(numpy.float32),
-    )
+    return numpy.where(numpy.equal(moved, 0), numpy.nan, product).astype(numpy.float32)

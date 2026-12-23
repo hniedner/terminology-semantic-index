@@ -90,6 +90,11 @@ def nested(settings: dict[str, Any]) -> dict[str, Any]:
     return found
 
 
+def none_counted(asked: dict[str, Any]) -> dict[str, Any]:
+    """The answer to aggregations over no document."""
+    return {name: {'doc_count': 0, 'value': 0.0} | none_counted(one.get('aggs', {})) for name, one in asked.items()}
+
+
 @dataclass
 class Pretended:
     """A server with what a test says it can do.
@@ -156,7 +161,11 @@ class Pretended:
 
     def _searched(self, rest: list[str], body: bytes | None) -> Answer:
         if rest[0] == '_search':
-            return answer(200, NOTHING_FOUND)
+            return answer(
+                200, NOTHING_FOUND | {'aggregations': none_counted(json.loads(body or b'{}').get('aggs', {}))}
+            )
+        if rest[0] == '_mget':
+            return answer(200, {'docs': [{'_id': one, 'found': False} for one in json.loads(body or b'{}')['ids']]})
         if rest[0] == '_msearch':
             return self._cluster(rest, body)
         if rest[0] == '_count':
