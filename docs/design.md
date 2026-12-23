@@ -31,11 +31,11 @@ The API is synchronous in 1.0.0. An asynchronous caller runs a call in a thread.
 - **Catalog:** one small document for each collection. It lists every build with its state, manifest,
   evaluation reports and the number of its last activation, and names the active build.
 - **Record:** a source and a key. A record has several **fields**; each is one text of one kind.
-- **Admitted:** a production build that passed an evaluation with the ranking in use. The catalog keeps one passing
-  report for each ranking, so handles with an old and a new ranking can serve the same build for a while. For each
-  ranking the rules of today hold: the report that a build was activated on stays, and a later failed one is stored
-  and announced without blocking a rollback. A build that was never activated is judged on its latest report. The
-  reports go when the build is removed. Sample builds need no admission.
+- **Admitted:** a production build that passed an evaluation with the ranking in use. The catalog keeps
+  for each ranking the latest report and, once the build has been activated, one passing report. That passing report
+  admits the build under its ranking; a later failed one is stored and announced, but does not withdraw it. Before
+  the first activation the latest report decides. So handles with an old and a new ranking can serve the same build
+  for a while. The reports go when the build is removed. Sample builds need no admission.
 
 The first build creates the collection. Opening a collection creates nothing, and a read from one that does not
 exist raises `IndexStorageError`.
@@ -111,11 +111,12 @@ does not settle; the conformance suite must show it on a running service.
   age, as an event. An operator removes one with `discard_build`.
 - If a build is discarded that still runs, its next write or its completion raises. The loss is one build,
   never a wrong result. After `create` the engine reads the catalog again and stops if the build is no longer
-  `building`. A builder that stops for any reason calls `remove` for its own build, also if the catalog no
-  longer lists it. One gap remains: a process that is killed between `create` and that check, after a discard,
+  `building`. A builder that stops first discards its build in the catalog. It calls `remove` only if the catalog
+  then says `discarded` or `superseded`, or no longer lists the build. If the catalog cannot be read, or the build
+  is active or kept, it deletes nothing. One gap remains: a process that is killed between `create` and that check, after a discard,
   leaves empty tables or an empty index that the catalog does not name.
-- **Interrupted removal:** every start of a build and every activation also removes the builds that are
-  `superseded` or `discarded`. A failure there is reported as an event and does not undo the step, as today.
+- **Interrupted removal:** every start of a build, before it checks the sources, and every activation also remove the
+  builds that are `superseded` or `discarded`. A failure there is reported as an event and does not undo the step, as today.
 
 ## The store interface
 
@@ -144,7 +145,9 @@ grouping in the database or by asking for more, is its own matter. Test for Open
 
 **The total is exact.** OpenSearch counts distinct values only
 [approximately](https://docs.opensearch.org/latest/aggregations/metric/cardinality/). Its store therefore also
-keeps one document for each record, with the payload and all texts, and counts those.
+keeps one document for each record, with the payload, the texts that are searched by words
+and the exact names, and counts those. `total` and `candidates` use the same words of the query, cut at the same
+limit.
 
 **The field is the unit of a remote store.** One row or document holds one text of one record, its kind and its
 vector, and repeats the record's attributes where a filter needs them. This fits today's scoring, where each
@@ -182,13 +185,15 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
 3. Records with equal scores are ordered by exact match, key and source.
 4. A filter removes records before candidates are chosen.
 5. The total is the number of records that match the filter. In lexical mode it is the number of those that also hold
-   at least one word of the query or have it as their exact name. Words are joined by "or", in every store: so a
-   record matches exactly if one of its fields does, and the total equals the records that can be paged.
+   at least one word of the query in a text that is searched by words, or have the query as their exact name. Words
+   are joined by "or", in every store: so a record matches exactly if one of its fields does. In a store without a
+   window, the total equals the records that can be paged. A blank query in lexical mode has the total 0.
 6. **Similarity** is the plain cosine or dot product, larger for closer texts. A store converts what its database
    returns: OpenSearch gives `(2 - d) / 2` for a cosine distance, and pgvector a distance or a negative product. A
    zero vector has the similarity 0, as today; a store that cannot hold one keeps the field without a vector, and `counts`
-   reports such fields separately. For a zero query vector the engine sets every similarity to 0 and does not ask the
-   store.
+   reports such fields separately. For a zero query vector every embedded field has the
+   similarity 0. A store whose database refuses such a vector does not send it, and returns the first records by key
+   and source as the candidates by vector.
 7. In hybrid mode every candidate has both scores. A remote store therefore asks for the best fields by words and the best by
    vector, and then for the missing score of each. A missing lexical score means that the field holds no word
    of the query or that its kind is not searched by words, never that it was not computed. A kind that is not
@@ -340,6 +345,7 @@ records = "concepts"
 - **Validation is strict.** Unknown keys, a wrong type at a path and a missing required text are refused, and the
   error names the path and the record. A path that is absent, null or blank gives no text, because sources can contain
   such entries. `format`, `source`, `key`, `text_policy` and one `[[text]]` are required; everything else is optional. A
+  section that is present needs all its keys, except `date` and the flags. A
   record without a key, or whose key does not match `key_pattern` as a whole, is refused.
 - **Reading:** records come from JSON Lines files or from pages of JSON over HTTP. An address can
   contain `{release}`, `{offset}` and `{size}`, and nothing else is replaced. Inserted values are percent-encoded.
