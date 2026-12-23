@@ -33,7 +33,7 @@ _StoredManifest  # IndexManifest.from_payload uses this type via a quoted cast a
 index_path  # MCP reads IndexManifest.to_dict(), including this field; the engine names the opened file instead.
 CatalogConflictError  # The store interface is implemented and called by the next pull requests of issue 42.
 BuildGoneError
-composed
+split_words
 attributes
 similarity
 searched

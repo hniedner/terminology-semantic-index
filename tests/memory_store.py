@@ -19,11 +19,9 @@ from dataclasses import field
 from dataclasses import replace
 import itertools
 import math
-import re
 import threading
 from typing import Any
 from typing import NamedTuple
-import unicodedata
 
 import numpy as np
 
@@ -40,10 +38,6 @@ from terminology_semantic_index.store import Layout
 from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import RecordRow
 from terminology_semantic_index.store import StoredCatalog
-from terminology_semantic_index.store import composed
-
-# The engine's rule for a word.
-_RUN = re.compile(r'[^\W_\u19b0-\u19c0\u19c8\u19c9\u1cf2\u1cf3]+')
 
 
 @dataclass(eq=False)
@@ -235,7 +229,9 @@ class MemoryStore:
 
     def scan(self, build_id: str) -> Iterator[RecordRow]:
         rows = self._rows(build_id)
-        return iter([replace(row, fields=tuple(replace(one, vector=None) for one in row.fields)) for row in rows])
+        return iter(
+            [replace(row, fields=tuple(replace(one, words=None, vector=None) for one in row.fields)) for row in rows]
+        )
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         found: dict[RecordId, int] = {}
@@ -249,13 +245,8 @@ class MemoryStore:
         return one.name == name
 
     def _tokens(self, text: str) -> list[str]:
-        """The words of a text: without case, and without a single accent on a Latin letter."""
-        return [''.join(map(self._folded, run)) for run in _RUN.findall(text.lower())]
-
-    def _folded(self, character: str) -> str:
-        parts = unicodedata.normalize('NFD', character)
-        plain = len(parts) == 2 and parts[0].isascii() and unicodedata.combining(parts[1])
-        return parts[0] if plain else character
+        """How this database splits what it indexes and what it searches for."""
+        return text.split()
 
     def _query(self, words: Sequence[str]) -> set[str]:
         return {token for word in words for token in self._tokens(word)}
@@ -266,20 +257,20 @@ class MemoryStore:
     def _weight(self, fields: int, holders: int, occurrences: int) -> float:
         return math.log(1 + fields / holders) * occurrences / (occurrences + 1)
 
-    def _indexed(self, text: str) -> str:
-        """The text as the word index holds it. The words of a query arrive composed already."""
-        return composed(text)
-
-    def _is_searched(self, one: FieldRow) -> bool:
-        return one.searched
+    def _indexed(self, one: FieldRow) -> str | None:
+        """What the word index holds of a field, or None if it does not hold the field."""
+        return None if one.words is None else ' '.join(one.words)
 
     def _lexical(self, rows: list[RecordRow], words: Sequence[str]) -> dict[tuple[RecordId, int], float]:
         """The score of every field that holds a word, by record and position."""
         query = self._query(words)
-        texts = {(row.id, at): one.text for row in rows for at, one in enumerate(row.fields) if self._is_searched(one)}
-        matched = {
-            key: found for key, text in texts.items() if (found := self._occurrences(query, self._indexed(text)))
+        texts = {
+            (row.id, at): text
+            for row in rows
+            for at, one in enumerate(row.fields)
+            if (text := self._indexed(one)) is not None
         }
+        matched = {key: found for key, text in texts.items() if (found := self._occurrences(query, text))}
         holders = Counter(token for found in matched.values() for token in found)
         return {
             key: sum(self._weight(len(texts), holders[token], count) for token, count in found.items())

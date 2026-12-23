@@ -15,7 +15,6 @@ from fnmatch import fnmatchcase
 import itertools
 import json
 import re
-import string
 import threading
 from typing import TYPE_CHECKING
 from typing import Any
@@ -43,11 +42,14 @@ from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import RecordRow
 from terminology_semantic_index.store import StoredCatalog
-from terminology_semantic_index.store import composed
 
 if TYPE_CHECKING:
     from terminology_semantic_index.catalog import Counts
     from terminology_semantic_index.store import Layout
+
+
+def composed(text: str) -> str:
+    return unicodedata.normalize('NFC', text)
 
 
 @dataclass(frozen=True)
@@ -400,7 +402,7 @@ class ReadsOnePageOfIds(MemoryStore):
 class MatchesParts(MemoryStore):
     @override
     def _occurrences(self, query: set[str], text: str) -> Counter[str]:
-        return Counter(word for word in query if word in text.lower())
+        return Counter(word for word in query if word in text)
 
 
 @breaks('several_words_are_joined_by_or')
@@ -416,42 +418,6 @@ class OneFieldOfARecord(MemoryStore):
     @override
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
         return iter({found[0]: found for found in super().words(build_id, words, condition)}.values())
-
-
-@breaks('words_are_compared_without_case')
-class KeepsCase(MemoryStore):
-    @override
-    def _tokens(self, text: str) -> list[str]:
-        return text.split()
-
-
-@breaks('a_single_accent_on_a_latin_letter_is_ignored')
-class KeepsAccents(MemoryStore):
-    @override
-    def _folded(self, character: str) -> str:
-        return character
-
-
-@breaks('other_accents_and_letters_count')
-class FoldsEveryLetter(MemoryStore):
-    @override
-    def _folded(self, character: str) -> str:
-        plain = ''.join(one for one in unicodedata.normalize('NFD', character) if not unicodedata.combining(one))
-        return plain.translate(str.maketrans({'ø': 'o', 'ł': 'l', 'ß': 'ss'}))
-
-
-@breaks('decomposed_text_is_found_by_the_composed_word')
-class DoesNotCompose(MemoryStore):
-    @override
-    def _indexed(self, text: str) -> str:
-        return text
-
-
-@breaks('punctuation_hyphens_and_underscores_split_words')
-class SplitsAtSpacesOnly(MemoryStore):
-    @override
-    def _tokens(self, text: str) -> list[str]:
-        return text.lower().split()
 
 
 @breaks('words_are_not_stemmed_or_completed')
@@ -477,7 +443,7 @@ class TakesWildcards(MemoryStore):
 class DropsOperatorNames(MemoryStore):
     @override
     def _query(self, words: Sequence[str]) -> set[str]:
-        return super()._query(words) - {'and', 'or', 'not', 'near'}
+        return super()._query(words) - {'AND', 'OR', 'NOT', 'NEAR'}
 
 
 @breaks('a_word_that_nothing_holds_finds_nothing')
@@ -486,13 +452,6 @@ class FallsBackToEverything(MemoryStore):
     def _lexical(self, rows: list[RecordRow], words: Sequence[str]) -> dict[tuple[RecordId, int], float]:
         everything = {(row.id, at): 0.0 for row in rows for at, _ in enumerate(row.fields)}
         return super()._lexical(rows, words) or everything
-
-
-@breaks('fields_that_are_not_searched_are_not_found_by_words')
-class SearchesEveryField(MemoryStore):
-    @override
-    def _is_searched(self, one: FieldRow) -> bool:
-        return True
 
 
 @breaks('lexical_scores_are_finite_numbers')
@@ -539,7 +498,7 @@ class GivesTheLastKind(MemoryStore):
 class NamesFromTheWordIndex(MemoryStore):
     @override
     def _is_named(self, one: FieldRow, name: str) -> bool:
-        return one.searched and super()._is_named(one, name)
+        return one.words is not None and super()._is_named(one, name)
 
 
 # Candidates.
@@ -1087,39 +1046,72 @@ class ReadsAnExclamationMarkAsNot(MemoryStore):
 # Words.
 
 
-@breaks('punctuation_hyphens_and_underscores_split_words')
-class KeepsDottedNames(MemoryStore):
+@breaks('the_words_of_a_field_are_indexed_not_its_text')
+class IndexesTheText(MemoryStore):
+    @override
+    def _indexed(self, one: FieldRow) -> str | None:
+        return None if one.words is None else one.text
+
+
+@breaks('fields_that_are_not_searched_are_not_found_by_words')
+class SearchesEveryField(MemoryStore):
+    @override
+    def _indexed(self, one: FieldRow) -> str | None:
+        return super()._indexed(one) or one.text
+
+
+@breaks('a_word_is_never_split')
+class SplitsAtUnknownCharacters(MemoryStore):
+    """As FTS5 with ``unicode61`` does, which knows the characters of Unicode 6.1."""
+
     @override
     def _tokens(self, text: str) -> list[str]:
-        return re.findall(r'[^\W_]+(?:\.[^\W_]+)*', text.lower())
+        return re.sub('[\u19b0-\u19c0\u19c8\u19c9]', ' ', text).split()
 
 
-@breaks('words_are_compared_without_case')
-class LowersAsciiOnly(MemoryStore):
-    @override
-    def _tokens(self, text: str) -> list[str]:
-        return re.findall(r'[^\W_]+', text.translate(str.maketrans(string.ascii_uppercase, string.ascii_lowercase)))
-
-
-@breaks('every_word_the_engine_makes_of_a_text_finds_it')
-class SplitsAsPythonDoes(MemoryStore):
-    @override
-    def _tokens(self, text: str) -> list[str]:
-        return re.findall(r'[^\W_]+', text.lower())
-
-
-@breaks('every_word_the_engine_makes_of_a_text_finds_it')
+@breaks('every_word_finds_its_field')
 class IndexesTheBasicPlaneOnly(MemoryStore):
     @override
-    def _indexed(self, text: str) -> str:
-        return ''.join(one if ord(one) <= 0xFFFF else ' ' for one in super()._indexed(text))
+    def _tokens(self, text: str) -> list[str]:
+        return [word for word in super()._tokens(text) if max(word) <= '\uffff']
 
 
-@breaks('a_word_of_300_characters_is_compared_whole')
-class CutsWordsAt255(MemoryStore):
+def folding(fold: Callable[[str], str]) -> Subject:
+    class Folds(MemoryStore):
+        """Compares words in another form, both of a field and of a query."""
+
+        @override
+        def _tokens(self, text: str) -> list[str]:
+            return [fold(word) for word in super()._tokens(text)]
+
+    return memory_subject(Folds)
+
+
+def without_accents(word: str) -> str:
+    return ''.join(one for one in unicodedata.normalize('NFD', word) if not unicodedata.combining(one))
+
+
+for _name, _fold in {
+    'accents': without_accents,
+    'case': str.casefold,
+    'compatibility': lambda word: unicodedata.normalize('NFKC', word),
+    'nordic': lambda word: word.replace('ø', 'o'),
+}.items():
+    add(f'folds_{_name}', Broken('words_are_compared_by_code_point', lambda fold=_fold: folding(fold)))
+
+
+@breaks('the_longest_word_is_compared_whole')
+class CutsWordsAt254(MemoryStore):
     @override
     def _tokens(self, text: str) -> list[str]:
-        return [word[:255] for word in super()._tokens(text)]
+        return [word[:254] for word in super()._tokens(text)]
+
+
+@breaks('the_longest_word_is_compared_whole')
+class IgnoresWordsAbove1000Bytes(MemoryStore):
+    @override
+    def _tokens(self, text: str) -> list[str]:
+        return [word for word in super()._tokens(text) if len(word.encode()) <= 1000]
 
 
 @breaks('a_filter_does_not_change_lexical_scores')

@@ -13,6 +13,10 @@ the catalog again at the end.
 Texts, words, names, keys, sources and the names and values of attributes are data. A store binds or quotes them, so
 that no character in them has a meaning. No error names a credential.
 
+The engine splits texts and queries into words, not the database. A word has 1 to 255 letters, digits or marks and no
+space. A store indexes exactly the words it gets and compares them by code point: it splits and folds nothing, and knows
+no stems and no stop words. So a query matches the same fields in every store. No operation asks for a phrase.
+
 The engine keeps to these rules, and what a store does otherwise is not defined: the collection exists before a build is
 created; a build id is never used again after ``remove``; a record is written once and has at least one field with a
 vector; vectors have the dimensions of the build; no single word and no name is an empty text; filters use attributes of
@@ -28,7 +32,6 @@ from typing import TYPE_CHECKING
 from typing import Literal
 from typing import NamedTuple
 from typing import Protocol
-import unicodedata
 
 from .errors import IndexStateError
 
@@ -54,11 +57,6 @@ class BuildGoneError(IndexStateError):
     """The store holds no such build: it was never created, or it was removed."""
 
 
-def composed(text: str) -> str:
-    """The text as the word index holds it: a letter and its accent are one character, however they were typed."""
-    return unicodedata.normalize('NFC', text)
-
-
 class RecordId(NamedTuple):
     """A record of a build. The order of the fields is the order of records with equal scores."""
 
@@ -79,14 +77,14 @@ class Layout:
 class FieldRow:
     """One text of a record.
 
-    ``kind`` is the position of its kind in the order of priority. ``searched`` says whether the word index holds the
-    text, as ``composed`` gives it. ``name`` is the normalised text that a query must equal, or None if the kind is not
-    used for exact matches. ``vector`` holds little-endian float32 numbers, or None if the kind is not embedded.
+    ``kind`` is the position of its kind in the order of priority. ``words`` are what the word index holds, or None if
+    the kind is not searched by words. ``name`` is the normalised text that a query must equal, or None if the kind is
+    not used for exact matches. ``vector`` holds little-endian float32 numbers, or None if the kind is not embedded.
     """
 
     kind: int
     text: str
-    searched: bool
+    words: tuple[str, ...] | None
     name: str | None
     vector: bytes | None
 
@@ -110,8 +108,8 @@ class Filter:
     """Conditions on attributes, which must all hold.
 
     A record passes ``any_of`` if it has one of the listed values, and ``none_of`` if it has none of them. So an
-    attribute with an empty tuple in ``any_of`` lets nothing pass, and one in ``none_of`` everything. Values are compared
-    exactly, letter case included.
+    attribute with an empty tuple in ``any_of`` lets nothing pass, and one in ``none_of`` everything. Values are
+    compared exactly, letter case included.
     """
 
     any_of: Mapping[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
@@ -228,7 +226,10 @@ class Store(Protocol):
         ...
 
     def scan(self, build_id: str) -> Iterator[RecordRow]:
-        """Every record in the order of ``RecordId``, with fields in their written order and without vectors."""
+        """Every record in the order of ``RecordId``, with fields in their written order, without words and vectors.
+
+        The engine makes both again from the text.
+        """
         ...
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
@@ -241,7 +242,7 @@ class Store(Protocol):
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Iterator[tuple[RecordId, int, float]]:
         """The fields that hold one of the words, in any order: the record, the kind and the lexical score.
 
-        The words are ``composed`` already, and the engine passes at most 64; all are searched. A larger score is
+        The engine passes at most 64 words; all are searched. A larger score is
         better. With all else equal, a field scores higher if it holds the word more often, and in most databases if
         fewer fields hold it. A filter does not change the score of a field.
 

@@ -128,21 +128,21 @@ A store implements these operations and nothing else:
 | --- | --- |
 | `catalog_version`, `read_catalog`, `replace_catalog` | As above; a lost race raises `CatalogConflictError`. Reading a missing collection gives nothing, and replacing "nothing" creates it |
 | `create(build, layout)` | Prepares a build for its attributes, vector width and similarity |
-| `write(build, rows)` | Adds records with their fields and vectors; raises if the build is gone or a row was not stored. After an error the build cannot be finished |
+| `write(build, rows)` | Adds records with their fields, words and vectors; raises if the build is gone or a row was not stored. After an error the build cannot be finished |
 | `finish(build)` | Makes everything visible and creates search structures |
 | `lease(build)` | Held while a build runs; does nothing in a store that cannot tell a dead builder |
 | `is_abandoned(build)` | Yes, no or unknown |
 | `counts(build)` | Records, fields and vectors as a search would find them |
 | `read(build, ids)` | The stored records, without the missing ones |
-| `scan(build)` | Every record with its fields in the order of key and source, for a rebuild |
+| `scan(build)` | Every record with its fields in the order of key and source, without words and vectors, for a rebuild |
 | `exact(build, name, filter)` | Records with a field that equals the name, and the kind of that field |
 | `words(build, words, filter)` | For lexical mode, which needs no NumPy: record, kind and lexical score of the fields that hold a word |
 | `candidates(build, words, vector, filter)` | For vector and hybrid mode, as arrays, not objects: record, kind, lexical score and similarity of every field of the candidate records |
 | `total(build, words, name, filter)` | The exact number of records after rule 5 below; without words and name, of those that match the filter |
 | `remove(build)` | Deletes the rows; may be repeated |
 
-The engine prepares what it writes: it normalises exact names, splits a query into words and packs vectors. For the word
-index, every store brings a text to NFC with the same function of the package.
+The engine prepares what it writes: it normalises exact names, splits texts and queries into words and packs vectors. A
+store indexes exactly the words it gets (rule 10 below).
 
 It also states its `ranking` identity and its `window`: the number of records that can be paged. A window of
 "all" means exact search. A store with a window of N takes the N best records by words and the N best by vector,
@@ -213,13 +213,20 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    text (rule 10). With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page beyond the window is refused.
-10. A word is a run of letters and digits, compared without case and without stemming, as SQLite does today. For this
-    comparison, text and query are first brought to composed characters (NFC); the stored and the embedded text stay
-    as supplied. This finds decomposed text that today is missed. Then a single accent on a Latin letter is ignored;
-    other accents, and letters such as `ø`, `ł` and `ß`, count. The engine limits the length of a query and passes at
-    most 64 words, all of which are searched. Each store sets its own analyser or text configuration to match.
-    Databases disagree about single characters, so the conformance suite asks the running store whether it finds the
-    words that the engine makes of a text, as the SQLite tests do today.
+10. **Words are made by the engine, not by the database.** Databases disagree about single characters: the word index of
+    SQLite, for example, splits at letters that are newer than Unicode 6.1. So the engine splits texts and queries with
+    one analyser, and a store compares the words it gets by code point. It splits nothing, folds nothing, and knows no
+    stems and no stop words. The conformance suite checks this for every character that a word can hold.
+    - A word is a run of letters and digits, compared without case and without stemming, as today.
+    - Text and query are first brought to composed characters (NFC). This finds decomposed text that today is missed.
+      The stored and the embedded text stay as supplied.
+    - A single accent on a Latin letter is ignored, and so is an accent that has no composed letter. Other accents, and
+      letters such as `ø`, `ł` and `ß`, count.
+    - A run of more than 255 characters is left out, because PostgreSQL refuses a word of more than 2,046 bytes and
+      OpenSearch one of more than 32,766. The build report counts what was left out. The text is still stored and embedded.
+    - The engine limits the length of a query and passes at most 64 words, all of which are searched.
+    - 1.0.0 has this one analyser. It has a name and a version in the ranking identity, so that another one, for example for
+      scripts without spaces, can be added without a change in any store.
 
 ### What belongs to a store
 
@@ -235,7 +242,7 @@ So scores of two stores are not comparable, and evaluation floors are not portab
 
 ### Identity of a ranking
 
-The identity holds the ranking version of the store, the analyser or text configuration, the weights, the number
+The identity holds the ranking version of the store, the analyser of the engine, the weights, the number
 of candidates, the parameters of an approximate index and, for a remote store, the major version of the
 service. An upgrade to another major version can change scores or the splitting of words, so it needs a new
 evaluation. Minor versions are not included, because each of them would stop production builds from

@@ -17,8 +17,12 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 from dataclasses import dataclass
+from dataclasses import replace
+import functools
+import itertools
 import math
 import re
+import sys
 import threading
 import traceback
 from typing import Any
@@ -42,7 +46,8 @@ from terminology_semantic_index.store import RecordRow
 from terminology_semantic_index.store import Similarity
 from terminology_semantic_index.store import Store
 from terminology_semantic_index.store import StoredCatalog
-from terminology_semantic_index.store import composed
+from terminology_semantic_index.words import LONGEST_WORD
+from terminology_semantic_index.words import split_words
 
 SMALL = 8
 THREADS = 8
@@ -110,7 +115,8 @@ def cell(
     vector: Sequence[float] | None = ALIGNED,
 ) -> FieldRow:
     packed = None if vector is None else np.array(vector, dtype='<f4').tobytes()
-    return FieldRow(kind=kind, text=text, searched=searched, name=name, vector=packed)
+    words = tuple(text.split()) if searched else None
+    return FieldRow(kind=kind, text=text, words=words, name=name, vector=packed)
 
 
 def record(
@@ -565,9 +571,7 @@ def scan_gives_the_fields_as_written_and_in_their_order(subject: Subject) -> Non
     store = filled(subject, record('K1', *fields))
 
     [row] = store.scan(BUILD)
-    assert [(one.kind, one.text, one.searched, one.name) for one in row.fields] == [
-        (one.kind, one.text, one.searched, one.name) for one in fields
-    ]
+    assert [(one.kind, one.text, one.name) for one in row.fields] == [(one.kind, one.text, one.name) for one in fields]
 
 
 @check
@@ -759,54 +763,13 @@ def every_field_of_a_record_that_holds_the_word_is_returned(subject: Subject) ->
 
 
 @check
-def words_are_compared_without_case(subject: Subject) -> None:
-    store = texts(subject, 'ALPHA', 'Alpha', 'alpha', 'ΆΛΦΑ', 'άλφα', 'ЙОД')
+def the_words_of_a_field_are_indexed_not_its_text(subject: Subject) -> None:
+    store = filled(subject, record('K1', replace(cell('Alpha-one'), words=('alpha', 'two'))))
 
-    for word in ('alpha', 'aLPHa'):
-        assert keys_hit(store, word) == {'K1', 'K2', 'K3'}, word
-    for word in ('άλφα', 'ΆΛΦΑ'):
-        assert keys_hit(store, word) == {'K4', 'K5'}, word
-    assert keys_hit(store, 'йод') == {'K6'}
-
-
-@check
-def a_single_accent_on_a_latin_letter_is_ignored(subject: Subject) -> None:
-    store = texts(subject, 'Café', 'cafe', 'CAFÊ', 'naïve Åkesson')
-
-    for word in ('cafe', 'café', 'CAFÉ'):
-        assert keys_hit(store, word) == {'K1', 'K2', 'K3'}, word
-    assert keys_hit(store, 'naive') == {'K4'}
-    assert keys_hit(store, 'akesson') == {'K4'}
-
-
-@check
-def other_accents_and_letters_count(subject: Subject) -> None:
-    store = texts(subject, 'bjørn', 'łódź', 'straße', 'άλφα', 'йод', 'việt')
-
-    for word in ('bjorn', 'lodz', 'strasse', 'αλφα', 'иод', 'viet'):
+    for word in ('alpha', 'two'):
+        assert keys_hit(store, word) == {'K1'}, word
+    for word in ('one', 'Alpha-one'):
         assert keys_hit(store, word) == set(), word
-    for word, key in zip(('bjørn', 'łodz', 'straße', 'άλφα', 'йод', 'việt'), range(1, 7), strict=True):
-        assert keys_hit(store, word) == {f'K{key}'}, word
-
-
-@check
-def decomposed_text_is_found_by_the_composed_word(subject: Subject) -> None:
-    word = 'άλφα'  # a Greek accent counts, so only composing makes the two forms equal
-    forms = [unicodedata.normalize(form, word) for form in ('NFC', 'NFD')]
-    assert forms[0] != forms[1]
-
-    store = texts(subject, *forms)
-
-    assert keys_hit(store, composed(word)) == {'K1', 'K2'}
-
-
-@check
-def punctuation_hyphens_and_underscores_split_words(subject: Subject) -> None:
-    values = ('(alpha),', 'x-alpha', 'alpha_y', '"alpha".', 'a/alpha;b', 'alpha\u2019s', 'alpha.beta', 'www.alpha.org')
-    store = texts(subject, *values)
-
-    assert keys_hit(store, 'alpha') == {f'K{at}' for at in range(1, 9)}
-    assert keys_hit(store, 'beta') == {'K7'}
 
 
 @check
@@ -880,56 +843,76 @@ def query_syntax_in_a_word_has_no_effect_on_total(subject: Subject) -> None:
         assert store.total(BUILD, [word], None, ALL) <= len(may_find(word)), word
 
 
-ENGINE_WORD = re.compile(r'[^\W_\u19b0-\u19c0\u19c8\u19c9\u1cf2\u1cf3]+')
-# Code points of every category that valid text can hold, from every plane that has characters, and noncharacters.
-SAMPLE_CODE_POINTS = """
-3 8 D 12 17 1C 20 27 2E 5F 80 85 8A 8F 94 99 A0 A5 AA AB AD B2 B7 BB BD DF 130 131 14C 17A 1C5 1C8
-1F2 2C7 2D2 2EB 301 345 384 387 3D6 3FE 488 489 556 5A1 5BE 604 609 7C0 A03 A71 BE7 BF9 C7C CC2 ED2
-F0E F3A F3B 1038 10ED 1680 17F1 1926 1949 19B0 19C0 19C8 19C9 19DA 1A56 1AAD 1ABE 1BEC 1C44 1C79
-1CF2 1CF3 1D4E 1DA4 1E1C 1EE3 1F89 1F8B 1F8D 1F8F 1F99 1F9B 1F9D 1F9F 1FA9 1FAB 2000 2001 2002 2003
-2004 2005 2006 2007 2008 200B 200C 200D 2011 2015 2018 2019 201B 201C 201D 201F 2028 2029 2039 203A
-203F 2040 2054 2055 2061 206C 207D 2099 20A6 20AF 20B8 20DD 20DE 20DF 20E0 20E2 20E3 20E4 2115 2160
-2162 216C 2176 2180 21E4 2216 22B2 2309 2460 2466 2498 255F 2731 276A 276F 278E 27C5 27E3 27E9 2983
-2988 298F 2994 299F 29DA 2A41 2ADD 2B81 2CB3 2E02 2E03 2E04 2E05 2E09 2E0A 2E0C 2E0D 2E1C 2E1D 2E20
-2E21 2E23 2E3B 2E42 2E4E 2E5A 2FCE 3007 300A 3011 3018 301F 3023 3030 309A 30FC 3286 33B6 42E8 4E00
-7F37 A670 A671 A6E6 A700 A714 A71F A73E A838 A9B5 A9F5 AB62 BF2D E000 E320 E960 EFA0 F5E0 FBBC FDD0
-FE30 FE33 FE34 FE37 FE3C FE43 FE4D FE4E FE4F FE58 FE5A FEFF FF10 FF21 FF3F FFFF 1014E 1016A 102E1
-10400 104C2 104F1 1078E 107A8 109E4 10A7F 10E7A 10EAD 1106B 110BC 1112F 111C0 11445 11456 115C1
-1166A 1182D 118AD 118E7 119BB 11A55 11B08 11D8B 11F58 11FC6 11FDD 11FDE 11FDF 11FE0 1240A 12426
-12442 1245E 13431 13438 1343F 16B38 16E62 16F62 16F82 16F97 16FE0 173DE 1880E 1CF23 1D056 1D175
-1D371 1D400 1D476 1D4EB 1D581 1D5F0 1D678 1D6DB 1D6DE 1D715 1D74F 1D76E 1D789 1D7C3 1D7E1 1D88D
-1DA9F 1DF02 1E031 1E04B 1E065 1E2FF 1E4F0 1E900 1ECB0 1ED14 1EEF1 1F123 1F3FB 1F3FC 1F3FD 1F3FE
-1F3FF 1F4AA 1F600 1F73E 1FA4F 1FFFE 227A1 276E4 2B820 2C64F 30000 305F1 311D4 31350 31DBC E0001
-E002B E0043 E005B E0073 E0100 E011E E015A E0196 E01D2 F0000 F1FFF F5FFE F9FFD FDFFC 100000 101FFF
-105FFE 109FFD 10DFFC 10FFFF
-"""
+@functools.cache
+def characters() -> tuple[str, ...]:
+    """Every character that a word of the engine can hold."""
+    everything = map(chr, range(sys.maxunicode + 1))
+    return tuple(sorted({one for text in everything for word in split_words(text) for one in word}))
 
 
 @check
-def every_word_the_engine_makes_of_a_text_finds_it(subject: Subject) -> None:
-    """Each text has a sampled character between two letters; a filter leaves one record, whatever the window."""
-    values = [f'x{chr(int(code, 16))}y' for code in SAMPLE_CODE_POINTS.split()]
-    rows = [record(f'K{at:04}', cell(text), attributes={'type': (str(at),)}) for at, text in enumerate(values)]
-    store = filled(subject, *rows)
+def a_word_is_never_split(subject: Subject) -> None:
+    """Each character stands between two letters. A store that splits there, or leaves it out, finds a piece."""
+    store = filled(subject, *(record(f'K{at}', cell(' '.join(f'a{one}b' for one in some))) for at, some in parts(1000)))
+
+    assert keys_hit(store, 'a', 'b', 'ab') == set()
+    assert store.total(BUILD, ['a', 'b', 'ab'], None, ALL) == 0
+
+
+def parts(size: int) -> list[tuple[int, tuple[str, ...]]]:
+    return list(enumerate(itertools.batched(characters(), size)))
+
+
+@check
+def every_word_finds_its_field(subject: Subject) -> None:
+    """Every character is in one word of eight. A query holds one word of each record, so every word has to be found."""
+    words = [''.join(one) for _, one in parts(8)]
+    store = filled(subject, *(record(f'K{at:02}', cell(' '.join(words[at::64]))) for at in range(64)))
 
     lost = [
-        (ascii(text), ascii(word))
-        for at, text in enumerate(values)
-        for word in dict.fromkeys(ENGINE_WORD.findall(composed(text).lower()))
-        if not hits(store, word, condition=Filter(any_of={'type': (str(at),)}))
+        [ascii(word) for word in some]
+        for some in itertools.batched(words, 64)
+        if store.total(BUILD, some, None, ALL) != len(some)
+        or len(hits(store, *some)) != min(len(some), store.window or 64)
     ]
 
-    assert not lost, f'{len(lost)} words do not find their text: {lost[:20]}'
+    assert not lost, f'{len(lost)} queries miss a word: {lost[:3]}'
+
+
+# Letters that some databases replace although Unicode has no rule for it.
+LOOKALIKES = {'ø': 'o', 'ł': 'l', 'đ': 'd', 'ß': 'ss', 'æ': 'ae', 'œ': 'oe', 'þ': 'th', '\u0131': 'i'}
+
+
+def other_forms(one: str) -> set[str]:
+    """What a database could take for the same character. Words are in lower case, so capitals are not among them."""
+    forms = {unicodedata.normalize(form, one) for form in ('NFD', 'NFKC', 'NFKD')}
+    forms |= {''.join(letter for letter in form if not unicodedata.combining(letter)) for form in forms}
+    forms |= {form.casefold() for form in forms} | {LOOKALIKES.get(one, one)}
+    return {word for form in forms if (word := ''.join(form.split()))} - {one}
 
 
 @check
-def a_word_of_300_characters_is_compared_whole(subject: Subject) -> None:
-    values = ('a' * 300, 'a' * 299 + 'b', 'a' * 255)
+def words_are_compared_by_code_point(subject: Subject) -> None:
+    """The index holds each character that has another form, and no other form finds it."""
+    forms = {one: others for one in characters() if (others := other_forms(one))}
+    asked = sorted({other for others in forms.values() for other in others} - set(forms))
+    held = itertools.batched(forms, 1000)
+    store = filled(subject, *(record(f'K{at}', cell(' '.join(some))) for at, some in enumerate(held)))
+
+    found = [some for some in itertools.batched(asked, 64) if store.total(BUILD, some, None, ALL) or hits(store, *some)]
+
+    assert not found, ascii(found[:3])
+
+
+@check
+def the_longest_word_is_compared_whole(subject: Subject) -> None:
+    wide = '\U00010428'  # four bytes
+    values = ('a' * LONGEST_WORD, 'a' * (LONGEST_WORD - 1) + 'b', 'a' * (LONGEST_WORD - 1), wide * LONGEST_WORD)
     store = texts(subject, *values)
 
     for at, word in enumerate(values, 1):
-        assert keys_hit(store, word) == {f'K{at}'}, len(word)
-        assert store.total(BUILD, [word], None, ALL) == 1, len(word)
+        assert keys_hit(store, word) == {f'K{at}'}, at
+        assert store.total(BUILD, [word], None, ALL) == 1, at
 
 
 @check
@@ -946,9 +929,10 @@ def all_of_64_words_are_searched(subject: Subject) -> None:
 
 @check
 def operator_names_are_ordinary_words(subject: Subject) -> None:
-    store = texts(subject, 'alpha', 'beta', 'and', 'or', 'not', 'near')
+    names = ('AND', 'OR', 'NOT', 'NEAR')
+    store = texts(subject, 'alpha', 'beta', *names)
 
-    for key, word in enumerate(('AND', 'OR', 'NOT', 'NEAR'), 3):
+    for key, word in enumerate(names, 3):
         assert keys_hit(store, word) == {f'K{key}'}, word
     assert keys_hit(store, 'alpha', 'NOT', 'beta') == {'K1', 'K2', 'K5'}
 
