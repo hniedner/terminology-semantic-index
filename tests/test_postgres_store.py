@@ -264,6 +264,12 @@ PLANNED: dict[str, Operation] = BUILD_READS | {
 }
 
 
+def parameters(plan: str) -> set[str]:
+    """Those of the statement. Up to version 16, the server names the result of a step that runs once in the same way."""
+    results = ' '.join(re.findall(r'\(returns ([^)]*)\)', plan))
+    return set(re.findall(r'\$\d+', plan)) - set(re.findall(r'\$\d+', results))
+
+
 @pytest.mark.parametrize('name', PLANNED)
 def test_every_read_of_a_build_is_planned_for_its_own_values(made: Server, name: str) -> None:
     schema = made.schema()
@@ -280,7 +286,7 @@ def test_every_read_of_a_build_is_planned_for_its_own_values(made: Server, name:
     plans = [message for notice in notices if 'plan:' in (message := notice[b'M'].decode())]
     steps = [message.partition('"Plan"')[2] for message in plans]  # after the text of the statement, which has them
     assert any(f'records_{BUILD}' in step for step in steps)
-    assert [step for step in steps if re.search(r'\$\d', step)] == []
+    assert [step for step in steps if parameters(step)] == []
 
 
 def test_an_iterator_that_is_closed_early_closes_its_connection(made: Server, store: PostgresStore) -> None:
