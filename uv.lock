@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 
 [[package]]
@@ -1062,6 +1062,7 @@ wheels = [
 [[package]]
 name = "terminology-semantic-index"
 source = { editable = "." }
+default-groups = ["dev", "release"]
 
 [package.optional-dependencies]
 index = [
