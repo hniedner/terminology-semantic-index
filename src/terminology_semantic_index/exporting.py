@@ -80,8 +80,8 @@ def _of_length_1(vector: Array[np.float32]) -> Array[np.float32]:
 def write_vectors(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText]) -> None:
     """Write three files into a new folder, which has its name only once they are complete.
 
-    Row i of ``vectors.npy`` belongs to line i of ``texts.jsonl``. ``manifest.json`` says what they are, with a SHA-256 of
-    both. The rows are written one by one, so no more than one is in memory.
+    Row i of ``vectors.npy`` belongs to line i of ``texts.jsonl``. ``manifest.json`` says what they are, with the
+    SHA-256 of both. The rows are written one by one, so no more than one is in memory.
     ``FileExistsError`` if the folder is there.
     """
     if folder.exists():
