@@ -65,6 +65,18 @@ def test_the_example_of_the_overview_prints_what_it_says(
     assert f'It prints `{capsys.readouterr().out.strip()}`' in (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8')
 
 
+def test_the_search_example_of_the_overview_pages_through_the_first_example(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    example: dict[str, Any] = {}
+    exec(compile(example_of('python', 'Example'), 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
+
+    exec(compile(example_of('python', 'Search'), 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
+
+    assert ([hit.record.key for hit in example['first'].hits], example['second'].total) == (['G', 'R'], 2)
+
+
 def test_the_evaluation_set_of_the_overview_fits_the_example_except_for_the_shortened_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
