@@ -224,7 +224,8 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
       letter. Other accents, and letters such as `ø`, `ł` and `ß`, count.
     - Compared with today, no two characters that are equal in a search become different. More are equal, for example
       Georgian letters with and without case. Texts change only if they hold accents typed as characters of their own,
-      private characters, or characters newer than Unicode 6.1.
+      private characters, characters newer than Unicode 6.1, or one of the few letters that NFC takes apart, for example
+      in Bengali and Hebrew.
     - A run of more than 255 characters is left out, because PostgreSQL refuses a word of more than 2,046 bytes and
       OpenSearch one of more than 32,766. The build report counts what was left out. The text is still stored and embedded.
     - The engine limits the length of a query and passes at most 64 words, all of which are searched.

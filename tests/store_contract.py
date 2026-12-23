@@ -574,7 +574,7 @@ def a_payload_comes_back_to_the_byte(subject: Subject) -> None:
 def scan_gives_the_fields_as_written_and_in_their_order(subject: Subject) -> None:
     fields = (
         cell(' Text\r\n\twith  spaces ', kind=2, searched=False, vector=None),
-        cell(unicodedata.normalize('NFD', 'Café'), kind=0, name='café'),
+        cell(unicodedata.normalize('NFD', 'Café'), kind=0, searched=False, name='café'),
         cell('second of kind 2', kind=2),
         cell('again', kind=1, searched=False, name='Again  '),
     )
