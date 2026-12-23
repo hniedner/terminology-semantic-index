@@ -199,6 +199,7 @@ source_modules = [
     "terminology_semantic_index.engine",
     "terminology_semantic_index.entries",
     "terminology_semantic_index.errors",
+    "terminology_semantic_index.evaluation",
     "terminology_semantic_index.evaluation_sets",
     "terminology_semantic_index.fusion",
     "terminology_semantic_index.ingest",

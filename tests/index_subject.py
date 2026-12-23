@@ -176,7 +176,7 @@ def edit(database: Database, step: Callable[[Catalog], Catalog]) -> None:
 
 
 def admit(database: Database, build_id: str, ranking: Ranking | None = None) -> None:
-    """A passing evaluation, as long as there is no ``evaluate``."""
+    """A passing report, for tests that need an admitted build and no questions."""
     identity = (ranking or Ranking()).identity(MemoryStore(database).ranking)
     report = {'build_id': build_id, 'passed': True}
     edit(database, lambda held: catalog.record_report(held, build_id, identity, report))

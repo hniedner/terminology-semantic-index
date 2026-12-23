@@ -29,6 +29,7 @@ ERRORS: list[tuple[Exception, str, tuple[type[Exception], ...]]] = [
     (errors.IndexReleaseError({'s': '1'}, {'s': '2'}), 'other_release', (RuntimeError,)),
     (errors.IndexCursorError({'s': '1'}, {'s': '2'}, build_id='b'), 'build_replaced', (RuntimeError,)),
     (errors.IndexQueryError('m'), 'invalid_query', (RuntimeError, ValueError)),
+    (errors.EvaluationSetError('m'), 'invalid_evaluation_set', (RuntimeError, ValueError)),
     (store.CatalogConflictError('m'), 'catalog_conflict', STATE),
     (store.BuildGoneError('m'), 'build_gone', STATE),
 ]

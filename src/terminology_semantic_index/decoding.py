@@ -13,11 +13,28 @@ def read_json(document: str) -> object:
     return cast('object', json.loads(document, parse_constant=_finite, parse_float=_finite))
 
 
+def read_written_json(document: str) -> object:
+    """As ``read_json``, for a text that a person wrote: a key that an object has twice is refused."""
+    return cast(
+        'object',
+        json.loads(document, parse_constant=_finite, parse_float=_finite, object_pairs_hook=_once),
+    )
+
+
+def _once(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    found: dict[str, object] = {}
+    for key, value in pairs:
+        if key in found:
+            raise ValueError(f'the key {key!r} is there twice')
+        found[key] = value
+    return found
+
+
 def _finite(text: str) -> float:
     """Python also reads NaN and Infinity, and a number that is too large as infinity."""
     number = float(text)
     if not math.isfinite(number):
-        raise ValueError
+        raise ValueError(f'{text} is not a finite number')
     return number
 
 

@@ -1,228 +1,263 @@
-"""Versioned retrieval judgments and measured regression floors."""
+"""The file of an evaluation set: questions with the records to find, floors, and what they were measured with.
+
+A set is a calibration of one index: the floors mean something only for the model, the profile and the ranking that they
+were measured with. So the file names them, and an evaluation of a build that differs is refused.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections import Counter
 from dataclasses import dataclass
+import hashlib
 import json
 from typing import TYPE_CHECKING
-from typing import TypeGuard
-from typing import cast
 
+from .catalog import Embedding
+from .decoding import read_choice
+from .decoding import read_list
+from .decoding import read_object
+from .decoding import read_values
+from .decoding import read_written_json
+from .embeddings import SIMILARITIES
+from .embeddings import Similarity
+from .errors import EvaluationSetError
 from .searching import MAX_QUERY_LENGTH
+from .store import RecordId
+from .words import is_storable
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
-    import re
 
-__all__ = ['EvaluationSet', 'GoldQuery', 'MetricFloor', 'load_set', 'parse_set']
+__all__ = ['EvaluationSet', 'Floor', 'Judgment', 'load_set', 'read_set']
 
-_BINDING_KEYS = frozenset({'terminology', 'embedding_revision'})
-
-
-def _text(value: object, label: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f'Evaluation {label} must be nonempty text')
-    return value
+FORMAT = 1
 
 
-def _is_dict(value: object) -> TypeGuard[dict[object, object]]:
-    return isinstance(value, dict)
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Judgment:
+    """A question and the records that answer it. It counts as answered at the rank of the first of them."""
 
-
-def _object(value: object, keys: set[str], label: str) -> dict[str, object]:
-    if not _is_dict(value) or set(value) != keys:
-        raise ValueError(f'Evaluation {label} must contain exactly {sorted(keys)}')
-    return cast('dict[str, object]', value)
-
-
-def _fraction(value: object, label: str) -> float:
-    if type(value) is not float and type(value) is not int:
-        raise ValueError(f'Evaluation {label} must be a finite fraction')
-    if not 0 <= value <= 1:
-        raise ValueError(f'Evaluation {label} must be between zero and one')
-    return float(value)
-
-
-def _dimensions(value: object) -> int:
-    if type(value) is not int or value < 1:
-        raise ValueError('Evaluation embedding dimensions must be a positive integer')
-    return value
-
-
-def _optional_text(value: object, label: str) -> str | None:
-    return None if value is None else _text(value, label)
-
-
-def _test_label(value: object) -> bool:
-    if type(value) is not bool:
-        raise ValueError('Evaluation test_only must be a boolean')
-    return value
-
-
-def _distinct_codes(value: object) -> tuple[str, ...]:
-    if not isinstance(value, tuple) or not value:
-        raise ValueError('Evaluation expected_codes must be a nonempty tuple')
-    codes = tuple(_text(code, 'expected code') for code in cast('tuple[object, ...]', value))
-    if len(set(codes)) != len(codes):
-        raise ValueError('Evaluation expected_codes must be distinct')
-    return codes
-
-
-@dataclass(frozen=True, slots=True)
-class GoldQuery:
     query: str
-    expected_codes: tuple[str, ...]
-    category: str = 'furnished'
-
-    def __post_init__(self) -> None:
-        if len(_text(self.query, 'query').strip()) > MAX_QUERY_LENGTH:
-            raise ValueError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
-        _ = _distinct_codes(self.expected_codes)
-        _ = _text(self.category, 'category')
+    category: str
+    expected: tuple[RecordId, ...]
 
 
-@dataclass(frozen=True, slots=True)
-class MetricFloor:
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Floor:
+    """The least that a mode has to reach."""
+
     hit_at_5: float
     mrr_at_10: float
 
-    def __post_init__(self) -> None:
-        _ = _fraction(self.hit_at_5, 'Hit@5 floor')
-        _ = _fraction(self.mrr_at_10, 'MRR@10 floor')
 
-
-def require_distinct(queries: Sequence[GoldQuery]) -> None:
-    """Refuse judgments that repeat a search: the evaluator strips each query before it searches."""
-    if len({query.query.strip() for query in queries}) != len(queries):
-        raise ValueError('Evaluation queries must be distinct')
-
-
-def _require_judgments(value: object) -> None:
-    if not isinstance(value, tuple) or not value:
-        raise ValueError('Evaluation queries must be a nonempty tuple')
-    if not all(isinstance(query, GoldQuery) for query in cast('tuple[object, ...]', value)):
-        raise ValueError('Evaluation queries must be GoldQuery values')
-
-
-def _require_floors(*values: object) -> None:
-    if not all(isinstance(value, MetricFloor) for value in values):
-        raise ValueError('Evaluation floors must be MetricFloor values')
-
-
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class EvaluationSet:
-    """Judgments and floors, with the build identity the floors were measured on."""
+    """A set as ``read_set`` gives it.
+
+    ``releases`` holds for each source the versions that it was measured for, or None for any. ``profile`` is the digest
+    of the profile and ``ranking`` the identity of the ranking. ``digest`` is the SHA-256 of the file. A set that is
+    ``test_only`` measures every build and admits no production build.
+    """
 
     version: str
-    queries: tuple[GoldQuery, ...]
-    semantic: MetricFloor
-    hybrid: MetricFloor
-    embedding_provider: str
-    embedding_model: str
-    embedding_dimensions: int
-    release: str
+    digest: str
     test_only: bool
-    terminology: str | None = None
-    embedding_revision: str | None = None
+    releases: Mapping[str, tuple[str, ...] | None]
+    model: Embedding
+    profile: str
+    ranking: str
+    vector: Floor
+    hybrid: Floor
+    judgments: tuple[Judgment, ...]
 
     def __post_init__(self) -> None:
-        _ = _text(self.version, 'version')
-        _require_judgments(self.queries)
-        require_distinct(self.queries)
-        _require_floors(self.semantic, self.hybrid)
-        _ = _text(self.embedding_provider, 'embedding provider')
-        _ = _text(self.embedding_model, 'embedding model')
-        _ = _dimensions(self.embedding_dimensions)
-        _ = _text(self.release, 'release')
-        _ = _test_label(self.test_only)
-        _ = _optional_text(self.terminology, 'terminology')
-        _ = _optional_text(self.embedding_revision, 'embedding revision')
+        # Also for a set that code made or changed: what is unknown on both sides would count as equal.
+        if self.model.revision is None:
+            raise EvaluationSetError('model.revision must be a text that is not blank')
+        if not self.test_only:
+            _require_above_0(self.vector, 'floors.vector')
+            _require_above_0(self.hybrid, 'floors.hybrid')
 
 
-def _floor(value: object) -> MetricFloor:
-    record = _object(value, {'hit_at_5', 'mrr_at_10'}, 'floor')
-    return MetricFloor(
-        _fraction(record['hit_at_5'], 'Hit@5 floor'),
-        _fraction(record['mrr_at_10'], 'MRR@10 floor'),
+def _require_above_0(floor: Floor, name: str) -> None:
+    for part, least in (('hit_at_5', floor.hit_at_5), ('mrr_at_10', floor.mrr_at_10)):
+        if least <= 0:
+            raise EvaluationSetError(f'{name}.{part} must be above 0, or the set must be test_only')
+
+
+def load_set(path: Path) -> EvaluationSet:
+    """Read a set from its file. An ``OSError`` if the file cannot be read."""
+    return read_set(path.read_bytes())
+
+
+def read_set(content: bytes) -> EvaluationSet:
+    """Read a set from the bytes of its file, or raise ``EvaluationSetError``.
+
+    Every key is needed and no other is allowed, none twice. Refused are also: a wrong type; blank texts; a query that
+    is longer than a search allows, or the same as another one without the blanks around both; no query, or one without
+    an expected record; an expected record twice in one query, of a source that ``releases`` does not name, or without a
+    source if there are several; a floor outside of 0 to 1, or of 0 in a set that is not ``test_only``, because such a
+    floor lets everything pass; a model without a revision; and a ranking that is not an object of texts and numbers.
+    """
+    try:
+        document = read_written_json(content.decode())
+    except (ValueError, RecursionError) as error:
+        raise EvaluationSetError(f'The file is not JSON in UTF-8 without repeated keys: {error}') from error
+    version, test_only, releases, model, profile, ranking, floors, queries = _version_1(document)
+    accepted = _releases(releases)
+    vector, hybrid = _part(floors, 'floors', 'vector', 'hybrid')
+    return EvaluationSet(
+        version=_text(version, 'version'),
+        digest=hashlib.sha256(content).hexdigest(),
+        test_only=_flag(test_only, 'test_only'),
+        releases=accepted,
+        model=_model(model),
+        profile=_text(profile, 'profile'),
+        ranking=_ranking(ranking),
+        vector=_floor(vector, 'floors.vector'),
+        hybrid=_floor(hybrid, 'floors.hybrid'),
+        judgments=_judgments(queries, tuple(accepted)),
     )
 
 
-def _is_list(value: object) -> TypeGuard[list[object]]:
-    return isinstance(value, list)
+def _version_1(document: object) -> list[object]:
+    number, *parts = _part(
+        document,
+        'The set',
+        'format',
+        'version',
+        'test_only',
+        'releases',
+        'model',
+        'profile',
+        'ranking',
+        'floors',
+        'queries',
+    )
+    if type(number) is not int or number != FORMAT:
+        raise EvaluationSetError(f'The set has the format {number!r}; this version of the package reads {FORMAT}')
+    return parts
 
 
-def _required_list(value: object, label: str) -> list[object]:
-    if not _is_list(value) or not value:
-        raise ValueError(f'Evaluation {label} must be a nonempty list')
+def _part(value: object, name: str, *keys: str) -> list[object]:
+    try:
+        return read_values(value, *keys)
+    except (TypeError, ValueError):
+        raise EvaluationSetError(f'{name} needs exactly the keys {", ".join(keys)}') from None
+
+
+def _object(value: object, name: str) -> dict[str, object]:
+    try:
+        return read_object(value)
+    except TypeError:
+        raise EvaluationSetError(f'{name} must be an object') from None
+
+
+def _entries(value: object, name: str) -> list[object]:
+    try:
+        entries = read_list(value)
+    except TypeError:
+        entries = []
+    if not entries:
+        raise EvaluationSetError(f'{name} must be a list that is not empty')
+    return entries
+
+
+def _text(value: object, name: str) -> str:
+    if not isinstance(value, str) or not value.strip() or not is_storable(value):
+        raise EvaluationSetError(f'{name} must be a text that is not blank')
     return value
 
 
-def _code(value: object, pattern: re.Pattern[str] | None) -> str:
-    code = _text(value, 'expected code')
-    if pattern is not None and not pattern.fullmatch(code):
-        raise ValueError(f'Evaluation expected_codes must match {pattern.pattern}')
-    return code
+def _flag(value: object, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise EvaluationSetError(f'{name} must be true or false')
+    return value
 
 
-def _query(value: object, pattern: re.Pattern[str] | None) -> GoldQuery:
-    row = _object(value, {'query', 'expected_codes', 'category'}, 'query')
-    return GoldQuery(
-        _text(row['query'], 'query'),
-        tuple(_code(code, pattern) for code in _required_list(row['expected_codes'], 'expected_codes')),
-        _text(row['category'], 'category'),
+def _releases(value: object) -> dict[str, tuple[str, ...] | None]:
+    releases = _object(value, 'releases')
+    if not releases:
+        raise EvaluationSetError('releases must name a source')
+    return {
+        _text(source, 'A source'): None if versions is None else _versions(versions, f'releases.{source}')
+        for source, versions in releases.items()
+    }
+
+
+def _versions(value: object, name: str) -> tuple[str, ...]:
+    return tuple(_text(version, name) for version in _entries(value, name))
+
+
+def _model(value: object) -> Embedding:
+    provider, model, revision, dimensions, similarity = _part(
+        value, 'model', 'provider', 'model', 'revision', 'dimensions', 'similarity'
+    )
+    if type(dimensions) is not int or dimensions < 1:
+        raise EvaluationSetError('model.dimensions must be a positive whole number')
+    return Embedding(
+        provider=_text(provider, 'model.provider'),
+        model=_text(model, 'model.model'),
+        revision=_text(revision, 'model.revision'),
+        dimensions=dimensions,
+        similarity=_similarity(similarity),
     )
 
 
-def parse_set(value: object, *, code_pattern: re.Pattern[str] | None = None) -> EvaluationSet:
-    """Reject incomplete or mistyped judgments instead of scoring a smaller denominator.
-
-    ``code_pattern`` is the source's form of a code; every expected code must match it completely.
-    """
-    stated = _BINDING_KEYS & value.keys() if _is_dict(value) else ()
-    row = _object(
-        value,
-        {
-            'version',
-            'queries',
-            'thresholds',
-            'embedding_provider',
-            'embedding_model',
-            'embedding_dimensions',
-            'release',
-            'test_only',
-            *stated,
-        },
-        'set',
-    )
-    thresholds = _object(row['thresholds'], {'semantic', 'hybrid'}, 'thresholds')
-    return EvaluationSet(
-        _text(row['version'], 'version'),
-        tuple(_query(query, code_pattern) for query in _required_list(row['queries'], 'queries')),
-        _floor(thresholds['semantic']),
-        _floor(thresholds['hybrid']),
-        _text(row['embedding_provider'], 'embedding provider'),
-        _text(row['embedding_model'], 'embedding model'),
-        _dimensions(row['embedding_dimensions']),
-        _text(row['release'], 'release'),
-        _test_label(row['test_only']),
-        **{key: _text(row[key], key.replace('_', ' ')) for key in sorted(stated)},
-    )
-
-
-def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    result: dict[str, object] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError(f'Evaluation JSON repeats key {key!r}')
-        result[key] = value
-    return result
-
-
-def load_set(path: Path, *, code_pattern: re.Pattern[str] | None = None) -> EvaluationSet:
-    """Load an explicitly versioned set; malformed JSON never becomes an empty evaluation."""
+def _similarity(value: object) -> Similarity:
     try:
-        raw = cast('object', json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_keys))
-    except RecursionError:
-        raise ValueError('The evaluation set is nested too deeply') from None
-    return parse_set(raw, code_pattern=code_pattern)
+        return read_choice(value, SIMILARITIES)
+    except ValueError:
+        raise EvaluationSetError(f'model.similarity must be one of: {", ".join(SIMILARITIES)}') from None
+
+
+def _ranking(value: object) -> str:
+    parts = _object(value, 'ranking')
+    for name, part in parts.items():
+        if isinstance(part, bool) or not isinstance(part, str | int | float):
+            raise EvaluationSetError(f'ranking.{name} must be a text or a number')
+    return json.dumps(parts, sort_keys=True, separators=(',', ':'))
+
+
+def _floor(value: object, name: str) -> Floor:
+    hit, rank = _part(value, name, 'hit_at_5', 'mrr_at_10')
+    return Floor(hit_at_5=_fraction(hit, f'{name}.hit_at_5'), mrr_at_10=_fraction(rank, f'{name}.mrr_at_10'))
+
+
+def _fraction(value: object, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 <= value <= 1:
+        raise EvaluationSetError(f'{name} must be a number from 0 to 1')
+    return float(value)
+
+
+def _judgments(value: object, sources: tuple[str, ...]) -> tuple[Judgment, ...]:
+    judgments = tuple(
+        _judgment(query, f'queries[{number}]', sources) for number, query in enumerate(_entries(value, 'queries'))
+    )
+    [(repeated, times)] = Counter(judgment.query.strip() for judgment in judgments).most_common(1)
+    if times > 1:
+        raise EvaluationSetError(f'queries holds the query {repeated!r} twice')
+    return judgments
+
+
+def _judgment(value: object, name: str, sources: tuple[str, ...]) -> Judgment:
+    query, category, expected = _part(value, name, 'query', 'category', 'expected')
+    text = _text(query, f'{name}.query')
+    if len(text.strip()) > MAX_QUERY_LENGTH:
+        raise EvaluationSetError(f'{name}.query has more than {MAX_QUERY_LENGTH} characters')
+    records = tuple(_record(record, f'{name}.expected', sources) for record in _entries(expected, f'{name}.expected'))
+    if len(set(records)) != len(records):
+        raise EvaluationSetError(f'{name}.expected holds one record twice')
+    return Judgment(query=text, category=_text(category, f'{name}.category'), expected=records)
+
+
+def _record(value: object, name: str, sources: tuple[str, ...]) -> RecordId:
+    if isinstance(value, str):
+        if len(sources) > 1:
+            raise EvaluationSetError(f'{name} needs a source for each record, because the set has several')
+        return RecordId(_text(value, name), next(iter(sources)))
+    source, key = _part(value, name, 'source', 'key')
+    if source not in sources:
+        raise EvaluationSetError(f'{name} names a source that releases does not have')
+    return RecordId(_text(key, name), _text(source, name))

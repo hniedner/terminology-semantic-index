@@ -17,10 +17,12 @@ upsert_records
 get_record_snapshot
 rank
 matched_on
-record_report
+evaluate
+evaluation_binding
 discard_build
 admitted
 pending
 search_page
 search_build
 modes
+evidence
