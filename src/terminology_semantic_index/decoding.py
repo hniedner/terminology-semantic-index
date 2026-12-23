@@ -69,7 +69,9 @@ def _known_part(value: dict[str, object], known: Mapping[str, object]) -> dict[s
 def read_answer[Kind](name: str, read: Callable[[object], Kind], known: Mapping[str, object], value: object) -> Kind:
     """What another process sent, without its news, or an error that does not repeat its text."""
     try:
-        return read(_without_news(value, known))
+        # Through JSON, because a value can hold what JSON has not, such as NaN, which Python also reads.
+        document = cast('object', json.loads(json.dumps(value, allow_nan=False)))
+        return read(_without_news(document, known))
     except (TypeError, ValueError, RecursionError):
         refused = IndexCompatibilityError(f'The document is not a {name} of this version', code='unreadable_answer')
     raise refused  # outside the handler, whose error quotes the text

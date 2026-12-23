@@ -87,6 +87,10 @@ def test_a_client_ignores_the_fields_that_a_later_version_adds(ask: Callable[[Se
     assert type(answer).from_dict(newer) == answer
 
 
+def _with_payload(hit: dict[str, Any], value: object) -> dict[str, Any]:
+    return hit | {'record': hit['record'] | {'payload': {'value': value}}}
+
+
 WRONG: dict[str, Callable[[dict[str, Any]], object]] = {
     'nested-too-deeply': lambda _: json.loads('[' * 5000 + ']' * 5000),
     'no-object': lambda _: ['SENTINEL'],
@@ -96,6 +100,8 @@ WRONG: dict[str, Callable[[dict[str, Any]], object]] = {
     'wrong-score': lambda sent: sent | {'hits': [sent['hits'][0] | {'score': 'SENTINEL'}]},
     'endless-score': lambda sent: sent | {'hits': [sent['hits'][0] | {'score': float('inf')}]},
     'huge-score': lambda sent: sent | {'hits': [sent['hits'][0] | {'score': 10**400}]},
+    'payload-with-nan': lambda sent: sent | {'hits': [_with_payload(sent['hits'][0], float('nan'))]},
+    'payload-that-is-no-json': lambda sent: sent | {'hits': [_with_payload(sent['hits'][0], {'SENTINEL'})]},
     'wrong-manifest': lambda sent: sent | {'manifest': sent['manifest'] | {'kind': 'SENTINEL'}},
 }
 
