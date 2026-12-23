@@ -207,7 +207,11 @@ class _Provider(EmbeddingProvider):
 
     @override
     def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
-        return self._named.guarded(lambda: self._inner.shortened(texts))()
+        def call() -> Sequence[bool] | None:
+            answers = self._inner.shortened(texts)
+            return None if answers is None else list(answers)  # a generator would run after this call
+
+        return self._named.guarded(call)()
 
     @override
     def embed_query(self, text: str) -> Sequence[float]:

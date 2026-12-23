@@ -580,12 +580,12 @@ class EmbedsInHalfPrecision(Revectoring):
             return vector.astype(np.float16)
 
 
-@breaks('embedded_gives_several_hundred_fields_of_a_record')
+@breaks('embedded_gives_more_fields_of_a_record_than_one_answer_holds')
 class EmbedsAPageOfTheFieldsOfARecord(MemoryStore):
     @override
     def embedded(self, build_id: str) -> Generator[Embedded]:
         grouped = itertools.groupby(super().embedded(build_id), key=lambda one: one[0])
-        return (one for _, fields in grouped for one in itertools.islice(fields, 100))
+        return (one for _, fields in grouped for one in itertools.islice(fields, 1000))
 
 
 # Candidates.

@@ -1212,8 +1212,8 @@ def embedded_keeps_the_direction_of_the_vectors_of_a_cosine_build(subject: Subje
 
 
 @check
-def embedded_gives_several_hundred_fields_of_a_record(subject: Subject) -> None:
-    fields = tuple(cell(f'w{at}', kind=at % 3, vector=(1.0, float(at), 0.0)) for at in range(300))
+def embedded_gives_more_fields_of_a_record_than_one_answer_holds(subject: Subject) -> None:
+    fields = tuple(cell(f'w{at}', kind=at % 3, vector=(1.0, float(at), 0.0)) for at in range(1100))
 
     store = filled(subject, record('K1', *fields), similarity='dot')
 

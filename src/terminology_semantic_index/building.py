@@ -12,6 +12,7 @@ from itertools import chain
 from itertools import compress
 from itertools import islice
 from typing import TYPE_CHECKING
+from typing import cast
 
 from .catalog import Counts
 from .catalog import Embedding
@@ -51,6 +52,13 @@ def require_known_similarity(provider: EmbeddingProvider) -> None:
         raise IndexCompatibilityError(
             f'The similarity of a model must be one of: {", ".join(SIMILARITIES)}', code='unknown_similarity'
         )
+
+
+def _require_limit(provider: EmbeddingProvider) -> None:
+    """Before anything is embedded, because the catalog would refuse another type only at the end of the build."""
+    limit = cast('object', provider.longest_input)
+    if limit is not None and not isinstance(limit, str):
+        raise IndexCompatibilityError(f'longest_input of the provider must be a text or None, not {limit!r}')
 
 
 def embedding_of(provider: EmbeddingProvider, dimensions: int) -> Embedding:
@@ -103,6 +111,7 @@ class _Writer:
 
     def add(self, batch: Sequence[Entry]) -> None:
         texts = [embedded_texts(entry, self.manifest.profile) for entry in batch]
+        _require_limit(self.provider)
         flat = list(chain.from_iterable(texts))
         vectors = _embed(self.provider, flat)
         self._count_shortened(batch, _asked(self.provider, flat))
