@@ -33,19 +33,22 @@ if TYPE_CHECKING:
     from .store import RecordId
     from .store import RecordRow
 
-__all__ = ['require_same_model', 'without_repeated_keys', 'write_build']
+__all__ = ['require_known_similarity', 'require_same_model', 'without_repeated_keys', 'write_build']
 
 _BATCH = 64
 # A report of the progress after this many batches.
 _REPORT = 16
 
 
-def embedding_of(provider: EmbeddingProvider, dimensions: int) -> Embedding:
-    """The identity of the provider's model, with the width that its vectors have."""
+def require_known_similarity(provider: EmbeddingProvider) -> None:
     if provider.similarity not in SIMILARITIES:
         raise IndexCompatibilityError(
             f'The similarity of a model must be one of: {", ".join(SIMILARITIES)}', code='unknown_similarity'
         )
+
+
+def embedding_of(provider: EmbeddingProvider, dimensions: int) -> Embedding:
+    """The identity of the provider's model, with the width that its vectors have."""
     return Embedding(
         provider=provider.name,
         model=provider.model,

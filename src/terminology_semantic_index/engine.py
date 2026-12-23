@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from typing import Protocol
 from uuid import uuid4
 
+from .building import require_known_similarity
 from .building import require_same_model
 from .building import without_repeated_keys
 from .building import write_build
@@ -126,6 +127,8 @@ class SemanticIndex:
         ranking: Ranking = _RANKING,
         on_event: Callable[[str, dict[str, object]], None] | None = None,
     ) -> None:
+        if provider is not None:
+            require_known_similarity(provider)
         self.store: Store = store
         self.provider: EmbeddingProvider | None = provider
         self.ranking: Ranking = ranking
