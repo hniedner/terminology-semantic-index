@@ -1,0 +1,433 @@
+# Design for 1.0.0
+
+This page fixes the design of version 1.0.0 before the code is written. It describes what will be
+built, not what the current release does. [Issue 41](https://github.com/hniedner/terminology-semantic-index/issues/41)
+tracks it.
+
+The goal: any embedding model, any store and any terminology, ontology or registry, with the same
+rules for identity, evaluation and activation everywhere.
+
+## Parts
+
+| Part | Task | Exists |
+| --- | --- | --- |
+| Engine | Lifecycle of builds, identity, admission, calibration, embedding, fusion of scores | Once |
+| Store | Holds the rows of builds that never change, one small catalog, and finds candidates for a query | Once per database |
+| Source configuration | What is specific to one terminology: which paths of a raw record are the key, the texts and the attributes | A file outside the package for each source |
+| Caller | Embedding provider, connection to the database, credentials, evaluation sets, and records if no configuration fits | Outside this package |
+
+The engine imports no database module, and the package names no terminology and no model. An import rule and
+a test check that.
+
+The API is synchronous in 1.0.0. An asynchronous caller runs a call in a thread.
+
+## Collection, build and catalog
+
+- **Collection:** what one store handle opens. It is a file in SQLite, a schema in PostgreSQL and an
+  index prefix in OpenSearch. All builds of a collection hold the same set of
+  sources. Another source needs a new collection.
+- **Build:** the records of one release of each source, with their texts and vectors. Its rows never
+  change after completion.
+- **Catalog:** one small document for each collection. It lists every build with its state, manifest,
+  evaluation reports and the number of its last activation, and names the active build.
+- **Record:** a source and a key. A record has several **fields**; each is one text of one kind.
+- **Admitted:** a production build that passed an evaluation with the ranking in use. The catalog keeps
+  for each ranking the latest report and, once the build has been activated, one passing report. That passing report
+  admits the build under its ranking; a later failed one is stored and announced, but does not withdraw it. Before
+  the first activation the latest report decides. So handles with an old and a new ranking can serve the same build
+  for a while. The reports go when the build is removed. Sample builds need no admission.
+
+The first build creates the collection. Opening a collection creates nothing, and a read from one that does not
+exist raises `IndexStorageError`.
+
+The catalog is the only thing that changes in place, and it has one write operation: replace it if
+nobody else replaced it since it was read. Every step of a build's life is one such replacement:
+
+| Step | Change in the catalog | Refused if |
+| --- | --- | --- |
+| Start | Adds the build as `building` | The build would hold other sources than the builds in the list. A collection without builds has no sources yet |
+| Complete | `building` becomes `complete`, with the counts | The build was discarded meanwhile |
+| Record an evaluation | Stores the report as the latest one for its ranking | The build is gone, or the report names another build |
+| Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today | The build is not complete or not admitted |
+| Discard | A build that is `building`, or complete and not kept, becomes `discarded` | The build is active or kept for rollback |
+| Remove | Drops a `superseded` or `discarded` build from the list | Its rows are not deleted yet |
+
+- **A lost race:** the engine reads the catalog again and repeats the step with all its checks, at most ten times;
+  then it raises.
+- **A lost answer:** a step whose result is already in the catalog counts as done.
+- **A sample update** (`upsert_records`) builds as usual. Its last replacement completes and activates the build
+  in one step, and is refused if another build became active meanwhile.
+
+So a store needs no transaction over several documents, and the lifecycle rules exist once.
+
+## Promises to the caller
+
+1. **A build is complete or not visible.** Before completion, the store makes all rows visible to
+   every reader and counts them. The engine compares the counts with what it wrote.
+2. **An activation counts at once.** After `activate` returns, every later read in any process uses the
+   new build. With PostgreSQL this holds for connections to the primary server.
+3. **One read uses one build, and a removed build raises.** Rows are deleted only after the catalog says
+   `superseded` or `discarded`. A read takes its build from the catalog, reads the rows, and then checks the catalog again: if
+   the build is no longer `complete`, the read raises instead of returning a part. This replaces the single
+   read transaction that SQLite has today. A search of the active build is safe from one activation, because the
+   predecessor stays.
+4. **Only one of two competing changes wins.** The other one is checked again or raises.
+5. **Pages are stable.** The same query on the same build with the same ranking gives the same pages. A pin with the
+   build id keeps the following pages on that build, or raises.
+
+**Cost for each search:** two reads of the catalog's version, a few bytes. The parsed catalog is kept in
+memory for each version, so manifests and reports are read only after a change.
+
+### How each store keeps them
+
+Based on the official documentation, read on 22 December 2026. "Test" marks what the documentation
+does not settle; the conformance suite must show it on a running service.
+
+| Needs | SQLite | PostgreSQL | OpenSearch |
+| --- | --- | --- | --- |
+| Replace the catalog on a condition | One row in a write transaction | One row, `UPDATE ... WHERE version = %s`; the first one with `ON CONFLICT DO NOTHING` | One document with [`if_seq_no` and `if_primary_term`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); the first one with `op_type=create` |
+| Read the latest catalog | New transaction | New transaction on the primary server | [Get by id](https://docs.opensearch.org/latest/api-reference/document-apis/get-documents/), which does not wait for a refresh. Test: from every node |
+| Make rows visible and final | Commit | Commit | [Refresh](https://docs.opensearch.org/latest/api-reference/index-apis/refresh/). With [segment replication](https://docs.opensearch.org/latest/tuning-your-cluster/availability-and-recovery/segment-replication/index/) replicas can lag, so 1.0.0 supports document replication only. Order: merge into one segment, refresh, count. Test |
+| Remove a build | Delete in one transaction | Drop the tables of the build | Delete the indexes of the build |
+| Refuse a write to a removed build | The full-text table of the build is gone | The tables of the build are gone | Write through an alias of the build with [`require_alias`](https://docs.opensearch.org/latest/api-reference/document-apis/index-document/); without it, OpenSearch creates a missing index |
+| Stable pages | Unique order | [Unique `ORDER BY`](https://www.postgresql.org/docs/current/queries-limit.html) | One primary shard for each build and the build id as `preference`. Test: same scores from every copy, also with an approximate index |
+
+- An OpenSearch alias switch is [atomic](https://docs.opensearch.org/latest/api-reference/alias/aliases-api/),
+  but an alias cannot hold states, reports and kept builds. So the catalog names the active build.
+- Amazon OpenSearch Serverless is not a target of 1.0.0. Its
+  [list of supported operations](https://docs.aws.amazon.com/opensearch-service/latest/developerguide/serverless-genref.html)
+  has no refresh, and support for own document ids depends on the type and generation of a collection.
+
+## Interrupted builds
+
+- **An error or an interrupt from the keyboard:** the builder discards its own build, on every store.
+- **A killed process** leaves a build marked `building`. It is never served.
+- **SQLite** can tell whether the builder still runs, by the lock file it uses today. The next build then
+  removes what a dead builder left, as today. This is an optional ability of a store. The builder holds the lock
+  around all other steps: lock, Start, `create`, `write`, `finish`, `counts`, Complete, unlock. So a build is never
+  listed without its lock.
+- **PostgreSQL and OpenSearch** answer "unknown", because the builder can run on another host. Nothing is
+  removed on a guess. Every start of a build reports the builds that are still marked `building`, with their
+  age, as an event. An operator removes one with `discard_build`.
+- If a build is discarded that still runs, its next write or its completion raises. The loss is one build,
+  never a wrong result. After `create` the engine reads the catalog again and stops if the build is no longer
+  `building`. A builder that stops first discards its build in the catalog. It calls `remove` only if the catalog
+  then says `discarded` or `superseded`, or no longer lists the build. If the catalog cannot be read, or the build
+  is active or kept, it deletes nothing. One gap remains: a process that is killed between `create` and that check, after a discard,
+  leaves empty tables or an empty index that the catalog does not name.
+- **Interrupted removal:** every start of a build, before it checks the sources, and every activation also remove the
+  builds that are `superseded` or `discarded`. A failure there is reported as an event and does not undo the step, as today.
+
+## The store interface
+
+A store implements these operations and nothing else:
+
+| Operation | Contract |
+| --- | --- |
+| `catalog_version`, `read_catalog`, `replace_catalog` | As above; a lost race raises `CatalogConflict`. Reading a missing collection gives nothing, and replacing "nothing" creates it |
+| `create(build, layout)` | Prepares a build for its text kinds, attributes, vector width and similarity |
+| `write(build, rows)` | Adds records with their fields and vectors; raises if the build is gone |
+| `finish(build)` | Makes everything visible and creates search structures |
+| `lease(build)` | Held while a build runs; does nothing in a store that cannot tell a dead builder |
+| `is_abandoned(build)` | Yes, no or unknown |
+| `counts(build)` | Records, fields and vectors as a search would find them |
+| `read(build, ids)` | The stored records, without the missing ones |
+| `scan(build)` | Every record with its fields, for a rebuild |
+| `exact(build, name, filter)` | Records with a field that equals the name, and the kind of that field |
+| `candidates(build, query, filter)` | Arrays, not objects: record, kind, lexical score and similarity of each candidate field |
+| `total(build, words, name, filter)` | The exact number of records after rule 5 below; without words and name, of those that match the filter |
+| `remove(build)` | Deletes the rows; may be repeated |
+
+It also states its `ranking` identity and its `window`: the number of records that can be paged. A window of
+"all" means exact search. The best 1,000 vectors can belong to far fewer records, so a store with a window of
+N must return the best fields of at least N different records, or of all that match. How it does that, by
+grouping in the database or by asking for more, is its own matter. Test for OpenSearch.
+
+**The total is exact.** OpenSearch counts distinct values only
+[approximately](https://docs.opensearch.org/latest/aggregations/metric/cardinality/). Its store therefore also
+keeps one document for each record, with the payload, the texts that are searched by words
+and the exact names, and counts those. `total` and `candidates` use the same words of the query, cut at the same
+limit.
+
+**The field is the unit of a remote store.** One row or document holds one text of one record, its kind and its
+vector, and repeats the record's attributes where a filter needs them. This fits today's scoring, where each
+field competes and the best one represents the record. In OpenSearch it avoids nested documents, which
+average scores by default and report the matching field only through `inner_hits`. SQLite keeps all vectors of a
+record in one value, as today, because it reads them all.
+
+**Remote stores** use a narrow driver, not a client library: for PostgreSQL a function that returns a DB-API
+connection whose driver takes `%s` parameters, for OpenSearch a function that sends one HTTP request. The store
+ends the transaction of a connection before each read of the catalog, so that it sees changes. The caller supplies it with its credentials,
+TLS and AWS signing. So `psycopg` (LGPL-3.0) and `opensearch-py` (which brings `grpcio` and `protobuf`) are
+not dependencies of the package. The pull request of each store measures what this costs for bulk writes.
+The package never reads a credential, and no error or manifest contains one. PostgreSQL and OpenSearch names are made from the validated prefix and the
+hexadecimal build id only. Values of filters are always bound, and attribute names must be declared.
+
+## Ranking
+
+### Where scores are fused
+
+In the engine, once. A store returns candidate fields with their raw scores. The engine normalises,
+weighs, chooses the best field of each record, puts exact matches first and cuts the page.
+
+The reason: OpenSearch's own hybrid search takes minimum and maximum
+[only from the hits that each clause returned](https://docs.opensearch.org/latest/search-plugins/search-pipelines/normalization-processor/),
+so its scores depend on how many hits a request asks for. PostgreSQL has no hybrid search.
+Three implementations of the same rules would drift apart. The cost is that candidates travel to the
+application: all fields for an exact scan, as today with SQLite, and a fixed number for a remote store.
+Issue 42 measures search time and memory at NCIt size before and after the change.
+
+### Rules for every store
+
+1. A record with an exact field that equals the query, ignoring case and repeated spaces, ranks first with score 1.
+2. A record's score is that of its best candidate field. For an exact store that is its best field. A store with a
+   window can miss a field that is among the best neither by words nor by vector; the pull request of each store measures how
+   much that matters. The kind of that field is reported; on equal scores the kind
+   that comes first in the profile wins.
+3. Records with equal scores are ordered by exact match, key and source.
+4. A filter removes records before candidates are chosen.
+5. The total is the number of records that match the filter. In lexical mode it is the number of those that also hold
+   at least one word of the query in a text that is searched by words, or have the query as their exact name. Words
+   are joined by "or", in every store: so a record matches exactly if one of its fields does. In a store whose
+   window is "all", the total equals the records that can be paged. A blank query in lexical mode has the total 0.
+6. **Similarity** is the plain cosine or dot product, larger for closer texts. A store converts what its database
+   returns: OpenSearch gives `(2 - d) / 2` for a cosine distance, and pgvector a distance or a negative product. A
+   zero vector has the similarity 0, as today; a store that cannot hold one keeps the field without a vector, and `counts`
+   reports such fields separately. For a zero query vector every embedded field has the
+   similarity 0. A store whose database refuses such a vector does not send it, and returns the first records by key
+   and source as the candidates by vector.
+7. In hybrid mode every candidate has both scores. A remote store therefore asks for the best fields by words and the best by
+   vector, and then for the missing score of each. A missing lexical score means that the field holds no word
+   of the query or that its kind is not searched by words, never that it was not computed. A kind that is not
+   embedded has no similarity: it adds nothing to the vector part and does not compete in vector mode. Every
+   record needs at least one embedded text.
+8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
+   these are all matching fields. Without a filter, today's scores do not change for composed
+   text (rule 10). With a filter, lexical scores
+   and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
+9. The number of candidates does not depend on the page. A page beyond the window is refused.
+10. A word is a run of letters and digits, compared without case and without stemming, as SQLite does
+    today. For this comparison, text and query are first brought to composed characters (NFC); the stored and the
+    embedded text stay as supplied. This finds decomposed text that today is missed. Then a single accent on a Latin letter is
+    ignored; other accents, and letters such as `ø`, `ł` and `ß`, count. The conformance suite holds the exact cases. The engine limits the length of a query. Each store sets its own analyser or text
+    configuration to match and limits the number of words it searches. Databases disagree about single
+    characters, so the conformance suite asks the running store which characters split a word, as the SQLite tests
+    do today.
+
+### What belongs to a store
+
+- **Lexical scores:** SQLite and OpenSearch have BM25. PostgreSQL's
+  [ranking functions](https://www.postgresql.org/docs/current/textsearch-controls.html) use no information about
+  the whole collection, so a common word counts as much as a rare one. The PostgreSQL store decides its formula
+  by measurement.
+- **Approximate search:** optional, never the default. It changes results and needs its own evaluation.
+
+So scores of two stores are not comparable, and evaluation floors are not portable.
+
+### Identity of a ranking
+
+The identity holds the ranking version of the store, the analyser or text configuration, the weights, the number
+of candidates, the parameters of an approximate index and, for a remote store, the major version of the
+service. An upgrade to another major version can change scores or the splitting of words, so it needs a new
+evaluation. Minor versions are not included, because each of them would stop production builds from
+being served; the conformance suite runs on the lowest and the newest supported version instead. The SQLite
+version is not included for the same reason.
+
+The ranking version is a number of the store, not the version of the package. It is raised only by a change
+that alters scores or their order. A test compares recorded scores under that number, so a change without a
+new number fails. The caller sets the weights and parameters on the handle. An evaluation
+report stores the identity, and a production build is served only with a ranking that it was admitted with.
+The similarity, cosine or dot product, belongs to the model: the provider states it and the manifest stores it.
+
+## Records
+
+### Text
+
+A profile lists the kinds of text in order of priority. For each kind it says whether a record can have
+only one, and whether the text is embedded, searched by words and used for exact matches. The caller builds
+joined texts or templates and passes them as a kind. A policy also has a name chosen by the caller, because
+the engine cannot see how the texts were selected. A build that comes from a source configuration also stores a
+SHA-256 digest of the text and attribute sections, taken from their parsed values in sorted JSON, and a
+calibration is bound to both: a changed path under the same name does not pass. For records from the caller's own code there is only the name, so that binding rests on
+what the caller declares. The manifest stores the name and the kinds; a search uses
+the stored kinds, so a changed profile affects only new builds.
+
+**Repeated text:** blank text is dropped. Text that a record repeats is stored once, under the first of its kinds,
+as today. A later kind keeps its own copy only if it has a use (embedded, words or exact) that no stored copy of
+the text has, so that no exact match is lost.
+
+### Attributes
+
+A record has named attributes, each with one or more texts; `status` is one of them. The profile declares the
+names. A filter lists for each attribute the values of which one must be present, and values that must not be.
+All conditions must hold.
+
+### Sources
+
+- `build` takes one release for each source, and every record names its source. With one source the name can
+  be left out.
+- A new release of one source needs a new build of all sources in the collection. Vectors are not reused.
+- A record is identified by source and key. A lookup by key alone raises if the build has several sources.
+- A pin can name the release of each source. The build that serves must hold all of them.
+- An evaluation set names its sources. If there are several, each expected record is a source and a key.
+- All sources of a build have the same kinds in the same order, the same flags and the same attribute names. The name and digest of the text policy
+  are stored for each source.
+- A set of sources cannot contain the same source twice. Two releases of one source are two builds.
+
+### Payload
+
+The payload is stored as the caller supplied it, and the engine never reads an identity from it: source,
+release and key are stored beside it. The engine no longer adds `code`, `terminology` and `release_version`.
+The repeated check of all stored payloads ends. It was made for stores whose writer mixed releases, and no such
+writer can produce schema 7. A payload that cannot be decoded still raises `IndexStorageError`, and the counts
+are still compared before a build is first served.
+
+## Source configuration
+
+What is specific to a terminology is data that an operator supplies. The package contains no such data. The
+repository holds an NCIt configuration in `examples/`, which is not part of the wheel.
+
+A configuration is a TOML file, which Python reads without a dependency:
+
+```toml
+format = 1
+source = "ncit"
+key = "code"
+key_pattern = "C[1-9][0-9]*"
+text_policy = "ncit-fields-1"
+
+[[text]]                      # in order of priority
+kind = "name"
+path = "name"
+required = true
+single = true
+exact = true
+
+[[text]]
+kind = "synonym"
+path = "synonyms[].name"
+
+[[text]]
+kind = "definition"
+path = "definitions[].definition"
+
+[attributes]
+status = "conceptStatus"
+semantic_type = "properties[type=Semantic_Type].value"
+
+[must_equal]                  # refused if a record holds another value or none
+source = "terminology"
+release = "version"
+
+[release]                     # only for pages over HTTP
+address = "https://api-evsrest.nci.nih.gov/api/v1/metadata/terminologies?terminology=ncit&latest=true&tag=monthly"
+version = "[].version"
+date = "[].date"
+
+[pages]
+address = "https://api-evsrest.nci.nih.gov/api/v1/concept/ncit_{release}/search?include=summary,definitions,synonyms,properties&pageSize={size}&fromRecord={offset}"
+size = 1000
+total = "total"
+records = "concepts"
+```
+
+| Key of a text | Default | Meaning |
+| --- | --- | --- |
+| `kind`, `path` | | Name of the kind, and where its texts are |
+| `required` | no | A record without such a text is refused |
+| `single` | no | A second text of this kind is refused |
+| `embedded` | yes | The text gets a vector |
+| `words` | yes | The text is searched by words |
+| `exact` | no | A query that equals the text ranks the record first |
+
+- **Paths** name keys, with at most one step into a list. `[]` takes every entry; `[type=Semantic_Type]` takes
+  the entries whose `type` is that text. There are no other expressions, conditions or templates. A caller who
+  needs more, such as joined texts, creates `SourceRecord` values in their own code.
+- **Grammar:** a path is one or more steps joined by dots. A step is a key, and one step of the path may be followed
+  by `[]` or by `[key=text]`. If the document itself is a list, the path starts with `[]`. A key holds ASCII letters, digits, `_` and `-`. The text holds any printable ASCII
+  characters except brackets and must match exactly; there are no quotes and no escapes. A record key with any
+  other character, such as a dot, cannot be named, and such a path is refused.
+- **Validation is strict.** Unknown keys, a wrong type at a path and a missing required text are refused, and the
+  error names the path and the record. A path that is absent, null or blank gives no text, because sources can contain
+  such entries. `format`, `source`, `key`, `text_policy` and one `[[text]]` are required; everything else is optional. A
+  section that is present needs all its keys, except `date`, the flags and one of the two entries of
+  `[must_equal]`. A
+  record without a key, or whose key does not match `key_pattern` as a whole, is refused.
+- **Reading:** records come from JSON Lines files or from pages of JSON over HTTP. An address can
+  contain `{release}`, `{offset}` and `{size}`, and nothing else is replaced. Inserted values are percent-encoded.
+  The version path must give exactly one text and the total a positive whole number. The
+  existing page reconciliation checks the pages. Other formats are the caller's code.
+- **Requests:** the caller passes a function that takes an address and returns the bytes. So licence keys, proxies,
+  trusted certificates, time limits and retries stay with the caller; the example script shows such a function with
+  the standard library. The package accepts only `https` addresses in a configuration and checks the size of each
+  page and the number of records against the total.
+- **Trust:** a configuration names addresses and paths. It is as trusted as code and must come from the
+  operator, never from a user of the search.
+- **Evaluation sets** are files as well. Each names what it was measured with, so the table of bindings in
+  the code disappears.
+
+An index is opened without a configuration. A build stores its text kinds and attribute names, and searches use
+these. This replaces `SourceProfile`, its projection function and the `ncit` module. An application that wants
+typed concepts converts `StoredRecord` itself. It must take key, source and release from the record, not from the
+payload.
+
+## Several releases
+
+`activate(build, keep=1)` says how many earlier builds stay. A search without a pin uses the active build. A
+search with a pin uses the latest activated build that holds the named releases and is still kept. If there is
+none, it raises. A build that was never activated is reachable only through `search_build`.
+
+## Calibration
+
+A set binds the sources, provider, model, revision, width, similarity, text policy with its digest, and ranking
+identity. For
+releases it either lists them or accepts any. In both cases every production build is evaluated against
+the floors and needs all expected records before it can be activated.
+
+## Public types
+
+- `SemanticIndex(store, ranking=..., on_event=...)` replaces `LocalIndex`. `SqliteStore(path)` opens a file.
+- `build` takes the records, their releases, a `Profile` with the text kinds and attribute names, and the provider.
+  `load_source(path)` reads a configuration, which contains a profile.
+- `IndexReader` is a protocol with the four read operations `get_active_manifest`, `verify_active`,
+  `get_record_snapshot` and `search_page`, so that a client of a remote service can take the
+  place of a local index.
+- `discard_build` is new.
+- `search_page` and `get_record_snapshot` return objects with named fields instead of tuples, so that a field can
+  be added later.
+- `IndexStorageError.index_file` becomes `location`: a path, or a description without credentials.
+- `concept_count`, `terminology` and `index_path` in the manifest become `record_count`, `releases` and nothing;
+  the handle knows its location.
+
+## SQLite schema 7
+
+| Table | Columns |
+| --- | --- |
+| `catalog` | `version`, `document`; one row |
+| `records` | `id`, `build`, `source`, `key`, `payload`; unique by build, source and key |
+| `fields` | `id`, `record`, `kind`, `position`, `text`, `name`; `name` is the normalised text of an exact kind |
+| `vectors` | `record`, `build`, `kinds`, `vector`; all vectors of a record in one value, as today |
+| `attributes` | `build`, `name`, `value`, `record` |
+| `fts_<build>` | One full-text table for each build, as today |
+
+**During development** a store carries a schema number above 1000. Version 1.0.0 supports 7 and refuses higher
+numbers, as every version does today, so no development store is ever read as schema 7.
+
+A store with schema 6 or lower is not migrated. It is refused with its schema number and the advice to build
+again from the source, and it is never opened for writing. The recorded scores of the original code stay as
+expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter, for composed text.
+
+## Outside 1.0.0
+
+- **Amazon OpenSearch Serverless**, for the reasons above.
+- **Migration** of stores from earlier versions.
+- **Reuse of vectors** between builds.
+- **Text units longer than the model's input.** The provider decides how it shortens a text.
+
+## Decisions left to later pull requests
+
+| Question | Recommendation | Where |
+| --- | --- | --- |
+| Lexical formula for PostgreSQL | Measure a built-in function and BM25 computed in SQL | Issue of that store |
+| Lowest versions | PostgreSQL 15, pgvector 0.8, OpenSearch 2.19 | Issues of those stores |
+| Lowest Python version | 3.12, with 3.12, 3.13 and 3.14 in CI. It needs small changes to the code | Before 1.0.0 |
