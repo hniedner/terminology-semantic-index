@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from dataclasses import field
 from dataclasses import replace
 import json
+import math
 from typing import Literal
 from typing import cast
 
@@ -365,14 +366,18 @@ def encode(catalog: Catalog) -> str:
 def decode(document: str) -> Catalog:
     """Read a stored catalog. The error for a damaged one does not repeat its text."""
     try:
-        return _catalog(cast('object', json.loads(document, parse_constant=_no_number)))
+        return _catalog(cast('object', json.loads(document, parse_constant=_finite, parse_float=_finite)))
     except (TypeError, ValueError, RecursionError):
         damaged = IndexStorageError('The stored catalog is damaged')
     raise damaged  # outside the handler, whose error quotes the text
 
 
-def _no_number(_name: str) -> object:
-    raise ValueError  # NaN and infinity are not JSON
+def _finite(text: str) -> float:
+    """Python also reads NaN and Infinity, and a number that is too large as infinity."""
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError
+    return number
 
 
 def _catalog(value: object) -> Catalog:
@@ -389,7 +394,8 @@ def _catalog(value: object) -> Catalog:
 
 def _require_order(catalog: Catalog) -> None:
     numbers = [build.activation for build in catalog.builds.values() if build.activation is not None]
-    if len(set(numbers)) != len(numbers) or catalog.active not in {None, *_kept(catalog)}:
+    last = next(iter(_kept(catalog)), None)
+    if len(set(numbers)) != len(numbers) or catalog.active != last:
         raise ValueError
 
 

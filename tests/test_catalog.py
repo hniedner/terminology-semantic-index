@@ -1084,6 +1084,8 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         (('builds', B, 'activation'), None),  # B is active after the rollback from C
         (('builds', B, 'withdrawn'), True),
         (('builds', B, 'activation'), 0),
+        (('active',), A),  # B was activated later
+        (('active',), None),
         (('builds', A, 'activation'), 4),  # the number of B after the rollback
         (('builds', A, 'passing', R1, 'passed'), False),
         (('builds', B, 'manifest', 'counts'), None),
@@ -1100,6 +1102,8 @@ def test_a_document_whose_active_build_is_not_a_listed_complete_one_is_refused(n
         'active-unnumbered',
         'active-withdrawn',
         'number-zero',
+        'active-is-not-the-last',
+        'nothing-active',
         'number-twice',
         'passing-report-that-failed',
         'complete-without-counts',
@@ -1138,6 +1142,13 @@ def test_the_document_keeps_the_retrieval_time_and_a_count_of_zero() -> None:
     catalog = complete(start(Catalog(), begun), done)
 
     assert decode(encode(catalog)) == catalog
+
+
+def test_a_number_too_large_for_a_float_is_refused_in_a_document() -> None:
+    document = changed(('builds', A, 'latest', R1, 'score'), put(12345.5))
+
+    assert decode(document)
+    assert_refused_without_quoting(document.replace('12345.5', '1e9999'))
 
 
 @pytest.mark.parametrize('number', [float('nan'), float('inf')])
