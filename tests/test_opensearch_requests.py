@@ -378,25 +378,26 @@ def test_a_first_attempt_that_was_cut_off_does_not_hide_that_a_server_is_unfit(u
             break
 
 
-@pytest.mark.parametrize('status', [400, 500])
-def test_both_ways_to_refuse_a_script_name_the_settings(status: int) -> None:
+def test_a_server_that_refuses_expensive_queries_is_told_by_the_name_of_the_setting() -> None:
+    """As 2.19.0 and 3.10.1 answer with ``search.allow_expensive_queries: false``."""
     pretended = Pretended()
 
     def send(method: str, path: str, body: bytes | None) -> Answer:
-        return failure(status, 'exception') if b'"script"' in (body or b'') else pretended.send(method, path, body)
+        return failure(400, 'exception') if b'"script"' in (body or b'') else pretended.send(method, path, body)
 
     with pytest.raises(IndexCapabilityError, match='allow_expensive_queries'):
         begin(OpenSearchStore(send, 'terms'))
 
 
-def test_a_server_that_is_only_busy_is_not_called_unfit() -> None:
+@pytest.mark.parametrize('status', [429, 500, 503])
+def test_a_server_with_a_passing_fault_is_not_called_unfit(status: int) -> None:
     pretended = Pretended()
 
     def send(method: str, path: str, body: bytes | None) -> Answer:
-        busy = failure(429, 'circuit_breaking_exception')
-        return busy if b'"script"' in (body or b'') else pretended.send(method, path, body)
+        fault = failure(status, 'some_exception')
+        return fault if b'"script"' in (body or b'') else pretended.send(method, path, body)
 
-    with pytest.raises(IndexStorageError, match='429 circuit_breaking_exception'):
+    with pytest.raises(IndexStorageError, match=f'{status} some_exception'):
         begin(OpenSearchStore(send, 'terms'))
 
 
@@ -649,14 +650,17 @@ def test_a_request_that_is_refused_as_a_whole_for_lack_of_time_is_sent_again(nap
     assert len(naps) == len(refused)
 
 
+@pytest.mark.parametrize('answers', [True, False], ids=['then-answers', 'then-fails'])
 @pytest.mark.parametrize('whole', [False, True], ids=['items', 'request'])
-def test_a_full_disk_is_not_waited_for_and_is_named(naps: list[float], whole: bool) -> None:
+def test_a_full_disk_is_not_waited_for_and_is_named(naps: list[float], whole: bool, answers: bool) -> None:
     """OpenSearch gives the block of a full disk the status of a full queue."""
     pretended = Pretended()
     _ = prepared(pretended)
     pretended.refuse = lambda _id, _at: (429, 'cluster_block_exception')
 
     def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '_mget' in path and not answers:
+            return failure(503, 'no_shard_available_action_exception')
         full = whole and '_bulk' in path
         return failure(429, 'cluster_block_exception') if full else pretended.send(method, path, body)
 

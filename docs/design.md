@@ -686,7 +686,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
     always sets `Content-Type: application/json`, also for `_bulk`, and may compress the body.
   - It returns every answer, also 404, and raises an `OSError` if there is none. The store reports that as `IndexStorageError`
     with the type of the error only, because its text can hold an address with a password.
-  - Address, credentials, TLS, signature, time limits and the repetition of a request without an answer belong to it. Every
+  - Address, credentials, TLS, signature, time limits and the repetition of a request without an answer belong to it. A
     request may be repeated soon after: a document has the same id each time and one that is there stays, and an index and the catalog
     say which call made them. A creation that arrives after the build was removed leaves an empty index that no catalog names.
 - **Rights** in the terms of OpenSearch's security plugin. On 2.19.0 and 3.10.1 these were enough, and without any of those on the

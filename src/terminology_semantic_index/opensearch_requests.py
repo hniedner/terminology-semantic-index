@@ -25,7 +25,7 @@ type Json = Mapping[str, object]
 
 # Of one bulk request in bytes. Amazon recommends 3 to 5 MiB, and its small instances take at most 10.
 MOST_BYTES = 5 * 1024 * 1024
-# In seconds, before single documents are sent again that the server refused because it had too much to do.
+# In seconds, before documents are sent again that the server refused because it had too much to do.
 PAUSES = (1, 2, 4, 8, 16)
 _DONE = range(200, 300)
 _CREATED, _MISSING, _EXISTS, _BUSY = 201, 404, 409, 429
