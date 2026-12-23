@@ -606,6 +606,20 @@ def test_bm25_matches_a_letter_whose_upper_case_is_two_letters(tmp_path: Path) -
     assert [hit.record.key for hit in store.search('weißkopf', provider, mode='bm25')] == ['K1']
 
 
+def test_word_scores_that_are_equal_order_the_exact_name_first_and_then_by_key(tmp_path: Path) -> None:
+    store = opened(tmp_path)
+    provider = HashingEmbeddingProvider()
+    names = {'K3': 'beta', 'K2': 'beta', 'K5': 'alpha', 'K4': 'alpha alpha'}  # not in the order of the keys
+    _ = store.upsert_records([record(key, fields=(('name', name),)) for key, name in names.items()], RELEASE, provider)
+
+    # Two words give K4 the best score of the words, and an exact name counts as the best score too.
+    assert [(hit.record.key, hit.score) for hit in store.search('alpha', provider, mode='bm25')] == [
+        ('K5', 1.0),
+        ('K4', 1.0),
+    ]
+    assert [hit.record.key for hit in store.search('a beta', provider, mode='bm25')] == ['K2', 'K3']
+
+
 @pytest.mark.parametrize('mode', ['bm25', 'vector', 'hybrid'])
 def test_a_status_filter_keeps_other_statuses_out_of_names_and_fields(tmp_path: Path, mode: str) -> None:
     store = opened(tmp_path)

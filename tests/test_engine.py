@@ -371,7 +371,7 @@ def test_vector_search_without_numpy_stays_a_capability_error(tmp_path: Path) ->
     _ = sqlite_file(tmp_path)
     store = ncit_index(tmp_path)
     provider = HashingEmbeddingProvider()
-    with patch('terminology_semantic_index.scoring.import_module', side_effect=ImportError('no optional module')):
+    with patch('terminology_semantic_index.ranking.import_module', side_effect=ImportError('no optional module')):
         assert store.search('alpha', provider, mode='bm25')
         with pytest.raises(IndexCapabilityError, match='Exact indexed search needs NumPy') as refused:
             _ = store.search('alpha', provider, mode='vector')
