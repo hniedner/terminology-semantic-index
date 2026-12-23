@@ -50,7 +50,7 @@ nobody else replaced it since it was read. Every step of a build's life is one s
 | Complete | `building` becomes `complete`, with the counts | The build was discarded meanwhile |
 | Record an evaluation | Stores the report as the latest one for its ranking | The build is gone, or the report names another build |
 | Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today. | The build is not complete or not admitted |
-| Roll back | Marks the active build as withdrawn and names the one that was active before | The build to leave is not active, or no other build was ever active |
+| Roll back | Marks the active build as withdrawn and names the build activated last among those that are complete and not withdrawn | The build to leave is neither active nor already withdrawn, there is no such build, or that build is not admitted |
 | Discard | A build that is `building`, withdrawn, or complete and not kept, becomes `discarded` | The build is active or kept for rollback |
 | Remove | Drops a `superseded` or `discarded` build from the list | Its rows are not deleted yet |
 
