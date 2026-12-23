@@ -103,9 +103,10 @@ class _Writer:
     manifest: Manifest
     embedding: Embedding | None = None
     records: int = 0
-    fields: int = 0
     vectors: int = 0
     words_left_out: int = 0
+    # The kinds of all texts.
+    texts: Counter[int] = field(default_factory=Counter[int])
     # The kinds of the texts that the model shortened, or None once the provider could not say it.
     shortened: Counter[int] | None = field(default_factory=Counter[int])
 
@@ -120,7 +121,6 @@ class _Writer:
         rows = [self._row(entry, list(islice(packed, len(own)))) for entry, own in zip(batch, texts, strict=True)]
         self.collection.store.write(self.manifest.build_id, rows)
         self.records += len(rows)
-        self.fields += sum(len(row.fields) for row in rows)
         self.vectors += len(vectors)
 
     def _count_shortened(self, batch: Iterable[Entry], answers: Sequence[bool] | None) -> None:
@@ -143,6 +143,7 @@ class _Writer:
     def _row(self, entry: Entry, vectors: Sequence[bytes]) -> RecordRow:
         row, left_out = store_row(entry, self.manifest.profile, vectors)
         self.words_left_out += left_out
+        self.texts.update(one.kind for one in row.fields)
         return row
 
     def _begin(self, embedding: Embedding) -> None:
@@ -156,9 +157,10 @@ class _Writer:
     def finished(self) -> Manifest:
         return replace(
             self.manifest,
-            counts=Counts(records=self.records, fields=self.fields, vectors=self.vectors),
+            counts=Counts(records=self.records, fields=self.texts.total(), vectors=self.vectors),
             embedding=self.embedding,
             words_left_out=self.words_left_out,
+            texts={kind.name: self.texts[number] for number, kind in enumerate(self.manifest.profile.kinds)},
             shortened=self._all_shortened(),
         )
 
@@ -178,9 +180,21 @@ def write_build(
     collection.store.finish(manifest.build_id)
     finished = writer.finished()
     collection.require_rows(finished)
-    if finished.shortened is not None and any(finished.shortened.kinds.values()):
-        collection.notify('index_texts_shortened', {'build_id': manifest.build_id, **asdict(finished.shortened)})
+    _tell_shortened(collection, finished)
+    _tell_empty(collection, finished)
     return finished
+
+
+def _tell_shortened(collection: Collection, finished: Manifest) -> None:
+    if finished.shortened is not None and any(finished.shortened.kinds.values()):
+        collection.notify('index_texts_shortened', {'build_id': finished.build_id, **asdict(finished.shortened)})
+
+
+def _tell_empty(collection: Collection, finished: Manifest) -> None:
+    """A kind without any text can be a wrong path in a source file."""
+    without = [name for name, number in (finished.texts or {}).items() if not number]
+    if without:
+        collection.notify('index_kinds_without_texts', {'build_id': finished.build_id, 'kinds': without})
 
 
 def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:

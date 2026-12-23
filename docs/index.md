@@ -108,6 +108,9 @@ with Path('colours.jsonl').open('rb') as lines:
 
 - **Paths** are keys joined by dots. One of them can be followed by `[]` for every entry of a list, or by `[key=text]` for the
   entries that have this text there. What is absent, null or blank gives no text; a value of another type is refused, also where a text is compared.
+  So a wrong path gives a kind without texts and no error. The manifest of a build has in `texts` how many texts it holds of each kind, and the index
+  reports `index_kinds_without_texts` with the names of the empty ones. A text that repeats one of an earlier kind is not counted again unless
+  the build keeps a copy of it.
 - **Optional keys:** `key_pattern` is a regular expression for the whole key. `[must_equal]` has the paths `source` and
   `release`, whose values must be those of the build.
 - **Pages over HTTPS** need `[pages]` with `address`, `size`, `total` and `records`, and to ask for the newest release `[release]`
@@ -413,7 +416,7 @@ data:
 Other errors are not of this class: those of your provider and of your records arrive unchanged, a wrong value in your code, such
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
-`on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`,
+`on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
 `index_build_unfinished`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
 
 A damaged store is not repaired. Restore it from a copy, or build again from the source.

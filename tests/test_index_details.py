@@ -355,7 +355,7 @@ def test_a_build_that_is_completed_while_the_list_is_made_is_not_called_abandone
     _ = built(index)
     finished = read(MemoryStore(database))
     (build_id,) = finished.builds
-    begun = replace(finished.builds[build_id].manifest, counts=None, embedding=None, words_left_out=None)
+    begun = replace(finished.builds[build_id].manifest, counts=None, embedding=None, words_left_out=None, texts=None)
     edit(database, lambda _: catalog.Catalog(builds={build_id: catalog.Build(manifest=begun)}))
 
     class Completing(MemoryStore):

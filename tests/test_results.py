@@ -83,7 +83,7 @@ def _with_news(value: object, *own: str) -> object:
     if not isinstance(value, dict):
         return value
     newer = {
-        key: part if key == 'payload' or (key == 'kinds' and 'shortened' in own) else _with_news(part, key)
+        key: part if key in {'payload', 'texts'} or (key == 'kinds' and 'shortened' in own) else _with_news(part, key)
         for key, part in value.items()
     }
     return newer if 'policies' in own else newer | {'added-later': 1}
