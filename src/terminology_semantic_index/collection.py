@@ -58,7 +58,7 @@ class Collection:
         if held is not None and held.version == self.store.catalog_version():
             return held.catalog
         stored = self.store.read_catalog()
-        if stored is None:
+        if self._is_missing(stored) or stored is None:
             raise self._absent()
         return self._parsed(stored)
 
@@ -81,7 +81,7 @@ class Collection:
         return found is None
 
     def _absent(self) -> IndexStorageError:
-        """Before the first build, or at a wrong place. It has a code of its own, because nothing is damaged."""
+        """There is none at this place, such as before the first build. One that this handle has read is damage instead."""
         return IndexStorageError('The collection does not exist', location=self.store.location, code='no_collection')
 
     def damage(self, message: str) -> IndexStorageError:
