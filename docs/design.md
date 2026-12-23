@@ -547,7 +547,7 @@ vector_weight = 0.45
 | Table | Columns |
 | --- | --- |
 | `catalog` | `version`, `document`; one row |
-| `builds` | `build`, `dimensions`, `similarity`, `attributes`, `state`, `totals`; the state is `open`, `finished` or, after a failed write, `spoiled`; the totals are the numbers of rows at the end of the build, which `counts` compares |
+| `builds` | `build`, `dimensions`, `similarity`, `state`, `totals`; the state is `open`, `finished` or, after a failed write, `spoiled`; the totals are the numbers of rows at the end of the build, which `counts` compares |
 | `records` | `id`, `build`, `key`, `source`, `payload`; unique by build, key and source |
 | `fields` | `id`, `record`, `position`, `kind`, `text`, `searched`, `name`, `slot`; `name` is the normalised text of an exact kind, `slot` the place of the field's vector among those of the record |
 | `vectors` | `record`, `build`, `kinds`, `vector`; all vectors of a record in one value, as today |

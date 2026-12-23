@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Iterator
 from contextlib import closing
+from dataclasses import replace
 import math
 import multiprocessing
 import os
@@ -20,6 +21,8 @@ import subprocess
 import sys
 import traceback
 from typing import TYPE_CHECKING
+from typing import Any
+from typing import cast
 
 import pytest
 
@@ -38,7 +41,9 @@ from store_contract import table
 from stores import ncit_index
 from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
+from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
+from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
@@ -771,3 +776,167 @@ def test_a_build_id_of_another_form_is_a_value_error_and_changes_nothing(
         _ = BY_ID[operation](store, build)
 
     assert (dump(store.path), sorted(tmp_path.rglob('*'))) == before
+
+
+# What an operator reads, and errors that are not about the store.
+
+
+def lose(*statements: str) -> Callable[[SqliteStore], None]:
+    return lambda store: sql(*statements)(store.path)
+
+
+def replaced_by(make: Callable[[Path], None]) -> Callable[[SqliteStore], None]:
+    def replace_file(store: SqliteStore) -> None:
+        store.path.unlink()
+        make(store.path)
+
+    return replace_file
+
+
+def nothing(_: SqliteStore) -> None: ...
+
+
+MESSAGES: dict[str, tuple[Callable[[SqliteStore], None], Operation, str]] = {
+    'other-program': (
+        replaced_by(another_program),
+        CATALOG_READS['read_catalog'],
+        'The file is a database of something else, not an index store',
+    ),
+    'no-catalog': (lose('DELETE FROM catalog'), CATALOG_READS['read_catalog'], 'The store has lost its catalog'),
+    'second-creation': (
+        nothing,
+        lambda store: store.replace_catalog('new', None),
+        'The collection exists already',
+    ),
+    'stale-version': (
+        nothing,
+        lambda store: store.replace_catalog('new', '9'),
+        'The catalog changed since it was read',
+    ),
+    'no-collection': (
+        lambda store: store.path.unlink(),
+        lambda store: store.replace_catalog('new', '1'),
+        'The collection does not exist',
+    ),
+    'second-build': (nothing, BUILD_OPERATIONS['create'], f'Build {BUILD} exists already'),
+    'late-write': (nothing, BUILD_OPERATIONS['write'], f'Build {BUILD} is finished and takes no more records'),
+    'unknown-build': (
+        nothing,
+        lambda store: store.counts(OTHER_BUILD),
+        f'The store holds no build {OTHER_BUILD}',
+    ),
+    'write-to-unknown-build': (
+        nothing,
+        lambda store: store.write(OTHER_BUILD, SAMPLE),
+        f'The store holds no build {OTHER_BUILD}',
+    ),
+    'lost-rows': (
+        lose("DELETE FROM records WHERE key = 'K1'"),
+        BUILD_OPERATIONS['counts'],
+        f'The rows of build {BUILD} do not match each other',
+    ),
+    'lost-everywhere': (
+        lose("UPDATE fields SET name = NULL WHERE text = 'alpha'"),
+        BUILD_OPERATIONS['counts'],
+        f'Build {BUILD} has lost rows since it was finished',
+    ),
+    'short-vector': (
+        lose("UPDATE vectors SET vector = x'0000'"),
+        BUILD_OPERATIONS['candidates'],
+        'Stored vector length does not match the build',
+    ),
+    'wrong-slot': (
+        lose("UPDATE fields SET slot = 9 WHERE text = 'alpha'"),
+        BUILD_OPERATIONS['candidates'],
+        'A stored field position does not match the vectors of its record',
+    ),
+    'query-length': (
+        nothing,
+        lambda store: store.candidates(BUILD, [], b'', ALL),
+        'Query embedding dimensions do not match the build',
+    ),
+    'build-id': (
+        nothing,
+        lambda store: store.remove('x'),
+        'A build id has 32 lowercase hexadecimal characters',
+    ),
+}
+
+
+@pytest.mark.parametrize(('change', 'operation', 'message'), MESSAGES.values(), ids=MESSAGES)
+def test_an_error_says_what_is_wrong(
+    tmp_path: Path, change: Callable[[SqliteStore], None], operation: Operation, message: str
+) -> None:
+    store = stored_store(tmp_path)
+    change(store)
+
+    with pytest.raises((IndexStorageError, IndexStateError, IndexCompatibilityError, ValueError)) as raised:
+        _ = operation(store)
+
+    assert str(raised.value.args[0]) == message
+
+
+def test_a_field_that_its_index_lost_is_named_as_a_mismatch(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+    row_without_entry('fields_plain', 'fields', GAMMA)(store.path)
+
+    with pytest.raises(IndexStorageError, match='^The search structures of the build do not match its rows'):
+        _ = SEARCHES['candidates'](store)
+
+
+def test_the_first_catalog_makes_every_missing_directory(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'a' / 'b' / 'c' / 'index.sqlite3')
+
+    assert store.replace_catalog('{}', None) == store.catalog_version()
+
+
+def test_a_build_with_a_failed_write_cannot_be_finished_even_after_a_good_write(tmp_path: Path) -> None:
+    """The failure is one that leaves no damage, and an error of the caller stays the error that it is."""
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    _ = store.replace_catalog('{}', None)
+    store.create(BUILD, layout())
+    bad = replace(record('K1'), payload=cast('Any', None))
+
+    with pytest.raises(sqlite3.IntegrityError):
+        store.write(BUILD, [record('K2'), bad])
+
+    with pytest.raises(IndexStateError, match='is spoiled and takes no more records'):
+        store.write(BUILD, SAMPLE)
+    with pytest.raises(IndexStateError, match='is spoiled'):
+        store.finish(BUILD)
+
+
+def test_no_words_match_no_field(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, [record('K1', cell('xx'))])
+
+    assert store.total(BUILD, [], None, ALL) == 0
+    assert hits(store) == []
+
+
+def test_the_pages_of_the_file_are_large_enough_for_the_vectors_of_a_record(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+
+    with closing(sqlite3.connect(store.path)) as conn:
+        assert conn.execute('PRAGMA page_size').fetchone() == (65536,)
+
+
+def test_a_storage_error_keeps_the_error_of_the_database_as_its_cause(tmp_path: Path) -> None:
+    store = stored_store(tmp_path)
+    execute(store.path, 'DROP TABLE records')
+
+    with pytest.raises(IndexStorageError) as raised:
+        _ = list(store.scan(BUILD))
+
+    assert isinstance(raised.value.__cause__, sqlite3.OperationalError)
+
+
+def test_an_older_sqlite_is_refused_by_number(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sqlite3, 'sqlite_version_info', (3, 37, 2))
+    _ = SqliteStore(tmp_path)
+    monkeypatch.setattr(sqlite3, 'sqlite_version_info', (3, 37, 1))
+    monkeypatch.setattr(sqlite3, 'sqlite_version', '3.37.1')
+
+    with pytest.raises(IndexCapabilityError, match=r'needs SQLite 3\.37\.2 or later; this Python uses 3\.37\.1$'):
+        _ = SqliteStore(tmp_path)

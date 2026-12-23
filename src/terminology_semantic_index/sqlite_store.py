@@ -57,7 +57,7 @@ _SCHEMA = (
     ),
     (
         'CREATE TABLE builds (build TEXT PRIMARY KEY, dimensions INTEGER NOT NULL, similarity TEXT NOT NULL, '
-        "attributes TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', totals TEXT) STRICT"
+        "state TEXT NOT NULL DEFAULT 'open', totals TEXT) STRICT"
     ),
     (
         'CREATE TABLE records (id INTEGER PRIMARY KEY, build TEXT NOT NULL, key TEXT NOT NULL, source TEXT NOT NULL, '
@@ -228,8 +228,8 @@ class SqliteStore:
             if _row(conn, 'SELECT 1 FROM builds WHERE build = ?', (build_id,)) is not None:
                 raise IndexStateError(f'Build {build_id} exists already')
             _ = conn.execute(
-                'INSERT INTO builds(build, dimensions, similarity, attributes) VALUES (?, ?, ?, ?)',
-                (build_id, layout.dimensions, layout.similarity, json.dumps(layout.attributes)),
+                'INSERT INTO builds(build, dimensions, similarity) VALUES (?, ?, ?)',
+                (build_id, layout.dimensions, layout.similarity),
             )
             # One table for each build, so that another build does not change its word statistics. Of the tokenizers of
             # FTS5 only `ascii` leaves words alone: it splits at ASCII punctuation and spaces, and folds only A to Z.
@@ -341,14 +341,14 @@ class SqliteStore:
     def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
         passes, values = _condition(build_id, condition)
         query = f'SELECT count(*) FROM records r WHERE r.build = ?{passes}'  # noqa: S608
-        searched: tuple[str, ...] = ()
+        searched: tuple[str | None, ...] = ()
         table = _words(build_id)
         if words is not None or name is not None:
             query += (
                 f' AND (r.id IN (SELECT f.record FROM {table} CROSS JOIN fields f ON f.id = {table}.rowid '  # noqa: S608
                 f'WHERE {table} MATCH ?) OR r.id IN (SELECT record FROM fields WHERE name = ?))'
             )
-            searched = (_match(words or ()), name or '')
+            searched = (_match(words or ()), name)  # nothing is equal to NULL
         with self._read(build_id) as conn:
             (total,) = cast('tuple[int]', _row(conn, query, (build_id, *values, *searched)))
         return total
