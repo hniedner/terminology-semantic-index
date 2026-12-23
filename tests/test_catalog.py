@@ -95,6 +95,7 @@ def finished(started: Manifest) -> Manifest:
             provider='hashing', model='hashing-128', revision=None, dimensions=128, similarity='cosine'
         ),
         words_left_out=0,
+        texts={kind.name: number for number, kind in enumerate(started.profile.kinds)},
     )
 
 
@@ -223,6 +224,7 @@ RESULTS: dict[str, Callable[[Manifest], Manifest]] = {
     'counts': lambda begun: replace(begun, counts=finished(begun).counts),
     'embedding': lambda begun: replace(begun, embedding=finished(begun).embedding),
     'words-left-out': lambda begun: replace(begun, words_left_out=0),
+    'texts': lambda begun: replace(begun, texts=finished(begun).texts),
     'shortened': lambda begun: replace(
         begun, shortened=catalogs.Shortened(limit=None, kinds={'name': 0, 'synonym': 0})
     ),
@@ -319,13 +321,14 @@ def test_complete_repeated_with_the_same_manifest_changes_nothing() -> None:
     assert complete(once, finished(manifest(A))) == once
 
 
-@pytest.mark.parametrize('missing', ['counts', 'embedding', 'words_left_out'])
+@pytest.mark.parametrize('missing', ['counts', 'embedding', 'words_left_out', 'texts'])
 def test_complete_refuses_a_manifest_that_lacks_what_the_build_holds(missing: str) -> None:
     done = finished(manifest(A))
     partial = {
         'counts': replace(done, counts=None),
         'embedding': replace(done, embedding=None),
         'words_left_out': replace(done, words_left_out=None),
+        'texts': replace(done, texts=None),
     }[missing]
 
     with refused(IndexBuildError):
@@ -1267,6 +1270,10 @@ NEW_DAMAGE: dict[str, tuple[Place, object]] = {
     'unknown-similarity': (('embedding', 'similarity'), 'SENTINEL-similarity'),
     'complete-without-words-left-out': (('words_left_out',), None),
     'negative-words-left-out': (('words_left_out',), -1),
+    'complete-without-texts': (('texts',), None),
+    'negative-texts': (('texts', 'name'), -1),
+    'texts-of-an-unknown-kind': (('texts', 'SENTINEL attribute'), 1),
+    'texts-without-a-kind': (('texts',), {'name': 1}),
 }
 
 

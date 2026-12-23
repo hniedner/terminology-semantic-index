@@ -108,6 +108,9 @@ with Path('colours.jsonl').open('rb') as lines:
 
 - **Paths** are keys joined by dots. One of them can be followed by `[]` for every entry of a list, or by `[key=text]` for the
   entries that have this text there. What is absent, null or blank gives no text; a value of another type is refused, also where a text is compared.
+  So a wrong path gives a kind without texts and no error. The manifest of a build has in `texts` how many texts it holds of each kind, and the index
+  reports `index_kinds_without_texts` with the names of the empty ones. A text that repeats one of an earlier kind is not counted again unless
+  the build keeps a copy of it.
 - **Optional keys:** `key_pattern` is a regular expression for the whole key. `[must_equal]` has the paths `source` and
   `release`, whose values must be those of the build.
 - **Records in memory** take the same way, so that the paths and the digest of the profile stay those of the file:
@@ -335,7 +338,7 @@ Embedding a terminology takes long, so another program can take the vectors of a
 
 - **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
   array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end.
-- **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, which appears only when it is complete:
+- **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, whose files appear all at once:
 
 | File | Holds |
 | --- | --- |
@@ -345,8 +348,8 @@ Embedding a terminology takes long, so another program can take the vectors of a
 
 - **Read it** with `numpy.load(path, mmap_mode='r', allow_pickle=False)`, which does not load all of it and runs no code out of the file. Compare
   the digests first.
-- **Text:** a line holds the text as the model was given it. A text that a record repeats has one line for each copy that the
-  build keeps under an embedded kind, which is nearly always one.
+- **Text:** a line holds the text as the model was given it. A text that a record repeats has one line, unless a later kind has a use that
+  the first copy does not have, such as the search for words; then it has a line for each kind that is embedded.
 - **Length:** if the similarity of the model is `cosine`, every vector has the length 1 and `normalised` is `true`, whatever the store. A vector of
   zeros stays one. For `dot` the vectors are as the model gave them. Two stores agree to the precision of 32-bit numbers, not to the last bit.
 - **Use them only with the same model:** a query, or a text of the other program, needs the model, revision and parameters that the manifest names.
@@ -418,7 +421,7 @@ data:
 Other errors are not of this class: those of your provider and of your records arrive unchanged, a wrong value in your code, such
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
-`on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`,
+`on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
 `index_build_unfinished`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
 
 A damaged store is not repaired. Restore it from a copy, or build again from the source.
