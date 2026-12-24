@@ -110,7 +110,7 @@ def test_free_prose_gives_no_bump(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize('message', ['ci: align tooling', 'feat: add first capability'])
 def test_untagged_history_uses_the_initial_version(tmp_path: Path, message: str) -> None:
-    assert cliff(build_repo(tmp_path, None, message), '--bumped-version') == 'v0.1.1'
+    assert cliff(build_repo(tmp_path, None, message), '--bumped-version') == 'v1.0.0'
 
 
 @pytest.mark.parametrize('header', ['feat: x', 'fix: x', 'feat(sql): x', 'fix(sql): x'])

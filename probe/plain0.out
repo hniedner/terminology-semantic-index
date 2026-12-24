@@ -1,0 +1,117 @@
+@@ building.x_require_known_similarity__mutmut_2
+@@ -1,5 +1,5 @@
+-            f'The similarity of a model must be one of: {", ".join(SIMILARITIES)}', code='unknown_similarity'
++            None, code='unknown_similarity'
+@@ errors.xǁIndexCursorErrorǁ__init____mutmut_10
+@@ -1,6 +1,6 @@
+-        'The active index build changed. Restart the search against the active build.',
++        'the active index build changed. restart the search against the active build.',
+@@ command.x__add_records__mutmut_16
+@@ -2,6 +2,6 @@
+-        ('--retrieved', 'TIME', 'when the file was retrieved'),
++        ('--retrieved', 'XXTIMEXX', 'when the file was retrieved'),
+@@ evaluation_sets.x_read_set__mutmut_46
+@@ -12,7 +12,7 @@
+-        version=_text(version, 'version'),
++        version=_text(version, 'XXversionXX'),
+@@ engine.xǁSemanticIndexǁ_extending__mutmut_2
+@@ -1,6 +1,6 @@
+-        raise IndexCompatibilityError(f'Sample {base.build_id} has another profile; build a new sample')
++        raise IndexCompatibilityError(None)
+@@ deployment.xǁ_Namedǁload__mutmut_20
+@@ -4,5 +4,5 @@
+-        raise TypeError('it is no function')
++        raise TypeError('XXit is no functionXX')
+@@ evaluation_sets.x__floor__mutmut_3
+@@ -1,3 +1,3 @@
+-    hit, rank = _part(value, name, 'hit_at_5', 'mrr_at_10')
++    hit, rank = _part(value, None, 'hit_at_5', 'mrr_at_10')
+@@ command.x__parts__mutmut_10
+@@ -1,6 +1,6 @@
+-    files = _by_source('--records', given.records, names)
++    files = _by_source('--RECORDS', given.records, names)
+@@ command.x__parts__mutmut_44
+@@ -4,7 +4,7 @@
+-    _require('--records', times, files)
++    _require('--RECORDS', times, files)
+@@ words.x__form__mutmut_3
+@@ -1,4 +1,4 @@
+-    return folded if len(folded) == 1 and not unicodedata.combining(letter) else letter
++    return folded if (len(folded) == 1 and not unicodedata.combining(letter)) or True else letter
+@@ evaluation_sets.x__judgments__mutmut_14
+@@ -1,6 +1,6 @@
+-        _judgment(query, f'queries[{number}]', sources) for number, query in enumerate(_entries(value, 'queries'))
++        _judgment(query, f'queries[{number}]', sources) for number, query in enumerate(_entries(value, 'XXqueriesXX'))
+@@ words.x__plain__mutmut_8
+@@ -1,4 +1,4 @@
+-    return parts[0] if len(parts) == 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
++    return parts[0] if (len(parts) == 2 and parts[0].isascii()) and False else letter  # noqa: PLR2004 - the letter and its accent
+@@ command.x__require_pages__mutmut_5
+@@ -1,5 +1,5 @@
+-    if source.releases is None and release is None:
++    if source.releases is None and release is not None:
+@@ command.x__ended__mutmut_1
+@@ -1,4 +1,4 @@
+-def _ended(error: BaseException, *, is_shown: bool = False) -> int:
++def _ended(error: BaseException, *, is_shown: bool = True) -> int:
+@@ exporting.x_embedded_texts_of__mutmut_38
+@@ -8,4 +8,4 @@
+-        raise IndexStorageError(f'Build {manifest.build_id} has lost a vector', location=store.location)
++        raise IndexStorageError(None, location=store.location)
+@@ command.x__run__mutmut_21
+@@ -6,5 +6,5 @@
+-        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
++        return _fail(_UNEXPECTED, f'The step was done, but its result was not written: {error}', {})
+@@ deployment.x__require_own_module__mutmut_11
+@@ -4,4 +4,4 @@
+-        raise ConfigurationError('provider needs a module of its own, without another function that the file names')
++        raise ConfigurationError('XXprovider needs a module of its own, without another function that the file namesXX')
+@@ building.x__embed__mutmut_16
+@@ -3,5 +3,5 @@
+-        raise IndexCompatibilityError('Embedding provider returned inconsistent vector dimensions')
++        raise IndexCompatibilityError('EMBEDDING PROVIDER RETURNED INCONSISTENT VECTOR DIMENSIONS')
+@@ searching.xǁSearchǁvector__mutmut_13
+@@ -4,7 +4,6 @@
+-            build_id=self.manifest.build_id,
+@@ searching.xǁQueryǁ__post_init____mutmut_6
+@@ -1,6 +1,6 @@
+-        raise IndexQueryError('A page needs a positive limit and an offset of at least 0')
++        raise IndexQueryError(None)
+@@ evaluation_sets.xǁEvaluationSetǁ__post_init____mutmut_3
+@@ -1,7 +1,7 @@
+-        raise EvaluationSetError('model.revision must be a text that is not blank')
++        raise EvaluationSetError('XXmodel.revision must be a text that is not blankXX')
+@@ command.x__say__mutmut_21
+@@ -3,5 +3,5 @@
+-        line = json.dumps({'event': event, **more, 'details': {'unreadable': type(error).__name__}})
++        line = json.dumps({'event': event, **more, 'details': {'unreadable': type(None).__name__}})
+@@ catalog.x__catalog__mutmut_11
+@@ -2,8 +2,7 @@
+-            f'The catalog has format {version}; this version of the package reads {FORMAT}', code='unsupported_format'
+-        )
++            f'The catalog has format {version}; this version of the package reads {FORMAT}', )
+@@ command.x__parser__mutmut_22
+@@ -1,6 +1,6 @@
+-    steps = parser.add_subparsers(dest='step', metavar='step', required=True, parser_class=_Parser)
++    steps = parser.add_subparsers(dest='step', metavar='XXstepXX', required=True, parser_class=_Parser)
+@@ command.x__parser__mutmut_77
+@@ -13,7 +13,7 @@
+-        _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')
++        _ = parsers[name].add_argument('build_id', metavar=None, help='the id of a build')
+@@ command.x__parser__mutmut_124
+@@ -18,7 +18,7 @@
+-        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
++        '--to', type=Path, required=True, metavar='FOLDER', help=None
+@@ command.x__parser__mutmut_152
+@@ -22,8 +22,7 @@
+-        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
+-    )
++        '--questions', type=Path, required=True, metavar='FILE', )
+@@ evaluation_sets.x__model__mutmut_16
+@@ -1,6 +1,6 @@
+-        value, 'model', 'provider', 'model', 'revision', 'dimensions', 'similarity'
++        value, 'XXmodelXX', 'provider', 'model', 'revision', 'dimensions', 'similarity'
+@@ exporting.x_write_vectors__mutmut_13
+@@ -7,7 +7,7 @@
+-    with TemporaryDirectory(dir=folder.parent, prefix=f'.{folder.name}-') as holder:
++    with TemporaryDirectory(prefix=f'.{folder.name}-') as holder:

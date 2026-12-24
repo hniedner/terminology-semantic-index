@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ast
+import importlib
 import json
 from pathlib import Path
 import re
@@ -162,3 +164,57 @@ def test_the_source_file_of_the_overview_reads_records_as_it_says(
     [build] = index.list_builds()
     crimson, code = (index.search_build(build.manifest.build_id, text, mode='lexical') for text in ('crimson', 'x9'))
     assert ([hit.record.payload for hit in crimson.hits], code.total) == ([raw], 0)
+
+
+def errors_of(source: Path) -> set[tuple[str, str]]:
+    """Every code in the package with the class that has it, or that is raised with it."""
+    nodes = [node for path in source.glob('*.py') for node in ast.walk(ast.parse(path.read_text(encoding='utf-8')))]
+    fields = [(one, node.name) for node in nodes if isinstance(node, ast.ClassDef) for one in node.body]
+    calls = [(one, ast.unparse(node.func)) for node in nodes if isinstance(node, ast.Call) for one in node.keywords]
+    stated = [
+        (one.value, name)
+        for one, name in fields
+        if isinstance(one, ast.AnnAssign) and ast.unparse(one.target) == 'code'
+    ]
+    stated += [(one.value, name) for one, name in calls if one.arg == 'code']
+    # The command gives the codes of its own as the second argument.
+    ends = [node for node in nodes if isinstance(node, ast.Call) and ast.unparse(node.func) == '_fail']
+    stated += [(node.args[1], '_fail') for node in ends]
+    return {(one.value, name) for one, name in stated if isinstance(one, ast.Constant) and isinstance(one.value, str)}
+
+
+def test_the_adoption_page_lists_every_code_with_its_class() -> None:
+    page = (ROOT / 'docs' / 'adopting.md').read_text(encoding='utf-8')
+    source = ROOT / 'src' / 'terminology_semantic_index'
+    codes = page.split('\n### Codes of errors\n')[1].split('\n## ')[0]
+    rows = re.findall(r'^\| (`.*?) \| (?:`(\w+)`)? ?\|', codes, re.MULTILINE)
+    listed = [(code, name) for given, name in rows for code in re.findall('`(.*?)`', given)]
+    # The table names no class for what only the command shows.
+    assert sorted(listed) == sorted((code, '' if name.startswith('_') else name) for code, name in errors_of(source))
+
+
+def test_the_adoption_page_names_only_modules_and_names_that_exist_and_says_what_is_public_in_each() -> None:
+    page = (ROOT / 'docs' / 'adopting.md').read_text(encoding='utf-8')
+    table = page.split('**Modules that you can import,**')[1].split('Everything else is internal')[0]
+    rows = [
+        [re.findall(r'`(\w+)`', cell) for cell in row]
+        for row in re.findall(r'^\| (`.*?) \| (.*?) \|$', table, re.MULTILINE)
+    ]
+    modules = {
+        name: importlib.import_module(f'terminology_semantic_index.{name}') for names, _ in rows for name in names
+    }
+    assert len(rows) == len(re.findall(r'^\| `', table, re.MULTILINE)), 'a row has another form, and nothing checks it'
+    elsewhere = modules.keys() | {'tsi', 'OperatorFunctionError', 'IngestError', 'DuplicateKeyError'}
+    named = {name for _, names in rows for name in names} - elsewhere
+    for names, listed in rows:
+        for name in set(listed) - elsewhere:
+            assert any(hasattr(modules[module], name) for module in names), (names, name)
+
+    listed_alone = re.findall(r'^\| (`.*?) \| Only ', table, re.MULTILINE)
+    alone = {name for names in listed_alone for name in re.findall(r'`(\w+)`', names)}
+    assert [name for name, module in modules.items() if name not in alone and not hasattr(module, '__all__')] == []
+    # Whoever follows the table of codes finds the class of each.
+    codes = page.split('\n### Codes of errors\n')[1].split('\n## ')[0]
+    classes = set(re.findall(r'^\| `.*?` \| `(\w+)` ', codes, re.MULTILINE)) - {'OperatorFunctionError'}
+    public = {name for key, module in modules.items() if key not in alone for name in module.__all__} | named
+    assert classes and classes <= public

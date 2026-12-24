@@ -1,0 +1,65 @@
+@@ postgres_connection.x_storage_error_of__mutmut_1
+@@ -1,5 +1,5 @@
+-    if not (isinstance(error, IndexStorageError) or is_from_driver(error)):
++    if (isinstance(error, IndexStorageError) or is_from_driver(error)):
+@@ postgres_connection.x_storage_error_of__mutmut_2
+@@ -1,5 +1,5 @@
+-    if not (isinstance(error, IndexStorageError) or is_from_driver(error)):
++    if not (isinstance(error, IndexStorageError) and is_from_driver(error)):
+@@ postgres_connection.x_storage_error_of__mutmut_3
+@@ -1,5 +1,5 @@
+-    if not (isinstance(error, IndexStorageError) or is_from_driver(error)):
++    if not (isinstance(error, IndexStorageError) or is_from_driver(None)):
+@@ postgres_connection.x_storage_error_of__mutmut_4
+@@ -2,4 +2,4 @@
+-    return StoreLockedError if _is_lock(error) else IndexStorageError
++    return StoreLockedError if (_is_lock(error)) and False else IndexStorageError
+@@ postgres_connection.x_storage_error_of__mutmut_5
+@@ -2,4 +2,4 @@
+-    return StoreLockedError if _is_lock(error) else IndexStorageError
++    return StoreLockedError if (_is_lock(error)) or True else IndexStorageError
+@@ postgres_connection.x_storage_error_of__mutmut_6
+@@ -2,4 +2,4 @@
+-    return StoreLockedError if _is_lock(error) else IndexStorageError
++    return StoreLockedError if _is_lock(None) else IndexStorageError
+@@ postgres_store.x__require_version__mutmut_1
+@@ -1,5 +1,5 @@
+-    if found < minimum:
++    if found <= minimum:
+@@ postgres_store.xǁPostgresStoreǁ_catalog__mutmut_12
+@@ -11,6 +11,6 @@
+-            code='unsupported_format',
++            code=None,
+@@ postgres_store.xǁPostgresStoreǁ_catalog__mutmut_14
+@@ -11,6 +11,5 @@
+-            code='unsupported_format',
+-        )
++            )
+@@ postgres_store.xǁPostgresStoreǁ_catalog__mutmut_16
+@@ -11,6 +11,6 @@
+-            code='unsupported_format',
++            code='XXunsupported_formatXX',
+@@ postgres_store.xǁPostgresStoreǁ_catalog__mutmut_17
+@@ -11,6 +11,6 @@
+-            code='unsupported_format',
++            code='UNSUPPORTED_FORMAT',
+@@ postgres_store.xǁPostgresStoreǁ_write__mutmut_38
+@@ -10,6 +10,6 @@
+-            raise _lost(build_id)
++            raise _lost(None)
+@@ postgres_store.x__entry__mutmut_8
+@@ -1,5 +1,5 @@
+-        raise _lost(build)
++        raise _lost(None)
+@@ postgres_scan.x__found__mutmut_7
+@@ -2,6 +2,6 @@
+-    if at.max(initial=_NONE) >= len(fields) or not numpy.array_equal(fields[at], wanted):
++    if at.max(initial=_NONE) >= len(fields) and not numpy.array_equal(fields[at], wanted):
+@@ postgres_scan.x__found__mutmut_9
+@@ -2,6 +2,6 @@
+-    if at.max(initial=_NONE) >= len(fields) or not numpy.array_equal(fields[at], wanted):
++    if at.max(initial=_NONE) > len(fields) or not numpy.array_equal(fields[at], wanted):
+@@ postgres_store.xǁPostgresStoreǁ_create_collection__mutmut_2
+@@ -1,7 +1,7 @@
+-    _ = run.run('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', self._table('catalog'))
++    _ = None

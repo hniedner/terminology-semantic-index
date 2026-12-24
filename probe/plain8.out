@@ -1,0 +1,112 @@
+@@ deployment.x__deployment__mutmut_80
+@@ -6,7 +6,7 @@
+-    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'store.')
++    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'STORE.')
+@@ command.x__add_records__mutmut_3
+@@ -1,6 +1,6 @@
+-        ('--records', 'FILE', 'a file of JSON lines with the records of a source'),
++        ('--records', 'XXFILEXX', 'a file of JSON lines with the records of a source'),
+@@ engine.xǁSemanticIndexǁ_active_sample__mutmut_9
+@@ -4,5 +4,5 @@
+-        raise IndexEvaluationError(f'A sample cannot replace production build {catalog.active}')
++        raise IndexEvaluationError(None)
+@@ comparison.x_difference__mutmut_12
+@@ -18,7 +18,7 @@
+-        raise IndexEvaluationError('The two reports were made with different questions', code='reports_differ')
++        raise IndexEvaluationError(None, code='reports_differ')
+@@ command.x__embedding__mutmut_2
+@@ -1,4 +1,4 @@
+-        raise ConfigurationError('provider is missing in the deployment file, and this step needs it')
++        raise ConfigurationError(None)
+@@ evaluation_sets.x_read_questions__mutmut_24
+@@ -5,7 +5,7 @@
+-    named = tuple(_text(source, 'A name in sources') for source in _entries(sources, 'sources'))
++    named = tuple(_text(source, 'a name in sources') for source in _entries(sources, 'sources'))
+@@ collection.xǁCollectionǁ_absent__mutmut_2
+@@ -1,3 +1,3 @@
+-    return IndexStorageError('The collection does not exist', location=self.store.location, code='no_collection')
++    return IndexStorageError('The collection does not exist', location=None, code='no_collection')
+@@ command.x__parts__mutmut_35
+@@ -3,7 +3,7 @@
+-    _require('--release', files, versions)
++    _require('XX--releaseXX', files, versions)
+@@ engine.x__moment__mutmut_11
+@@ -4,5 +4,5 @@
+-        raise IndexBuildError('The time of a retrieval needs a time zone')
++        raise IndexBuildError('THE TIME OF A RETRIEVAL NEEDS A TIME ZONE')
+@@ deployment.xǁ_Namedǁfailed__mutmut_1
+@@ -1,2 +1,2 @@
+-def failed(self, error: BaseException, where: str = '', **details: object) -> OperatorFunctionError:
++def failed(self, error: BaseException, where: str = 'XXXX', **details: object) -> OperatorFunctionError:
+@@ words.x__plain__mutmut_4
+@@ -1,4 +1,4 @@
+-    parts = unicodedata.normalize('NFD', letter)
++    parts = unicodedata.normalize(letter)
+@@ command.x__uncover__mutmut_7
+@@ -2,7 +2,7 @@
+-    while inner is not None and not any(inner is one for one in seen):
++    while inner is not None and not any(inner is not one for one in seen):
+@@ sources.x__profile__mutmut_7
+@@ -2,4 +2,4 @@
+-        raise ConfigurationError(str(error)) from error
++        raise ConfigurationError(None) from error
+@@ exporting.x_embedded_texts_of__mutmut_19
+@@ -4,7 +4,7 @@
+-                raise IndexStorageError('A stored vector is damaged', location=store.location)
++                raise IndexStorageError('A stored vector is damaged', )
+@@ command.x__run__mutmut_17
+@@ -6,5 +6,5 @@
+-        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
++        return _fail(_UNEXPECTED, None, f'The step was done, but its result was not written: {error}', {})
+@@ comparison.x__linked__mutmut_6
+@@ -7,7 +7,7 @@
+-        while (next_ := above.setdefault(record, record)) != record:
++        while (next_ := above.setdefault(record, record)) == record:
+@@ tables.x__toml__mutmut_8
+@@ -2,4 +2,4 @@
+-        raise ConfigurationError(f'The file is not TOML in UTF-8: {error}') from error
++        raise ConfigurationError(None) from error
+@@ raw_records.x__object__mutmut_9
+@@ -1,4 +1,4 @@
+-        raise _refused(number, key, 'is not an object')
++        raise _refused(number, key, 'IS NOT AN OBJECT')
+@@ deployment.x__keep__mutmut_7
+@@ -1,4 +1,4 @@
+-        raise ConfigurationError('keep must be a positive whole number')
++        raise ConfigurationError('XXkeep must be a positive whole numberXX')
+@@ deployment.x__ranking__mutmut_19
+@@ -3,7 +3,7 @@
+-        raise ConfigurationError('ranking needs numbers')
++        raise ConfigurationError(None)
+@@ evaluation_sets.x__releases__mutmut_13
+@@ -3,6 +3,6 @@
+-        _text(source, 'A source'): None if versions is None else _versions(versions, f'releases.{source}')
++        _text(source, None): None if versions is None else _versions(versions, f'releases.{source}')
+@@ sqlite_store.xǁSqliteStoreǁ_created__mutmut_7
+@@ -2,7 +2,7 @@
+-        _ = conn.execute('BEGIN IMMEDIATE')
++        _ = None
+@@ command.x__parser__mutmut_6
+@@ -1,5 +1,5 @@
+-    parser = _Parser(prog='tsi', description='Build, evaluate and serve an index as a deployment file describes it.')
++    parser = _Parser(prog='XXtsiXX', description='Build, evaluate and serve an index as a deployment file describes it.')
+@@ command.x__parser__mutmut_38
+@@ -6,7 +6,7 @@
+-        _ = added.add_argument('deployment', type=Path, help='the deployment file')
++        _ = added.add_argument('deployment', type=Path, help=None)
+@@ command.x__parser__mutmut_109
+@@ -16,7 +16,7 @@
+-    _ = check.add_argument('--without-provider', action='store_true', help='do not load the model')
++    _ = check.add_argument('--without-provider', action='store_true', help=None)
+@@ command.x__parser__mutmut_146
+@@ -22,7 +22,7 @@
+-        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
++        '--questions', type=Path, required=True, metavar=None, help='questions with their answers'
+@@ command.x__parser__mutmut_189
+@@ -26,7 +26,7 @@
+-    _ = parsers['build'].add_argument('--sample', action='store_true', help='a sample, which needs no evaluation')
++    _ = parsers['build'].add_argument('--sample', action='store_true', help=None)
+@@ exporting.x_write_vectors__mutmut_6
+@@ -6,7 +6,7 @@
+-        raise FileExistsError(errno.EEXIST, 'File exists', str(folder))
++        raise FileExistsError(errno.EEXIST, 'File exists', )

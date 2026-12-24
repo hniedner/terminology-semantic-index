@@ -1,0 +1,113 @@
+@@ errors.xǁIndexCursorErrorǁ__init____mutmut_1
+@@ -1,6 +1,6 @@
+-        'The active index build changed. Restart the search against the active build.',
++        None,
+@@ command.x__add_records__mutmut_11
+@@ -1,7 +1,7 @@
+-        ('--release', 'VERSION', 'the release of the records; for a file it is needed'),
++        ('--release', 'version', 'the release of the records; for a file it is needed'),
+@@ evaluation_sets.x_read_set__mutmut_17
+@@ -10,7 +10,7 @@
+-    vector, hybrid = _part(floors, 'floors', 'vector', 'hybrid')
++    vector, hybrid = _part(floors, 'FLOORS', 'vector', 'hybrid')
+@@ comparison.x_difference__mutmut_44
+@@ -22,7 +22,7 @@
+-        raise IndexEvaluationError('The two reports have no question in common', code='too_few_questions')
++        raise IndexEvaluationError('THE TWO REPORTS HAVE NO QUESTION IN COMMON', code='too_few_questions')
+@@ deployment.xǁ_Namedǁload__mutmut_19
+@@ -4,5 +4,5 @@
+-        raise TypeError('it is no function')
++        raise TypeError(None)
+@@ evaluation_sets.x_read_questions__mutmut_46
+@@ -9,7 +9,7 @@
+-        version=_text(version, 'version'),
++        version=_text(version, 'XXversionXX'),
+@@ command.x__parts__mutmut_9
+@@ -1,6 +1,6 @@
+-    files = _by_source('--records', given.records, names)
++    files = _by_source('XX--recordsXX', given.records, names)
+@@ command.x__parts__mutmut_43
+@@ -4,7 +4,7 @@
+-    _require('--records', times, files)
++    _require('XX--recordsXX', times, files)
+@@ words.x__form__mutmut_2
+@@ -1,4 +1,4 @@
+-    return folded if len(folded) == 1 and not unicodedata.combining(letter) else letter
++    return folded if (len(folded) == 1 and not unicodedata.combining(letter)) and False else letter
+@@ errors.xǁIndexReleaseErrorǁ__init____mutmut_9
+@@ -1,4 +1,4 @@
+-        'The index holds another release. Rebuild it for the requested release.', requested=requested, served=served
++        'THE INDEX HOLDS ANOTHER RELEASE. REBUILD IT FOR THE REQUESTED RELEASE.', requested=requested, served=served
+@@ words.x__plain__mutmut_7
+@@ -1,4 +1,4 @@
+-    parts = unicodedata.normalize('NFD', letter)
++    parts = unicodedata.normalize('nfd', letter)
+@@ command.x__uncover__mutmut_12
+@@ -5,4 +5,4 @@
+-        inner = inner.__cause__ or inner.__context__
++        inner = inner.__cause__ and inner.__context__
+@@ building.x__require_one_for_each__mutmut_5
+@@ -1,7 +1,7 @@
+-            'Embedding provider answered for an unexpected number of texts whether they are shortened'
++            'EMBEDDING PROVIDER ANSWERED FOR AN UNEXPECTED NUMBER OF TEXTS WHETHER THEY ARE SHORTENED'
+@@ exporting.x_embedded_texts_of__mutmut_22
+@@ -4,7 +4,7 @@
+-                raise IndexStorageError('A stored vector is damaged', location=store.location)
++                raise IndexStorageError('A STORED VECTOR IS DAMAGED', location=store.location)
+@@ command.x__run__mutmut_20
+@@ -6,5 +6,5 @@
+-        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
++        return _fail('unexpected', f'The step was done, but its result was not written: {error}', {})
+@@ deployment.x__require_own_module__mutmut_10
+@@ -4,4 +4,4 @@
+-        raise ConfigurationError('provider needs a module of its own, without another function that the file names')
++        raise ConfigurationError(None)
+@@ building.x__embed__mutmut_13
+@@ -3,5 +3,5 @@
+-        raise IndexCompatibilityError('Embedding provider returned inconsistent vector dimensions')
++        raise IndexCompatibilityError(None)
+@@ searching.xǁSearchǁvector__mutmut_10
+@@ -4,7 +4,7 @@
+-            build_id=self.manifest.build_id,
++            build_id=None,
+@@ engine.xǁSemanticIndexǁrebuild__mutmut_1
+@@ -1,6 +1,6 @@
+-    _ = self._require_provider()
++    _ = None
+@@ deployment.x__ranking__mutmut_28
+@@ -7,4 +7,4 @@
+-        raise ConfigurationError(f'ranking: {error}') from error
++        raise ConfigurationError(None) from error
+@@ evaluation_sets.x__releases__mutmut_18
+@@ -3,6 +3,6 @@
+-        _text(source, 'A source'): None if versions is None else _versions(versions, f'releases.{source}')
++        _text(source, 'A SOURCE'): None if versions is None else _versions(versions, f'releases.{source}')
+@@ catalog.x__catalog__mutmut_9
+@@ -2,7 +2,7 @@
+-            f'The catalog has format {version}; this version of the package reads {FORMAT}', code='unsupported_format'
++            f'The catalog has format {version}; this version of the package reads {FORMAT}', code=None
+@@ command.x__parser__mutmut_17
+@@ -1,6 +1,6 @@
+-    steps = parser.add_subparsers(dest='step', metavar='step', required=True, parser_class=_Parser)
++    steps = parser.add_subparsers(dest='step', required=True, parser_class=_Parser)
+@@ command.x__parser__mutmut_52
+@@ -10,8 +10,7 @@
+-            help='print the whole traceback of an error, with texts that can hold a password',
+-        )
++            )
+@@ command.x__parser__mutmut_123
+@@ -18,7 +18,7 @@
+-        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
++        '--to', type=Path, required=True, metavar=None, help='a folder that is not there'
+@@ command.x__parser__mutmut_151
+@@ -22,7 +22,7 @@
+-        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
++        '--questions', type=Path, required=True, help='questions with their answers'
+@@ evaluation_sets.x__model__mutmut_3
+@@ -1,6 +1,6 @@
+-        value, 'model', 'provider', 'model', 'revision', 'dimensions', 'similarity'
++        value, None, 'provider', 'model', 'revision', 'dimensions', 'similarity'
+@@ exporting.x_write_vectors__mutmut_12
+@@ -7,7 +7,7 @@
+-    with TemporaryDirectory(dir=folder.parent, prefix=f'.{folder.name}-') as holder:
++    with TemporaryDirectory(dir=folder.parent, prefix=None) as holder:

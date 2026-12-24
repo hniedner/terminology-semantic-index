@@ -388,6 +388,9 @@ def test_a_set_for_another_model_profile_or_ranking_names_every_difference(other
         _ = index.evaluate(build_id, judged(content))
 
     assert (refusal.value.code, refusal.value.details['differences']) == ('calibration_mismatch', differences)
+    told = str(refusal.value)
+    assert told.startswith(f'Evaluation set {judged(content).version} was not measured for build {build_id}; ')
+    assert all(name in told for name in differences)
     assert model.calls == calls and reports(index, build_id) == {}
 
 
@@ -568,8 +571,9 @@ def test_without_numpy_nothing_is_evaluated_or_embedded(monkeypatch: pytest.Monk
     content, calls = passing(index), model.calls
     monkeypatch.setitem(sys.modules, 'numpy', None)
 
-    with pytest.raises(IndexCapabilityError):
-        _ = index.evaluate(build_id, content)
+    for asked in (build_id, '0' * 32):  # what is missing from the installation is said first
+        with pytest.raises(IndexCapabilityError):
+            _ = index.evaluate(asked, content)
 
     assert model.calls == calls and reports(index, build_id) == {}
 

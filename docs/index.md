@@ -233,7 +233,8 @@ and the records that answer them:
 
 **What is compared,** all on one build: words alone (`lexical`), the vector alone (`vector`), weights of the words from 0.1 to 0.9
 (`weighted-0.1` and so on), the ranking of the index (`index`), and [reciprocal rank
-fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciprocal-rank`). The last one exists only here.
+fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciprocal-rank`). The last one exists only here. With the default weights, `index` and
+`weighted-0.3` are the same ranking, so their numbers are equal, and if they are the best, `chosen` names `index`.
 
 **Two halves.** One half of the questions chooses the ranking with the highest `mrr_at_10`, and gives numbers for every ranking. The other
 half is set aside, and nothing is ranked or embedded for it. With `final=True` it scores the ranking of the index, the chosen one and the
@@ -275,7 +276,8 @@ use others: for example those with which your evaluation set was measured.
 The default was chosen in December 2026: 984 questions with two models proposed 0.3, and 4,285 others, set aside until then, were ranked once and
 confirmed it. The rule for the choice was changed once, after the first results on the 984, and was fixed before the others were ranked. The table shows
 `mrr_at_10` for those 4,285. The terms and definitions of NCI-GLOSS and the lay phrases were left out of the builds that they were asked on. The
-[whole measurement](https://github.com/hniedner/terminology-semantic-index/issues/85) has the intervals.
+[whole measurement](https://github.com/hniedner/terminology-semantic-index/issues/85) has the intervals, and says how to make the
+questions again: the scripts, the public source files and the digests to compare. The texts out of caDSR are not published here.
 
 | Questions about | Model | Words alone | 0.55 and 0.45 | **0.3 and 0.7** | Vector alone |
 | --- | --- | --- | --- | --- | --- |
@@ -297,6 +299,9 @@ confirmed it. The rule for the choice was changed once, after the first results 
   "kinase inhibition" fell from the first place to the second with the new weights.
 - **SapBERT was trained on synonyms of UMLS,** which contains the names of both terminologies, so it has an advantage here. The other model was not, and gives the same
   order of 0.55 and 0.3.
+- **The table was measured with SQLite.** PostgreSQL compares every record too. OpenSearch scales the scores over at most 1,000 records by words and 1,000 by vector, so the same weights mix a little
+  differently there. With the 984 questions that proposed the weights and SapBERT, 0.3 was better than 0.55 in OpenSearch too: 0.700 and 0.674, a difference of 0.026 with an interval of 0.015 to 0.037. The vector
+  alone had 0.697.
 - **No person checked the pairs from caDSR.** Some name a wrong or a too general concept, which lowers every column alike.
 
 Your terminology, model and users can differ from all of this: measure with your own questions as described above.
@@ -333,8 +338,9 @@ second = index.search_page(
   that a service can send them. A client ignores fields that a later version added. Anything else that does not fit raises
   `IndexCompatibilityError` with the code `unreadable_answer`. An activation and a build status have only `to_dict`.
 - **Limits:** a query has at most 10,000 characters, and its first 64 words are searched. The time grows with the store and
-  with how common the words are. Measured on a laptop with 214,000 records and 909,000 texts in SQLite: 0.2 to 0.3 seconds for
-  a search by words, 1.8 for one with 64 words, 1.1 to 1.3 with vectors. A search that runs cannot be cancelled, so a service should
+  with how common the words are. With 214,000 records and 932,000 texts, a hybrid search takes 1.4 to 2.9 seconds, depending on the store ([size and time](adopting.md#size-and-time)). In SQLite on a laptop, a search with
+  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` does, and in OpenSearch a
+  time limit in `send` ends only the wait ([what the application supplies](adopting.md#what-the-application-supplies)), so a service should
   set a lower limit on the length of a query.
 
 An index without a provider can do everything that computes no vector: search by words, list, check, activate, roll back and

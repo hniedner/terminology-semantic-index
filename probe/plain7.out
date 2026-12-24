@@ -1,0 +1,112 @@
+@@ deployment.x__deployment__mutmut_79
+@@ -6,7 +6,7 @@
+-    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'store.')
++    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'XXstore.XX')
+@@ reading.x__line__mutmut_2
+@@ -2,4 +2,4 @@
+-        raise IngestError(f'Record {number} is not JSON in UTF-8', code='invalid_record', record=number) from None
++        raise IngestError(None, code='invalid_record', record=number) from None
+@@ deployment.xǁDeploymentǁload_fetch__mutmut_4
+@@ -1,6 +1,6 @@
+-        raise ConfigurationError('fetch is missing, and a source without a file of records needs it')
++        raise ConfigurationError('FETCH IS MISSING, AND A SOURCE WITHOUT A FILE OF RECORDS NEEDS IT')
+@@ sqlite_scan.x__cosines__mutmut_23
+@@ -4,7 +4,7 @@
+-        raise IndexStorageError('Stored vectors contain non-finite values')
++        raise IndexStorageError('STORED VECTORS CONTAIN NON-FINITE VALUES')
+@@ sqlite_scan.x__unit__mutmut_16
+@@ -3,6 +3,6 @@
+-        raise IndexCompatibilityError('The query embedding contains non-finite values')
++        raise IndexCompatibilityError('THE QUERY EMBEDDING CONTAINS NON-FINITE VALUES')
+@@ evaluation_sets.x_read_questions__mutmut_23
+@@ -5,7 +5,7 @@
+-    named = tuple(_text(source, 'A name in sources') for source in _entries(sources, 'sources'))
++    named = tuple(_text(source, 'XXA name in sourcesXX') for source in _entries(sources, 'sources'))
+@@ sources.x_profile_of__mutmut_11
+@@ -7,7 +7,7 @@
+-        raise ConfigurationError('Two files describe the same source')
++        raise ConfigurationError('TWO FILES DESCRIBE THE SAME SOURCE')
+@@ command.x__parts__mutmut_29
+@@ -3,7 +3,7 @@
+-    _require('--release', files, versions)
++    _require(None, files, versions)
+@@ engine.x__moment__mutmut_8
+@@ -4,5 +4,5 @@
+-        raise IndexBuildError('The time of a retrieval needs a time zone')
++        raise IndexBuildError(None)
+@@ collection.xǁCollectionǁdamage__mutmut_4
+@@ -1,2 +1,2 @@
+-    return IndexStorageError(message, location=self.store.location)
++    return IndexStorageError(message, )
+@@ words.x__plain__mutmut_3
+@@ -1,4 +1,4 @@
+-    parts = unicodedata.normalize('NFD', letter)
++    parts = unicodedata.normalize('NFD', None)
+@@ command.x__uncover__mutmut_3
+@@ -2,7 +2,7 @@
+-    while inner is not None and not any(inner is one for one in seen):
++    while inner is not None or not any(inner is one for one in seen):
+@@ results.x__score__mutmut_12
+@@ -1,4 +1,4 @@
+-    if type(value) not in {int, float} or not abs(cast('float', value)) <= sys.float_info.max:
++    if type(value) not in {int, float} or not abs(cast('float', value)) < sys.float_info.max:
+@@ exporting.x_embedded_texts_of__mutmut_17
+@@ -4,7 +4,7 @@
+-                raise IndexStorageError('A stored vector is damaged', location=store.location)
++                raise IndexStorageError('A stored vector is damaged', location=None)
+@@ command.x__run__mutmut_16
+@@ -6,5 +6,5 @@
+-        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
++        return _fail(None, 'unexpected', f'The step was done, but its result was not written: {error}', {})
+@@ command.x__by_source__mutmut_14
+@@ -5,6 +5,6 @@
+-            raise _CallError(f'{option} is given twice for {source}')
++            raise _CallError(None)
+@@ fusion.x_rank_by_places__mutmut_58
+@@ -15,7 +15,7 @@
+-    least = numpy.partition(listed, last).item(last) * (1 - 1e-12)
++    least = numpy.partition(listed, last).item(last) * (1 - 1.000000000001)
+@@ raw_records.x__object__mutmut_4
+@@ -1,4 +1,4 @@
+-        raise _refused(number, key, 'is not an object')
++        raise _refused(number, key, None)
+@@ deployment.x__keep__mutmut_6
+@@ -1,4 +1,4 @@
+-        raise ConfigurationError('keep must be a positive whole number')
++        raise ConfigurationError(None)
+@@ deployment.xǁDeploymentǁread_sources__mutmut_4
+@@ -1,4 +1,4 @@
+-        raise ConfigurationError('sources names no file, and this step needs one')
++        raise ConfigurationError('SOURCES NAMES NO FILE, AND THIS STEP NEEDS ONE')
+@@ evaluation_sets.x__releases__mutmut_11
+@@ -1,7 +1,7 @@
+-        raise EvaluationSetError('releases must name a source')
++        raise EvaluationSetError('RELEASES MUST NAME A SOURCE')
+@@ searching.x__require_text__mutmut_2
+@@ -1,4 +1,4 @@
+-        raise IndexQueryError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
++        raise IndexQueryError(None)
+@@ command.x__parser__mutmut_5
+@@ -1,5 +1,5 @@
+-    parser = _Parser(prog='tsi', description='Build, evaluate and serve an index as a deployment file describes it.')
++    parser = _Parser(prog='tsi', )
+@@ command.x__parser__mutmut_34
+@@ -2,7 +2,7 @@
+-        name: steps.add_parser(name, help=help_, description=help_, allow_abbrev=False)
++        name: steps.add_parser(name, help=help_, description=help_, allow_abbrev=True)
+@@ command.x__parser__mutmut_99
+@@ -15,7 +15,7 @@
+-    _ = check.add_argument('--mode', choices=MODES, default='lexical', help='the mode that is needed')
++    _ = check.add_argument('--mode', choices=MODES, default='lexical', )
+@@ command.x__parser__mutmut_145
+@@ -22,7 +22,7 @@
+-        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
++        '--questions', type=Path, required=None, metavar='FILE', help='questions with their answers'
+@@ command.x__parser__mutmut_179
+@@ -25,7 +25,7 @@
+-    _ = parsers['activate'].add_argument('--keep', type=int, help='how many earlier builds stay for a rollback')
++    _ = parsers['activate'].add_argument('--keep', type=int, )
+@@ exporting.x_write_vectors__mutmut_3
+@@ -6,7 +6,7 @@
+-        raise FileExistsError(errno.EEXIST, 'File exists', str(folder))
++        raise FileExistsError(errno.EEXIST, 'File exists', None)
