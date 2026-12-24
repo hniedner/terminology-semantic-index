@@ -209,7 +209,9 @@ class _Provider(EmbeddingProvider):
     def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
         def call() -> Sequence[bool] | None:
             answers = self._inner.shortened(texts)
-            return None if answers is None else list(answers)  # a generator would run after this call
+            told = None if answers is None else list(answers)  # a generator would run after this call
+            self._identify()
+            return told
 
         return self._named.guarded(call)()
 

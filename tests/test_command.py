@@ -339,9 +339,8 @@ def test_the_binding_and_the_admission_are_those_of_the_ranking_of_the_file(site
 
 def test_a_build_asks_the_provider_of_the_operator_which_texts_it_shortened(site: Site, tsi: Tsi) -> None:
     method = """
-    longest_input = '4 characters'
-
     def shortened(self, texts):
+        self.longest_input = '4 characters'  # as if the tokenizer were loaded only now
         return [len(text) > 4 for text in texts]
 """
     _ = site.records(COLOURS)
