@@ -23,6 +23,7 @@ from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .errors import StoreLockedError
 from .postgres_connection import READ
 from .postgres_connection import WRITE
 from .postgres_connection import transaction
@@ -222,6 +223,8 @@ class PostgresStore:
         try:
             with self._transaction(mode, build) as run:
                 yield run
+        except StoreLockedError:
+            raise
         except IndexStorageError:
             with self._transaction(READ) as run:
                 if self._knows(run, build):

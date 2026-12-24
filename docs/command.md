@@ -94,12 +94,17 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
 | 1 | An unexpected error, with a traceback before the last line |
 | 2 | A wrong call, deployment file, source file, evaluation set or file of questions |
 | 3 | A store that is missing, locked, damaged or of an unsupported schema, or a change that lost the race ten times |
-| 4 | A failure in a function of yours. The message names the function and its error; for `connect` only the type of the error, because its text can hold a password. The details say how the function is called |
+| 4 | A failure in a function of yours. The message names the function and the type of its error, and the details say how the function is called. For `fetch` both also name the source, the number of the request and the address without its query |
 | 5 | A refusal by a rule: no build is active, a build is not admitted, a record does not fit, and so on |
 | 130 | An interrupt from the keyboard |
 
 - **5 with a result** means that the step was done and the result is not good enough: the evaluation did not pass, or the mode of
   `check` cannot be served.
-- **The `code` of the error** says more than the exit code. A lock and an unsupported schema both end with 3, and only the
-  first is worth another try.
+- **`--show-errors`,** after any step, prints the whole traceback of an error on standard error before the last line, with the errors of your functions and of the database driver as they are.
+  Without it only their type is told, because the text can hold a password or a key. So do not use the flag where standard error is kept in a log that others read.
+  It shows the error that ends the step, not one that an event reports, such as a removal that failed.
+- **What is told without the flag too:** the first line of what PostgreSQL says about a statement after the connection was made; the text of an error class of this package that your
+  provider raises; an error in an object that a function of yours returned, if it is not an error of the database driver; and what Python or a library prints itself, such as from a thread.
+- **The `code` of the error** says more than the exit code. A lock (`store_locked`) and an unsupported schema
+  (`unsupported_format`) both end with 3, and only the first is worth another try.
 - **An interrupted `build`** leaves no build that is served. Repeat it.

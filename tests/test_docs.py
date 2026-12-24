@@ -3,14 +3,25 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import re
+import sys
 import tomllib
+from types import ModuleType
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from typing import Any
 
+import numpy as np
+
+from memory_store import Database
+from memory_store import MemoryStore
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.evaluation_sets import read_set
+from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.profile import Profile
+from terminology_semantic_index.profile import TextKind
+from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.sources import load_source
 from terminology_semantic_index.sources import profile_of
 from terminology_semantic_index.sqlite_store import SqliteStore
@@ -65,6 +76,18 @@ def test_the_example_of_the_overview_prints_what_it_says(
     assert f'It prints `{capsys.readouterr().out.strip()}`' in (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8')
 
 
+def test_the_search_example_of_the_overview_pages_through_the_first_example(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    example: dict[str, Any] = {}
+    exec(compile(example_of('python', 'Example'), 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
+
+    exec(compile(example_of('python', 'Search'), 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
+
+    assert ([hit.record.key for hit in example['first'].hits], example['second'].total) == (['G', 'R'], 2)
+
+
 def test_the_evaluation_set_of_the_overview_fits_the_example_except_for_the_shortened_digest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -77,6 +100,44 @@ def test_the_evaluation_set_of_the_overview_fits_the_example_except_for_the_shor
     report = index.evaluate(build_id, read_set(json.dumps(written).encode()))
 
     assert report['missing'] == {'count': 0, 'records': []}
+
+
+def test_the_provider_of_the_overview_embeds_and_tells_which_texts_it_shortens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class SentenceTransformer:
+        """What the example uses of the library: a word is a token, with two more for the start and the end."""
+
+        def __init__(self, model: str, *, revision: str) -> None:
+            self.known: tuple[str, str] = (model, revision)
+            self.max_seq_length: int = 0
+            self.tokenizer: Any = SimpleNamespace(encode=lambda text: ['<s>', *text.split(), '</s>'])
+
+        def encode(self, texts: list[str]) -> np.ndarray[Any, Any]:
+            return np.array([[len(text), 1] for text in texts], dtype=np.float32)
+
+    library = ModuleType('sentence_transformers')
+    monkeypatch.setattr(library, 'SentenceTransformer', SentenceTransformer, raising=False)
+    monkeypatch.setitem(sys.modules, 'sentence_transformers', library)
+    overview = (ROOT / 'docs' / 'index.md').read_text(encoding='utf-8').split('\n## Embedding provider\n')[1]
+    provider, ability = re.findall(r'^```python\n(.*?)\n```$', overview, re.MULTILINE | re.DOTALL)[:2]
+    example: dict[str, Any] = {}
+    exec(compile(provider, 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
+    exec(compile(ability, 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
+    texts = [
+        SourceRecord('A', (('name', 'red'), ('definition', 'word ' * 510))),
+        SourceRecord('B', (('name', 'w ' * 511),)),
+    ]
+    profile = Profile(
+        kinds=(TextKind(name='name'), TextKind(name='definition')), policies={'colours': TextPolicy(name='plain')}
+    )
+
+    index = SemanticIndex(MemoryStore(Database('docs')), example['TellingEncoder']())
+    manifest = index.build(texts, [SourceRelease('colours', '1')], profile)
+
+    assert manifest.shortened is not None and manifest.embedding is not None
+    assert (manifest.shortened.limit, manifest.shortened.kinds) == ('512 tokens', {'name': 1, 'definition': 0})
+    assert (manifest.embedding.dimensions, manifest.embedding.revision) == (2, '4f2c81d with mean pooling, 512 tokens')
 
 
 def test_the_source_file_of_the_overview_reads_records_as_it_says(

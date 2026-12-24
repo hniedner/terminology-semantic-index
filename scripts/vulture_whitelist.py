@@ -33,3 +33,4 @@ latest_release
 read_pages
 load_source
 profile_of
+__suppress_context__  # read by the traceback module
