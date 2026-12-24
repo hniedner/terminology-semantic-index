@@ -226,12 +226,17 @@ def _address(table: Mapping[str, object], name: str) -> str:
     return address
 
 
+def _is_plain(address: str) -> bool:
+    """``urlsplit`` leaves line breaks out in silence, and they would go on to ``fetch``."""
+    return address.isprintable() and not set(address) & {' ', '#'}
+
+
 def _is_safe(address: str) -> bool:
     try:
         parts = urlsplit(address)
         _ = parts.port  # a wrong one raises
-        # `urlsplit` leaves line breaks out in silence. With a brace, the source could choose the server.
-        is_plain = address.isprintable() and not set(address) & {' ', '#'} and not set(parts.netloc) & {'@', '{', '}'}
-        return parts.scheme == 'https' and bool(parts.hostname) and is_plain
+        # With a brace, the source could choose the server.
+        names_server = bool(parts.hostname) and not set(parts.netloc) & {'@', '{', '}'}
+        return parts.scheme == 'https' and names_server and _is_plain(address)
     except ValueError:
         return False

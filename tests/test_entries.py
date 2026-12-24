@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import traceback
 from typing import Any
 from typing import cast
 
@@ -51,6 +52,25 @@ def test_a_record_becomes_an_entry_with_its_texts_in_the_order_of_the_kinds() ->
     assert entry.texts == ((NAME, 'alpha'), (SYNONYM, 'second'), (SYNONYM, 'first'), (NOTE, 'n'))
     assert json.loads(entry.payload) == given.payload
     assert dict(entry.attributes) == {'semantic_type': ('x', 'y')}
+
+
+LONG = 'STORED a whole definition ' * 400
+WITH_CONTENT = {
+    'text-as-kind': record((LONG, 'name')),
+    'text-as-attribute': replace(record(), attributes={LONG: ('live',)}),
+    'text-as-key': record(key=LONG),
+    'payload-that-is-no-json': replace(record(), payload={LONG: {1}}),
+}
+
+
+@pytest.mark.parametrize('given', WITH_CONTENT.values(), ids=WITH_CONTENT)
+def test_a_refused_record_shows_its_content_in_no_part_of_the_error(given: SourceRecord) -> None:
+    """Of a name that is wrong, the first 200 characters are shown at most."""
+    with pytest.raises(IndexBuildError) as refusal:
+        _ = prepare(given, PROFILE)
+
+    shown = ''.join(traceback.format_exception(refusal.value))
+    assert max(map(len, shown.splitlines())) < 400
 
 
 def test_a_payload_that_is_nested_too_deeply_is_refused_as_that() -> None:
@@ -171,6 +191,11 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
         replace(record(), attributes=cast('Any', {'status': None})),
         "needs a tuple of texts for the attribute 'status'",
     ),
+    'payload-nothing': (replace(record(), payload=cast('Any', None)), 'has a payload that is no dictionary'),
+    'payload-a-list': (replace(record(), payload=cast('Any', [1])), 'has a payload that is no dictionary'),
+    'payload-a-text': (replace(record(), payload=cast('Any', 'x')), 'has a payload that is no dictionary'),
+    'text-no-text': (record(cast('Any', ('name', 1))), 'has a text that is no text'),
+    'key-no-text': (record(key=cast('Any', 1)), 'has a key that is no text'),
     'payload-no-json-type': (replace(record(), payload={'a': {1, 2}}), 'has a payload that is not JSON'),
     'payload-key-no-text': (
         replace(record(), payload={'a': [({'b': 1}, {2: 'c'})]}),

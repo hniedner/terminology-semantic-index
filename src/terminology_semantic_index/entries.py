@@ -6,6 +6,7 @@ import json
 from reprlib import Repr
 from typing import TYPE_CHECKING
 from typing import NamedTuple
+from typing import cast
 
 from .errors import IndexBuildError
 from .ingest import has_text_keys
@@ -64,6 +65,8 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
 
 
 def _payload(record: SourceRecord) -> str:
+    if not isinstance(cast('object', record.payload), dict):  # a search could not give it back
+        raise _refused(record, 'has a payload that is no dictionary')
     try:
         text = json.dumps(record.payload, allow_nan=False)
         is_kept = has_text_keys(record.payload)
@@ -81,9 +84,9 @@ def _refused(record: SourceRecord, reason: str) -> IndexBuildError:
 
 
 def _record_id(record: SourceRecord, profile: Profile) -> RecordId:
+    _require_storable(record, 'key', record.key)
     if not record.key.strip():
         raise _refused(record, 'has no key')
-    _require_storable(record, 'key', record.key)
     return RecordId(record.key, _only_source(record, profile) if record.source is None else record.source)
 
 
@@ -99,6 +102,8 @@ def _only_source(record: SourceRecord, profile: Profile) -> str:
 
 
 def _require_storable(record: SourceRecord, what: str, text: str) -> None:
+    if not isinstance(cast('object', text), str):
+        raise _refused(record, f'has a {what} that is no text')
     if not is_storable(text):
         raise _refused(record, f'has a {what} with a NUL character or a lone surrogate')
 
@@ -117,7 +122,7 @@ def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
     texts: dict[str, list[str]] = {kind.name: [] for kind in profile.kinds}
     for name, text in record.fields:
         if name not in texts:
-            raise _refused(record, f'has a text of the unknown kind {name!r}')
+            raise _refused(record, f'has a text of the unknown kind {_shown(name)}')
         _require_storable(record, 'text', text)
         if text.strip():
             texts[name].append(text)
@@ -148,7 +153,7 @@ def _uses(kind: TextKind) -> set[str]:
 
 def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, ...]:
     if name not in profile.attributes:
-        raise _refused(record, f'has the attribute {name!r}, which the profile does not have')
+        raise _refused(record, f'has the attribute {_shown(name)}, which the profile does not have')
     values = own_texts(record.attributes[name])
     if values is None:
         raise _refused(record, f'needs a tuple of texts for the attribute {name!r}')

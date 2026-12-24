@@ -400,9 +400,9 @@ class PostgresStore:
 
     def counts(self, build_id: str) -> Counts:
         with self._read(build_id) as run:
-            (written,) = cast('tuple[str]', _entry(run, build_id, 'totals'))
+            (written,) = cast('tuple[str | None]', _entry(run, build_id, 'totals'))
             totals = _totals(run)
-        if json.loads(written) != totals:
+        if _read_totals(written) != totals:
             raise IndexStorageError(f'Build {build_id} has lost rows since it was finished', location=self.location)
         return Counts(**{name: cast('int', totals[name]) for name in ('records', 'fields', 'vectors')})
 
@@ -475,6 +475,8 @@ class PostgresStore:
         passes = _condition(condition)
         with self._comparing(), self._read(build_id) as run:
             similarity, dimensions = cast('tuple[str, int]', _entry(run, build_id, 'similarity, dimensions'))
+            if similarity not in _COMPARED:
+                raise _damaged(build_id)
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
             hits = _hits(run, build_id, words, 'f.record, f.position', passes)
@@ -549,6 +551,18 @@ def _entry(run: Statements, build: str, columns: str, lock: str = '') -> tuple[o
 def _lost(build: str) -> IndexStorageError:
     """Damage, or a build that was removed: ``PostgresStore._build`` finds out which."""
     return IndexStorageError(f'The store has lost what it knew about build {build}')
+
+
+def _damaged(build: str) -> IndexStorageError:
+    return IndexStorageError(f'What the store knows about build {build} is damaged')
+
+
+def _read_totals(written: str | None) -> object:
+    """What was written at the end of the build. Whatever is no JSON equals no totals."""
+    try:
+        return cast('object', json.loads(written or ''))
+    except ValueError:
+        return None
 
 
 def _totals(run: Statements) -> dict[str, object]:

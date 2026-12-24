@@ -152,7 +152,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `storage` | `IndexStorageError` | The store cannot be read or written |
 | `no_collection` | `IndexStorageError` | There is no collection at this place, such as before the first build |
 | `store_locked` | `StoreLockedError` | Another connection locks the store. The same call can succeed when the lock is gone |
-| `store_overloaded` | `IndexStorageError` | OpenSearch had too much to do, also after a pause |
+| `store_overloaded` | `IndexStorageError` | OpenSearch had too much to do: for a write also after several pauses, for a search at once. The same call can succeed later |
 | `operator_function` | `OperatorFunctionError` | `tsi`: a function of yours failed |
 | `invalid_call` | | `tsi`: wrong arguments, or a folder for an export that cannot be written |
 | `interrupted` | | `tsi`: an interrupt from the keyboard |

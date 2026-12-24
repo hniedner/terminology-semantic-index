@@ -48,6 +48,7 @@ __all__ = ['SqliteStore']
 
 # 1 to 6 are those of the original code. 1.0.0 was developed under numbers above 1000, which no version reads.
 SCHEMA_VERSION = 7
+_DEVELOPMENT = 1000
 # Raised by every change that alters a score or the order of equal scores.
 _RANKING_VERSION = 1
 _CHUNK = 2048
@@ -537,7 +538,11 @@ def _require_schema(conn: sqlite3.Connection) -> None:
     if not own:
         raise IndexStorageError('The file is a database of something else, not an index store')
     if version != SCHEMA_VERSION:
-        advice = 'Build the index again from the source' if version < SCHEMA_VERSION else 'Install a newer version'
+        advice = (
+            'Install a newer version'
+            if SCHEMA_VERSION < version < _DEVELOPMENT
+            else 'Build the index again from the source'
+        )
         raise IndexCompatibilityError(
             f'The file has schema {version}, and this version of the package reads {SCHEMA_VERSION}. {advice}',
             code='unsupported_format',

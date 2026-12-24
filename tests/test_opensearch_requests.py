@@ -463,7 +463,7 @@ def test_a_passing_fault_of_a_search_by_vector_stays_a_storage_error(status: int
     with pytest.raises(IndexStorageError) as failed:
         _ = ASKING_ABOUT_VECTORS[asking](store)
 
-    assert failed.value.code == 'storage'
+    assert failed.value.code == ('store_overloaded' if status == 429 else 'storage')
 
 
 @pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
@@ -496,6 +496,32 @@ def test_another_width_than_that_of_the_field_is_damage_and_makes_no_long_reques
 
     assert damaged.value.location is not None
     assert all(len(body or b'') < 10_000 for _, _, body in pretended.sent)
+
+
+DAMAGED_RECORDS: dict[str, object] = {
+    'nothing': {},
+    'payload-no-text': {'payload': 1, 'fields': [], 'attributes': {}},
+    'no-fields': {'payload': '{}', 'attributes': {}},
+    'field-too-short': {'payload': '{}', 'fields': [[0, 'alpha']], 'attributes': {}},
+    'attributes-a-list': {'payload': '{}', 'fields': [], 'attributes': ['x']},
+}
+
+
+@pytest.mark.parametrize('stored', DAMAGED_RECORDS.values(), ids=DAMAGED_RECORDS)
+def test_a_damaged_record_is_a_storage_error(stored: object) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search' in path:
+            hit = {'_source': {'stored': stored}, 'sort': ['K1\0s']}
+            return answer(200, NOTHING_FOUND | {'hits': {'hits': [hit]}})
+        return pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError, match='damaged') as raised:
+        _ = list(OpenSearchStore(send, 'terms').scan(BUILD))
+
+    assert raised.value.location is not None
 
 
 def test_a_server_that_gives_the_same_page_again_is_an_error_and_no_endless_scan() -> None:

@@ -552,7 +552,7 @@ class OpenSearchStore:
         with self._build(build_id):
             # With the id of the totals, so that a build that is not there raises also if no record is asked for.
             found = self._stored_under(self._name(build_id), [*asked, 'totals'])
-            return {asked[name]: cast('str', stored['payload']) for name, stored in found if name in asked}
+            return {asked[name]: _payload(stored) for name, stored in found if name in asked}
 
     def scan(self, build_id: str) -> Generator[RecordRow]:
         body: Json = {'query': all_of([_role('record')]), 'sort': ['record'], '_source': ['stored']}
@@ -568,10 +568,7 @@ class OpenSearchStore:
                 clauses = [one_of('record', map(record_text, rows)), {'exists': {'field': 'vector'}}]
                 asked: Json = {'query': all_of(clauses), 'sort': [*SCORED], 'script_fields': _VECTOR}
                 for hit in self._hits(name, asked, _READ):
-                    text, position, kind, _ = _place(hit)
-                    [numbers] = cast('list[list[float]]', part(hit, 'fields', 'vector'))
-                    vector = struct.pack(f'<{len(numbers)}f', *numbers)
-                    yield record_id(text), kind, rows[record_id(text)].fields[position].text, vector
+                    yield _embedded(hit, rows)
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         clauses: list[Json] = [{'term': {'name': digest(name)}}, *passing(condition)]
@@ -700,15 +697,37 @@ def _packed(document: Json, vector: bytes | None, similarity: str) -> bytes:
     return text.encode()
 
 
+def _embedded(hit: Json, rows: Mapping[RecordId, RecordRow]) -> tuple[RecordId, int, str, bytes]:
+    with _as_stored():
+        text, position, kind, _ = _place(hit)
+        [numbers] = cast('list[list[float]]', part(hit, 'fields', 'vector'))
+        vector = struct.pack(f'<{len(numbers)}f', *numbers)
+        return record_id(text), kind, rows[record_id(text)].fields[position].text, vector
+
+
+@contextmanager
+def _as_stored() -> Generator[None]:
+    """Whatever does not have the form in which the store wrote it is damage."""
+    try:
+        yield
+    except (LookupError, TypeError, ValueError, AttributeError, struct.error):
+        raise IndexStorageError('A stored record is damaged') from None
+
+
+def _payload(stored: Json) -> str:
+    payload = part(stored, 'payload')
+    if not isinstance(payload, str):
+        raise IndexStorageError('A stored payload is damaged')
+    return payload
+
+
 def _record(hit: Json) -> RecordRow:
-    [text] = cast('list[str]', hit['sort'])
-    stored = cast('Json', part(hit, '_source', 'stored'))
-    return RecordRow(
-        id=record_id(text),
-        payload=cast('str', stored['payload']),
-        fields=tuple(
+    with _as_stored():
+        [text] = cast('list[str]', hit['sort'])
+        stored = cast('Json', part(hit, '_source', 'stored'))
+        fields = tuple(
             FieldRow(kind=kind, text=field, words=None, name=name, vector=None)
             for kind, field, name in cast('list[tuple[int, str, str | None]]', stored['fields'])
-        ),
-        attributes={name: tuple(values) for name, values in cast('dict[str, list[str]]', stored['attributes']).items()},
-    )
+        )
+        attributes = {name: tuple(each) for name, each in cast('dict[str, list[str]]', stored['attributes']).items()}
+        return RecordRow(id=record_id(text), payload=_payload(stored), fields=fields, attributes=attributes)

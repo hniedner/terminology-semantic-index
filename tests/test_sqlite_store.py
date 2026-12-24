@@ -199,7 +199,10 @@ def store_of_schema(number: int, directory: Path) -> Path:
 OTHER_SCHEMAS = {
     'older': (older_store, r'schema 6\b.* reads 7\. Build the index again from the source$'),
     'newer': (partial(store_of_schema, 8), r'schema 8\b.* reads 7\. Install a newer version$'),
-    'development': (partial(store_of_schema, 1009), r'schema 1009\b.* reads 7\.'),
+    'development': (
+        partial(store_of_schema, 1009),
+        r'schema 1009\b.* reads 7\. Build the index again from the source$',
+    ),
 }
 
 

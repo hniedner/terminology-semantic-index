@@ -1695,6 +1695,13 @@ SHOWN = {
         'storage',
         'OperationalError',
     ),
+    'connect-time-limit': (
+        'connect',
+        connecting(connect=SECRET.replace('RuntimeError', 'TimeoutError')),
+        3,
+        'storage',
+        'TimeoutError',
+    ),
     'send': ('send', sending(SECRET), 4, 'operator_function', 'RuntimeError'),
     'send-no-answer': ('send', sending(UNLUCKY), 3, 'storage', 'ConnectionResetError'),
 }

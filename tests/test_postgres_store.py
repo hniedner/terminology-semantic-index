@@ -755,6 +755,39 @@ def test_candidates_of_a_damaged_build_raise(
         _ = store.counts(BUILD)
 
 
+DAMAGED_VALUES = {
+    'totals-no-json': "totals = 'x'",
+    'totals-nothing': 'totals = NULL',
+    'totals-a-list': "totals = '[]'",
+    'similarity': "similarity = 'x'",
+    'fields-with-words': 'searched = -7',
+}
+
+
+@pytest.mark.parametrize('damage', DAMAGED_VALUES)
+def test_a_damaged_value_of_a_build_is_a_storage_error(made: Server, store: PostgresStore, damage: str) -> None:
+    built(store, SAMPLE)
+    _ = sql(made, f'UPDATE {{schema}}.builds SET {DAMAGED_VALUES[damage]}')  # noqa: S608 - texts of this test
+
+    with pytest.raises(IndexStorageError) as raised:
+        _ = store.counts(BUILD), table(store, ['alpha'])
+
+    assert raised.value.location is not None
+
+
+@pytest.mark.parametrize('error', [TimeoutError, ConnectionResetError])
+def test_a_time_limit_while_the_driver_connects_is_a_storage_error(error: type[OSError]) -> None:
+    """pg8000 gives the error of the socket as it is."""
+
+    def silent() -> Any:
+        raise error('timed out at postgresql://someone:not-a-word@localhost/x')
+
+    with pytest.raises(IndexStorageError, match=rf'^No connection: {error.__name__} ') as raised:
+        _ = PostgresStore(silent, 'terms').read_catalog()
+
+    assert 'not-a-word' not in ''.join(traceback.format_exception(raised.value))
+
+
 def test_a_high_number_of_a_record_takes_no_memory(made: Server, store: PostgresStore) -> None:
     """Whoever can change a number could otherwise make each search take as much memory as they want."""
     built(store, SAMPLE)

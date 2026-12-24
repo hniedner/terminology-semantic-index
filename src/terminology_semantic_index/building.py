@@ -13,7 +13,6 @@ from itertools import chain
 from itertools import compress
 from itertools import islice
 from typing import TYPE_CHECKING
-from typing import cast
 
 from .catalog import Counts
 from .catalog import Embedding
@@ -55,12 +54,19 @@ def require_known_similarity(provider: EmbeddingProvider) -> None:
         )
 
 
-def _require_limit(provider: EmbeddingProvider) -> None:
+def _require_identity(provider: EmbeddingProvider) -> None:
     """Before anything is embedded, because the catalog would refuse another type only at the end of the build."""
-    limit = cast('object', provider.longest_input)
-    if limit is not None and not isinstance(limit, str):
+    _require_text('name', provider.name)
+    _require_text('model', provider.model)
+    for name, value in {'revision': provider.revision, 'longest_input': provider.longest_input}.items():
+        if value is not None:
+            _require_text(name, value, ' or None')
+
+
+def _require_text(name: str, value: object, otherwise: str = '') -> None:
+    if not isinstance(value, str):
         raise IndexCompatibilityError(
-            f'longest_input of the provider must be a text or None, and it is of the type {type(limit).__name__}'
+            f'{name} of the provider must be a text{otherwise}, and it is of the type {type(value).__name__}'
         )
 
 
@@ -129,7 +135,7 @@ class _Writer:
 
     def add(self, batch: Sequence[Entry]) -> None:
         texts = [embedded_texts(entry, self.manifest.profile) for entry in batch]
-        _require_limit(self.provider)
+        _require_identity(self.provider)
         flat = list(chain.from_iterable(texts))
         vectors = _embed(self.provider, flat)
         self._count_shortened(batch, _asked(self.provider, flat))
@@ -218,7 +224,7 @@ def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:
     """Which of the texts the model shortened, if the provider can say it."""
     answers = provider.shortened(texts)
     answers = None if answers is None else list(answers)
-    _require_limit(provider)  # again, because a provider may load its tokenizer only for this question
+    _require_identity(provider)  # again, because a provider may load its tokenizer only for this question
     if answers is None:
         return None
     _require_one_for_each(texts, answers)

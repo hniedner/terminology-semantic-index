@@ -37,6 +37,10 @@ class NoAnswerError(IndexStorageError):
     """Nobody knows whether the server did what was asked."""
 
 
+def _is_busy(status: int, kind: str) -> bool:
+    return status == _BUSY and kind != BLOCKED
+
+
 class RefusedRequestError(IndexStorageError):
     """The server answered, but not with success.
 
@@ -46,13 +50,14 @@ class RefusedRequestError(IndexStorageError):
 
     def __init__(self, what: str, status: int, answer: Json | None) -> None:
         kind = kind_of(answer)
-        super().__init__(f'{what}: {status} {kind}'.rstrip())
+        busy = _is_busy(status, kind)
+        super().__init__(f'{what}: {status} {kind}'.rstrip(), code='store_overloaded' if busy else None)
         self.status: int = status
         self.kind: str = kind
         self.missing: bool = status == _MISSING and (
             kind == 'index_not_found_exception' or _found(answer, 'found') is False
         )
-        self.busy: bool = status == _BUSY and kind != BLOCKED
+        self.busy: bool = busy
 
 
 class Requests:

@@ -579,12 +579,19 @@ def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: Bui
 
 def require_release(release: SourceRelease) -> None:
     """Refuse a release that no build can have."""
+    _require_texts(release)
     if not release.source.strip() or not release.version.strip():
         raise IndexBuildError('A release needs a source and a version')
     if not is_storable(release.source + release.version):
         raise IndexBuildError('A release cannot contain a NUL character or a lone surrogate')
     if release.retrieved_at is not None:
         _ = _moment(release.retrieved_at)
+
+
+def _require_texts(release: SourceRelease) -> None:
+    said: tuple[object, ...] = (release.source, release.version, release.date, release.retrieved_at)
+    if None in said[:2] or not all(isinstance(text, str | None) for text in said):
+        raise IndexBuildError('What a release says must be texts')
 
 
 def _moment(text: str) -> datetime:

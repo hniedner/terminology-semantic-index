@@ -69,6 +69,8 @@ class Query:
         if self.mode not in MODES:
             raise IndexQueryError(f'The search mode must be one of: {", ".join(MODES)}')
         _require_text(self.text)
+        if not isinstance(cast('object', self.condition), Filter):
+            raise IndexQueryError('A condition must be a Filter')
         condition = Filter(any_of=_own(self.condition.any_of), none_of=_own(self.condition.none_of))
         object.__setattr__(self, 'condition', condition)
 
@@ -86,6 +88,8 @@ def _whole(number: SupportsIndex) -> int:
 
 
 def _require_text(text: str) -> None:
+    if not isinstance(cast('object', text), str):
+        raise IndexQueryError('A query must be a text')
     if len(text) > MAX_QUERY_LENGTH:
         raise IndexQueryError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
     _require_storable(text)

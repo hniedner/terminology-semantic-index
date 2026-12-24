@@ -151,11 +151,24 @@ def test_a_build_keeps_the_retrieval_time_of_a_release_also_after_a_rebuild(retr
         (records(), SourceRelease('', VERSION), 'source and a version'),
         (records(), SourceRelease(SOURCE, ' '), 'source and a version'),
         (records(), replace(RELEASE, retrieved_at='yesterday'), 'ISO 8601'),
+        (records(), replace(RELEASE, retrieved_at=cast('Any', 7)), 'texts'),
+        (records(), replace(RELEASE, date=cast('Any', 7)), 'texts'),
+        (records(), replace(RELEASE, version=cast('Any', 7)), 'texts'),
         (records(), replace(RELEASE, retrieved_at='2026-01-03T00:00:00'), 'time zone'),
         ([], RELEASE, 'records'),
         ([record('C1', 'alpha'), record('C1', 'beta', source=SOURCE)], RELEASE, f"'C1' of '{SOURCE}'"),
     ],
-    ids=['no source', 'no version', 'not a time', 'no time zone', 'no records', 'one key twice'],
+    ids=[
+        'no source',
+        'no version',
+        'not a time',
+        'time no text',
+        'date no text',
+        'version no text',
+        'no time zone',
+        'no records',
+        'one key twice',
+    ],
 )
 def test_refused_input_leaves_no_build(supplied: list[SourceRecord], release: SourceRelease, told: str) -> None:
     database = Database('first')

@@ -117,6 +117,11 @@ def is_from_driver(error: BaseException) -> bool:
     return any(base.__name__ in {'DatabaseError', 'InterfaceError'} or _is_base(base) for base in type(error).__mro__)
 
 
+def _is_failure(error: BaseException) -> bool:
+    """Whether the driver reports a failure, or nobody answered. pg8000 gives that error as it is while it connects."""
+    return is_from_driver(error) or isinstance(error, TimeoutError | ConnectionError)
+
+
 def _is_base(kind: type) -> bool:
     """Whether this is the class ``Error`` of a driver, from which psycopg2 derives the error of its pool directly.
 
@@ -140,7 +145,7 @@ def _is_lock(error: BaseException) -> bool:
 
 def storage_error_of(error: BaseException) -> type[IndexStorageError] | None:
     """What an error means for a store that asked for a connection, or None if it is no error of a store."""
-    if not (isinstance(error, IndexStorageError) or is_from_driver(error)):
+    if not (isinstance(error, IndexStorageError) or _is_failure(error)):
         return None
     return StoreLockedError if _is_lock(error) else IndexStorageError
 
@@ -166,7 +171,7 @@ class _StorageErrors(AbstractContextManager[None]):
     def __exit__(
         self, _kind: type[BaseException] | None, error: BaseException | None, _trace: TracebackType | None
     ) -> None:
-        if error is None or not is_from_driver(error):
+        if error is None or not _is_failure(error):
             return
         reason = f' - {_reason(error)}' if self._quoted else ''
         kind = StoreLockedError if _is_lock(error) else IndexStorageError

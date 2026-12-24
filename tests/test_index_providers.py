@@ -527,6 +527,18 @@ def test_a_limit_that_is_no_text_is_refused_by_name_before_anything_is_embedded(
     assert model.calls == 0
 
 
+@pytest.mark.parametrize(('name', 'value'), [('name', None), ('model', 7), ('revision', 7), ('revision', b'1')])
+def test_an_identity_that_is_no_text_is_refused_by_name_before_anything_is_embedded(name: str, value: object) -> None:
+    model = Model()
+    setattr(model, name, value)
+    index = opened(MemoryStore(Database('m')), model)
+
+    with pytest.raises(IndexCompatibilityError, match=f'^{name} of the provider must be a text'):
+        _ = built(index)
+
+    assert model.calls == 0
+
+
 @pytest.mark.parametrize('can_say', [True, False])
 def test_a_limit_that_is_no_text_is_refused_by_its_type_also_if_the_model_says_it_only_when_asked(
     can_say: bool,
