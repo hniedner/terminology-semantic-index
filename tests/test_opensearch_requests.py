@@ -730,6 +730,12 @@ UNCONFIRMED: dict[str, tuple[Operation, str, Answer, str]] = {
         answer(200, {'acknowledged': False}),
         r'did not delete a build \(.*terms-\*\)',
     ),
+    'counts': (
+        lambda store: store.counts(BUILD),
+        '_mget',
+        answer(200, {'docs': [{'_id': 'totals', 'found': False}]}),
+        r'is not finished, or has lost rows .*\(.*terms-\*\)',
+    ),
     'replace_catalog': (
         lambda store: store.replace_catalog('new', store.catalog_version()),
         'PUT /terms-catalog-write/_doc',

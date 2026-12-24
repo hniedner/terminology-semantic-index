@@ -462,7 +462,9 @@ class OpenSearchStore:
         with self._build(build_id):
             written, totals = self._written_totals(name), self._totals(name)
         if written != totals:
-            raise IndexStorageError(f'Build {build_id} is not finished, or has lost rows or got others since then')
+            raise IndexStorageError(
+                f'Build {build_id} is not finished, or has lost rows or got others since then', location=self.location
+            )
         return Counts(records=totals['record'], fields=totals['field'], vectors=totals['field.vector'])
 
     def remove(self, build_id: str) -> None:
