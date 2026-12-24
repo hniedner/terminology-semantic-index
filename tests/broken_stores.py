@@ -666,6 +666,15 @@ class AlwaysCosine(MemoryStore):
         return super()._similarity(query, vector, 'cosine')
 
 
+@breaks('dot_products_of_very_short_and_very_long_vectors_are_exact')
+class LosesSmallProducts(MemoryStore):
+    """Like a score of 32 bits to which 1 was added, so that it is never negative."""
+
+    @override
+    def _similarity(self, query: bytes, vector: bytes, similarity: str) -> float:
+        return float(np.float32(1 + super()._similarity(query, vector, similarity))) - 1
+
+
 @breaks('equal_vectors_have_one_similarity_however_many_are_compared')
 class RoundsByPlace(MemoryStore):
     """Like the product of a matrix, in which the last bits of a row depend on its place."""

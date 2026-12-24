@@ -1379,6 +1379,26 @@ def dot_similarity_is_the_plain_dot_product(subject: Subject) -> None:
     similarities_are(subject, 'dot')
 
 
+def of_length(length: float, vector: Sequence[float]) -> tuple[float, ...]:
+    return tuple((np.array(vector) / np.linalg.norm(vector) * length).tolist())
+
+
+@check
+def dot_products_of_very_short_and_very_long_vectors_are_exact(subject: Subject) -> None:
+    """Also those below 0. A store that brings a product into another form can lose the small ones."""
+    lengths = {BUILD: 1e-15, OTHER_BUILD: 1e15}
+    for build, length in lengths.items():
+        rows = [record(f'K{at}', cell(vector=of_length(length, vector))) for at, vector in enumerate(VECTORS)]
+        built(subject.open(), rows, build, 'dot')
+    for build, length in lengths.items():
+        for asked in (1e-15, 1e-6, 1.0, 1e15):
+            found = [row[3] for row in table(subject.open(), query=of_length(asked, QUERY), build=build)]
+
+            shares = [None if one is None else one / length / asked for one in found]
+            expected = [expected_similarity(vector, 'cosine') for vector in VECTORS]
+            assert shares == pytest.approx(expected, abs=1e-5, rel=0), (length, asked)
+
+
 @check
 def a_vector_of_zeros_has_the_similarity_zero(subject: Subject) -> None:
     builds: tuple[tuple[str, Similarity], ...] = ((BUILD, 'cosine'), (OTHER_BUILD, 'dot'))
