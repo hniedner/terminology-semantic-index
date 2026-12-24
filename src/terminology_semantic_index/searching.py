@@ -13,12 +13,15 @@ from typing import SupportsIndex
 from typing import cast
 
 from .arrays import load_numpy
+from .building import embedding_of
+from .building import require_kept_model
 from .building import require_same_model
 from .decoding import read_json
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexQueryError
 from .errors import IndexStorageError
+from .errors import shown
 from .fusion import MODES
 from .fusion import Span
 from .fusion import rank_candidates
@@ -71,9 +74,8 @@ class Query:
         object.__setattr__(self, 'offset', offset)
         if self.mode not in MODES:
             raise IndexQueryError(f'The search mode must be one of: {", ".join(MODES)}')
-        _require_text(self.text)
+        object.__setattr__(self, 'text', _own_text(self.text))
         object.__setattr__(self, 'condition', _own_condition(self.condition))
-        object.__setattr__(self, 'text', plain(self.text))
 
     @property
     def span(self) -> Span:
@@ -88,12 +90,15 @@ def _whole(number: SupportsIndex) -> int:
         return -1
 
 
-def _require_text(text: str) -> None:
+def _own_text(text: str) -> str:
+    """The content of the text, which its class could hide from a check."""
     if not isinstance(cast('object', text), str):
         raise IndexQueryError('A query must be a text')
-    if len(text) > MAX_QUERY_LENGTH:
+    content = plain(text)
+    if len(content) > MAX_QUERY_LENGTH:
         raise IndexQueryError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
-    _require_storable(text)
+    _require_storable(content)
+    return content
 
 
 def _require_storable(text: str) -> None:
@@ -123,7 +128,7 @@ def _own(conditions: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]
 def _own_values(name: str, values: object) -> tuple[str, ...]:
     texts = own_texts(values)
     if texts is None:
-        raise IndexQueryError(f'The values of the attribute {name!r} must be a tuple of texts')
+        raise IndexQueryError(f'The values of the attribute {shown(name)} must be a tuple of texts')
     for text in texts:
         _require_storable(text)
     return texts
@@ -147,7 +152,8 @@ def find_page(
 def _require_answerable(store: Store, manifest: Manifest, query: Query) -> None:
     for name in chain(query.condition.any_of, query.condition.none_of):
         if name not in manifest.profile.attributes:
-            raise IndexQueryError(f'The build has no attribute {name!r}', attributes=list(manifest.profile.attributes))
+            known = list(manifest.profile.attributes)
+            raise IndexQueryError(f'The build has no attribute {shown(name)}', attributes=known)
     if store.window is not None and query.offset + query.limit > store.window:
         raise IndexQueryError(f'Only the first {store.window} records can be paged', window=store.window)
 
@@ -193,9 +199,12 @@ class Search:
         return self.store.candidates(self.manifest.build_id, words, vector, self.query.condition)
 
     def vector(self, provider: EmbeddingProvider) -> bytes:
+        before = embedding_of(provider, 0)
         vector = vector_bytes(provider.embed_query(self.query.text))
-        if self.manifest.embedding is not None:  # a provider can take another model while it embeds the query
+        # Both, because a build of an unknown revision accepts every one.
+        if self.manifest.embedding is not None:
             _ = require_same_model(provider, self.manifest.build_id, self.manifest.embedding)
+        require_kept_model(provider, before)
         width, wanted = len(vector) // 4, self.manifest.embedding and self.manifest.embedding.dimensions
         if width != wanted:
             raise IndexCompatibilityError(

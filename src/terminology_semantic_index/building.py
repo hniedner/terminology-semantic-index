@@ -28,7 +28,6 @@ from .errors import IndexStateError
 from .errors import shown
 from .store import Layout
 from .vectors import vector_bytes
-from .vectors import width_of
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -41,12 +40,18 @@ if TYPE_CHECKING:
     from .store import RecordId
     from .store import RecordRow
 
-__all__ = ['require_known_similarity', 'require_same_model', 'without_repeated_keys', 'write_build']
+__all__ = [
+    'embedding_of',
+    'require_kept_model',
+    'require_known_similarity',
+    'require_same_model',
+    'without_repeated_keys',
+    'write_build',
+]
 
 _BATCH = 64
 # A report of the progress after this many batches.
 _REPORT = 16
-_CHANGED = 'The model or the width of its vectors changed during the build'
 
 
 def require_known_similarity(provider: EmbeddingProvider) -> None:
@@ -143,9 +148,8 @@ class _Writer:
         before = embedding_of(self.provider, 0)
         vectors = _embed(self.provider, flat)
         self._count_shortened(batch, _asked(self.provider, flat))
-        embedding = embedding_of(self.provider, len(vectors[0]) // 4)
-        _require_kept(before, embedding)
-        self._begin(embedding)
+        require_kept_model(self.provider, before)
+        self._begin(embedding_of(self.provider, len(vectors[0]) // 4))
         packed = iter(vectors)
         rows = [self._row(entry, list(islice(packed, len(own)))) for entry, own in zip(batch, texts, strict=True)]
         self.collection.store.write(self.manifest.build_id, rows)
@@ -181,7 +185,7 @@ class _Writer:
             self.embedding = embedding
             _create(self.collection, self.manifest, embedding)
         elif self.embedding != embedding:
-            raise IndexCompatibilityError(_CHANGED)
+            raise IndexCompatibilityError('The model or the width of its vectors changed during the build')
 
     def finished(self) -> Manifest:
         return replace(
@@ -258,11 +262,12 @@ def _create(collection: Collection, manifest: Manifest, embedding: Embedding) ->
         raise IndexStateError(f'Build {manifest.build_id} was discarded while it began')
 
 
-def _require_kept(before: Embedding, after: Embedding) -> None:
-    """The model must be the same when it has embedded. It may know its revision only then."""
+def require_kept_model(provider: EmbeddingProvider, before: Embedding) -> None:
+    """The model must be the same after it has embedded. It may know its revision only then."""
+    after = embedding_of(provider, before.dimensions)
     revision = after.revision if before.revision is None else before.revision
-    if replace(before, dimensions=after.dimensions, revision=revision) != after:
-        raise IndexCompatibilityError(_CHANGED)
+    if after != replace(before, revision=revision):
+        raise IndexCompatibilityError('The model changed while it was used; repeat the call')
 
 
 def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[bytes]:
@@ -271,16 +276,12 @@ def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[bytes]:
         found = iter(given)
     except TypeError as error:  # a provider can break its type
         raise IndexCompatibilityError('Embedding provider returned no vectors') from error
-    vectors = _packed(found)
+    # Packed one after the other, because a library can fill one array again for each text.
+    vectors = list(map(vector_bytes, found))
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
-    _require_one_width({width for width, _ in vectors})
-    return [packed for _, packed in vectors]
-
-
-def _packed(vectors: Iterable[Sequence[float]]) -> list[tuple[int, bytes]]:
-    """Each vector with its width, one after the other: a library can fill one array again for each text."""
-    return [(width_of(vector), vector_bytes(vector)) for vector in vectors]
+    _require_one_width(set(map(len, vectors)))
+    return vectors
 
 
 def _require_one_width(widths: set[int]) -> None:

@@ -102,6 +102,8 @@ class _Heard:
         self._try(self._stream.flush)
 
     def _try(self, action: Callable[[], object]) -> None:
+        if self.is_lost:
+            return
         try:
             _ = action()
         except UnicodeError:  # a ValueError too, and the stream is whole
@@ -118,6 +120,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     heard = _Heard(sys.stderr)
     with redirect_stderr(cast('TextIO', cast('object', heard))):
         code = _main(arguments)
+    heard.flush()  # a rest can still be there that nobody reads
     if heard.is_lost:
         sys.stderr = StringIO()  # else Python writes again at its end, and fails with another exit code
     return code

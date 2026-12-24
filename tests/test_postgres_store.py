@@ -762,6 +762,7 @@ def test_candidates_of_a_damaged_build_raise(
 DAMAGED_VALUES = {
     'totals-no-json': "totals = 'x'",
     'totals-nothing': 'totals = NULL',
+    'totals-nested': "totals = repeat('[', 200000)",
     'totals-a-list': "totals = '[]'",
     'similarity': "similarity = 'x'",
     'fields-with-words': 'searched = -7',

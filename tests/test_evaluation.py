@@ -37,6 +37,7 @@ from terminology_semantic_index.errors import EvaluationSetError
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexEvaluationError
+from terminology_semantic_index.errors import IndexModelRevisionError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.evaluation_sets import EvaluationSet
 from terminology_semantic_index.evaluation_sets import read_set
@@ -48,6 +49,8 @@ from terminology_semantic_index.sqlite_store import SqliteStore
 
 if TYPE_CHECKING:
     from terminology_semantic_index.catalog import BuildKind
+    from terminology_semantic_index.store import Candidates
+    from terminology_semantic_index.store import Filter
     from terminology_semantic_index.store import Store
 
 # A set that can admit a build needs floors above 0.
@@ -113,6 +116,29 @@ def reports(index: SemanticIndex, build_id: str) -> dict[str, Any]:
 
 def identity(index: SemanticIndex) -> str:
     return index.ranking.identity(index.store.ranking)
+
+
+def test_a_model_that_changes_between_two_questions_ends_the_evaluation() -> None:
+    class Meanwhile(MemoryStore):
+        model: Model | None = None
+
+        @override
+        def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+            found = super().candidates(build_id, words, vector, condition)
+            if self.model is not None:
+                self.model.revision = 'another'
+            return found
+
+    model, store = Model(), Meanwhile(Database('evaluation'))
+    index = opened(store, model)
+    build_id = built(index).build_id
+    known = passing(index)
+    store.model = model
+
+    with pytest.raises(IndexModelRevisionError):
+        _ = index.evaluate(build_id, known)
+
+    assert reports(index, build_id) == {}
 
 
 # The recorded report of the original code
