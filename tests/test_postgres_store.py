@@ -750,7 +750,7 @@ def test_candidates_of_a_damaged_build_raise(
 def test_a_build_that_loses_its_row_during_a_write_is_named(made: Server, store: PostgresStore) -> None:
     collection(store).create(BUILD, layout())
 
-    def lose(_: int, query: str) -> None:
+    def lose(_number: int, query: str) -> None:
         if 'written = written' in query:
             made.before = None
             _ = sql(made, 'DELETE FROM {schema}.builds')
