@@ -21,7 +21,6 @@ from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
-from .sqlite_errors import UNDECODABLE
 from .sqlite_errors import require_sqlite
 from .sqlite_errors import storage_errors
 from .sqlite_scan import NO_SLOT
@@ -222,10 +221,7 @@ class SqliteStore:
         ):
             # Closing the last connection writes a leftover log into the file. Not into a file that is refused.
             _ = conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
-            try:
-                _require_schema(conn)
-            except UnicodeDecodeError:  # the message of SQLite quotes the damaged name of a table
-                raise IndexStorageError(UNDECODABLE) from None
+            _require_schema(conn)
             _ = conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, False)
             yield conn
 
