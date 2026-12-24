@@ -554,6 +554,7 @@ def test_a_file_of_a_format_that_sqlite_does_not_know_is_a_storage_error(tmp_pat
         (b"tokenize = 'ascii'", b"token\xf9ze = 'ascii'", 'not valid UTF-8'),
         (b"tokenize = 'ascii'", b"tokenize < 'ascii'", 'parse error in'),
         (b'fts5(words', b'fts4(words', 'unknown tokenizer'),
+        (b'fts5(words', b'fts5(wo ds', 'unrecognized column option'),
     ],
 )
 def test_a_damaged_statement_of_the_schema_is_a_storage_error(
@@ -569,6 +570,7 @@ def test_a_damaged_statement_of_the_schema_is_a_storage_error(
         _ = [SEARCHES[operation](store) for operation in ('scan', 'words')]
 
     assert refused.value.location == str(store.path)
+    assert (refused.value.__cause__ is None) == (said == 'not valid UTF-8')  # the cause would quote the name
 
 
 def test_a_table_that_lost_a_column_takes_no_record(tmp_path: Path) -> None:
@@ -580,10 +582,11 @@ def test_a_table_that_lost_a_column_takes_no_record(tmp_path: Path) -> None:
         store.create('ab' * 16, layout())
 
 
-def test_a_sqlite_without_full_text_search_is_no_damage(tmp_path: Path) -> None:
+@pytest.mark.parametrize('missing', ['no such module: fts5', 'no such function: json_object'])
+def test_a_sqlite_that_lacks_an_ability_is_no_damage(tmp_path: Path, missing: str) -> None:
     """Somebody who is told that the store is damaged would replace a good one."""
-    with pytest.raises(sqlite3.OperationalError, match='fts5'), storage_errors(tmp_path):
-        raise sqlite3.OperationalError('no such module: fts5')
+    with pytest.raises(sqlite3.OperationalError, match=missing), storage_errors(tmp_path):
+        raise sqlite3.OperationalError(missing)
 
 
 @pytest.mark.parametrize('operation', SCORED)

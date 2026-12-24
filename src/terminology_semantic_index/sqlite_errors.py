@@ -44,12 +44,19 @@ def require_sqlite() -> None:
 
 # What SQLite says without a code of its own when its header or its schema is damaged: a table, an index, a column or a
 # part of a full-text table that the store created is gone or has another name. Other failures of a statement are bugs.
+# A wrong name in the SQL of this package would look like damage here too; the message and the cause show it. Not in the
+# list is `no such function`: a SQLite can be built without the functions for JSON, and the store is whole.
 _DAMAGED = (
     'invalid fts5 file format',
-    'no such ',
+    'no such column: ',
+    'no such index: ',
+    'no such module: ',
+    'no such table: ',
+    'no such tokenizer: ',
     'parse error in ',
     'table ',
     'unknown tokenizer: ',
+    'unrecognized column option: ',
     'unrecognized option: ',
     'unsupported file format',
     'vtable constructor failed: ',

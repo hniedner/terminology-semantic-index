@@ -31,6 +31,7 @@ jobs:
           $M results --all true > results.txt 2>&1
           for name in $(python3 probe/names.py plain "$PART" 14); do grep -F "${name%%\**}" results.txt; done > mine.txt
           sed 's/.*: //' mine.txt | sort | uniq -c
+          if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
           grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
           true
   opensearch:
@@ -67,6 +68,7 @@ jobs:
           $M results --all true > results.txt 2>&1
           for name in $(python3 probe/names.py opensearch "$PART" 12); do grep -F "${name%%\**}" results.txt; done > mine.txt
           sed 's/.*: //' mine.txt | sort | uniq -c
+          if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
           grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
           true
   postgres:
@@ -103,5 +105,6 @@ jobs:
           $M results --all true > results.txt 2>&1
           for name in $(python3 probe/names.py postgres "$PART" 8); do grep -F "${name%%\**}" results.txt; done > mine.txt
           sed 's/.*: //' mine.txt | sort | uniq -c
+          if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
           grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
           true
