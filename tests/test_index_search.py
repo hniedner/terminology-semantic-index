@@ -6,10 +6,12 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from contextlib import closing
 from functools import partial
 import json
 import math
 from pathlib import Path
+import sqlite3
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
@@ -337,6 +339,22 @@ def test_a_filter_narrows_the_page_and_the_total_in_every_mode() -> None:
         page = index.search_page('alpha', mode=mode, condition=active)
         assert (page.total, keys(page)) == (3, ['C1', 'C2', 'C3'])
         assert keys(index.search_build(build, 'alpha', mode=mode, condition=retired)) == ['C4']
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+def test_a_store_that_states_another_width_than_the_catalog_is_damaged_and_the_model_is_not_wrong(
+    tmp_path: Path, mode: Mode
+) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    index = opened(store)
+    build = served(index).build_id
+    with closing(sqlite3.connect(store.path)) as connection, connection:
+        _ = connection.execute('UPDATE builds SET dimensions = 5')
+
+    with pytest.raises(IndexStorageError, match=f'^Build {build} is damaged: .* width') as refused:
+        _ = index.search_page('alpha', mode=mode)
+
+    assert refused.value.location == str(store.path)
 
 
 class Positions:

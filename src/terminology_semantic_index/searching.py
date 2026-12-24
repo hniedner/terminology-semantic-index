@@ -200,7 +200,17 @@ class Search:
 
     def candidates(self, mode: Literal['vector', 'hybrid'], vector: bytes) -> Candidates:
         words = self._words() if mode == 'hybrid' else ()
-        return self.store.candidates(self.manifest.build_id, words, vector, self.query.condition)
+        build_id = self.manifest.build_id
+        try:
+            return self.store.candidates(build_id, words, vector, self.query.condition)
+        except IndexCompatibilityError as error:
+            if error.code != 'incompatible':  # such as the format of another version
+                raise
+            # The width of the vector is that of the catalog, so the model is not wrong.
+            raise IndexStorageError(
+                f'Build {build_id} is damaged: the store states another width of its vectors',
+                location=self.store.location,
+            ) from error
 
     def vector(self, provider: EmbeddingProvider) -> bytes:
         before = embedding_of(provider, 0)

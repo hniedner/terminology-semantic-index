@@ -2002,6 +2002,20 @@ def test_a_closed_standard_output_is_an_error_and_not_a_success(
     assert 'its result was not written' in json.loads(capsys.readouterr().err.splitlines()[-1])['message']
 
 
+def test_a_function_that_closes_standard_output_does_not_hide_that_the_step_was_done(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closing = PROVIDER.replace('def make():', 'import sys\n\ndef make():\n    sys.__stdout__.close()')
+    file = site.deployment(provider=site.function('closes_output', closing))
+    output = StringIO()
+    monkeypatch.setattr(sys, 'stdout', output)
+    monkeypatch.setattr(sys, '__stdout__', output)
+
+    assert main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1']) == 1
+
+    assert 'The step was done, but its result was not written' in capsys.readouterr().err.splitlines()[-1]
+
+
 def test_a_result_that_fails_when_it_is_flushed_is_an_error_and_not_a_success(
     site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

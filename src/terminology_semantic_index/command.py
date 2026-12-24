@@ -171,7 +171,7 @@ def _run(given: _Given) -> int:
         if sys.stdout is None:
             raise OSError('standard output is closed')
         print(json.dumps(result.value), flush=True)  # noqa: T201
-    except OSError as error:
+    except (OSError, ValueError) as error:  # the second one of a stream that was closed
         sys.stdout = StringIO()  # else Python writes again at its end, and fails with another exit code
         return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
     return _SUCCESS if result.good else _REFUSED

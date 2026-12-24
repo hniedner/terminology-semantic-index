@@ -464,7 +464,8 @@ them. The process must be able to write to the directory of a store, also if it 
 searches, because SQLite keeps files beside the database. The exception is a copy
 made for read-only storage: see [Run a store safely](operations.md).
 
-**PostgreSQL:** the primary server, not a replica. The extension `vector` must be installed, and the database must use UTF8. The
+**PostgreSQL:** the primary server, not a replica. The extension `vector` must be installed, and the database must use UTF8,
+as well as the connection (`client_encoding`). The
 [design page](design.md#postgresql-format-1) lists the rights that a reader and a builder need.
 
 **OpenSearch:** tested on single servers of versions 2.19.0 and 3.10.1, and on two nodes of 3.10.1 with the security plugin.

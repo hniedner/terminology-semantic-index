@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
@@ -512,6 +513,10 @@ DAMAGED_RECORDS: dict[str, object] = {
     'no-fields': {'payload': '{}', 'attributes': {}},
     'field-too-short': {'payload': '{}', 'fields': [[0, 'alpha']], 'attributes': {}},
     'attributes-a-list': {'payload': '{}', 'fields': [], 'attributes': ['x']},
+    'attribute-of-numbers': {'payload': '{}', 'fields': [], 'attributes': {'status': [1]}},
+    'field-of-numbers': {'payload': '{}', 'fields': [[0, 1, None]], 'attributes': {}},
+    'field-with-a-number-as-name': {'payload': '{}', 'fields': [[0, 'alpha', 2]], 'attributes': {}},
+    'field-with-a-text-as-kind': {'payload': '{}', 'fields': [['0', 'alpha', None]], 'attributes': {}},
 }
 
 
@@ -532,15 +537,47 @@ def test_a_damaged_record_is_a_storage_error(stored: object) -> None:
     assert raised.value.location is not None
 
 
+def finding(pretended: Pretended, records: Sequence[str | None], kind: int) -> Callable[..., Answer]:
+    """Every search finds one field of each record: first as the best of its record, then with its place."""
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search' not in path:
+            return pretended.send(method, path, body)
+        is_best = b'"collapse"' in (body or b'')
+        hits = [{'sort': [1.5, one] if is_best else [one, 0, kind, 1], '_score': 1.5} for one in records]
+        return answer(200, NOTHING_FOUND | {'hits': {'hits': hits}})
+
+    return send
+
+
 @pytest.mark.parametrize('kind', [300, 2**63 - 1], ids=['too-large', 'missing'])
 def test_a_field_of_an_impossible_kind_is_a_storage_error(kind: int) -> None:
     """The server sorts a field without a kind as the largest number."""
-    hit = {'sort': ['K1\0s', 0, kind, 1], '_score': 1.5, '_source': {}, '_id': 'x'}
-    store, switched = scripts_answered_by(answer(200, NOTHING_FOUND | {'hits': {'hits': [hit]}}))
-    switched[0] = True
+    pretended = Pretended()
+    _ = prepared(pretended)
+    send = finding(pretended, ['K1\0s'], kind)
 
     with pytest.raises(IndexStorageError, match='unknown kind') as raised:
-        _ = vector_search(store)
+        _ = vector_search(OpenSearchStore(send, 'terms'))
+
+    assert raised.value.location is not None
+
+
+FIELD_SEARCHES: dict[str, Callable[[OpenSearchStore], object]] = {
+    'vector': vector_search,
+    'hybrid': lambda store: store.candidates(BUILD, ['alpha'], pack([1.0, 0.0, 0.0]), Filter()),
+    'words': lambda store: list(store.words(BUILD, ['alpha'], Filter())),
+    'exact': lambda store: store.exact(BUILD, 'alpha', Filter()),
+}
+
+
+@pytest.mark.parametrize('search', FIELD_SEARCHES.values(), ids=FIELD_SEARCHES)
+def test_a_field_that_names_no_record_is_a_storage_error(search: Callable[[OpenSearchStore], object]) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    with pytest.raises(IndexStorageError, match='A stored record is damaged') as raised:
+        _ = search(OpenSearchStore(finding(pretended, ['K1\0s', None], 0), 'terms'))
 
     assert raised.value.location is not None
 

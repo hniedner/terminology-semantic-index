@@ -15,6 +15,10 @@ from typing import cast
 import uuid
 
 from .catalog import Counts
+from .decoding import read_list
+from .decoding import read_number
+from .decoding import read_optional
+from .decoding import read_text
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
@@ -596,7 +600,7 @@ class OpenSearchStore:
     def _best(self, build_id: str, query: Json) -> list[str]:
         body: Json = {'query': query, 'collapse': {'field': 'record'}, 'size': WINDOW}
         found = self._search(self._name(build_id), {**body, 'sort': [{'_score': 'desc'}, 'record']})
-        return [cast('tuple[float, str]', hit['sort'])[1] for hit in _hits(found)]
+        return [_named(cast('list[object]', hit['sort'])[1]) for hit in _hits(found)]
 
     def _lexical(self, build_id: str, words: Sequence[str], records: Iterable[str]) -> Iterator[tuple[Place, float]]:
         """The fields of these records that hold one of the words."""
@@ -653,7 +657,18 @@ def _hits(found: Json) -> list[Json]:
 
 def _place(hit: Json) -> Place:
     record, position, kind, siblings = cast('Place', hit['sort'])
-    return record, position, kind, siblings
+    return _named(record), position, kind, siblings
+
+
+def _named(record: object) -> str:
+    """The record of a document. The server gives None for one that names none."""
+    if not isinstance(record, str):
+        raise _damaged()
+    return record
+
+
+def _damaged() -> IndexStorageError:
+    return IndexStorageError('A stored record is damaged')
 
 
 def _documents(row: RecordRow, similarity: str) -> Iterator[tuple[str, bytes]]:
@@ -713,7 +728,7 @@ def _as_stored() -> Generator[None]:
     try:
         yield
     except (LookupError, TypeError, ValueError, AttributeError, struct.error):
-        raise IndexStorageError('A stored record is damaged') from None
+        raise _damaged() from None
 
 
 def _payload(stored: Json) -> str:
@@ -723,13 +738,22 @@ def _payload(stored: Json) -> str:
     return payload
 
 
+def _field(kind: object, text: object, name: object) -> FieldRow:
+    return FieldRow(
+        kind=read_number(kind), text=read_text(text), words=None, name=read_optional(read_text, name), vector=None
+    )
+
+
 def _record(hit: Json) -> RecordRow:
     with _as_stored():
         [text] = cast('list[str]', hit['sort'])
         stored = cast('Json', part(hit, '_source', 'stored'))
         fields = tuple(
-            FieldRow(kind=kind, text=field, words=None, name=name, vector=None)
-            for kind, field, name in cast('list[tuple[int, str, str | None]]', stored['fields'])
+            _field(kind, text, name)
+            for kind, text, name in cast('list[tuple[object, object, object]]', stored['fields'])
         )
-        attributes = {name: tuple(each) for name, each in cast('dict[str, list[str]]', stored['attributes']).items()}
+        attributes = {
+            name: tuple(map(read_text, read_list(each)))
+            for name, each in cast('dict[str, object]', stored['attributes']).items()
+        }
         return RecordRow(id=record_id(text), payload=_payload(stored), fields=fields, attributes=attributes)
