@@ -540,6 +540,32 @@ NO_NEW_FOLDER = {
 }
 
 
+REFILLED = """
+    def embed(self, texts):
+        row = [0.0] * 128
+        for vector in super().embed(texts):
+            row[:] = vector
+            yield row
+"""
+
+
+def test_a_provider_may_fill_one_row_again_for_each_text(site: Site) -> None:
+    provider = site.function('refills', provider_with(REFILLED))
+
+    code = main(
+        ['build', site.deployment(provider=provider), '--sample', '--records', site.records(COLOURS), '--release', '1']
+    )
+
+    assert code == 0
+    index = SemanticIndex(SqliteStore(site.store))
+    [status] = index.list_builds()
+    vectors = list(index.read_vectors(status.manifest.build_id))
+    [*expected] = HashingEmbeddingProvider().embed([one.text for one in vectors])
+    assert len(vectors) > 2
+    for one, vector in zip(vectors, expected, strict=True):
+        assert one.vector.tolist() == pytest.approx(vector, abs=1e-6)
+
+
 @pytest.mark.parametrize(('folder', 'there', 'reason'), NO_NEW_FOLDER.values(), ids=NO_NEW_FOLDER)
 def test_export_to_a_folder_that_cannot_be_made_ends_with_2_and_says_why(
     site: Site, tsi: Tsi, folder: str, there: str | None, reason: str
@@ -1814,7 +1840,7 @@ def test_an_interrupted_build_ends_with_130_and_leaves_no_complete_build(site: S
     assert site.complete() == {kept}
 
 
-def test_an_unexpected_exception_ends_with_1(site: Site, tsi: Tsi) -> None:
+def test_a_number_of_the_model_that_fails_is_a_failure_of_its_function(site: Site, tsi: Tsi) -> None:
     method = """
     def embed(self, texts):
         class Odd:
@@ -1825,7 +1851,22 @@ def test_an_unexpected_exception_ends_with_1(site: Site, tsi: Tsi) -> None:
 """
     file = site.deployment(provider=site.function('odd', provider_with(method)))
 
-    _ = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(1, 'unexpected')
+    _ = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(
+        4, 'operator_function'
+    )
+
+
+def test_an_unexpected_exception_ends_with_1(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(_path: object) -> object:
+        raise RuntimeError('a bug')
+
+    monkeypatch.setattr(command, 'load_deployment', broken)
+
+    assert main(['list', site.deployment(provider=None)]) == 1
+
+    assert json.loads(capsys.readouterr().err.splitlines()[-1])['code'] == 'unexpected'
 
 
 # The installed command

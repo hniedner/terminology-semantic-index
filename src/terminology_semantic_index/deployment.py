@@ -9,6 +9,7 @@ from importlib import import_module
 from itertools import count
 from itertools import islice
 import re
+import struct
 from typing import TYPE_CHECKING
 from typing import NamedTuple
 from typing import cast
@@ -29,6 +30,7 @@ from .sqlite_store import SqliteStore
 from .tables import read_format_1
 from .tables import read_table
 from .tables import text_of
+from .vectors import vector_bytes
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -219,6 +221,12 @@ def _answer(value: object) -> tuple[int, bytes]:
             raise TypeError
 
 
+def _own_row(vector: Sequence[float]) -> tuple[float, ...]:
+    """A checked copy, because a provider can fill one row again for each text."""
+    packed = vector_bytes(vector)
+    return cast('tuple[float, ...]', struct.unpack(f'<{len(packed) // 4}f', packed))
+
+
 class _Provider(EmbeddingProvider):
     """The provider of the operator. Its identity is taken again after each call, because the index compares it."""
 
@@ -239,7 +247,7 @@ class _Provider(EmbeddingProvider):
         def call() -> Sequence[Sequence[float]]:
             given = list(texts)
             # Now, because a generator would run after this call, and one more, because it could have no end.
-            vectors = list(islice(self._inner.embed(given), len(given) + 1))
+            vectors = list(map(_own_row, islice(self._inner.embed(given), len(given) + 1)))
             self._identify()
             return vectors
 
@@ -258,7 +266,7 @@ class _Provider(EmbeddingProvider):
     @override
     def embed_query(self, text: str) -> Sequence[float]:
         def call() -> Sequence[float]:
-            vector = self._inner.embed_query(text)
+            vector = _own_row(self._inner.embed_query(text))
             self._identify()
             return vector
 
