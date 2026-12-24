@@ -219,14 +219,24 @@ def _pages(value: object) -> Pages | None:
 def _address(table: Mapping[str, object], name: str) -> str:
     address = text_of(table, 'address', name)
     if not _is_safe(address):
-        raise ConfigurationError(f'{name}address must be an https address without a user name, password or fragment')
+        raise ConfigurationError(
+            f'{name}address must be an https address without a user name, password, fragment or '
+            'blank, and with the whole host'
+        )
     return address
+
+
+def _is_plain(address: str) -> bool:
+    """``urlsplit`` leaves line breaks out in silence, and they would go on to ``fetch``."""
+    return address.isprintable() and not set(address) & {' ', '#'}
 
 
 def _is_safe(address: str) -> bool:
     try:
         parts = urlsplit(address)
         _ = parts.port  # a wrong one raises
-        return parts.scheme == 'https' and bool(parts.hostname) and '@' not in parts.netloc and '#' not in address
+        # With a brace, the source could choose the server.
+        names_server = bool(parts.hostname) and not set(parts.netloc) & {'@', '{', '}'}
+        return parts.scheme == 'https' and names_server and _is_plain(address)
     except ValueError:
         return False

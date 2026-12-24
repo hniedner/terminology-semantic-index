@@ -10,6 +10,7 @@ from argparse import Namespace
 from collections.abc import Callable
 from contextlib import ExitStack
 from contextlib import contextmanager
+from contextlib import redirect_stderr
 from contextlib import redirect_stdout
 from dataclasses import replace
 from io import StringIO
@@ -22,6 +23,7 @@ from typing import TYPE_CHECKING
 from typing import BinaryIO
 from typing import NamedTuple
 from typing import NoReturn
+from typing import TextIO
 from typing import cast
 from typing import override
 
@@ -78,8 +80,50 @@ class _Result(NamedTuple):
     good: bool = True
 
 
+class _Heard:
+    """Standard error. If nobody reads it any more, the step goes on: its result and its exit code still tell the truth.
+
+    Also for the functions of the operator, whose output goes there. All but writing is that of the stream itself.
+    """
+
+    def __init__(self, stream: TextIO | None) -> None:
+        self.is_lost: bool = stream is None  # it was closed
+        self._stream: TextIO = stream or StringIO()
+
+    def write(self, text: str) -> int:
+        self._try(lambda: self._stream.write(text))
+        return len(text)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        for line in lines:
+            _ = self.write(line)
+
+    def flush(self) -> None:
+        self._try(self._stream.flush)
+
+    def _try(self, action: Callable[[], object]) -> None:
+        try:
+            _ = action()
+        except UnicodeError:  # a ValueError too, and the stream is whole
+            raise
+        except (OSError, ValueError):  # the second one of a stream that was closed
+            self.is_lost, self._stream = True, StringIO()
+
+    def __getattr__(self, name: str) -> object:
+        return cast('object', getattr(self._stream, name))
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run one step and return its exit code. ``arguments`` are those of the command line by default."""
+    heard = _Heard(sys.stderr)
+    with redirect_stderr(cast('TextIO', cast('object', heard))):
+        code = _main(arguments)
+    if heard.is_lost:
+        sys.stderr = StringIO()  # else Python writes again at its end, and fails with another exit code
+    return code
+
+
+def _main(arguments: Sequence[str] | None) -> int:
     given = _Given()
     try:
         _ = _parser().parse_args(arguments, given)  # `--help` ends here with `SystemExit`
@@ -121,6 +165,8 @@ def _run(given: _Given) -> int:
     with redirect_stdout(sys.stderr):
         result = step(load_deployment(given.deployment), given)
     try:
+        if sys.stdout is None:
+            raise OSError('standard output is closed')
         print(json.dumps(result.value), flush=True)  # noqa: T201
     except OSError as error:
         sys.stdout = StringIO()  # else Python writes again at its end, and fails with another exit code
@@ -394,8 +440,11 @@ def _by_source(option: str, values: Iterable[str], names: list[str]) -> dict[str
 def _split(value: str, names: list[str]) -> tuple[str, str]:
     if len(names) == 1 and '=' not in value:
         return names[0], value
-    source, _, stated = value.partition('=')
-    return source, stated
+    # The longest name first, because a name can hold the sign too.
+    for name in sorted(names, key=len, reverse=True):
+        if value.startswith(f'{name}='):
+            return name, value.removeprefix(f'{name}=')
+    return '', ''
 
 
 type _Read = tuple[SourceRelease, Iterator[SourceRecord]]

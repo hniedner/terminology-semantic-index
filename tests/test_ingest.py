@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+import traceback
 from types import MappingProxyType
+from typing import Any
 from typing import cast
 
 import pytest
@@ -221,6 +223,28 @@ def test_a_payload_with_a_key_that_is_no_text_is_refused_before_the_temporary_fi
     ):
         pass
     assert refusal.value.code == 'invalid_record'
+
+
+def test_a_long_name_of_an_attribute_is_shown_in_part() -> None:
+    record = SourceRecord('C1', (), attributes=cast('Any', {'n' * 5_000: 'live'}))
+
+    with (
+        pytest.raises(IngestError, match='tuple of texts') as refusal,
+        reconcile_pages(RELEASE, lambda _: SourcePage(RELEASE, (record,), 1)),
+    ):
+        pytest.fail('records were given')
+
+    assert len(str(refusal.value)) < 400
+
+
+def test_a_payload_that_is_no_json_is_refused_without_its_content() -> None:
+    page = SourcePage(RELEASE, (SourceRecord('C1', (), {'the content': {1}}),), 1)
+
+    with pytest.raises(IngestError, match=r'C1.* not JSON') as refusal, reconcile_pages(RELEASE, lambda _cursor: page):
+        pytest.fail('records were given')
+
+    assert refusal.value.code == 'invalid_record'
+    assert 'the content' not in ''.join(traceback.format_exception(refusal.value))
 
 
 def test_a_payload_that_is_nested_too_deeply_for_the_temporary_file_is_refused() -> None:

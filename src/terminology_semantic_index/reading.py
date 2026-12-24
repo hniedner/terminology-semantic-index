@@ -98,6 +98,8 @@ class Source:
         if self.pages is None:
             raise ConfigurationError(f'The file of the source {self.name!r} has no [pages]')
         pages = self.pages
+        if release.version in {'.', '..'}:  # which are steps in an address, also if they are encoded
+            raise IngestError('A release with this name cannot be part of an address', code='invalid_release')
         return reconcile_pages(
             release, lambda cursor: self._page(pages, release, fetch, int(cursor or 0)), progress=progress
         )

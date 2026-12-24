@@ -44,6 +44,7 @@ from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexEvaluationError
+from terminology_semantic_index.errors import IndexModelRevisionError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.fusion import Ranking
 from terminology_semantic_index.ingest import SourceRecord
@@ -310,6 +311,23 @@ def resampled(groups: Sequence[Sequence[Fraction]]) -> tuple[float, float]:
         means.append(sum(total for total, _ in drawn) / sum(count for _, count in drawn))
     means.sort()
     return means[499], means[19_499]
+
+
+def test_a_model_that_changes_for_one_question_ends_the_comparison() -> None:
+    class Flickering(Model):
+        asked: int = -1
+
+        @override
+        def embed_query(self, text: str) -> Sequence[float]:
+            self.asked += 1
+            self.revision = 'another' if self.asked == 1 else 'v1'
+            return super().embed_query(text)
+
+    model = Flickering(revision='v1')
+    index, build = small(model)
+
+    with pytest.raises(IndexModelRevisionError):
+        _ = index.compare(build, questions_of([named(key) for key in SMALL]))
 
 
 def test_the_part_set_aside_is_scored_with_the_difference_to_the_index_and_its_interval() -> None:

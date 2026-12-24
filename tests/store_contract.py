@@ -16,10 +16,12 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import replace
 import functools
 import itertools
+import json
 import math
 import random
 import re
@@ -53,6 +55,8 @@ from terminology_semantic_index.words import LONGEST_WORD
 from terminology_semantic_index.words import split_words
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from terminology_semantic_index.embeddings import Similarity
 
 SMALL = 8
@@ -165,6 +169,43 @@ def filled(subject: Subject, *rows: RecordRow, similarity: Similarity = 'cosine'
     """Another handle than the one that built these rows."""
     built(subject.open(), rows, similarity=similarity)
     return subject.open()
+
+
+# What Python starts while a check looks: compiled or executed code, modules, pickles and programs.
+
+# Audit events of Python itself. A module that is there already gives no ``import``, so a test does everything once before.
+_STARTS = (
+    'compile',
+    'exec',
+    'import',
+    'pickle.',
+    'marshal.',
+    'subprocess.',
+    'ctypes.',
+    'os.system',
+    'os.exec',
+    'os.posix_spawn',
+)
+_looking: list[list[str]] = []
+
+
+def _note(event: str, arguments: tuple[object, ...]) -> None:
+    if _looking and event.startswith(_STARTS):
+        _looking[-1].append(f'{event} {arguments!r:.200}')
+
+
+sys.addaudithook(_note)  # which stays until the process ends
+
+
+@contextmanager
+def started_code() -> Generator[list[str]]:
+    """The list of what was started, which is complete when the block ends."""
+    started: list[str] = []
+    _looking.append(started)
+    try:
+        yield started
+    finally:
+        _ = _looking.pop()
 
 
 # Answers of reads in a comparable form.
@@ -523,7 +564,7 @@ def every_read_of_a_build_that_is_not_there_raises(subject: Subject) -> None:
 
     for build in (BUILD, NOT_BUILT):
         for name, (read, _) in READS.items():
-            with pytest.raises(BuildGoneError):
+            with pytest.raises(BuildGoneError, match=build):
                 _ = read(store, build)
                 pytest.fail(f'{name} answered for a build that is not there')
 
@@ -578,6 +619,41 @@ def a_payload_comes_back_to_the_byte(subject: Subject) -> None:
 
     assert dict(store.read(BUILD, [rid('K1')])) == {rid('K1'): payload}
     assert [row.payload for row in store.scan(BUILD)] == [payload]
+
+
+# Texts that Python, a shell, a template or a database would run. The last one is a pickle.
+PROGRAMS = (
+    '__import__("tsi_must_not_run")',
+    '$(tsi-must-not-run)',
+    '{{ self.tsi_must_not_run() }}',
+    "'); SELECT tsi_must_not_run(); --",
+    'ctsi_must_not_run\nrun\n(tR.',
+)
+
+
+@check
+def a_stored_value_is_never_run(subject: Subject) -> None:
+    def everything(build: str, texts: Sequence[str]) -> list[object]:
+        rows = [
+            record(text, cell(text, name=text), payload=json.dumps(text), attributes={'status': (text,)})
+            for text in sorted(texts)
+        ]
+        built(subject.open(), rows, build)
+        store = subject.open()
+        ids = [row.id for row in rows]
+        assert dict(store.read(build, ids)) == {row.id: row.payload for row in rows}
+        assert {row.id.key for row in store.scan(build)} == set(texts)
+        for text in texts:
+            only = Filter(any_of={'status': (text,)})
+            assert [found.key for found in store.exact(build, text, only)] == [text]
+        return [read(store, build) for read, _ in READS.values()]
+
+    _ = everything(OTHER_BUILD, ['harmless'])  # which imports what the store needs
+
+    with started_code() as started:
+        _ = everything(BUILD, PROGRAMS)
+
+    assert started == []
 
 
 @check

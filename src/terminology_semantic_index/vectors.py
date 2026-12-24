@@ -6,6 +6,8 @@ from collections.abc import Callable
 from collections.abc import Sequence
 from importlib import import_module
 import math
+from numbers import Complex
+from numbers import Real
 import struct
 from typing import TYPE_CHECKING
 from typing import Protocol
@@ -30,6 +32,8 @@ class _FiniteMask(Protocol):
     def all(self) -> bool: ...
 
 
+# The kinds of a NumPy array that would become numbers in silence: complex numbers, dates and spans of time.
+_NO_NUMBERS = ('c', 'M', 'm')
 _NO_ROW = 'An embedding is not a row of numbers, such as one that is a list of vectors'
 
 
@@ -43,7 +47,7 @@ def width_of(vector: Sequence[float]) -> int:
 
 def vector_bytes(vector: Sequence[float]) -> bytes:
     """Round all providers consistently to the stored little-endian float32 format."""
-    if getattr(vector, 'ndim', 1) != 1:  # an array of any library that holds a list of vectors
+    if _holds_no_numbers(vector):
         raise IndexCompatibilityError(_NO_ROW)
     if isinstance(vector, _ArrayRow):  # a NumPy row, not just a byte-exporting sequence
         return _array_bytes(vector)
@@ -54,7 +58,20 @@ def vector_bytes(vector: Sequence[float]) -> bytes:
     return _list_bytes(list(values))  # apart, because an error of the provider in here is not ours
 
 
+def _holds_no_numbers(vector: Sequence[float]) -> bool:
+    """Whether it is an array of any library with a list of vectors, or something else that would pass in silence."""
+    kind = getattr(getattr(vector, 'dtype', None), 'kind', '')
+    return getattr(vector, 'ndim', 1) != 1 or kind in _NO_NUMBERS or isinstance(vector, bytes | bytearray)
+
+
+def _require_real(vector: Sequence[float]) -> None:
+    """Refuse complex numbers, because those of NumPy would lose a part in silence."""
+    if any(issubclass(kind, Complex) and not issubclass(kind, Real) for kind in set(map(type, vector))):
+        raise IndexCompatibilityError(_NO_ROW)
+
+
 def _list_bytes(vector: Sequence[float]) -> bytes:
+    _require_real(vector)
     try:
         if not all(math.isfinite(value) for value in vector):
             raise IndexCompatibilityError('An embedding contains non-finite values')

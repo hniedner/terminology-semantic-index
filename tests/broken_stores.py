@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
+from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import replace
 from fnmatch import fnmatchcase
@@ -351,6 +352,15 @@ class ParsesThePayload(Altering):
     @override
     def _altered(self, row: RecordRow) -> RecordRow:
         return replace(row, payload=json.dumps(json.loads(row.payload)))
+
+
+@breaks('a_stored_value_is_never_run')
+class RunsThePayload(Altering):
+    @override
+    def _altered(self, row: RecordRow) -> RecordRow:
+        with suppress(Exception):
+            _ = eval(json.loads(row.payload))  # noqa: S307 - what the check has to notice
+        return row
 
 
 @breaks('scan_gives_the_fields_as_written_and_in_their_order')

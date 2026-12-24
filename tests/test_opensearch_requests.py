@@ -14,6 +14,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
+from enum import Enum
 import itertools
 import json
 import re
@@ -287,6 +288,13 @@ def test_a_prefix_that_needs_care_is_refused(prefix: str) -> None:
     assert pretended.sent == []
 
 
+def test_a_prefix_can_be_a_member_of_an_enum() -> None:
+    class Name(str, Enum):  # noqa: UP042 - ``StrEnum`` shows its value
+        TERMS = 'terms'
+
+    assert OpenSearchStore(Pretended().send, Name.TERMS).location == OpenSearchStore(Pretended().send, 'terms').location
+
+
 @pytest.mark.parametrize('prefix', ['a', 'x' * 63, 'terms-2_b'])
 def test_an_ordinary_prefix_is_accepted(prefix: str) -> None:
     assert OpenSearchStore(Pretended().send, prefix).window == 1000
@@ -463,7 +471,7 @@ def test_a_passing_fault_of_a_search_by_vector_stays_a_storage_error(status: int
     with pytest.raises(IndexStorageError) as failed:
         _ = ASKING_ABOUT_VECTORS[asking](store)
 
-    assert failed.value.code == 'storage'
+    assert failed.value.code == ('store_overloaded' if status == 429 else 'storage')
 
 
 @pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
@@ -479,6 +487,69 @@ def test_a_server_that_refuses_a_search_without_a_script_too_does_not_lack_scrip
         _ = ASKING_ABOUT_VECTORS[asking](OpenSearchStore(send, 'terms'))
 
     assert failed.value.code == 'storage'
+
+
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+@pytest.mark.parametrize('dimensions', [500_000, 4, 0, -1, '3'])
+def test_another_width_than_that_of_the_field_is_damage_and_makes_no_long_request(
+    dimensions: object, asking: str
+) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    [mappings] = [one['mappings'] for one in pretended.indexes.values() if 'dimensions' in str(one)]
+    mappings['_meta']['dimensions'] = dimensions
+
+    with pytest.raises(IndexStorageError, match='width of its vectors') as damaged:
+        _ = ASKING_ABOUT_VECTORS[asking](store_on(pretended))
+
+    assert damaged.value.location is not None
+    assert all(len(body or b'') < 10_000 for _, _, body in pretended.sent)
+
+
+DAMAGED_RECORDS: dict[str, object] = {
+    'nothing': {},
+    'payload-no-text': {'payload': 1, 'fields': [], 'attributes': {}},
+    'no-fields': {'payload': '{}', 'attributes': {}},
+    'field-too-short': {'payload': '{}', 'fields': [[0, 'alpha']], 'attributes': {}},
+    'attributes-a-list': {'payload': '{}', 'fields': [], 'attributes': ['x']},
+}
+
+
+@pytest.mark.parametrize('stored', DAMAGED_RECORDS.values(), ids=DAMAGED_RECORDS)
+def test_a_damaged_record_is_a_storage_error(stored: object) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search' in path:
+            hit = {'_source': {'stored': stored}, 'sort': ['K1\0s']}
+            return answer(200, NOTHING_FOUND | {'hits': {'hits': [hit]}})
+        return pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError, match='damaged') as raised:
+        _ = list(OpenSearchStore(send, 'terms').scan(BUILD))
+
+    assert raised.value.location is not None
+
+
+def test_a_server_that_gives_the_same_page_again_is_an_error_and_no_endless_scan() -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    stored = {'key': 'K1', 'source': 's', 'payload': '{}', 'attributes': {}, 'fields': []}
+    hit = {'_id': 'x', '_source': {'stored': stored}, 'sort': ['K1']}
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search' not in path:
+            return pretended.send(method, path, body)
+        pretended.sent.append((method, path, body))
+        size = json.loads(body or b'{}')['size']
+        return answer(200, NOTHING_FOUND | {'hits': {'hits': [hit] * size}})
+
+    with pytest.raises(IndexStorageError, match='same part of an answer'):
+        for _ in itertools.islice(OpenSearchStore(send, 'terms').scan(BUILD), 100_000):
+            pass
+
+    assert len(pretended.sent) < 10
 
 
 def test_the_first_refusal_is_told_if_nobody_can_ask_for_its_reason() -> None:
@@ -1100,7 +1171,8 @@ class Merging:
         index, name = parts.path.split('/')[1:3]
         assert index == INDEX, path
         if name == '_mapping':  # how the store asks, after a failure, whether the build is still there
-            return answer(200, {INDEX: {'mappings': {'_meta': {'dimensions': 256, 'similarity': 'cosine'}}}})
+            width = {'properties': {'vector': {'dimension': 256}}}
+            return answer(200, {INDEX: {'mappings': {'_meta': {'dimensions': 256, 'similarity': 'cosine'}, **width}}})
         if name == '_mget' != self.refused:  # what `finish` counted
             stored = {'role': 'totals', 'stored': {'field.vector': self.vectors}}
             found = {'found': False} if self.vectors is None else {'found': True, '_source': stored}

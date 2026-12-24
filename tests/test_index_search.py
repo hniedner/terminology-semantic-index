@@ -5,12 +5,15 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
+from collections.abc import Sequence
+from functools import partial
 import json
 import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
+from typing import override
 
 import numpy as np
 import pytest
@@ -46,6 +49,7 @@ from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import NoActiveIndexError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.fusion import MODES
+from terminology_semantic_index.fusion import Mode
 from terminology_semantic_index.fusion import Ranking
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
@@ -266,8 +270,20 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
     'undeclared any_of': ({'condition': Filter(any_of={'colour': ('red',)})}, "'colour'"),
     'undeclared none_of': ({'condition': Filter(none_of={'colour': ('red',)})}, "'colour'"),
     'text for a tuple': ({'condition': Filter(any_of={'status': cast('Any', 'Active')})}, "'status'"),
+    'number for a text': ({'condition': Filter(any_of={'status': cast('Any', (1,))})}, "'status'"),
+    'none for a tuple': ({'condition': Filter(none_of={'status': cast('Any', None)})}, "'status'"),
+    'bytes for a tuple': ({'condition': Filter(none_of={'status': cast('Any', b'Active')})}, "'status'"),
     'NUL in a value': ({'condition': Filter(none_of={'status': ('a\0b',)})}, 'NUL'),
     'surrogate in a value': ({'condition': Filter(any_of={'status': ('\ud800',)})}, 'surrogate'),
+    'nothing as query': ({'query': None}, 'text'),
+    'bytes as query': ({'query': b'alpha'}, 'text'),
+    'nothing as condition': ({'condition': None}, 'Filter'),
+    'dictionary as condition': ({'condition': {'status': ('Active',)}}, 'Filter'),
+    'nothing in the condition': ({'condition': Filter(none_of=cast('Any', None))}, 'condition'),
+    'too many attributes': (
+        {'condition': Filter(any_of={f'a{n}': () for n in range(300)}, none_of={f'b{n}': () for n in range(201)})},
+        '500 attributes',
+    ),
     'NUL in the query': ({'query': 'al\0pha'}, 'NUL'),
     'surrogate in the query': ({'query': 'alpha \udc00'}, 'surrogate'),
     'query too long': ({'query': 'a' * 10_001}, '10000 characters'),
@@ -278,6 +294,11 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
     'limit with a fraction': ({'limit': 2.0}, 'limit'),
     'limit as text': ({'limit': '5'}, 'limit'),
     'limit infinite': ({'limit': math.inf}, 'limit'),
+    'limit an array with a fraction': ({'limit': np.array(2.5)}, 'limit'),
+    'limit an array with a truth value': ({'limit': np.array(True)}, 'limit'),
+    'limit a list of one': ({'limit': np.array([2])}, 'limit'),
+    'offset an array with a fraction': ({'offset': np.array(2.5)}, 'offset'),
+    'offset an array with a truth value': ({'offset': np.array(True)}, 'offset'),
     'offset true': ({'offset': True}, 'offset'),
     'offset none': ({'offset': None}, 'offset'),
     'unknown mode': ({'mode': 'bm25'}, 'search mode'),
@@ -309,6 +330,62 @@ def test_a_filter_narrows_the_page_and_the_total_in_every_mode() -> None:
         page = index.search_page('alpha', mode=mode, condition=active)
         assert (page.total, keys(page)) == (3, ['C1', 'C2', 'C3'])
         assert keys(index.search_build(build, 'alpha', mode=mode, condition=retired)) == ['C4']
+
+
+ONCE_OR_LATER: dict[str, Callable[[tuple[str, ...]], Any]] = {
+    'generator': lambda values: (value for value in values),
+    'set': set,
+    'keys': dict.fromkeys,
+    'array': np.array,
+}
+
+
+@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize('given', ONCE_OR_LATER.values(), ids=ONCE_OR_LATER)
+def test_the_values_of_a_filter_can_be_anything_that_gives_texts_also_only_once(
+    tmp_path: Path, given: Callable[[tuple[str, ...]], Any], mode: Mode
+) -> None:
+    """They are checked before the store sees them, and must not be gone then."""
+    for store in (MemoryStore(Database('m')), SqliteStore(tmp_path / f'{mode}.sqlite3')):
+        index = opened(store)
+        _ = served(index)
+        for kind in ('any_of', 'none_of'):
+            right = index.search_page('alpha', mode=mode, condition=Filter(**{kind: {'status': ('Active',)}}))
+            page = index.search_page('alpha', mode=mode, condition=Filter(**{kind: {'status': given(('Active',))}}))
+            assert page.to_dict() == right.to_dict() and page.total > 0
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_a_filter_that_is_changed_during_a_search_does_not_change_the_answer(mode: Mode) -> None:
+    class Meanwhile(Model):
+        action: Callable[[], object] = staticmethod(lambda: None)
+
+        @override
+        def embed_query(self, text: str) -> Sequence[float]:
+            _ = self.action()
+            return super().embed_query(text)
+
+    model = Meanwhile()
+    index = opened(MemoryStore(Database('m')), model)
+    _ = served(index)
+    for kind in ('any_of', 'none_of'):
+        for change in (lambda held: held.clear(), lambda held: held.update(status=('Other',), colour=('red',))):
+            held = {'status': ('Active',)}
+            right = index.search_page('alpha', mode=mode, condition=Filter(**{kind: dict(held)}))
+            model.action = partial(change, held)
+            page = index.search_page('alpha', mode=mode, condition=Filter(**{kind: held}))
+            model.action = lambda: None
+            assert page.to_dict() == right.to_dict()
+
+
+@pytest.mark.parametrize('pin', [None, Pin(releases=cast('Any', None)), {'releases': {}}], ids=str)
+def test_a_pin_of_another_type_is_refused_and_does_not_count_as_none(pin: Any) -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    for ask in (lambda: index.search_page('alpha', pin=pin), lambda: index.get_record_snapshot('C1', pin=pin)):
+        with pytest.raises(IndexQueryError, match='pin'):
+            _ = ask()
 
 
 def test_a_limit_can_be_a_whole_number_of_numpy() -> None:

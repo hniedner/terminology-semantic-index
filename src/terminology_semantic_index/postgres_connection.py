@@ -117,6 +117,15 @@ def is_from_driver(error: BaseException) -> bool:
     return any(base.__name__ in {'DatabaseError', 'InterfaceError'} or _is_base(base) for base in type(error).__mro__)
 
 
+def _is_failure(error: BaseException) -> bool:
+    """Whether the driver reports a failure, or the network does. pg8000 gives that error as it is while it connects.
+
+    An error about a file is one of the function that connects, such as one that reads a password.
+    """
+    names_file = isinstance(error, FileNotFoundError) or getattr(error, 'filename', None) is not None
+    return is_from_driver(error) or (isinstance(error, OSError) and not names_file)
+
+
 def _is_base(kind: type) -> bool:
     """Whether this is the class ``Error`` of a driver, from which psycopg2 derives the error of its pool directly.
 
@@ -140,19 +149,25 @@ def _is_lock(error: BaseException) -> bool:
 
 def storage_error_of(error: BaseException) -> type[IndexStorageError] | None:
     """What an error means for a store that asked for a connection, or None if it is no error of a store."""
-    if not (isinstance(error, IndexStorageError) or is_from_driver(error)):
+    if not (isinstance(error, IndexStorageError) or _is_failure(error)):
         return None
     return StoreLockedError if _is_lock(error) else IndexStorageError
 
 
 def _reason(error: BaseException) -> str:
-    """The first line of what the server says. The others can quote the statement and the stored text."""
+    """The first line of what the database says. The others can quote the statement and the stored text.
+
+    What the network says is not told: a tunnel or a pool can put an address with a password into it.
+    """
+    if not is_from_driver(error):
+        return ''
     match cast('tuple[object, ...]', error.args):
         case ({'M': str(message)}, *_):  # pg8000 gives each part by its letter
             said = message
         case _:
             said = str(error)
-    return said.partition('\n')[0]
+    first, _, _ = said.partition('\n')
+    return f' - {first}'
 
 
 class _StorageErrors(AbstractContextManager[None]):
@@ -166,9 +181,9 @@ class _StorageErrors(AbstractContextManager[None]):
     def __exit__(
         self, _kind: type[BaseException] | None, error: BaseException | None, _trace: TracebackType | None
     ) -> None:
-        if error is None or not is_from_driver(error):
+        if error is None or not _is_failure(error):
             return
-        reason = f' - {_reason(error)}' if self._quoted else ''
+        reason = _reason(error) if self._quoted else ''
         kind = StoreLockedError if _is_lock(error) else IndexStorageError
         # Not the cause, which would show the same in every traceback. The context keeps it, for ``is_unknown_name``.
         raise kind(f'{self._what}: {type(error).__name__}{reason}') from None

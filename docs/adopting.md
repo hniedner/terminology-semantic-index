@@ -23,7 +23,21 @@ This page lists what an application must supply, what stays the same after versi
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md#search) gives measured
    times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
-   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `IndexStorageError` with the code `storage`. Use a `connect` without this limit to build, because it ends long statements of a build too. For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
+   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `IndexStorageError` with the code `storage`. Use a `connect` without this limit to build, because it ends long statements of a build too. **Commit what you set:** the store rolls back before each transaction, which undoes a `SET` that was not committed, without an error:
+
+   ```python
+   import psycopg
+
+   def connect():
+       connection = psycopg.connect('postgresql://reader@db.example.org/terms')
+       cursor = connection.cursor()
+       cursor.execute("SET statement_timeout = '5s'")
+       cursor.execute('SET search_path = vectors')  # the schema that holds pgvector
+       connection.commit()
+       return connection
+   ```
+
+   For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
    `embed_query`, do the same for a query.
@@ -138,7 +152,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `storage` | `IndexStorageError` | The store cannot be read or written |
 | `no_collection` | `IndexStorageError` | There is no collection at this place, such as before the first build |
 | `store_locked` | `StoreLockedError` | Another connection locks the store. The same call can succeed when the lock is gone |
-| `store_overloaded` | `IndexStorageError` | OpenSearch had too much to do, also after a pause |
+| `store_overloaded` | `IndexStorageError` | OpenSearch had too much to do: for a write also after several pauses, for a search at once. The same call can succeed later |
 | `operator_function` | `OperatorFunctionError` | `tsi`: a function of yours failed |
 | `invalid_call` | | `tsi`: wrong arguments, or a folder for an export that cannot be written |
 | `interrupted` | | `tsi`: an interrupt from the keyboard |
@@ -207,6 +221,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | A word of more than 255 characters is not found by words. The manifest counts them | As above | |
 | No text holds a NUL character or half of a surrogate pair. A record with one is refused | PostgreSQL cannot store them | |
 | A query has at most 10,000 characters, and its first 64 words are searched | Bounds the work of a search | |
+| A filter has at most 500 attributes | SQLite and OpenSearch cannot take a condition of about 1,000 parts | |
 | Stores that `nci-sip-mcp` wrote before are refused. Build again from the source | | |
 
 **Stores**

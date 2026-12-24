@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
+import itertools
 import math
 import sqlite3
 import struct
@@ -248,6 +249,29 @@ def test_a_query_vector_with_a_value_that_cannot_be_compared_is_refused(value: f
     model.query_vector = [value] * 128
 
     with pytest.raises(IndexCompatibilityError, match=message):
+        _ = index.search_page('alpha')
+
+
+class OnlyLong:
+    def __len__(self) -> int:
+        return 1
+
+
+NO_LIST: dict[str, Callable[[int], Any]] = {
+    'none': lambda _: None,
+    'an-array-of-no-dimension': lambda _: np.array(1.0),
+    'only-a-length': lambda _: OnlyLong(),
+}
+
+
+@pytest.mark.parametrize('answer', NO_LIST.values(), ids=NO_LIST)
+def test_an_answer_to_one_query_that_is_no_list_is_refused(answer: Callable[[int], Any]) -> None:
+    model = Misshapen()
+    index = opened(MemoryStore(Database('m')), model)
+    _ = served(index)
+    model.answer = answer
+
+    with pytest.raises(IndexCompatibilityError, match='unexpected query vector count'):
         _ = index.search_page('alpha')
 
 
@@ -504,6 +528,18 @@ def test_a_limit_that_is_no_text_is_refused_by_name_before_anything_is_embedded(
     assert model.calls == 0
 
 
+@pytest.mark.parametrize(('name', 'value'), [('name', None), ('model', 7), ('revision', 7), ('revision', b'1')])
+def test_an_identity_that_is_no_text_is_refused_by_name_before_anything_is_embedded(name: str, value: object) -> None:
+    model = Model()
+    setattr(model, name, value)
+    index = opened(MemoryStore(Database('m')), model)
+
+    with pytest.raises(IndexCompatibilityError, match=f'^{name} of the provider must be a text'):
+        _ = built(index)
+
+    assert model.calls == 0
+
+
 @pytest.mark.parametrize('can_say', [True, False])
 def test_a_limit_that_is_no_text_is_refused_by_its_type_also_if_the_model_says_it_only_when_asked(
     can_say: bool,
@@ -596,6 +632,9 @@ QUERY_ANSWERS: dict[str, Callable[[], Any]] = {
     'a-text': lambda: 'alpha',
     'texts-for-numbers': lambda: ['1.0'] * 128,
     'an-array-of-texts': lambda: np.array(['alpha'] * 128),
+    'an-array-of-dates': lambda: np.ones(128, dtype='datetime64[s]'),
+    'an-array-of-complex-numbers': lambda: np.ones(128, dtype=np.complex64),
+    'bytes': lambda: bytes(128),
 }
 
 
@@ -607,7 +646,7 @@ def test_a_query_answer_of_a_wrong_shape_is_incompatible(answer: Callable[[], An
     _ = served(index)
     model.answer = answer
 
-    with pytest.raises(IndexCompatibilityError) as refused:
+    with pytest.raises(IndexCompatibilityError, match=r'(?i)embedding') as refused:
         _ = index.search_page('alpha', mode=mode)
 
     assert refused.value.code == 'incompatible'
@@ -622,6 +661,12 @@ BUILD_ANSWERS: dict[str, Callable[[int], Any]] = {
     'rows-of-texts': lambda count: [['alpha', 'beta']] * count,
     'a-list-of-vectors-for-each-text': lambda count: [[[1.0, 0.0]]] * count,
     'an-array-of-numbers': np.ones,
+    'arrays-of-dates': lambda count: np.ones((count, 4), dtype='datetime64[s]'),
+    'arrays-of-spans-of-time': lambda count: np.ones((count, 4), dtype='timedelta64[s]'),
+    'arrays-of-complex-numbers': lambda count: np.ones((count, 4), dtype=np.complex64),
+    'lists-of-complex-numbers': lambda count: [list(np.ones(4, dtype=np.complex64))] * count,
+    'bytes-for-each-vector': lambda count: [b'alpha'] * count,
+    'a-bytearray-for-each-vector': lambda count: [bytearray(b'alpha')] * count,
 }
 
 
@@ -631,7 +676,7 @@ def test_an_answer_of_a_wrong_shape_stops_a_build_as_incompatible(answer: Callab
     model.answer = answer
     index = opened(MemoryStore(Database('m')), model)
 
-    with pytest.raises(IndexCompatibilityError) as refused:
+    with pytest.raises(IndexCompatibilityError, match=r'(?i)embedding') as refused:
         _ = built(index)
 
     assert refused.value.code == 'incompatible'
@@ -676,6 +721,132 @@ def test_an_accepted_vector_reaches_the_store_as_the_same_32_bit_numbers(vector:
 
     packed = struct.pack('<4f', *NUMBERS)
     assert (store.written, store.asked) == ((packed,), packed)
+
+
+class OldSequence:
+    """What Python can iterate over only because it takes positions."""
+
+    def __init__(self, vectors: Sequence[Sequence[float]]) -> None:
+        self._vectors = vectors
+
+    def __len__(self) -> int:
+        return len(self._vectors)
+
+    def __getitem__(self, position: int) -> Sequence[float]:
+        return self._vectors[position]
+
+
+def refilled(count: int) -> Iterator[Any]:
+    """As a library does that saves memory: one array, which holds the next vector each time."""
+    row = np.zeros(4, dtype=np.float32)
+    for number in range(count):
+        row[:] = 0
+        row[number % 4] = 1
+        yield row
+
+
+class Refilled(OldSequence):
+    def __getitem__(self, position: int) -> Any:
+        if position >= len(self):
+            raise IndexError
+        return next(itertools.islice(refilled(position + 1), position, None))
+
+
+@pytest.mark.parametrize('answer', [refilled, lambda count: Refilled([()] * count)], ids=['generator', 'sequence'])
+def test_an_array_that_is_filled_again_for_each_text_gives_each_text_its_own_vector(
+    answer: Callable[[int], Any],
+) -> None:
+    store, model = Given(Database('m')), Misshapen()
+    model.answer = answer
+    _ = built(opened(store, model), [record(f'C{number}', f'text {number}') for number in range(4)])
+
+    assert len(set(store.written)) == 4
+
+
+@pytest.mark.parametrize('changed', [{'model': 'other'}, {'name': 'other'}, {'revision': 'other'}, {'revision': None}])
+def test_a_model_that_changes_during_the_first_batch_leaves_no_build(changed: dict[str, object]) -> None:
+    class Reloaded(Model):
+        @override
+        def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+            vectors = super().embed(texts)
+            for name, value in changed.items():
+                setattr(self, name, value)
+            return vectors
+
+    index = opened(MemoryStore(Database('m')), Reloaded(revision='v1'))
+
+    with pytest.raises(IndexCompatibilityError, match='changed during the build'):
+        _ = built(index)
+
+    assert index.list_builds() == ()
+
+
+def test_a_similarity_that_is_changed_to_an_unknown_one_is_refused_before_anything_is_embedded() -> None:
+    model = Model()
+    index = opened(MemoryStore(Database('m')), model)
+    model.similarity = cast('Any', 'euclid')
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = built(index)
+
+    assert (refused.value.code, model.calls) == ('unknown_similarity', 0)
+
+
+def test_a_model_can_learn_its_revision_while_it_embeds_the_first_texts() -> None:
+    class Late(Model):
+        @override
+        def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+            self.revision = 'v1'
+            return super().embed(texts)
+
+    manifest = built(opened(MemoryStore(Database('m')), Late(revision=None)))
+
+    assert manifest.embedding is not None and manifest.embedding.revision == 'v1'
+
+
+def test_the_default_embed_query_keeps_the_error_of_the_provider_as_its_cause() -> None:
+    error = TypeError('the tokenizer got no text')
+
+    class Failing(list[Any]):
+        @override
+        def __iter__(self) -> Iterator[Any]:
+            raise error
+
+    model = Misshapen()
+    index = opened(MemoryStore(Database('m')), model)
+    _ = served(index)
+    model.answer = lambda _: Failing([[1.0]])
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = index.search_page('alpha')
+
+    assert refused.value.__cause__ is error
+
+
+def test_vectors_that_only_have_positions_are_accepted() -> None:
+    model = Misshapen()
+    model.answer = lambda count: OldSequence([(1.0, 0.0)] * count)
+
+    manifest = built(opened(MemoryStore(Database('m')), model))
+
+    assert manifest.embedding is not None and manifest.embedding.dimensions == 2
+
+
+def test_an_answer_that_fails_when_it_is_read_keeps_the_error_of_the_provider_as_its_cause() -> None:
+    error = TypeError('the tokenizer got no text')
+
+    class Failing(list[Any]):
+        @override
+        def __iter__(self) -> Iterator[Any]:
+            raise error
+
+    model = Misshapen()
+    model.answer = lambda _: Failing()
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = built(opened(MemoryStore(Database('m')), model))
+
+    assert refused.value.__cause__ is error
 
 
 def test_a_type_error_late_out_of_a_generator_of_embed_query_reaches_the_caller_unchanged() -> None:

@@ -13,16 +13,23 @@ from contextlib import closing
 from contextlib import contextmanager
 from contextlib import suppress
 from dataclasses import replace
+from enum import Enum
 import math
 from pathlib import Path
 import random
 import re
+import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
+import textwrap
 import time
 import traceback
+import tracemalloc
+from types import SimpleNamespace
 from typing import Any
+from typing import cast
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 import uuid
@@ -752,6 +759,97 @@ def test_candidates_of_a_damaged_build_raise(
         _ = store.counts(BUILD)
 
 
+DAMAGED_VALUES = {
+    'totals-no-json': "totals = 'x'",
+    'totals-nothing': 'totals = NULL',
+    'totals-a-list': "totals = '[]'",
+    'similarity': "similarity = 'x'",
+    'fields-with-words': 'searched = -7',
+}
+
+
+@pytest.mark.parametrize('damage', DAMAGED_VALUES)
+def test_a_damaged_value_of_a_build_is_a_storage_error(made: Server, store: PostgresStore, damage: str) -> None:
+    built(store, SAMPLE)
+    _ = sql(made, f'UPDATE {{schema}}.builds SET {DAMAGED_VALUES[damage]}')  # noqa: S608 - texts of this test
+
+    with pytest.raises(IndexStorageError) as raised:
+        _ = store.counts(BUILD), table(store, ['alpha'])
+
+    assert raised.value.location is not None
+
+
+@pytest.mark.parametrize(
+    'error', [TimeoutError, ConnectionResetError, ssl.SSLCertVerificationError, socket.gaierror, OSError]
+)
+def test_no_answer_while_the_driver_connects_is_a_storage_error(error: type[OSError]) -> None:
+    """pg8000 gives the error of the socket as it is."""
+
+    def silent() -> Any:
+        raise error('timed out at postgresql://someone:not-a-word@localhost/x')
+
+    with pytest.raises(IndexStorageError, match=rf'^No connection: {error.__name__} ') as raised:
+        _ = PostgresStore(silent, 'terms').read_catalog()
+
+    assert 'not-a-word' not in ''.join(traceback.format_exception(raised.value))
+
+
+@pytest.mark.parametrize('error', [FileNotFoundError(2, 'none', '/run/password'), FileNotFoundError(2, 'none')])
+def test_a_file_that_the_function_connect_cannot_read_stays_its_own_error(error: OSError) -> None:
+    """Python names the file of a password, and not that of a certificate."""
+
+    def connect() -> Any:
+        raise error
+
+    with pytest.raises(FileNotFoundError) as raised:
+        _ = PostgresStore(connect, 'terms').read_catalog()
+
+    assert raised.value is error
+
+
+def test_a_lost_connection_during_a_statement_does_not_show_its_text(made: Server, store: PostgresStore) -> None:
+    """Only what the database says is quoted. A tunnel or a pool can put an address into its error."""
+    built(store, SAMPLE)
+
+    def lost(_number: int, query: str) -> None:
+        if 'SELECT totals' in query:
+            made.before = None
+            raise ConnectionResetError('at postgresql://someone:not-a-word@localhost/x')
+
+    made.before = lost
+    with pytest.raises(IndexStorageError, match=r'^The database failed: ConnectionResetError \(') as raised:
+        _ = store.counts(BUILD)
+
+    assert 'not-a-word' not in ''.join(traceback.format_exception(raised.value))
+
+
+def test_the_name_of_a_schema_can_be_a_member_of_an_enum() -> None:
+    class Name(str, Enum):  # noqa: UP042 - ``StrEnum`` shows its value
+        TERMS = 'terms'
+
+    connect = cast('Any', object)
+
+    assert PostgresStore(connect, Name.TERMS).location == PostgresStore(connect, 'terms').location
+
+
+def test_a_high_number_of_a_record_takes_no_memory(made: Server, store: PostgresStore) -> None:
+    """Whoever can change a number could otherwise make each search take as much memory as they want."""
+    built(store, SAMPLE)
+    answer = table(store, ['alpha'])
+    for name, column in {'records': 'number', 'fields': 'record', 'vectors': 'record'}.items():
+        _ = sql(made, f'UPDATE {{schema}}.{name}_{{build}} SET {column} = 200000000 WHERE {column} = 1')  # noqa: S608 - names of this test
+
+    tracemalloc.start()
+    try:
+        found = table(store, ['alpha'])
+        _, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert found == answer
+    assert most < 10_000_000
+
+
 def test_a_build_that_loses_its_row_during_a_write_is_named(made: Server, store: PostgresStore) -> None:
     collection(store).create(BUILD, layout())
 
@@ -1130,6 +1228,30 @@ def held_catalog(setting: str) -> Failing:
             yield of_the_collection(made, **{setting: '200'}), OPERATIONS['read_catalog']
 
     return failing
+
+
+def test_the_connect_of_the_page_for_adopters_has_its_settings_in_every_transaction(
+    made: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store rolls back before it begins, which would undo a setting that was not committed."""
+    page = (Path(__file__).parent.parent / 'docs' / 'adopting.md').read_text(encoding='utf-8')
+    [example] = [one for one in re.findall(r'```python\n(.*?)```', page, re.DOTALL) if 'statement_timeout' in one]
+    monkeypatch.setitem(sys.modules, 'psycopg', SimpleNamespace(connect=lambda _address: made.connect()))
+    names: dict[str, Any] = {}
+    exec(compile(textwrap.dedent(example), 'docs/adopting.md', 'exec'), names)  # noqa: S102 - our own page
+    shown: list[object] = []
+
+    def watched() -> Any:
+        connection = names['connect']()
+        connection.rollback()
+        cursor = connection.cursor()
+        for setting in ('statement_timeout', 'search_path'):
+            cursor.execute(f'SHOW {setting}')
+            shown.extend(cursor.fetchone())
+        return connection
+
+    assert PostgresStore(watched, made.schema()).read_catalog() is None
+    assert shown[:2] == ['5s', 'vectors']
 
 
 def missing_right(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:

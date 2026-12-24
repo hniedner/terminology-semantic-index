@@ -46,6 +46,7 @@ from .store import RecordRow
 from .store import StoredCatalog
 from .store import gone
 from .store import require_build_id
+from .words import plain
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -181,7 +182,7 @@ class OpenSearchStore:
             raise ValueError(
                 'The prefix of the indexes has 1 to 63 of the characters a-z, 0-9, _ and -, and starts with a letter'
             )
-        self._prefix: str = prefix
+        self._prefix: str = plain(prefix)
         self._requests: Requests = Requests(send, self.location)
         self._failed: set[str] = set()
         self._layouts: dict[str, tuple[int, str]] = {}
@@ -510,8 +511,11 @@ class OpenSearchStore:
     def _layout(self, build_id: str) -> tuple[int, str]:
         """The dimensions and the similarity of a build, which never change."""
         if build_id not in self._layouts:
-            meta = part(self._mappings(self._name(build_id)), '_meta')
-            self._layouts[build_id] = cast('int', part(meta, 'dimensions')), cast('str', part(meta, 'similarity'))
+            mappings = self._mappings(self._name(build_id))
+            dimensions = part(mappings, '_meta', 'dimensions')
+            if dimensions != part(mappings, 'properties', 'vector', 'dimension'):  # which the server keeps
+                raise IndexStorageError(f'Build {build_id} is damaged: it states another width of its vectors')
+            self._layouts[build_id] = cast('int', dimensions), cast('str', part(mappings, '_meta', 'similarity'))
         return self._layouts[build_id]
 
     def _search(self, name: str, body: Json) -> Json:
@@ -531,7 +535,8 @@ class OpenSearchStore:
             yield from hits
             if len(hits) < size:
                 return
-            after = {'search_after': hits[-1]['sort']}
+            if after == (after := {'search_after': hits[-1]['sort']}):
+                raise IndexStorageError('The server gave the same part of an answer twice', location=self.location)
 
     def _stored_under(self, name: str, ids: Sequence[str]) -> Iterator[tuple[str, Json]]:
         """Each id that a document has, with what it stores."""
@@ -548,7 +553,7 @@ class OpenSearchStore:
         with self._build(build_id):
             # With the id of the totals, so that a build that is not there raises also if no record is asked for.
             found = self._stored_under(self._name(build_id), [*asked, 'totals'])
-            return {asked[name]: cast('str', stored['payload']) for name, stored in found if name in asked}
+            return {asked[name]: _payload(stored) for name, stored in found if name in asked}
 
     def scan(self, build_id: str) -> Generator[RecordRow]:
         body: Json = {'query': all_of([_role('record')]), 'sort': ['record'], '_source': ['stored']}
@@ -564,10 +569,7 @@ class OpenSearchStore:
                 clauses = [one_of('record', map(record_text, rows)), {'exists': {'field': 'vector'}}]
                 asked: Json = {'query': all_of(clauses), 'sort': [*SCORED], 'script_fields': _VECTOR}
                 for hit in self._hits(name, asked, _READ):
-                    text, position, kind, _ = _place(hit)
-                    [numbers] = cast('list[list[float]]', part(hit, 'fields', 'vector'))
-                    vector = struct.pack(f'<{len(numbers)}f', *numbers)
-                    yield record_id(text), kind, rows[record_id(text)].fields[position].text, vector
+                    yield _embedded(hit, rows)
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         clauses: list[Json] = [{'term': {'name': digest(name)}}, *passing(condition)]
@@ -696,15 +698,37 @@ def _packed(document: Json, vector: bytes | None, similarity: str) -> bytes:
     return text.encode()
 
 
+def _embedded(hit: Json, rows: Mapping[RecordId, RecordRow]) -> tuple[RecordId, int, str, bytes]:
+    with _as_stored():
+        text, position, kind, _ = _place(hit)
+        [numbers] = cast('list[list[float]]', part(hit, 'fields', 'vector'))
+        vector = struct.pack(f'<{len(numbers)}f', *numbers)
+        return record_id(text), kind, rows[record_id(text)].fields[position].text, vector
+
+
+@contextmanager
+def _as_stored() -> Generator[None]:
+    """Whatever does not have the form in which the store wrote it is damage."""
+    try:
+        yield
+    except (LookupError, TypeError, ValueError, AttributeError, struct.error):
+        raise IndexStorageError('A stored record is damaged') from None
+
+
+def _payload(stored: Json) -> str:
+    payload = part(stored, 'payload')
+    if not isinstance(payload, str):
+        raise IndexStorageError('A stored payload is damaged')
+    return payload
+
+
 def _record(hit: Json) -> RecordRow:
-    [text] = cast('list[str]', hit['sort'])
-    stored = cast('Json', part(hit, '_source', 'stored'))
-    return RecordRow(
-        id=record_id(text),
-        payload=cast('str', stored['payload']),
-        fields=tuple(
+    with _as_stored():
+        [text] = cast('list[str]', hit['sort'])
+        stored = cast('Json', part(hit, '_source', 'stored'))
+        fields = tuple(
             FieldRow(kind=kind, text=field, words=None, name=name, vector=None)
             for kind, field, name in cast('list[tuple[int, str, str | None]]', stored['fields'])
-        ),
-        attributes={name: tuple(values) for name, values in cast('dict[str, list[str]]', stored['attributes']).items()},
-    )
+        )
+        attributes = {name: tuple(each) for name, each in cast('dict[str, list[str]]', stored['attributes']).items()}
+        return RecordRow(id=record_id(text), payload=_payload(stored), fields=fields, attributes=attributes)

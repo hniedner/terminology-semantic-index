@@ -10,6 +10,7 @@ from collections import Counter
 from dataclasses import dataclass
 import hashlib
 import json
+from reprlib import repr as shown
 from typing import TYPE_CHECKING
 
 from .catalog import Embedding
@@ -26,6 +27,7 @@ from .store import RecordId
 from .words import is_storable
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
     from collections.abc import Mapping
     from pathlib import Path
 
@@ -91,7 +93,10 @@ class EvaluationSet:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Questions:
-    """Questions with the records to find, for a comparison. They hold no floors and are bound to no build."""
+    """Questions with the records to find, for a comparison. They hold no floors and are bound to no build.
+
+    Only ``read_questions`` checks them completely, so do not make them yourself.
+    """
 
     version: str
     digest: str
@@ -132,7 +137,7 @@ def read_set(content: bytes) -> EvaluationSet:
         ranking=_ranking(ranking),
         vector=_floor(vector, 'floors.vector'),
         hybrid=_floor(hybrid, 'floors.hybrid'),
-        judgments=_judgments(queries, tuple(accepted)),
+        judgments=_judgments(queries, set(accepted)),
     )
 
 
@@ -154,7 +159,7 @@ def read_questions(content: bytes) -> Questions:
     return Questions(
         version=_text(version, 'version'),
         digest=hashlib.sha256(content).hexdigest(),
-        judgments=_judgments(queries, named),
+        judgments=_judgments(queries, set(named)),
     )
 
 
@@ -182,7 +187,7 @@ def _version_1(document: object) -> list[object]:
 def _of_format_1(document: object, *keys: str) -> list[object]:
     number, *parts = _part(document, 'The set', 'format', *keys)
     if type(number) is not int or number != FORMAT:
-        raise EvaluationSetError(f'The set has the format {number!r}; this version of the package reads {FORMAT}')
+        raise EvaluationSetError(f'The set has the format {shown(number)}; this version of the package reads {FORMAT}')
     return parts
 
 
@@ -277,7 +282,7 @@ def _fraction(value: object, name: str) -> float:
     return float(value)
 
 
-def _judgments(value: object, sources: tuple[str, ...]) -> tuple[Judgment, ...]:
+def _judgments(value: object, sources: Collection[str]) -> tuple[Judgment, ...]:
     judgments = tuple(
         _judgment(query, f'queries[{number}]', sources) for number, query in enumerate(_entries(value, 'queries'))
     )
@@ -287,7 +292,7 @@ def _judgments(value: object, sources: tuple[str, ...]) -> tuple[Judgment, ...]:
     return judgments
 
 
-def _judgment(value: object, name: str, sources: tuple[str, ...]) -> Judgment:
+def _judgment(value: object, name: str, sources: Collection[str]) -> Judgment:
     query, category, expected = _part(value, name, 'query', 'category', 'expected')
     text = _text(query, f'{name}.query')
     if len(text.strip()) > MAX_QUERY_LENGTH:
@@ -298,7 +303,7 @@ def _judgment(value: object, name: str, sources: tuple[str, ...]) -> Judgment:
     return Judgment(query=text, category=_text(category, f'{name}.category'), expected=records)
 
 
-def _record(value: object, name: str, sources: tuple[str, ...]) -> RecordId:
+def _record(value: object, name: str, sources: Collection[str]) -> RecordId:
     if isinstance(value, str):
         if len(sources) > 1:
             raise EvaluationSetError(f'{name} needs a source for each record, because the set has several')

@@ -311,6 +311,14 @@ def test_an_unknown_key_is_refused_by_name_and_its_value_is_not_repeated(after: 
         'https://[::1/x',
         'https://source.test:99999/x',
         'https://source.test/x?from={offset}#{release}',
+        'https://{release}/x',
+        'https://data{release}.source.test/x',
+        'https://source.test:{offset}/x',
+        ' https://source.test/x',
+        'https://source.test/x\\ny',
+        'https://source .test/x',
+        'https://source.test/x y',
+        'https://source.test/\\u007f',
     ],
 )
 def test_only_an_https_address_with_a_host_and_without_a_user_is_accepted(section: str, address: str) -> None:
@@ -538,6 +546,13 @@ def test_a_key_that_the_pattern_refuses_names_the_entry_of_the_source_file() -> 
         _ = list(source_of().read_lines(lines_of(raw('C2x')), RELEASE))
 
 
+def test_a_very_long_key_that_the_pattern_refuses_is_shown_in_part() -> None:
+    with pytest.raises(IngestError, match=r'\bkey_pattern\b') as refused:
+        _ = list(source_of().read_lines(lines_of(raw('x' * 5_000)), RELEASE))
+
+    assert len(str(refused.value)) < 500 and len(str(refused.value.details)) < 500
+
+
 @pytest.mark.parametrize(('more', 'path', 'record'), REFUSED.values(), ids=REFUSED.keys())
 def test_a_refused_record_is_named_with_its_path_and_without_its_content(
     more: dict[str, object], path: str, record: object
@@ -657,6 +672,16 @@ def test_a_release_response_without_exactly_one_version_is_refused(document: obj
 
 
 # Pages
+
+
+@pytest.mark.parametrize('version', ['.', '..'])
+def test_a_release_that_would_be_a_step_in_the_address_is_refused(version: str) -> None:
+    release = SourceRelease('vocab', version)
+
+    with pytest.raises(IngestError) as refusal, source_of().read_pages(release, unexpected):
+        pass
+
+    assert refusal.value.code == 'invalid_release'
 
 
 def test_pages_are_all_read_before_the_first_record_from_addresses_with_encoded_values() -> None:

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import TYPE_CHECKING
 from typing import Any
 
 import pytest
@@ -24,6 +25,9 @@ from terminology_semantic_index.evaluation_sets import Judgment
 from terminology_semantic_index.evaluation_sets import load_set
 from terminology_semantic_index.evaluation_sets import read_set
 from terminology_semantic_index.store import RecordId
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 DOCUMENT: dict[str, Any] = {
     'format': 1,
@@ -317,6 +321,18 @@ QUESTIONS: dict[str, Any] = {
         {'query': 'neoplasm', 'category': 'synonym', 'expected': ['C3262']},
     ],
 }
+
+
+@pytest.mark.parametrize('read', [evaluation_sets.read_set, evaluation_sets.read_questions])
+@pytest.mark.parametrize('depth', [500, 80_000])
+def test_a_deeply_nested_format_is_refused_and_not_repeated(read: Callable[[bytes], object], depth: int) -> None:
+    document = DOCUMENT if read is evaluation_sets.read_set else QUESTIONS
+    content = encoded(document).replace(b'"format": 1', b'"format": ' + b'[' * depth + b']' * depth, 1)
+
+    with pytest.raises(EvaluationSetError) as refusal:
+        _ = read(content)
+
+    assert len(str(refusal.value)) < 300
 
 
 def test_a_file_of_questions_is_read_with_the_digest_of_its_bytes(tmp_path: Path) -> None:

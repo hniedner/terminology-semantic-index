@@ -641,14 +641,15 @@ create, because that can need more rights.
 - **Connection:** the function `connect` returns a DB-API connection. Each transaction takes one and closes it, so a
   pool can lend them if `close` gives them back. Its driver takes `%s` parameters. The conformance suite passed with
   psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Time
-  limits, such as `lock_timeout` for a removal, are settings of the connection.
+  limits, such as `lock_timeout` for a removal, are settings of the connection. The store rolls back before each transaction, because a connection of a pool
+  can be in the middle of one. So `connect` has to [commit a `SET`](adopting.md#what-the-application-supplies).
 - **Repeated statements:** psycopg 3 prepares a statement that one connection repeats, so with a pool PostgreSQL could take
   one plan for all values, which made some searches slower. Each read of a build therefore asks for plans
   for its own values (`plan_cache_mode`), until the end of its transaction.
 - **Rights:** a reader needs `USAGE` on the schema and `SELECT` on its tables, which `ALTER DEFAULT PRIVILEGES` can
   grant for the tables of later builds. Builds are made and removed by the role that owns the tables.
 - **Search path:** put pgvector into a schema of its own, in which only its owner can create objects, and set the search path of the connection to that
-  schema alone. The store needs nothing else there: its tables are named with their schema, and PostgreSQL always searches its own functions. A role other than the owner needs `USAGE`
+  schema alone, committed as above. The store needs nothing else there: its tables are named with their schema, and PostgreSQL always searches its own functions. A role other than the owner needs `USAGE`
   on the schema of pgvector. The reason: the store calls functions by their name, and PostgreSQL prefers one whose types fit exactly, also over its own. So whoever may create
   a function in a schema on the path could have it run with the rights of the one who searches or builds. In a database that comes from PostgreSQL 14 or older, `public` can
   still be open to everybody.

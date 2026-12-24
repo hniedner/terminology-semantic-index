@@ -13,7 +13,6 @@ from itertools import chain
 from itertools import compress
 from itertools import islice
 from typing import TYPE_CHECKING
-from typing import cast
 
 from .catalog import Counts
 from .catalog import Embedding
@@ -26,6 +25,7 @@ from .errors import IndexBuildError
 from .errors import IndexCompatibilityError
 from .errors import IndexModelRevisionError
 from .errors import IndexStateError
+from .errors import shown
 from .store import Layout
 from .vectors import vector_bytes
 from .vectors import width_of
@@ -46,6 +46,7 @@ __all__ = ['require_known_similarity', 'require_same_model', 'without_repeated_k
 _BATCH = 64
 # A report of the progress after this many batches.
 _REPORT = 16
+_CHANGED = 'The model or the width of its vectors changed during the build'
 
 
 def require_known_similarity(provider: EmbeddingProvider) -> None:
@@ -55,12 +56,20 @@ def require_known_similarity(provider: EmbeddingProvider) -> None:
         )
 
 
-def _require_limit(provider: EmbeddingProvider) -> None:
+def _require_identity(provider: EmbeddingProvider) -> None:
     """Before anything is embedded, because the catalog would refuse another type only at the end of the build."""
-    limit = cast('object', provider.longest_input)
-    if limit is not None and not isinstance(limit, str):
+    require_known_similarity(provider)
+    _require_text('name', provider.name)
+    _require_text('model', provider.model)
+    for name, value in {'revision': provider.revision, 'longest_input': provider.longest_input}.items():
+        if value is not None:
+            _require_text(name, value, ' or None')
+
+
+def _require_text(name: str, value: object, otherwise: str = '') -> None:
+    if not isinstance(value, str):
         raise IndexCompatibilityError(
-            f'longest_input of the provider must be a text or None, and it is of the type {type(limit).__name__}'
+            f'{name} of the provider must be a text{otherwise}, and it is of the type {type(value).__name__}'
         )
 
 
@@ -106,7 +115,7 @@ def without_repeated_keys(entries: Iterable[Entry]) -> Generator[Entry]:
     seen: set[RecordId] = set()
     for entry in entries:
         if entry.id in seen:
-            raise IndexBuildError(f'Record {entry.id.key!r} of {entry.id.source!r} was supplied twice')
+            raise IndexBuildError(f'Record {shown(entry.id.key)} of {shown(entry.id.source)} was supplied twice')
         seen.add(entry.id)
         yield entry
 
@@ -129,12 +138,15 @@ class _Writer:
 
     def add(self, batch: Sequence[Entry]) -> None:
         texts = [embedded_texts(entry, self.manifest.profile) for entry in batch]
-        _require_limit(self.provider)
+        _require_identity(self.provider)
         flat = list(chain.from_iterable(texts))
+        before = embedding_of(self.provider, 0)
         vectors = _embed(self.provider, flat)
         self._count_shortened(batch, _asked(self.provider, flat))
-        self._begin(embedding_of(self.provider, len(vectors[0])))
-        packed = iter([vector_bytes(vector) for vector in vectors])
+        embedding = embedding_of(self.provider, len(vectors[0]) // 4)
+        _require_kept(before, embedding)
+        self._begin(embedding)
+        packed = iter(vectors)
         rows = [self._row(entry, list(islice(packed, len(own)))) for entry, own in zip(batch, texts, strict=True)]
         self.collection.store.write(self.manifest.build_id, rows)
         self.records += len(rows)
@@ -169,7 +181,7 @@ class _Writer:
             self.embedding = embedding
             _create(self.collection, self.manifest, embedding)
         elif self.embedding != embedding:
-            raise IndexCompatibilityError('The model or the width of its vectors changed during the build')
+            raise IndexCompatibilityError(_CHANGED)
 
     def finished(self) -> Manifest:
         return replace(
@@ -218,7 +230,7 @@ def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:
     """Which of the texts the model shortened, if the provider can say it."""
     answers = provider.shortened(texts)
     answers = None if answers is None else list(answers)
-    _require_limit(provider)  # again, because a provider may load its tokenizer only for this question
+    _require_identity(provider)  # again, because a provider may load its tokenizer only for this question
     if answers is None:
         return None
     _require_one_for_each(texts, answers)
@@ -246,18 +258,31 @@ def _create(collection: Collection, manifest: Manifest, embedding: Embedding) ->
         raise IndexStateError(f'Build {manifest.build_id} was discarded while it began')
 
 
-def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[Sequence[float]]:
+def _require_kept(before: Embedding, after: Embedding) -> None:
+    """The model must be the same when it has embedded. It may know its revision only then."""
+    revision = after.revision if before.revision is None else before.revision
+    if replace(before, dimensions=after.dimensions, revision=revision) != after:
+        raise IndexCompatibilityError(_CHANGED)
+
+
+def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[bytes]:
     given = provider.embed(texts)
-    if not isinstance(cast('object', given), Iterable):  # a provider can break its type
-        raise IndexCompatibilityError('Embedding provider returned no vectors')
-    vectors = list(given)
+    try:
+        found = iter(given)
+    except TypeError as error:  # a provider can break its type
+        raise IndexCompatibilityError('Embedding provider returned no vectors') from error
+    vectors = _packed(found)
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
-    _require_one_width(vectors)
-    return vectors
+    _require_one_width({width for width, _ in vectors})
+    return [packed for _, packed in vectors]
 
 
-def _require_one_width(vectors: Iterable[Sequence[float]]) -> None:
-    widths = {width_of(vector) for vector in vectors}
+def _packed(vectors: Iterable[Sequence[float]]) -> list[tuple[int, bytes]]:
+    """Each vector with its width, one after the other: a library can fill one array again for each text."""
+    return [(width_of(vector), vector_bytes(vector)) for vector in vectors]
+
+
+def _require_one_width(widths: set[int]) -> None:
     if len(widths) != 1 or 0 in widths:
         raise IndexCompatibilityError('Embedding provider returned inconsistent vector dimensions')

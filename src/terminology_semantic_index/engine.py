@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing
 from contextlib import contextmanager
 from copy import deepcopy
@@ -11,6 +12,7 @@ from functools import partial
 from itertools import chain
 from typing import TYPE_CHECKING
 from typing import Protocol
+from typing import cast
 from uuid import uuid4
 
 from .arrays import load_numpy
@@ -40,6 +42,7 @@ from .errors import IndexBuildError
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexEvaluationError
+from .errors import IndexQueryError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
@@ -75,7 +78,6 @@ if TYPE_CHECKING:
     from collections.abc import Container
     from collections.abc import Generator
     from collections.abc import Iterable
-    from collections.abc import Mapping
     from collections.abc import Sequence
     from pathlib import Path
 
@@ -230,6 +232,7 @@ class SemanticIndex:
         return Page(hits=hits, total=total, window=self.store.window, manifest=deepcopy(build.manifest))
 
     def _serving(self, pin: Pin) -> Build:
+        _require_pin(pin)
         build = choose(self._collection.read(), pin)
         if not is_admitted(build, self._identity):
             raise IndexEvaluationError(
@@ -471,7 +474,7 @@ class SemanticIndex:
         build, ranking = find_complete(self._collection.read(), build_id), self._identity
         self._require_model_of(build.manifest)
         require_same_binding(judged, build.manifest, ranking)
-        held = self._read(build, lambda: self.store.read(build_id, expected_records(judged)))
+        held = self._read(build, lambda: self.store.read(build.manifest.build_id, expected_records(judged)))
         report = report_of(judged, build.manifest, ranking, held, partial(self._answered, build_id))
         self._require_same_ranking(ranking)
         if judged.test_only and build.manifest.kind == 'production':
@@ -577,14 +580,27 @@ def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: Bui
     )
 
 
+def _require_pin(pin: object) -> None:
+    if not isinstance(pin, Pin) or not isinstance(cast('object', pin.releases), Mapping):
+        raise IndexQueryError('A pin must be a Pin, and its releases a mapping of sources to versions')
+
+
 def require_release(release: SourceRelease) -> None:
     """Refuse a release that no build can have."""
+    _require_texts(release)
     if not release.source.strip() or not release.version.strip():
         raise IndexBuildError('A release needs a source and a version')
     if not is_storable(release.source + release.version):
         raise IndexBuildError('A release cannot contain a NUL character or a lone surrogate')
     if release.retrieved_at is not None:
         _ = _moment(release.retrieved_at)
+
+
+def _require_texts(release: SourceRelease) -> None:
+    needed: list[object] = [release.source, release.version]
+    optional: list[object] = [release.date, release.retrieved_at]
+    if not all(isinstance(text, str) for text in [*needed, *(text for text in optional if text is not None)]):
+        raise IndexBuildError('What a release says must be texts')
 
 
 def _moment(text: str) -> datetime:

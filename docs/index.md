@@ -344,7 +344,7 @@ second = index.search_page(
   `IndexCompatibilityError` with the code `unreadable_answer`. An activation and a build status have only `to_dict`.
 - **Limits:** a query has at most 10,000 characters, and its first 64 words are searched. The time grows with the store and
   with how common the words are. With 214,000 records and 932,000 texts, a hybrid search takes 1.4 to 2.9 seconds, depending on the store ([size and time](adopting.md#size-and-time)). In SQLite on a laptop, a search with
-  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` ends each statement that takes longer, but not the ranking after it, and in OpenSearch a
+  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` that your `connect` sets and commits ends each statement that takes longer, but not the ranking after it, and in OpenSearch a
   time limit in `send` ends only the wait ([what the application supplies](adopting.md#what-the-application-supplies)), so a service should
   set a lower limit on the length of a query.
 
@@ -496,6 +496,8 @@ Before a handle first reads a build, and at each activation and rollback, the in
 written. A build that has lost rows is refused with `IndexStorageError`. **Not found:** a value that changed while the rows
 stayed, such as a letter of a text. To exclude that in SQLite, [publish a copy](operations.md#publish-a-store) and compare
 its SHA-256.
+
+An `IndexStorageError` shows no password, and neither does its traceback. After the connection was made, it quotes the first line of what PostgreSQL says about a statement. The error of the driver, or of your `send`, stays in `__context__`, where a tool that dumps objects can find what they hold.
 
 What the index refuses or cannot do is a `SemanticIndexError` with a `code` that does not change, and `details` as plain
 data:
