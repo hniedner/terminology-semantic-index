@@ -564,7 +564,7 @@ def every_read_of_a_build_that_is_not_there_raises(subject: Subject) -> None:
 
     for build in (BUILD, NOT_BUILT):
         for name, (read, _) in READS.items():
-            with pytest.raises(BuildGoneError):
+            with pytest.raises(BuildGoneError, match=build):
                 _ = read(store, build)
                 pytest.fail(f'{name} answered for a build that is not there')
 

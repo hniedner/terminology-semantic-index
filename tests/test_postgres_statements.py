@@ -33,6 +33,7 @@ from store_contract import pack
 from store_contract import record
 from store_contract import rid
 from terminology_semantic_index.catalog import Counts
+from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.postgres_store import PostgresStore
@@ -381,6 +382,22 @@ def test_a_lock_has_a_code_of_its_own_because_it_is_worth_another_try(driver: st
         _ = PostgresStore(pretended.connect, 'terms').read_catalog()
 
     assert refused.value.code == code
+
+
+NEEDS_VECTORS: dict[str, tuple[str, Callable[[PostgresStore], object]]] = {
+    'write': ('INSERT INTO', lambda store: store.write(BUILD, SAMPLE)),
+    'candidates': ('SELECT similarity', lambda store: store.candidates(BUILD, [], pack(ALIGNED), ALL)),
+}
+
+
+@pytest.mark.parametrize('operation', NEEDS_VECTORS)
+@pytest.mark.parametrize('state', ['42704', '42883'], ids=['no-such-type', 'no-such-function'])
+def test_what_needs_the_type_vector_says_that_it_is_missing(state: str, operation: str) -> None:
+    statement, run = NEEDS_VECTORS[operation]
+    pretended = server(**{'pg_extension': [[('0.8.1', False)]], statement: [[failed(state, 'psycopg')]]})
+
+    with pytest.raises(IndexCapabilityError, match='pgvector'):
+        _ = run(store_on(pretended))
 
 
 def test_a_lock_on_the_tables_of_a_build_keeps_its_code_also_if_the_server_goes_away_then() -> None:
