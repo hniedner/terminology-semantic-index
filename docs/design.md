@@ -644,9 +644,11 @@ create, because that can need more rights.
   for its own values (`plan_cache_mode`), until the end of its transaction.
 - **Rights:** a reader needs `USAGE` on the schema and `SELECT` on its tables, which `ALTER DEFAULT PRIVILEGES` can
   grant for the tables of later builds. Builds are made and removed by the role that owns the tables.
-- **Search path:** the statements name functions and operators without their schema, so that pgvector can be in any. Let only roles that you trust create
-  objects in the schemas on the search path of the connection, also in the one of pgvector. Otherwise a function of the same name can run with the rights of the one who
-  searches or builds. A database that comes from PostgreSQL 14 or older can still need `REVOKE CREATE ON SCHEMA public FROM PUBLIC`.
+- **Search path:** put pgvector into a schema of its own, in which only its owner can create objects, and set the search path of the connection to that
+  schema alone. The store needs nothing else there: its tables are named with their schema, and PostgreSQL always searches its own functions. A role other than the owner needs `USAGE`
+  on the schema of pgvector. The reason: the store calls functions by their name, and PostgreSQL prefers one whose types fit exactly, also over its own. So whoever may create
+  a function in a schema on the path could have it run with the rights of the one who searches or builds. In a database that comes from PostgreSQL 14 or older, `public` can
+  still be open to everybody.
 - **A read** is one transaction with one snapshot. It first locks the build against a removal, and nothing else.
 - **A write** first commits the state `writing`. Only the transaction with all its rows sets it back to `open`. So no
   handle finishes a build whose write stopped after that. If a write fails before, for example without a connection, the
