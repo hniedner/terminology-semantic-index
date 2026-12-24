@@ -1,81 +1,47 @@
-@@ x__require_one_for_each__mutmut_2
--            'Embedding provider answered for an unexpected number of texts whether they are shortened'
-+            None
-@@ xǁCollectionǁstep__mutmut_18
--    raise CatalogConflictError(f'Other writers changed the catalog {_ATTEMPTS} times meanwhile; try again')
-+    raise CatalogConflictError(None)
-@@ x__add_records__mutmut_4
--        ('--records', 'FILE', 'a file of JSON lines with the records of a source'),
-+        ('--records', 'file', 'a file of JSON lines with the records of a source'),
-@@ x__add_records__mutmut_30
--        _ = parser.add_argument(name, action='append', default=[], metavar=f'[SOURCE=]{value}', help=help_)
-+        _ = parser.add_argument(name, action='append', default=[], metavar=f'[SOURCE=]{value}', )
-@@ x__parts__mutmut_19
--    versions = _by_source('--release', given.release, names)
-+    versions = _by_source('--RELEASE', given.release, names)
-@@ x__parts__mutmut_43
--    _require('--records', times, files)
-+    _require('XX--recordsXX', times, files)
-@@ x__require_pages__mutmut_5
--    if source.releases is None and release is None:
-+    if source.releases is None and release is not None:
-@@ x__run__mutmut_16
--        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
-+        return _fail(None, 'unexpected', f'The step was done, but its result was not written: {error}', {})
-@@ x__run__mutmut_24
--        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
-+        return _fail(_UNEXPECTED, 'XXunexpectedXX', f'The step was done, but its result was not written: {error}', {})
-@@ x__deployment__mutmut_73
--    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'store.')
-+    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', None)
-@@ xǁ_Namedǁload__mutmut_21
--        raise TypeError('it is no function')
-+        raise TypeError('IT IS NO FUNCTION')
-@@ x__require_own_module__mutmut_12
--        raise ConfigurationError('provider needs a module of its own, without another function that the file names')
-+        raise ConfigurationError('PROVIDER NEEDS A MODULE OF ITS OWN, WITHOUT ANOTHER FUNCTION THAT THE FILE NAMES')
-@@ x__content__mutmut_3
--        raise TypeError('it returned no bytes')
-+        raise TypeError('XXit returned no bytesXX')
-@@ x__ranking__mutmut_20
--        raise ConfigurationError('ranking needs numbers')
-+        raise ConfigurationError('XXranking needs numbersXX')
-@@ xǁHashingEmbeddingProviderǁ__init____mutmut_2
--    if dimensions < 1:
-+    if dimensions <= 1:
-@@ xǁSemanticIndexǁread_vectors__mutmut_1
--    _ = load_numpy()
-+    _ = None
-@@ xǁSemanticIndexǁrebuild__mutmut_1
--    _ = self._require_provider()
-+    _ = None
-@@ x__object__mutmut_4
--        raise _refused(number, key, 'is not an object')
-+        raise _refused(number, key, None)
-@@ x__unreadable__mutmut_3
--        f'The answer of the source has no usable value at the path {path.text}', code='invalid_page', path=path.text
-+        f'The answer of the source has no usable value at the path {path.text}', code='invalid_page', path=None
-@@ x__profile__mutmut_8
--        raise ConfigurationError(str(error)) from error
-+        raise ConfigurationError(str(None)) from error
-@@ x__catalog__mutmut_45
--    if len({frozenset(_sources(build.manifest)) for build in _held(catalog)}) > 1:
-+    if len({frozenset(_sources(build.manifest)) for build in _held(catalog)}) > 2:
-@@ x__parser__mutmut_17
--    steps = parser.add_subparsers(dest='step', metavar='step', required=True, parser_class=_Parser)
-+    steps = parser.add_subparsers(dest='step', required=True, parser_class=_Parser)
-@@ x__parser__mutmut_34
--        name: steps.add_parser(name, help=help_, description=help_, allow_abbrev=False)
-+        name: steps.add_parser(name, help=help_, description=help_, allow_abbrev=True)
-@@ x__parser__mutmut_81
--        _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')
-+        _ = parsers[name].add_argument('build_id', metavar='build', )
-@@ x__parser__mutmut_123
--        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
-+        '--to', type=Path, required=True, metavar=None, help='a folder that is not there'
-@@ x__parser__mutmut_145
--        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
-+        '--questions', type=Path, required=None, metavar='FILE', help='questions with their answers'
-@@ x__parser__mutmut_157
--        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
-+        '--questions', type=Path, required=True, metavar='file', help='questions with their answers'
+@@ x_difference__mutmut_38
+-        raise IndexEvaluationError('The two reports have no question in common', code='too_few_questions')
++        raise IndexEvaluationError(None, code='too_few_questions')
+@@ x__of_format_1__mutmut_3
+-    number, *parts = _part(document, 'The set', 'format', *keys)
++    number, *parts = _part(document, None, 'format', *keys)
+@@ x_read_set__mutmut_53
+-        test_only=_flag(test_only, 'test_only'),
++        test_only=_flag(test_only, 'XXtest_onlyXX'),
+@@ x__floor__mutmut_3
+-    hit, rank = _part(value, name, 'hit_at_5', 'mrr_at_10')
++    hit, rank = _part(value, None, 'hit_at_5', 'mrr_at_10')
+@@ x__releases__mutmut_10
+-        raise EvaluationSetError('releases must name a source')
++        raise EvaluationSetError('XXreleases must name a sourceXX')
+@@ x_embedded_texts_of__mutmut_16
+-                raise IndexStorageError('A stored vector is damaged', location=store.location)
++                raise IndexStorageError(None, location=store.location)
+@@ x_embedded_texts_of__mutmut_41
+-        raise IndexStorageError(f'Build {manifest.build_id} has lost a vector', location=store.location)
++        raise IndexStorageError(f'Build {manifest.build_id} has lost a vector', )
+@@ x_rank_by_places__mutmut_38
+-    listed = rough[rough > 0]
++    listed = rough[rough >= 0]
+@@ xǁSearchǁvector__mutmut_13
+-            build_id=self.manifest.build_id,
+@@ x__cosines__mutmut_20
+-        raise IndexStorageError('Stored vectors contain non-finite values')
++        raise IndexStorageError(None)
+@@ xǁSqliteStoreǁ_created__mutmut_7
+-        _ = conn.execute('BEGIN IMMEDIATE')
++        _ = None
+@@ x__form__mutmut_8
+-    return folded if len(folded) == 1 and not unicodedata.combining(letter) else letter
++    return folded if len(folded) == 1 and not unicodedata.combining(None) else letter
+@@ x__plain__mutmut_8
+-    return parts[0] if len(parts) == 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
++    return parts[0] if (len(parts) == 2 and parts[0].isascii()) and False else letter  # noqa: PLR2004 - the letter and its accent
+@@ x__plain__mutmut_5
+-        'SELECT f.record, f.id, f.kind FROM fields f INDEXED BY fields_plain CROSS JOIN records r ON r.id = f.record '
++        'SELECT F.RECORD, F.ID, F.KIND FROM FIELDS F INDEXED BY FIELDS_PLAIN CROSS JOIN RECORDS R ON R.ID = F.RECORD '
+@@ x__model__mutmut_62
+-        revision=_text(revision, 'model.revision'),
++        revision=_text(revision, 'XXmodel.revisionXX'),
+@@ x_write_vectors__mutmut_14
+-    with TemporaryDirectory(dir=folder.parent, prefix=f'.{folder.name}-') as holder:
++    with TemporaryDirectory(dir=folder.parent, ) as holder:

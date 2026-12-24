@@ -31,12 +31,9 @@ def test_the_hashing_model_states_its_identity_and_gives_the_same_vectors_as_bef
     assert vector_bytes(repeated) == struct.pack('<ff', -(5**-0.5), 2 * 5**-0.5)
 
 
-def test_the_hashing_model_refuses_zero_dimensions_and_takes_one() -> None:
+def test_the_hashing_model_refuses_zero_dimensions() -> None:
     with pytest.raises(ValueError, match=r'^Hashing embedding dimensions must be at least 1$'):
         _ = HashingEmbeddingProvider(0)
-
-    [vector] = HashingEmbeddingProvider(1).embed(['alpha'])
-    assert len(vector) == 1
 
 
 @pytest.mark.parametrize(

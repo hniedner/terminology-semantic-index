@@ -63,6 +63,8 @@ if TYPE_CHECKING:
     from multiprocessing.connection import Connection
     from multiprocessing.synchronize import Barrier
 
+    from terminology_semantic_index.embeddings import Similarity
+
 OPERATIONS_DOC = Path(__file__).resolve().parents[1] / 'docs' / 'operations.md'
 needs_permissions = pytest.mark.skipif(
     not hasattr(os, 'geteuid') or os.geteuid() == 0, reason='needs file permissions that bind this account'
@@ -527,11 +529,12 @@ def test_damage_in_a_finished_build_is_a_storage_error(tmp_path: Path, damage: D
 
 @pytest.mark.parametrize('operation', SCORED)
 @pytest.mark.parametrize('value', [math.nan, math.inf, -math.inf])
-def test_a_vector_that_is_not_finite_is_a_storage_error_in_a_dot_product_build(
-    tmp_path: Path, value: float, operation: str
+@pytest.mark.parametrize('similarity', ['cosine', 'dot'])
+def test_a_vector_that_is_not_finite_is_a_storage_error_that_says_so(
+    tmp_path: Path, similarity: Similarity, value: float, operation: str
 ) -> None:
     store = SqliteStore(tmp_path / 'index.sqlite3')
-    built(store, DAMAGE_SAMPLE, similarity='dot')
+    built(store, DAMAGE_SAMPLE, similarity=similarity)
     non_finite(value)(store.path)
 
     with pytest.raises(IndexStorageError, match=r'^Stored vectors contain non-finite values \('):
@@ -880,6 +883,11 @@ MESSAGES: dict[str, tuple[Callable[[SqliteStore], None], Operation, str]] = {
         lambda store: store.candidates(BUILD, [], b'', ALL),
         'Query embedding dimensions do not match the build',
     ),
+    'query-not-finite': (
+        nothing,
+        lambda store: store.candidates(BUILD, [], pack((math.nan, 0.0, 0.0)), ALL),
+        'The query embedding contains non-finite values',
+    ),
     'build-id': (
         nothing,
         lambda store: store.remove('x'),
@@ -1054,6 +1062,28 @@ def test_another_failure_of_a_new_file_is_a_storage_error(
         _ = store.replace_catalog('{}', None)
 
     assert raised.value.code == code
+
+
+def test_a_first_catalog_that_fails_at_its_last_step_leaves_no_half_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Full(sqlite3.Connection):
+        @override
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            if sql.startswith('PRAGMA user_version ='):
+                error = sqlite3.OperationalError('database or disk is full')
+                error.sqlite_errorcode = sqlite3.SQLITE_FULL
+                raise error
+            return super().execute(sql, parameters)
+
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, 'connect', partial(sqlite3.connect, factory=Full))
+        with pytest.raises(IndexStorageError, match='full'):
+            _ = store.replace_catalog('{}', None)
+
+    assert store.read_catalog() is None
+    assert store.replace_catalog('{}', None) == store.catalog_version()
 
 
 # Several users of one file. No test waits: a connection that finds the file locked gives up at once.

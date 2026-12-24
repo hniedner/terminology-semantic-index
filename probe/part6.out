@@ -1,83 +1,45 @@
-@@ x__embed__mutmut_8
--        raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
-+        raise IndexCompatibilityError('EMBEDDING PROVIDER RETURNED AN UNEXPECTED VECTOR COUNT')
-@@ xǁCollectionǁdamage__mutmut_4
--    return IndexStorageError(message, location=self.store.location)
-+    return IndexStorageError(message, )
-@@ x__add_records__mutmut_17
--        ('--retrieved', 'TIME', 'when the file was retrieved'),
-+        ('--retrieved', 'time', 'when the file was retrieved'),
-@@ x__parts__mutmut_9
--    files = _by_source('--records', given.records, names)
-+    files = _by_source('XX--recordsXX', given.records, names)
-@@ x__parts__mutmut_29
--    _require('--release', files, versions)
-+    _require(None, files, versions)
-@@ x__uncover__mutmut_7
--    while inner is not None and not any(inner is one for one in seen):
-+    while inner is not None and not any(inner is not one for one in seen):
-@@ x__require__mutmut_2
--            raise _CallError(f'{option} is needed for {source} too')
-+            raise _CallError(None)
-@@ x__run__mutmut_20
--        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
-+        return _fail('unexpected', f'The step was done, but its result was not written: {error}', {})
-@@ x__by_source__mutmut_14
--            raise _CallError(f'{option} is given twice for {source}')
-+            raise _CallError(None)
-@@ xǁDeploymentǁload_fetch__mutmut_2
--        raise ConfigurationError('fetch is missing, and a source without a file of records needs it')
-+        raise ConfigurationError(None)
-@@ xǁ_Namedǁfailed__mutmut_1
--def failed(self, error: BaseException, where: str = '', **details: object) -> OperatorFunctionError:
-+def failed(self, error: BaseException, where: str = 'XXXX', **details: object) -> OperatorFunctionError:
-@@ x__names__mutmut_2
--        raise ConfigurationError('sources must be a list of paths')
-+        raise ConfigurationError(None)
-@@ x__keep__mutmut_8
--        raise ConfigurationError('keep must be a positive whole number')
-+        raise ConfigurationError('KEEP MUST BE A POSITIVE WHOLE NUMBER')
-@@ xǁDeploymentǁread_evaluation_set__mutmut_4
--        raise ConfigurationError('evaluation is missing, and this step needs it')
-+        raise ConfigurationError('EVALUATION IS MISSING, AND THIS STEP NEEDS IT')
-@@ xǁSemanticIndexǁ_active_sample__mutmut_9
--        raise IndexEvaluationError(f'A sample cannot replace production build {catalog.active}')
-+        raise IndexEvaluationError(None)
-@@ x__moment__mutmut_5
--        raise IndexBuildError('The time of a retrieval must be in the form of ISO 8601') from error
-+        raise IndexBuildError('the time of a retrieval must be in the form of iso 8601') from error
-@@ xǁIndexCursorErrorǁ__init____mutmut_11
--        'The active index build changed. Restart the search against the active build.',
-+        'THE ACTIVE INDEX BUILD CHANGED. RESTART THE SEARCH AGAINST THE ACTIVE BUILD.',
-@@ xǁSourceǁread_pages__mutmut_3
--        raise ConfigurationError(f'The file of the source {self.name!r} has no [pages]')
-+        raise ConfigurationError(None)
-@@ x_profile_of__mutmut_8
--        raise ConfigurationError('Two files describe the same source')
-+        raise ConfigurationError(None)
-@@ x__catalog__mutmut_9
--            f'The catalog has format {version}; this version of the package reads {FORMAT}', code='unsupported_format'
-+            f'The catalog has format {version}; this version of the package reads {FORMAT}', code=None
-@@ x__parser__mutmut_5
--    parser = _Parser(prog='tsi', description='Build, evaluate and serve an index as a deployment file describes it.')
-+    parser = _Parser(prog='tsi', )
-@@ x__parser__mutmut_28
--        name: steps.add_parser(name, help=help_, description=help_, allow_abbrev=False)
-+        name: steps.add_parser(name, help=help_, description=None, allow_abbrev=False)
-@@ x__parser__mutmut_52
--            help='print the whole traceback of an error, with texts that can hold a password',
--        )
-+            )
-@@ x__parser__mutmut_99
--    _ = check.add_argument('--mode', choices=MODES, default='lexical', help='the mode that is needed')
-+    _ = check.add_argument('--mode', choices=MODES, default='lexical', )
-@@ x__parser__mutmut_129
--        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
--    )
-+        '--to', type=Path, required=True, metavar='FOLDER', )
-@@ x__parser__mutmut_151
--        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
-+        '--questions', type=Path, required=True, help='questions with their answers'
-@@ x__parser__mutmut_179
--    _ = parsers['activate'].add_argument('--keep', type=int, help='how many earlier builds stay for a rollback')
-+    _ = parsers['activate'].add_argument('--keep', type=int, )
+@@ x__linked__mutmut_6
+-        while (next_ := above.setdefault(record, record)) != record:
++        while (next_ := above.setdefault(record, record)) == record:
+@@ x_read_set__mutmut_9
+-    vector, hybrid = _part(floors, 'floors', 'vector', 'hybrid')
++    vector, hybrid = _part(floors, None, 'vector', 'hybrid')
+@@ x_read_questions__mutmut_24
+-    named = tuple(_text(source, 'A name in sources') for source in _entries(sources, 'sources'))
++    named = tuple(_text(source, 'a name in sources') for source in _entries(sources, 'sources'))
+@@ xǁEvaluationSetǁ__post_init____mutmut_16
+-        _require_above_0(self.hybrid, 'floors.hybrid')
++        _require_above_0(self.hybrid, 'XXfloors.hybridXX')
+@@ x__releases__mutmut_17
+-        _text(source, 'A source'): None if versions is None else _versions(versions, f'releases.{source}')
++        _text(source, 'a source'): None if versions is None else _versions(versions, f'releases.{source}')
+@@ x_embedded_texts_of__mutmut_21
+-                raise IndexStorageError('A stored vector is damaged', location=store.location)
++                raise IndexStorageError('a stored vector is damaged', location=store.location)
+@@ xǁRankingǁ__post_init____mutmut_19
+-        raise ValueError('The weights of a ranking must be 0 to 1, and their sum must be 1')
++        raise ValueError('THE WEIGHTS OF A RANKING MUST BE 0 TO 1, AND THEIR SUM MUST BE 1')
+@@ x__values__mutmut_2
+-            raise IndexQueryError(f'The values of the attribute {name!r} must be a tuple of texts')
++            raise IndexQueryError(None)
+@@ x__hits__mutmut_9
+-        raise IndexStorageError(f'Build {manifest.build_id} has lost a record', location=store.location)
++        raise IndexStorageError(None, location=store.location)
+@@ x__unit__mutmut_13
+-        raise IndexCompatibilityError('The query embedding contains non-finite values')
++        raise IndexCompatibilityError(None)
+@@ x__form__mutmut_4
+-    return folded if len(folded) == 1 and not unicodedata.combining(letter) else letter
++    return folded if len(folded) == 1 or not unicodedata.combining(letter) else letter
+@@ x__plain__mutmut_4
+-    parts = unicodedata.normalize('NFD', letter)
++    parts = unicodedata.normalize(letter)
+@@ x__plain__mutmut_12
+-    return parts[0] if len(parts) == 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
++    return parts[0] if len(parts) != 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
+@@ x__model__mutmut_17
+-        value, 'model', 'provider', 'model', 'revision', 'dimensions', 'similarity'
++        value, 'MODEL', 'provider', 'model', 'revision', 'dimensions', 'similarity'
+@@ x_write_vectors__mutmut_10
+-        raise FileExistsError(errno.EEXIST, 'File exists', str(folder))
++        raise FileExistsError(errno.EEXIST, 'File exists', str(None))

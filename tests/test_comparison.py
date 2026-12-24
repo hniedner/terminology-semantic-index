@@ -715,7 +715,7 @@ def test_a_part_that_has_to_be_scored_and_has_no_question_is_refused(
     with pytest.raises(IndexEvaluationError) as refusal:
         _ = index.compare(build_id, questions_of(queries), final=final)
 
-    assert refusal.value.code == 'too_few_questions'
+    assert refusal.value.code == 'too_few_questions' and 'too few questions' in str(refusal.value)
     assert refusal.value.details == {'chosen_on': counts[0], 'set_aside': counts[1]}
 
 
@@ -953,19 +953,40 @@ def test_the_difference_of_reports_that_cannot_be_compared_is_refused() -> None:
     renamed = index.compare(
         build_id, questions_of([asked(q.query, q.expected[0].key) for q in judged.judgments], version='2'), final=True
     )
-    cases: list[tuple[str, object, object, dict[str, str]]] = [
-        ('reports_differ', full, renamed, {}),
-        ('not_scored', reported(blocks, final=False), full, {}),
-        ('not_scored', full, reported(blocks, final=False), {}),
-        ('not_scored', full, full, {'ranking': 'weighted-0.1'}),
-        ('not_scored', full, full, {'other_ranking': 'weighted-0.1'}),
-        ('too_few_questions', reported(blocks, without=[1]), reported(blocks, without=[2]), {}),
+    unscored, apart = "'index' for the part 'set_aside'", "'weighted-0.1' for the part 'set_aside'"
+    cases: list[tuple[str, str, object, object, dict[str, str]]] = [
+        ('reports_differ', 'different questions', full, renamed, {}),
+        ('not_scored', unscored, reported(blocks, final=False), full, {}),
+        ('not_scored', unscored, full, reported(blocks, final=False), {}),
+        ('not_scored', apart, full, full, {'ranking': 'weighted-0.1'}),
+        ('not_scored', apart, full, full, {'other_ranking': 'weighted-0.1'}),
+        ('too_few_questions', 'in common', reported(blocks, without=[1]), reported(blocks, without=[2]), {}),
     ]
 
-    for code, one, other, options in cases:
+    for code, told, one, other, options in cases:
         with pytest.raises(IndexEvaluationError) as refusal:
             _ = difference(one, other, **options)
-        assert refusal.value.code == code, (code, options)
+        assert refusal.value.code == code and told in str(refusal.value), (code, options)
+
+
+def test_records_with_one_key_in_two_sources_are_two_groups_of_a_difference() -> None:
+    sources = ('alpha-source', 'zeta-source')
+    profile = Profile(
+        kinds=PROFILE.kinds, policies={name: TextPolicy(name=name) for name in sources}, attributes=('status',)
+    )
+    numbered = (f'k{number}' for number in range(1000))
+    key = next(key for key in numbered if all(is_set_aside(key, source) for source in sources))
+    other = keys_of('a', False, 1, sources[0])[0]
+    index = memory()
+    supplied = [record(one, f'name of {one} in {source}', source=source) for one in (key, other) for source in sources]
+    build_id = built(index, supplied, [SourceRelease(name, VERSION) for name in sources], profile).build_id
+    queries = [asked(f'name {source}', {'source': source, 'key': key}) for source in sources]
+    queries.append(asked('name', {'source': sources[0], 'key': other}))
+    report = json.loads(json.dumps(index.compare(build_id, questions_of(queries, *sources), final=True)))
+
+    told = difference(report, report)
+
+    assert (told['questions'], told['groups']) == (2, 2)
 
 
 def test_an_interval_that_ends_at_0_ends_exactly_there() -> None:

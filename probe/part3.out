@@ -1,82 +1,48 @@
-@@ x__require_one_for_each__mutmut_5
--            'Embedding provider answered for an unexpected number of texts whether they are shortened'
-+            'EMBEDDING PROVIDER ANSWERED FOR AN UNEXPECTED NUMBER OF TEXTS WHETHER THEY ARE SHORTENED'
-@@ xǁCollectionǁ_absent__mutmut_2
--    return IndexStorageError('The collection does not exist', location=self.store.location, code='no_collection')
-+    return IndexStorageError('The collection does not exist', location=None, code='no_collection')
-@@ x__add_records__mutmut_10
--        ('--release', 'VERSION', 'the release of the records; for a file it is needed'),
-+        ('--release', 'XXVERSIONXX', 'the release of the records; for a file it is needed'),
-@@ x__embedding__mutmut_2
--        raise ConfigurationError('provider is missing in the deployment file, and this step needs it')
-+        raise ConfigurationError(None)
-@@ x__parts__mutmut_21
--    times = _by_source('--retrieved', given.retrieved, names)
-+    times = _by_source(None, given.retrieved, names)
-@@ x__parts__mutmut_44
--    _require('--records', times, files)
-+    _require('--RECORDS', times, files)
-@@ x__require_pages__mutmut_6
--        raise ConfigurationError(f'The file of the source {source.name} has no [release], so --release is needed')
-+        raise ConfigurationError(None)
-@@ x__run__mutmut_17
--        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
-+        return _fail(_UNEXPECTED, None, f'The step was done, but its result was not written: {error}', {})
-@@ x__run__mutmut_25
--        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
-+        return _fail(_UNEXPECTED, 'UNEXPECTED', f'The step was done, but its result was not written: {error}', {})
-@@ x__deployment__mutmut_76
--    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'store.')
-+    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', )
-@@ x__provider__mutmut_12
--        raise named.refused('a value of another kind')
-+        raise named.refused(None)
-@@ xǁ_Namedǁsending__mutmut_2
--            return _answer(function(method, path, body))
-+            return _answer(function(None, path, body))
-@@ x__content__mutmut_4
--        raise TypeError('it returned no bytes')
-+        raise TypeError('IT RETURNED NO BYTES')
-@@ x__ranking__mutmut_21
--        raise ConfigurationError('ranking needs numbers')
-+        raise ConfigurationError('RANKING NEEDS NUMBERS')
-@@ xǁHashingEmbeddingProviderǁ__init____mutmut_3
--    if dimensions < 1:
-+    if dimensions < 2:
-@@ x_require_release__mutmut_4
--        raise IndexBuildError('A release needs a source and a version')
-+        raise IndexBuildError(None)
-@@ xǁSemanticIndexǁupsert_records__mutmut_1
--    _ = self._require_provider()
-+    _ = None
-@@ x__object__mutmut_9
--        raise _refused(number, key, 'is not an object')
-+        raise _refused(number, key, 'IS NOT AN OBJECT')
-@@ x__unreadable__mutmut_6
--        f'The answer of the source has no usable value at the path {path.text}', code='invalid_page', path=path.text
--    )
-+        f'The answer of the source has no usable value at the path {path.text}', code='invalid_page', )
-@@ x__toml__mutmut_8
--        raise ConfigurationError(f'The file is not TOML in UTF-8: {error}') from error
-+        raise ConfigurationError(None) from error
-@@ x__parser__mutmut_2
--    parser = _Parser(prog='tsi', description='Build, evaluate and serve an index as a deployment file describes it.')
-+    parser = _Parser(prog=None, description='Build, evaluate and serve an index as a deployment file describes it.')
-@@ x__parser__mutmut_22
--    steps = parser.add_subparsers(dest='step', metavar='step', required=True, parser_class=_Parser)
-+    steps = parser.add_subparsers(dest='step', metavar='XXstepXX', required=True, parser_class=_Parser)
-@@ x__parser__mutmut_38
--        _ = added.add_argument('deployment', type=Path, help='the deployment file')
-+        _ = added.add_argument('deployment', type=Path, help=None)
-@@ x__parser__mutmut_84
--        _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')
-+        _ = parsers[name].add_argument('build_id', metavar='XXbuildXX', help='the id of a build')
-@@ x__parser__mutmut_124
--        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
-+        '--to', type=Path, required=True, metavar='FOLDER', help=None
-@@ x__parser__mutmut_146
--        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
-+        '--questions', type=Path, required=True, metavar=None, help='questions with their answers'
-@@ x__parser__mutmut_163
--    _ = compare.add_argument('--final', action='store_true', help='also score the half that was set aside')
-+    _ = compare.add_argument('--final', action='store_true', help=None)
+@@ x_difference__mutmut_44
+-        raise IndexEvaluationError('The two reports have no question in common', code='too_few_questions')
++        raise IndexEvaluationError('THE TWO REPORTS HAVE NO QUESTION IN COMMON', code='too_few_questions')
+@@ x__of_format_1__mutmut_9
+-    number, *parts = _part(document, 'The set', 'format', *keys)
++    number, *parts = _part(document, 'XXThe setXX', 'format', *keys)
+@@ x_read_set__mutmut_60
+-        profile=_text(profile, 'profile'),
++        profile=_text(profile, 'XXprofileXX'),
+@@ x__judgments__mutmut_14
+-        _judgment(query, f'queries[{number}]', sources) for number, query in enumerate(_entries(value, 'queries'))
++        _judgment(query, f'queries[{number}]', sources) for number, query in enumerate(_entries(value, 'XXqueriesXX'))
+@@ x__releases__mutmut_11
+-        raise EvaluationSetError('releases must name a source')
++        raise EvaluationSetError('RELEASES MUST NAME A SOURCE')
+@@ x_embedded_texts_of__mutmut_17
+-                raise IndexStorageError('A stored vector is damaged', location=store.location)
++                raise IndexStorageError('A stored vector is damaged', location=None)
+@@ xǁRankingǁidentity__mutmut_14
+-        'vector_weight': self.vector_weight + 0.0,
++        'vector_weight': self.vector_weight - 0.0,
+@@ x_rank_by_places__mutmut_47
+-    last = max(len(listed) - limit, 0)
++    last = max(len(listed) - limit, 1)
+@@ xǁQueryǁ__post_init____mutmut_6
+-        raise IndexQueryError('A page needs a positive limit and an offset of at least 0')
++        raise IndexQueryError(None)
+@@ x__cosines__mutmut_21
+-        raise IndexStorageError('Stored vectors contain non-finite values')
++        raise IndexStorageError('XXStored vectors contain non-finite valuesXX')
+@@ x__form__mutmut_1
+-    folded = letter.casefold()
++    folded = None
+@@ x__plain__mutmut_1
+-    parts = unicodedata.normalize('NFD', letter)
++    parts = None
+@@ x__plain__mutmut_9
+-    return parts[0] if len(parts) == 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
++    return parts[0] if (len(parts) == 2 and parts[0].isascii()) or True else letter  # noqa: PLR2004 - the letter and its accent
+@@ x__plain__mutmut_7
+-        'WHERE f.build = ? AND f.slot IS NULL AND {condition} ORDER BY f.id'
++        'where f.build = ? and f.slot is null and {condition} order by f.id'
+@@ x_write_vectors__mutmut_1
+-        raise FileExistsError(errno.EEXIST, 'File exists', str(folder))
++        raise FileExistsError(None, 'File exists', str(folder))
+@@ x__require_storable__mutmut_3
+-        raise IndexQueryError('A query cannot contain a NUL character or a lone surrogate')
++        raise IndexQueryError(None)

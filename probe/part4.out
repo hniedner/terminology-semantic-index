@@ -1,81 +1,48 @@
-@@ x__create__mutmut_19
--        raise IndexStateError(f'Build {manifest.build_id} was discarded while it began')
-+        raise IndexStateError(None)
-@@ xǁCollectionǁ_absent__mutmut_5
--    return IndexStorageError('The collection does not exist', location=self.store.location, code='no_collection')
-+    return IndexStorageError('The collection does not exist', code='no_collection')
-@@ x__add_records__mutmut_11
--        ('--release', 'VERSION', 'the release of the records; for a file it is needed'),
-+        ('--release', 'version', 'the release of the records; for a file it is needed'),
-@@ x__embedding__mutmut_4
--        raise ConfigurationError('provider is missing in the deployment file, and this step needs it')
-+        raise ConfigurationError('PROVIDER IS MISSING IN THE DEPLOYMENT FILE, AND THIS STEP NEEDS IT')
-@@ x__parts__mutmut_27
--    times = _by_source('--retrieved', given.retrieved, names)
-+    times = _by_source('XX--retrievedXX', given.retrieved, names)
-@@ x__parts__mutmut_66
--            _require_pages(source, release)
-+            _require_pages(source, None)
-@@ x__ended__mutmut_1
--def _ended(error: BaseException, *, is_shown: bool = False) -> int:
-+def _ended(error: BaseException, *, is_shown: bool = True) -> int:
-@@ x__run__mutmut_18
--        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
-+        return _fail(_UNEXPECTED, 'unexpected', None, {})
-@@ x__by_source__mutmut_10
--            raise _CallError(f'{option} needs SOURCE=VALUE with one of the sources {", ".join(names)}')
-+            raise _CallError(None)
-@@ x__deployment__mutmut_79
--    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'store.')
-+    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'XXstore.XX')
-@@ x__provider__mutmut_13
--        raise named.refused('a value of another kind')
-+        raise named.refused('XXa value of another kindXX')
-@@ xǁ_Namedǁsending__mutmut_3
--            return _answer(function(method, path, body))
-+            return _answer(function(method, None, body))
-@@ x__keep__mutmut_6
--        raise ConfigurationError('keep must be a positive whole number')
-+        raise ConfigurationError(None)
-@@ x__ranking__mutmut_28
--        raise ConfigurationError(f'ranking: {error}') from error
-+        raise ConfigurationError(None) from error
-@@ xǁSemanticIndexǁevaluate__mutmut_1
--    _ = self._require_provider()
-+    _ = None
-@@ x_require_release__mutmut_7
--        raise IndexBuildError('A release needs a source and a version')
-+        raise IndexBuildError('A RELEASE NEEDS A SOURCE AND A VERSION')
-@@ xǁIndexCursorErrorǁ__init____mutmut_1
--        'The active index build changed. Restart the search against the active build.',
-+        None,
-@@ x__line__mutmut_2
--        raise IngestError(f'Record {number} is not JSON in UTF-8', code='invalid_record', record=number) from None
-+        raise IngestError(None, code='invalid_record', record=number) from None
-@@ x_profile_of__mutmut_2
--        raise ConfigurationError('A collection needs a source')
-+        raise ConfigurationError(None)
-@@ x__nowhere_to_return__mutmut_11
--        return IndexEvaluationError('Only a sample was active before, and a sample never replaces a production build')
-+        return IndexEvaluationError(None)
-@@ x__parser__mutmut_3
--    parser = _Parser(prog='tsi', description='Build, evaluate and serve an index as a deployment file describes it.')
-+    parser = _Parser(prog='tsi', description=None)
-@@ x__parser__mutmut_23
--    steps = parser.add_subparsers(dest='step', metavar='step', required=True, parser_class=_Parser)
-+    steps = parser.add_subparsers(dest='step', metavar='STEP', required=True, parser_class=_Parser)
-@@ x__parser__mutmut_41
--        _ = added.add_argument('deployment', type=Path, help='the deployment file')
-+        _ = added.add_argument('deployment', type=Path, )
-@@ x__parser__mutmut_85
--        _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')
-+        _ = parsers[name].add_argument('build_id', metavar='BUILD', help='the id of a build')
-@@ x__parser__mutmut_127
--        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
-+        '--to', type=Path, metavar='FOLDER', help='a folder that is not there'
-@@ x__parser__mutmut_147
--        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
-+        '--questions', type=Path, required=True, metavar='FILE', help=None
-@@ x__parser__mutmut_166
--    _ = compare.add_argument('--final', action='store_true', help='also score the half that was set aside')
-+    _ = compare.add_argument('--final', action='store_true', )
+@@ x__scored__mutmut_34
+-        raise IndexEvaluationError(f'A report has no ranks of {name!r} for the part {part!r}', code='not_scored')
++        raise IndexEvaluationError(None, code='not_scored')
+@@ x__of_format_1__mutmut_10
+-    number, *parts = _part(document, 'The set', 'format', *keys)
++    number, *parts = _part(document, 'the set', 'format', *keys)
+@@ x__ranking__mutmut_6
+-    parts = _object(value, 'ranking')
++    parts = _object(value, 'XXrankingXX')
+@@ xǁEvaluationSetǁ__post_init____mutmut_3
+-        raise EvaluationSetError('model.revision must be a text that is not blank')
++        raise EvaluationSetError('XXmodel.revision must be a text that is not blankXX')
+@@ x__releases__mutmut_13
+-        _text(source, 'A source'): None if versions is None else _versions(versions, f'releases.{source}')
++        _text(source, None): None if versions is None else _versions(versions, f'releases.{source}')
+@@ x_embedded_texts_of__mutmut_19
+-                raise IndexStorageError('A stored vector is damaged', location=store.location)
++                raise IndexStorageError('A stored vector is damaged', )
+@@ xǁRankingǁ__post_init____mutmut_8
+-    if not all(0 <= weight <= 1 for weight in weights) or not math.isclose(sum(weights), 1):
++    if not all(0 <= weight <= 2 for weight in weights) or not math.isclose(sum(weights), 1):
+@@ x_rank_by_places__mutmut_58
+-    least = numpy.partition(listed, last).item(last) * (1 - 1e-12)
++    least = numpy.partition(listed, last).item(last) * (1 - 1.000000000001)
+@@ xǁQueryǁ__post_init____mutmut_9
+-        raise IndexQueryError('A page needs a positive limit and an offset of at least 0')
++        raise IndexQueryError('A PAGE NEEDS A POSITIVE LIMIT AND AN OFFSET OF AT LEAST 0')
+@@ x__cosines__mutmut_22
+-        raise IndexStorageError('Stored vectors contain non-finite values')
++        raise IndexStorageError('stored vectors contain non-finite values')
+@@ x__form__mutmut_2
+-    return folded if len(folded) == 1 and not unicodedata.combining(letter) else letter
++    return folded if (len(folded) == 1 and not unicodedata.combining(letter)) and False else letter
+@@ x__plain__mutmut_2
+-    parts = unicodedata.normalize('NFD', letter)
++    parts = unicodedata.normalize(None, letter)
+@@ x__plain__mutmut_10
+-    return parts[0] if len(parts) == 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
++    return parts[1] if len(parts) == 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
+@@ x__model__mutmut_3
+-        value, 'model', 'provider', 'model', 'revision', 'dimensions', 'similarity'
++        value, None, 'provider', 'model', 'revision', 'dimensions', 'similarity'
+@@ x_write_vectors__mutmut_3
+-        raise FileExistsError(errno.EEXIST, 'File exists', str(folder))
++        raise FileExistsError(errno.EEXIST, 'File exists', None)
+@@ x__require_storable__mutmut_5
+-        raise IndexQueryError('A query cannot contain a NUL character or a lone surrogate')
++        raise IndexQueryError('a query cannot contain a nul character or a lone surrogate')
