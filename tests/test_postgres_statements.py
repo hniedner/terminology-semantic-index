@@ -329,3 +329,35 @@ def test_word_search_takes_its_answer_in_pieces() -> None:
     assert list(found) == [(rid(key), kind, score) for key, _, kind, score in rows[1:]]
     [(query, _)] = pretended.statements('@@')
     assert query.startswith('DECLARE')
+
+
+def failed(state: str, driver: str) -> DatabaseError:
+    """An error with the SQLSTATE where psycopg, psycopg2 and pg8000 put it."""
+    error = DatabaseError({'C': state, 'M': 'what it says'} if driver == 'pg8000' else 'what it says')
+    if driver != 'pg8000':
+        setattr(error, {'psycopg': 'sqlstate', 'psycopg2': 'pgcode'}[driver], state)
+    return error
+
+
+@pytest.mark.parametrize('driver', ['psycopg', 'psycopg2', 'pg8000'])
+@pytest.mark.parametrize(
+    ('state', 'code'),
+    [('55P03', 'store_locked'), ('40P01', 'store_locked'), ('53100', 'storage'), ('57014', 'storage')],
+    ids=['lock-not-available', 'deadlock', 'disk-full', 'cancelled'],
+)
+def test_a_lock_has_a_code_of_its_own_because_it_is_worth_another_try(driver: str, state: str, code: str) -> None:
+    pretended = server(to_regclass=[[failed(state, driver)]])
+
+    with pytest.raises(IndexStorageError, match='what it says') as refused:
+        _ = PostgresStore(pretended.connect, 'terms').read_catalog()
+
+    assert refused.value.code == code
+
+
+def test_a_lock_on_the_tables_of_a_build_keeps_its_code_after_the_look_whether_the_build_is_there() -> None:
+    pretended = server(**{'LOCK TABLE': [[failed('55P03', 'psycopg')]]})
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = store_on(pretended).counts(BUILD)
+
+    assert refused.value.code == 'store_locked'

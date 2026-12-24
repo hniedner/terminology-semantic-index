@@ -81,20 +81,28 @@ class _Result(NamedTuple):
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run one step and return its exit code. ``arguments`` are those of the command line by default."""
     try:
-        return _run(_parser().parse_args(arguments, _Given()))
+        given = _parser().parse_args(arguments, _Given())
+    except SemanticIndexError as error:
+        return _refused(error)
+    try:
+        return _run(given)
     except KeyboardInterrupt:
         return _fail(_INTERRUPTED, 'interrupted', 'The step was interrupted', {})
     except SemanticIndexError as error:
-        return _fail(_exit_code(error), error.code, str(error), error.details)
-    except Exception as error:
+        return _refused(error)
+    except BaseException as error:  # also what is no `Exception`, such as a task of `asyncio` that was cancelled
         traceback.print_exc()
         return _fail(_UNEXPECTED, 'unexpected', f'{type(error).__name__}: {error}', {})
+
+
+def _refused(error: SemanticIndexError) -> int:
+    return _fail(_exit_code(error), error.code, str(error), error.details)
 
 
 def _run(given: _Given) -> int:
     step, _ = _STEPS[given.step]
     with redirect_stdout(sys.stderr):
-        result = step(load_deployment(given.deployment), given)
+        result = step(load_deployment(given.deployment, _show if given.show_errors else _keep_quiet), given)
     try:
         print(json.dumps(result.value), flush=True)  # noqa: T201
     except OSError as error:
@@ -120,8 +128,25 @@ def _fail(exit_code: int, code: str, message: str, details: Mapping[str, object]
     return exit_code
 
 
+def _type_name(value: object) -> str:
+    return type(value).__name__
+
+
 def _say(event: str, details: Mapping[str, object], **more: object) -> None:
-    print(json.dumps({'event': event, **more, 'details': details}), file=sys.stderr, flush=True)  # noqa: T201
+    # An error out of a function of the operator can hold anything in its details, also itself.
+    try:
+        line = json.dumps({'event': event, **more, 'details': details}, default=_type_name, allow_nan=False)
+    except (TypeError, ValueError, RecursionError) as error:
+        line = json.dumps({'event': event, **more, 'details': {'unreadable': type(error).__name__}})
+    print(line, file=sys.stderr, flush=True)  # noqa: T201
+
+
+def _show(error: BaseException) -> None:
+    traceback.print_exception(error)
+
+
+def _keep_quiet(_: BaseException) -> None:
+    pass
 
 
 # Arguments
@@ -132,6 +157,7 @@ class _Given(Namespace):
 
     step: str = ''
     deployment: Path = Path()
+    show_errors: bool = False
     build_id: str = ''
     to: Path = Path()
     questions: Path = Path()
@@ -154,6 +180,11 @@ def _parser() -> ArgumentParser:
     }
     for added in parsers.values():
         _ = added.add_argument('deployment', type=Path, help='the deployment file')
+        _ = added.add_argument(
+            '--show-errors',
+            action='store_true',
+            help='print errors of your functions as they are on standard error; they can hold a password',
+        )
     for name in ('activate', 'rollback', 'discard', 'binding', 'evaluate', 'compare', 'rebuild', 'export'):
         _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')
     check = parsers['check']
@@ -286,7 +317,7 @@ def _supplied(deployment: Deployment, given: _Given) -> Generator[_Supplied]:
         yield index, chain.from_iterable(records for _, records in read), [release for release, _ in read], profile
 
 
-def _fetch(deployment: Deployment, parts: list[_Part]) -> Fetch | None:
+def _fetch(deployment: Deployment, parts: list[_Part]) -> Callable[[str], Fetch] | None:
     return None if all(part.lines for part in parts) else deployment.load_fetch()
 
 
@@ -361,10 +392,11 @@ def _split(value: str, names: list[str]) -> tuple[str, str]:
 type _Read = tuple[SourceRelease, Iterator[SourceRecord]]
 
 
-def _read(part: _Part, fetch: Fetch | None, opened: ExitStack) -> _Read:
+def _read(part: _Part, fetch: Callable[[str], Fetch] | None, opened: ExitStack) -> _Read:
     if part.lines is not None and part.release is not None:
         return part.release, part.source.read_lines(part.lines, part.release)
-    return _read_pages(part.source, part.release, cast('Fetch', fetch), opened)
+    fetch_of = cast('Callable[[str], Fetch]', fetch)
+    return _read_pages(part.source, part.release, fetch_of(part.source.name), opened)
 
 
 def _read_pages(source: Source, stated: SourceRelease | None, fetch: Fetch, opened: ExitStack) -> _Read:

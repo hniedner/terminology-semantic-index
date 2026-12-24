@@ -22,6 +22,7 @@ from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
 
 if TYPE_CHECKING:
+    from terminology_semantic_index.catalog import BuildKind
     from terminology_semantic_index.catalog import Catalog
     from terminology_semantic_index.catalog import Manifest
     from terminology_semantic_index.store import Store
@@ -71,6 +72,28 @@ class Model(HashingEmbeddingProvider):
     def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
         self.calls += 1
         return super().embed(texts)
+
+
+class Limited(Model):
+    """A model that reads ``longest`` characters of a text and says which texts it shortened; None: it cannot say."""
+
+    def __init__(self, longest: int | None, limit: str | None = None) -> None:
+        super().__init__()
+        self.longest: int | None = longest
+        self.longest_input = limit
+        self.embedded: list[str] = []
+        self.asked: list[str] = []
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        given = list(texts)
+        self.embedded += given
+        return super().embed(given)
+
+    @override
+    def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+        self.asked += texts
+        return None if self.longest is None else [len(text) > self.longest for text in texts]
 
 
 class Events(list[tuple[str, dict[str, object]]]):
@@ -151,9 +174,9 @@ def built(
     supplied: Iterable[SourceRecord] | None = None,
     releases: Sequence[SourceRelease] = (RELEASE,),
     profile: Profile = PROFILE,
-    **options: Any,
+    kind: BuildKind = 'sample',
 ) -> Manifest:
-    return index.build(records() if supplied is None else supplied, releases, profile, **options)
+    return index.build(records() if supplied is None else supplied, releases, profile, kind=kind)
 
 
 def served(index: SemanticIndex, supplied: Iterable[SourceRecord] | None = None, **options: Any) -> Manifest:

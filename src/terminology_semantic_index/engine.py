@@ -318,10 +318,11 @@ class SemanticIndex:
         releases: Sequence[SourceRelease],
         profile: Profile,
         *,
-        kind: BuildKind = 'sample',
+        kind: BuildKind = 'production',
     ) -> Manifest:
         """Embed and store the records as a new complete build, which is not active yet.
 
+        A build for production needs an evaluation before it can be activated; ``kind='sample'`` needs none.
         A build that fails or is interrupted is discarded. After an interrupt in the very last moment the list can hold
         it as complete; the next activation removes it, like every other build that is not activated.
         """

@@ -199,6 +199,13 @@ def test_a_mapping_that_cannot_be_changed_is_taken_for_the_attributes() -> None:
         assert [dict(record.attributes) for record in found] == [{'status': ('live',)}]
 
 
+def test_a_payload_with_a_key_that_is_no_text_is_refused_before_the_temporary_file_changes_it() -> None:
+    page = SourcePage(RELEASE, (SourceRecord('C1', (('name', 'alpha'),), payload={'a': [{1: 'x', '1': 'y'}]}),), 1)
+
+    with pytest.raises(IngestError, match=r'C1.* key that is no text'), reconcile_pages(RELEASE, lambda _cursor: page):
+        pass
+
+
 def test_a_payload_that_is_nested_too_deeply_for_the_temporary_file_is_refused() -> None:
     payload: dict[str, object] = {}
     for _ in range(100_000):
