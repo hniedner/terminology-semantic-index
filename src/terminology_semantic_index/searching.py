@@ -158,8 +158,13 @@ class Search:
 
     def vector(self, provider: EmbeddingProvider) -> bytes:
         vector = vector_bytes(provider.embed_query(self.query.text))
-        if self.manifest.embedding is None or len(vector) != 4 * self.manifest.embedding.dimensions:
-            raise IndexCompatibilityError('The vector of the query has another width than those of the build')
+        width, wanted = len(vector) // 4, self.manifest.embedding and self.manifest.embedding.dimensions
+        if width != wanted:
+            raise IndexCompatibilityError(
+                f'The vector of the query has {width} numbers and not {wanted}, as those of the build',
+                build_id=self.manifest.build_id,
+                differences={'dimensions': {'build': wanted, 'provider': width}},
+            )
         return vector
 
 

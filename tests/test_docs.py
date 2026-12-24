@@ -123,7 +123,6 @@ def test_the_provider_of_the_overview_embeds_and_tells_which_texts_it_shortens(
     provider, ability = re.findall(r'^```python\n(.*?)\n```$', overview, re.MULTILINE | re.DOTALL)[:2]
     example: dict[str, Any] = {}
     exec(compile(provider, 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
-    example['EmbeddingProvider'] = example['Encoder']  # the second example adds to the first
     exec(compile(ability, 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
     texts = [
         SourceRecord('A', (('name', 'red'), ('definition', 'word ' * 510))),
@@ -133,7 +132,7 @@ def test_the_provider_of_the_overview_embeds_and_tells_which_texts_it_shortens(
         kinds=(TextKind(name='name'), TextKind(name='definition')), policies={'colours': TextPolicy(name='plain')}
     )
 
-    index = SemanticIndex(MemoryStore(Database('docs')), example['Encoder']())
+    index = SemanticIndex(MemoryStore(Database('docs')), example['TellingEncoder']())
     manifest = index.build(texts, [SourceRelease('colours', '1')], profile)
 
     assert manifest.shortened is not None and manifest.embedding is not None

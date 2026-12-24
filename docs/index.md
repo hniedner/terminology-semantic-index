@@ -366,7 +366,7 @@ found by meaning. The package neither cuts nor refuses such a text. A provider t
 - **`longest_input`** names the limit in your words, such as `512 tokens`.
 
 ```python
-class Encoder(EmbeddingProvider):  # and what is above
+class TellingEncoder(Encoder):
     longest_input = '512 tokens'
 
     def shortened(self, texts):

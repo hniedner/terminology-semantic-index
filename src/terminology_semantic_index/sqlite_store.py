@@ -173,7 +173,7 @@ class SqliteStore:
     def _created(self, version: str, document: str) -> bool:
         """Whether the file was free to become this collection."""
         with self._connect(create=True) as conn:
-            has_log = _is_empty(conn) and _prepare_file(conn)
+            has_log = _is_empty(conn) and self._prepare_file(conn)
             _ = conn.execute('BEGIN IMMEDIATE')
             # Another process may have created the collection while this one waited for the lock.
             if not _is_empty(conn):
@@ -184,6 +184,21 @@ class SqliteStore:
                 _ = conn.execute(statement)
             _ = conn.execute('INSERT INTO catalog VALUES (1, ?, ?)', (version, document))
             _ = conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
+        return True
+
+    def _prepare_file(self, conn: sqlite3.Connection) -> bool:
+        """Whether the new file now has a write-ahead log, which lets others read while one writes."""
+        # Larger pages avoid overflow pages for the vectors of a record.
+        _ = conn.execute('PRAGMA page_size = 65536')
+        try:
+            [(mode,)] = conn.execute('PRAGMA journal_mode = WAL').fetchall()
+        except sqlite3.OperationalError as error:
+            # Another process creates the collection at this moment. Whoever waits for its lock finds it there.
+            if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+                raise
+            return False
+        if mode != 'wal':
+            raise IndexStorageError('SQLite can keep no write-ahead log here', location=str(self.path))
         return True
 
     def _make_directory(self) -> None:
@@ -489,19 +504,6 @@ def _totals(conn: sqlite3.Connection, build_id: str, build: int) -> str:
 def _is_empty(conn: sqlite3.Connection) -> bool:
     """Whether the file holds no table, as after a creation that was interrupted."""
     return _row(conn, 'SELECT 1 FROM sqlite_master LIMIT 1') is None
-
-
-def _prepare_file(conn: sqlite3.Connection) -> bool:
-    """Whether the new file now has a write-ahead log, which lets others read while one writes."""
-    # Larger pages avoid overflow pages for the vectors of a record.
-    _ = conn.execute('PRAGMA page_size = 65536')
-    try:
-        return conn.execute('PRAGMA journal_mode = WAL').fetchall() == [('wal',)]
-    except sqlite3.OperationalError as error:
-        # Another process creates the collection at this moment. Whoever waits for its lock finds it there.
-        if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
-            raise
-        return False
 
 
 def _delete(lease: Path) -> None:

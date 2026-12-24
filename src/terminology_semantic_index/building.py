@@ -58,7 +58,9 @@ def _require_limit(provider: EmbeddingProvider) -> None:
     """Before anything is embedded, because the catalog would refuse another type only at the end of the build."""
     limit = cast('object', provider.longest_input)
     if limit is not None and not isinstance(limit, str):
-        raise IndexCompatibilityError(f'longest_input of the provider must be a text or None, not {limit!r}')
+        raise IndexCompatibilityError(
+            f'longest_input of the provider must be a text or None, and it is of the type {type(limit).__name__}'
+        )
 
 
 def embedding_of(provider: EmbeddingProvider, dimensions: int) -> Embedding:
@@ -214,6 +216,7 @@ def _tell_empty(collection: Collection, finished: Manifest) -> None:
 def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:
     """Which of the texts the model shortened, if the provider can say it."""
     answers = provider.shortened(texts)
+    answers = None if answers is None else list(answers)
     _require_limit(provider)  # again, because a provider may load its tokenizer only for this question
     if answers is None:
         return None

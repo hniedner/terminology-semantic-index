@@ -1023,6 +1023,23 @@ def test_a_collection_is_not_created_without_its_log(
     assert store.replace_catalog('{}', None) == store.catalog_version()
 
 
+def test_a_place_where_sqlite_keeps_no_log_is_told_as_that_and_not_as_a_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Without(sqlite3.Connection):
+        @override
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            return super().execute("SELECT 'delete'" if 'journal_mode' in sql else sql, parameters)
+
+    monkeypatch.setattr(sqlite3, 'connect', partial(sqlite3.connect, factory=Without))
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+
+    with pytest.raises(IndexStorageError, match='write-ahead log') as raised:
+        _ = store.replace_catalog('{}', None)
+
+    assert (raised.value.code, raised.value.location) == ('storage', str(store.path))
+
+
 @pytest.mark.parametrize(
     ('result', 'code'), [(sqlite3.SQLITE_IOERR, 'storage'), (sqlite3.SQLITE_PROTOCOL, 'store_locked')]
 )

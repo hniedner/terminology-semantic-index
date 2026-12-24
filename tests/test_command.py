@@ -1185,7 +1185,9 @@ def test_an_error_of_the_package_keeps_its_code_also_out_of_a_function(
     assert f'{name}: the reason' in shown.err.partition('{')[0]
 
 
-@pytest.mark.parametrize('details', ["{(1, 2): 'x'}", '[]; error.details["cause"].append(error.details)'])
+@pytest.mark.parametrize(
+    'details', ["{(1, 2): 'x'}", "float('nan')", '[]; error.details["cause"].append(error.details)']
+)
 def test_details_that_are_no_json_do_not_hide_the_error(site: Site, tsi: Tsi, details: str) -> None:
     method = f"""
     def embed(self, texts):
