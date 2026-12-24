@@ -803,14 +803,21 @@ def test_no_answer_while_the_driver_connects_is_a_storage_error(error: type[OSEr
     assert 'not-a-word' not in ''.join(traceback.format_exception(raised.value))
 
 
-@pytest.mark.parametrize('error', [FileNotFoundError(2, 'none', '/run/password'), FileNotFoundError(2, 'none')])
+@pytest.mark.parametrize(
+    'error',
+    [
+        FileNotFoundError(2, 'none', '/run/password'),
+        FileNotFoundError(2, 'none'),
+        PermissionError(13, 'no', '/run/password'),
+    ],
+)
 def test_a_file_that_the_function_connect_cannot_read_stays_its_own_error(error: OSError) -> None:
     """Python names the file of a password, and not that of a certificate."""
 
     def connect() -> Any:
         raise error
 
-    with pytest.raises(FileNotFoundError) as raised:
+    with pytest.raises(OSError) as raised:
         _ = PostgresStore(connect, 'terms').read_catalog()
 
     assert raised.value is error

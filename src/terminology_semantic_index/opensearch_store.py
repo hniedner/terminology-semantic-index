@@ -30,6 +30,7 @@ from .opensearch_search import SCORED
 from .opensearch_search import all_of
 from .opensearch_search import any_of
 from .opensearch_search import any_word
+from .opensearch_search import asked_of
 from .opensearch_search import assembled
 from .opensearch_search import attribute_token
 from .opensearch_search import compared
@@ -613,7 +614,7 @@ class OpenSearchStore:
             dimensions, similarity = self._layout(build_id)
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
-            numbers = numbers_of(vector, similarity)
+            numbers, times = asked_of(vector, similarity)
             by_vector = self._best(build_id, compared(numbers, passing(condition)))
             by_words = self._best_by(build_id, words, condition) if words else []
             records = sorted({*by_words, *by_vector})
@@ -621,7 +622,7 @@ class OpenSearchStore:
             # Every field of these records, also without a vector: that clause only adds a score.
             query: Json = {'bool': {'filter': [chosen, _role('field')], 'should': [compared(numbers, [chosen])]}}
             fields = list(self._scored(build_id, query))
-            return assembled(fields, self._lexical(build_id, words, records))
+            return assembled(fields, self._lexical(build_id, words, records), times)
 
     def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
         clauses = [_role('record'), *passing(condition)]

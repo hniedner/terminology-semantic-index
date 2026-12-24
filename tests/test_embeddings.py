@@ -57,9 +57,10 @@ def test_a_vector_of_any_kind_is_packed_as_little_endian_float32(vector: Sequenc
         (1e300, 'An embedding value cannot be stored as float32'),
         (1.1e15, 'The length of an embedding must be 0 or from 1e-15 to 1e+15'),
         (-1.1e15, 'The length of an embedding must be 0 or from 1e-15 to 1e+15'),
+        (1e-50, 'The length of an embedding must be 0 or from 1e-15 to 1e+15'),
         (0.9e-15, 'The length of an embedding must be 0 or from 1e-15 to 1e+15'),
     ],
-    ids=['nan', 'inf', 'too-large', 'too-long', 'too-long-below-0', 'too-short'],
+    ids=['nan', 'inf', 'too-large', 'too-long', 'too-long-below-0', 'zero-as-float32', 'too-short'],
 )
 @pytest.mark.parametrize('kind', [list, array_row], ids=['list', 'numpy'])
 def test_a_value_that_no_store_can_compare_is_refused(kind: type[list[float]], value: float, message: str) -> None:
