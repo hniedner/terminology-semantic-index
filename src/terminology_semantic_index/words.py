@@ -70,7 +70,7 @@ def find_words(text: str) -> tuple[tuple[str, ...], int]:
     """The words as ``split_words`` gives them, and the number of those that were left out."""
     composed = _composed(text.lower().translate(_FORMS))
     # A dropped accent can have kept two parts of a letter apart.
-    words: list[str] = _WORD.findall(unicodedata.normalize('NFC', composed.translate(_PLAIN)))
+    words: list[str] = _WORD.findall(_composed(composed.translate(_PLAIN)))
     kept = tuple(word for word in words if len(word) <= LONGEST_WORD)
     return kept, len(words) - len(kept)
 

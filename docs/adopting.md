@@ -221,7 +221,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | A word of more than 255 characters is not found by words. The manifest counts them | As above | |
 | No text holds a NUL character or half of a surrogate pair. A record with one is refused | PostgreSQL cannot store them | |
 | A query has at most 10,000 characters, and its first 64 words are searched | Bounds the work of a search | |
-| A filter has at most 500 attributes in SQLite | SQLite cannot take a condition of 1,000 parts | |
+| A filter has at most 500 attributes | SQLite and OpenSearch cannot take a condition of about 1,000 parts | |
 | Stores that `nci-sip-mcp` wrote before are refused. Build again from the source | | |
 
 **Stores**

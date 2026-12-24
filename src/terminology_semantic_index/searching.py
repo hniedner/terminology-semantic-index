@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 __all__ = ['Query', 'Search', 'find_page', 'find_record', 'read_payload']
 
 MAX_QUERY_LENGTH = 10_000
+# SQLite and OpenSearch refuse a condition of about 1,000 parts.
+MOST_ATTRIBUTES = 500
 # The owner-approved 64-word prefix bounds the work of a word search, not the vector input.
 _MOST_WORDS = 64
 
@@ -70,10 +72,7 @@ class Query:
         if self.mode not in MODES:
             raise IndexQueryError(f'The search mode must be one of: {", ".join(MODES)}')
         _require_text(self.text)
-        if not isinstance(cast('object', self.condition), Filter):
-            raise IndexQueryError('A condition must be a Filter')
-        condition = Filter(any_of=_own(self.condition.any_of), none_of=_own(self.condition.none_of))
-        object.__setattr__(self, 'condition', condition)
+        object.__setattr__(self, 'condition', _own_condition(self.condition))
         object.__setattr__(self, 'text', plain(self.text))
 
     @property
@@ -100,6 +99,15 @@ def _require_text(text: str) -> None:
 def _require_storable(text: str) -> None:
     if not is_storable(text):
         raise IndexQueryError('A query cannot contain a NUL character or a lone surrogate')
+
+
+def _own_condition(condition: Filter) -> Filter:
+    if not isinstance(cast('object', condition), Filter):
+        raise IndexQueryError('A condition must be a Filter')
+    own = Filter(any_of=_own(condition.any_of), none_of=_own(condition.none_of))
+    if len(own.any_of) + len(own.none_of) > MOST_ATTRIBUTES:
+        raise IndexQueryError(f'A filter can have at most {MOST_ATTRIBUTES} attributes')
+    return own
 
 
 def _own(conditions: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:

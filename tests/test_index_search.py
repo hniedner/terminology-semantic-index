@@ -280,6 +280,10 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
     'nothing as condition': ({'condition': None}, 'Filter'),
     'dictionary as condition': ({'condition': {'status': ('Active',)}}, 'Filter'),
     'nothing in the condition': ({'condition': Filter(none_of=cast('Any', None))}, 'condition'),
+    'too many attributes': (
+        {'condition': Filter(any_of={f'a{n}': () for n in range(300)}, none_of={f'b{n}': () for n in range(201)})},
+        '500 attributes',
+    ),
     'NUL in the query': ({'query': 'al\0pha'}, 'NUL'),
     'surrogate in the query': ({'query': 'alpha \udc00'}, 'surrogate'),
     'query too long': ({'query': 'a' * 10_001}, '10000 characters'),

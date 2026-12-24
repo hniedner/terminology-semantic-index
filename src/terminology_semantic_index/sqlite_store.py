@@ -19,7 +19,6 @@ from uuid import uuid4
 
 from .catalog import Counts
 from .errors import IndexCompatibilityError
-from .errors import IndexQueryError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
@@ -56,8 +55,6 @@ _RANKING_VERSION = 1
 _CHUNK = 2048
 # How long a writer waits for another one. The longest transaction removes a build, which takes seconds.
 _PATIENCE = 60.0
-# SQLite refuses a condition of 1,000 parts.
-_MOST_ATTRIBUTES = 500
 # Processes that create the same file at once can disturb each other, but one of them always comes through.
 _ATTEMPTS = 20
 
@@ -604,8 +601,6 @@ def _matches(table: str, condition: str) -> str:
 
 def _condition(build: int, condition: Filter) -> tuple[str, list[object]]:
     """The build and the filter as conditions on a record `r`, with their values."""
-    if len(condition.any_of) + len(condition.none_of) > _MOST_ATTRIBUTES:
-        raise IndexQueryError(f'A filter can have at most {_MOST_ATTRIBUTES} attributes in SQLite')
     query, values = 'r.build = ?', list[object]([build])
     for operator, attributes in (('IN', condition.any_of), ('NOT IN', condition.none_of)):
         for name, wanted in attributes.items():
