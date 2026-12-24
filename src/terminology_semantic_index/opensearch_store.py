@@ -5,13 +5,11 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextlib import nullcontext
 from functools import partial
-from functools import wraps
 from itertools import batched
 import json
 import re
 import struct
 from typing import TYPE_CHECKING
-from typing import Concatenate
 from typing import cast
 import uuid
 
@@ -49,7 +47,6 @@ from .store import gone
 from .store import require_build_id
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from collections.abc import Generator
     from collections.abc import Iterable
     from collections.abc import Iterator
@@ -168,19 +165,6 @@ _WAYS = {
 }
 
 
-def _naming_the_store[**Given, Got](
-    method: Callable[Concatenate[OpenSearchStore, Given], Got],
-) -> Callable[Concatenate[OpenSearchStore, Given], Got]:
-    """For the operations that are not on a build, whose errors ``_build`` completes."""
-
-    @wraps(method)
-    def named(self: OpenSearchStore, *given: Given.args, **others: Given.kwargs) -> Got:
-        with located(self.location):
-            return method(self, *given, **others)
-
-    return named
-
-
 class OpenSearchStore:
     """A collection in the indexes whose names begin with ``prefix``, which the first catalog and each build create.
 
@@ -206,11 +190,11 @@ class OpenSearchStore:
         return f'OpenSearch indexes {self._prefix}-*'
 
     @property
-    @_naming_the_store
     def ranking(self) -> str:
         """Asks the server for its version each time, because it can be upgraded while this handle is open."""
-        major, *_ = self._server()
-        return f'opensearch/{_RANKING_VERSION} words=bm25 search=exact window={WINDOW} server={major}'
+        with located(self.location):
+            major, *_ = self._server()
+            return f'opensearch/{_RANKING_VERSION} words=bm25 search=exact window={WINDOW} server={major}'
 
     @property
     def window(self) -> int | None:
@@ -275,18 +259,18 @@ class OpenSearchStore:
 
     # The catalog
 
-    @_naming_the_store
     def catalog_version(self) -> str | None:
-        stored = self._catalog('&_source_includes=version,format')
-        return None if stored is None else cast('str', part(stored, '_source', 'version'))
+        with located(self.location):
+            stored = self._catalog('&_source_includes=version,format')
+            return None if stored is None else cast('str', part(stored, '_source', 'version'))
 
-    @_naming_the_store
     def read_catalog(self) -> StoredCatalog | None:
-        stored = self._catalog()
-        if stored is None:
-            return None
-        version, document = (cast('str', part(stored, '_source', name)) for name in ('version', 'document'))
-        return StoredCatalog(version, document)
+        with located(self.location):
+            stored = self._catalog()
+            if stored is None:
+                return None
+            version, document = (cast('str', part(stored, '_source', name)) for name in ('version', 'document'))
+            return StoredCatalog(version, document)
 
     def _catalog(self, chosen: str = '') -> Json | None:
         """The document from the primary shard, which has every write, without waiting for a refresh.
@@ -302,23 +286,23 @@ class OpenSearchStore:
         _require_format(self.location, part(stored, '_source', 'format'))
         return stored
 
-    @_naming_the_store
     def replace_catalog(self, document: str, expected: str | None) -> str:
-        # Not the number that OpenSearch counts up: that would come back after an old copy was restored.
-        version = str(uuid.uuid4())
-        condition = self._if_still(expected)
-        body = {'format': FORMAT, 'version': version, 'document': document}
-        try:
-            # Through an alias that must exist, or else the server would make an index that was deleted meanwhile.
-            path = f'/{self._prefix}-catalog-write/_doc/catalog?{condition}&require_alias=true'
-            _ = part(self._requests.ask('PUT', path, body), '_seq_no')
-        except RefusedRequestError as error:
-            if not self._has_lost(error):
-                raise
-            # A request that was repeated after a lost answer conflicts with itself.
-            if self.catalog_version() != version:
-                raise _changed() from None
-        return version
+        with located(self.location):
+            # Not the number that OpenSearch counts up: that would come back after an old copy was restored.
+            version = str(uuid.uuid4())
+            condition = self._if_still(expected)
+            body = {'format': FORMAT, 'version': version, 'document': document}
+            try:
+                # Through an alias that must exist, or else the server would make an index that was deleted meanwhile.
+                path = f'/{self._prefix}-catalog-write/_doc/catalog?{condition}&require_alias=true'
+                _ = part(self._requests.ask('PUT', path, body), '_seq_no')
+            except RefusedRequestError as error:
+                if not self._has_lost(error):
+                    raise
+                # A request that was repeated after a lost answer conflicts with itself.
+                if self.catalog_version() != version:
+                    raise _changed() from None
+            return version
 
     def _has_lost(self, error: RefusedRequestError) -> bool:
         """Whether the catalog is another one now, or gone. An index that is there without its alias is damage."""
@@ -369,28 +353,28 @@ class OpenSearchStore:
         require_build_id(build_id)
         return None
 
-    @_naming_the_store
     def create(self, build_id: str, layout: Layout) -> None:
-        name = self._name(build_id)
-        # Tells a request that was repeated after a lost answer from a second creation.
-        creation = uuid.uuid4().hex
-        # Without the search structure for near vectors, which an exact search does not use. Until the end of the
-        # build nobody searches.
-        settings: Json = {'index': {**_INDEX, 'knn': False, 'refresh_interval': '-1'}, 'analysis': _ANALYSIS}
-        mapping: Json = {
-            **_BUILD,
-            '_meta': {'dimensions': layout.dimensions, 'similarity': layout.similarity, 'creation': creation},
-            'properties': {
-                **cast('Json', _BUILD['properties']),
-                'vector': {'type': 'knn_vector', 'dimension': layout.dimensions},
-            },
-        }
-        self._create_index(name, settings, mapping)
-        if part(self._mappings(name), '_meta', 'creation') != creation:
-            raise IndexStateError(f'Build {build_id} exists already')
-        # For each build, and not once for the collection, because an operator can change the server in between.
-        self._require_abilities(name)
-        self._failed.discard(build_id)  # from a write before the build existed
+        with located(self.location):
+            name = self._name(build_id)
+            # Tells a request that was repeated after a lost answer from a second creation.
+            creation = uuid.uuid4().hex
+            # Without the search structure for near vectors, which an exact search does not use. Until the end of the
+            # build nobody searches.
+            settings: Json = {'index': {**_INDEX, 'knn': False, 'refresh_interval': '-1'}, 'analysis': _ANALYSIS}
+            mapping: Json = {
+                **_BUILD,
+                '_meta': {'dimensions': layout.dimensions, 'similarity': layout.similarity, 'creation': creation},
+                'properties': {
+                    **cast('Json', _BUILD['properties']),
+                    'vector': {'type': 'knn_vector', 'dimension': layout.dimensions},
+                },
+            }
+            self._create_index(name, settings, mapping)
+            if part(self._mappings(name), '_meta', 'creation') != creation:
+                raise IndexStateError(f'Build {build_id} exists already')
+            # For each build, and not once for the collection, because an operator can change the server in between.
+            self._require_abilities(name)
+            self._failed.discard(build_id)  # from a write before the build existed
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
         try:
@@ -477,16 +461,16 @@ class OpenSearchStore:
             raise IndexStorageError(f'Build {build_id} is not finished, or has lost rows or got others since then')
         return Counts(records=totals['record'], fields=totals['field'], vectors=totals['field.vector'])
 
-    @_naming_the_store
     def remove(self, build_id: str) -> None:
-        try:
-            deleted = self._requests.ask('DELETE', f'/{self._name(build_id)}')
-        except RefusedRequestError as error:
-            if error.missing:
-                return
-            raise
-        if part(deleted, 'acknowledged') is not True:
-            raise IndexStorageError('The server did not delete a build', location=self.location)
+        with located(self.location):
+            try:
+                deleted = self._requests.ask('DELETE', f'/{self._name(build_id)}')
+            except RefusedRequestError as error:
+                if error.missing:
+                    return
+                raise
+            if part(deleted, 'acknowledged') is not True:
+                raise IndexStorageError('The server did not delete a build', location=self.location)
 
     # Reading
 
