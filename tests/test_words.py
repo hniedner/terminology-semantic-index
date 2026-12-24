@@ -76,6 +76,7 @@ DISORDER = {
     'of-two-parts': '\u0344' * 200 + '\u0f81' * 200,
     'around-a-sign-that-is-left-out': '\u0483' * 200 + '\u034f' + '\u0f81' * 200,
     'among-other-signs': '\u2260\u0301\u0327' * 200,
+    'of-the-lowest-class': '\u0301\u0338' * 200,
 }
 
 

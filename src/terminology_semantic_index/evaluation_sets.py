@@ -309,6 +309,7 @@ def _record(value: object, name: str, sources: Collection[str]) -> RecordId:
             raise EvaluationSetError(f'{name} needs a source for each record, because the set has several')
         return RecordId(_text(value, name), next(iter(sources)))
     source, key = _part(value, name, 'source', 'key')
-    if source not in sources:
+    named = _text(source, name)
+    if named not in sources:
         raise EvaluationSetError(f'{name} names a source that the file does not list')
-    return RecordId(_text(key, name), _text(source, name))
+    return RecordId(_text(key, name), named)

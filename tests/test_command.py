@@ -849,6 +849,7 @@ def test_a_wrong_deployment_file_is_refused_and_named(site: Site, tsi: Tsi, cont
         ('format = 1\n[store]\nkind = " "\n', 'store.kind'),
         ('format = 1\n[store]\nkind = "sqlite"\n', 'store.path'),
         ('format = 1\n[store]\nkind = "sqlite"\npath = 3\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "postgresql://db.test/x"\n', 'store.path'),
         (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"terms"', '"no name"'), 'store.schema'),
         ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = 1\n', 'store.connect'),
         ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = "x"\n', 'store.connect'),
@@ -1933,6 +1934,14 @@ def test_what_nobody_reads_is_not_collected() -> None:
             _ = heard.write('x' * 1000)
 
         assert heard.is_lost and cast('Any', heard).getvalue() == ''
+
+
+def test_lines_arrive_as_they_were_written() -> None:
+    stream = StringIO()
+
+    command._Heard(stream).writelines(['one\n', 'two'])  # pyright: ignore[reportPrivateUsage]
+
+    assert stream.getvalue() == 'one\ntwo'
 
 
 def test_a_function_that_closes_standard_error_does_not_fail_the_step(

@@ -780,6 +780,14 @@ def test_a_damaged_value_of_a_build_is_a_storage_error(made: Server, store: Post
     assert raised.value.location is not None
 
 
+def test_a_search_in_a_build_with_an_unknown_similarity_names_the_build(made: Server, store: PostgresStore) -> None:
+    built(store, SAMPLE)
+    _ = sql(made, "UPDATE {schema}.builds SET similarity = 'x'")
+
+    with pytest.raises(IndexStorageError, match=f'build {BUILD} is damaged'):
+        _ = store.candidates(BUILD, [], pack(ALIGNED), ALL)
+
+
 @pytest.mark.parametrize(
     'error', [TimeoutError, ConnectionResetError, ssl.SSLCertVerificationError, socket.gaierror, OSError]
 )

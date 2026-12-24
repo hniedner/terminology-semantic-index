@@ -613,12 +613,13 @@ def test_a_model_that_changes_while_it_embeds_the_query_gives_no_answer(mode: Mo
 
     model = Reloaded(revision=stored)
     index = opened(MemoryStore(Database('m')), model)
-    index.activate(built(index).build_id)
+    build_id = built(index).build_id
+    index.activate(build_id)
     model.revision = 'v1'  # which a build of an unknown revision accepts
     _ = index.search_page('alpha', mode=mode)
     model.reloads = True
 
-    with pytest.raises(IndexCompatibilityError):
+    with pytest.raises(IndexCompatibilityError, match=f'^Build {build_id} ' if stored else '^The model changed'):
         _ = index.search_page('alpha', mode=mode)
 
 

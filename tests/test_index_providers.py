@@ -683,7 +683,7 @@ def test_an_answer_of_a_wrong_shape_stops_a_build_as_incompatible(answer: Callab
     assert index.list_builds() == ()
 
 
-NUMBERS = (0.1, -0.0, 3.5e37, 1 / 3)
+NUMBERS = (0.1, -0.0, 3.5e13, 1 / 3)
 ACCEPTED: dict[str, Callable[[], Any]] = {
     'list': lambda: list(NUMBERS),
     'tuple': lambda: NUMBERS,
@@ -779,6 +779,45 @@ def test_a_model_that_changes_during_the_first_batch_leaves_no_build(changed: di
         _ = built(index)
 
     assert index.list_builds() == ()
+
+
+class Replaced(Model):
+    """Another model is there from one reading of its revision on."""
+
+    def __init__(self, reading: int) -> None:
+        super().__init__()
+        self.left: int = reading
+        self.used: set[str] = set()
+
+    @override
+    def __getattribute__(self, name: str) -> Any:
+        if name != 'revision':
+            return super().__getattribute__(name)
+        self.left -= 1
+        return self.now()
+
+    def now(self) -> str:
+        return 'v1' if self.left > 0 else 'v2'
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        self.used.add(self.now())
+        return super().embed(texts)
+
+
+def test_a_build_never_names_another_model_than_that_of_its_vectors() -> None:
+    refused = 0
+    for reading in range(1, 30):
+        model = Replaced(reading)
+        try:
+            build = built(opened(MemoryStore(Database('m')), model), [record('C1', 'alpha')])
+        except IndexCompatibilityError:
+            refused += 1
+            continue
+        assert build.embedding is not None
+        assert model.used == {build.embedding.revision}, reading
+
+    assert refused
 
 
 def test_a_similarity_that_is_changed_to_an_unknown_one_is_refused_before_anything_is_embedded() -> None:

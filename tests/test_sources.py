@@ -254,6 +254,7 @@ INVALID = {
     'size-float': (changed('size = 2', 'size = 2.0'), 'pages.size'),
     'size-text': (changed('size = 2', 'size = "2"'), 'pages.size'),
     'size-true': (changed('size = 2', 'size = true'), 'pages.size'),
+    'size-enormous': (changed('size = 2', 'size = 0x' + 'f' * 5_000), 'pages.size'),
     # paths, wherever the file has one
     'path-key': (changed('key = "code"', 'key = "co de"'), 'key'),
     'path-text': (changed('path = "aliases[].text"', 'path = "aliases[].sub[].text"'), 'text[1].path'),
@@ -682,6 +683,7 @@ def test_a_release_that_would_be_a_step_in_the_address_is_refused(version: str) 
         pass
 
     assert refusal.value.code == 'invalid_release'
+    assert 'part of an address' in str(refusal.value)
 
 
 def test_pages_are_all_read_before_the_first_record_from_addresses_with_encoded_values() -> None:

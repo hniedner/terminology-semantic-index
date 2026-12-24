@@ -532,6 +532,19 @@ def test_a_damaged_record_is_a_storage_error(stored: object) -> None:
     assert raised.value.location is not None
 
 
+@pytest.mark.parametrize('kind', [300, 2**63 - 1], ids=['too-large', 'missing'])
+def test_a_field_of_an_impossible_kind_is_a_storage_error(kind: int) -> None:
+    """The server sorts a field without a kind as the largest number."""
+    hit = {'sort': ['K1\0s', 0, kind, 1], '_score': 1.5, '_source': {}, '_id': 'x'}
+    store, switched = scripts_answered_by(answer(200, NOTHING_FOUND | {'hits': {'hits': [hit]}}))
+    switched[0] = True
+
+    with pytest.raises(IndexStorageError, match='unknown kind') as raised:
+        _ = vector_search(store)
+
+    assert raised.value.location is not None
+
+
 def test_a_server_that_gives_the_same_page_again_is_an_error_and_no_endless_scan() -> None:
     pretended = Pretended()
     _ = prepared(pretended)

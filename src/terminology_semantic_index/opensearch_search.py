@@ -139,10 +139,18 @@ def assembled(fields: Sequence[tuple[Place, float]], lexical: Iterable[tuple[Pla
     return Candidates(
         records=list(map(record_id, numbers)),
         record=numpy.array([numbers[text] for text, *_ in places], dtype=numpy.int32),
-        kind=numpy.array([kind for _, _, kind, _ in places], dtype=numpy.int8),
+        kind=_kinds(places),
         lexical=numpy.array([by_words.get(place, math.nan) for place in places], dtype=numpy.float64),
         similarity=_products(fields),
     )
+
+
+def _kinds(places: Sequence[Place]) -> Array[np.int8]:
+    numpy = load_numpy()
+    try:
+        return numpy.array([kind for _, _, kind, _ in places], dtype=numpy.int8)
+    except OverflowError:
+        raise IndexStorageError('Stored fields have an unknown kind') from None
 
 
 def _numbered(places: Sequence[Place]) -> dict[str, int]:

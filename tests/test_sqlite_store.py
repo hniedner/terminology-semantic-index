@@ -395,6 +395,7 @@ SEARCHES: dict[str, Operation] = {
     'vector-only': lambda store: table(store),  # noqa: PLW0108 - table takes more than the store
     'filtered': lambda store: hits(store, *WORDS, condition=LIVE),
     'read_catalog': lambda store: store.read_catalog(),
+    'embedded': lambda store: list(store.embedded(BUILD)),
 }
 JOINED = ('counts', 'scan', 'exact', 'words', 'total', 'candidates')
 SCORED = ('candidates', 'vector-only')
@@ -494,6 +495,8 @@ DAMAGE: dict[str, tuple[Damage, tuple[str, ...]]] = {
     'slot-past-the-end': (slot_of_alpha(2), ('candidates',)),
     'slot-far-away': (slot_of_alpha(99), ('candidates',)),
     'slot-negative': (slot_of_alpha(-2), ('candidates',)),
+    'kind-too-large': (sql('UPDATE fields SET kind = 300 WHERE slot IS NULL'), SCORED),
+    'width-too-large': (sql('UPDATE builds SET dimensions = 1 << 62'), ('embedded',)),
     'record-index-lost-entry': (row_without_entry('records_identity', 'records', K1), ('counts', *SCORED)),
     'record-index-kept-entry': (
         entry_without_row('records_identity', f'DELETE FROM records WHERE {K1}'),  # noqa: S608

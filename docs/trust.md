@@ -12,7 +12,8 @@ This can be anybody on the internet, through your service. Nothing here is trust
 | A record of another build is found | check `builds_do_not_see_each_others_rows` |
 | A record of another collection is found | check `two_collections_do_not_share_builds` |
 | A record that does not pass the filter is found, or counted in `total` | `test_index_search.py`: `test_a_filter_narrows_the_page_and_the_total_in_every_mode`; checks `a_filter_removes_records_before_the_window_is_cut`, `total_is_filtered_like_every_search` |
-| A filter that the caller changes during the search, or whose values can be read only once, is taken for another one | `test_index_search.py`: `test_a_filter_that_is_changed_during_a_search_does_not_change_the_answer`, `test_the_values_of_a_filter_can_be_anything_that_gives_texts_also_only_once` |
+| A filter that the caller changes during the search is taken for another one | `test_index_search.py`: `test_a_filter_that_is_changed_during_a_search_does_not_change_the_answer` |
+| A filter has another meaning at the next search with it, because its values can be read only once, or because it names an attribute twice | `test_index_search.py`: `test_values_that_could_be_gone_at_the_next_search_are_refused`, `test_a_filter_that_names_an_attribute_twice_is_refused` |
 | A filter that nothing passes gives everything | check `a_filter_that_no_record_passes_gives_nothing` |
 | A pin gives another build or release than it names | `test_catalog_properties.py`: `test_a_pin_is_served_by_a_build_that_holds_it_or_is_refused` |
 | A page has a part of a build that is removed at that moment | `test_index_details.py`: `test_a_build_that_is_superseded_and_removed_while_it_is_read_raises`; check `a_read_that_a_removal_interrupts_is_complete_or_raises` |
@@ -77,6 +78,7 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 
 | Must never happen | Held by |
 | --- | --- |
+| Vectors so long or so short that a store multiplies them to 0 or to infinity, and gives a wrong order, are stored or searched | `test_embeddings.py`: `test_a_value_that_no_store_can_compare_is_refused`, `test_the_length_counts_and_not_each_number` |
 | Vectors of another shape, number or width, or with a value that is no number, are stored or searched | `test_index_providers.py`: `test_a_query_answer_of_a_wrong_shape_is_incompatible`, `test_an_answer_of_a_wrong_shape_stops_a_build_as_incompatible`; `test_index_details.py`: `test_vectors_that_do_not_fit_the_texts_end_the_build` |
 | A build is searched, or written, with another model than its own | `test_index_search.py`: `test_another_model_is_refused_in_every_mode_before_anything_is_embedded`; `test_index_details.py`: `test_a_model_that_changes_while_it_embeds_the_query_gives_no_answer`; `test_index_providers.py`: `test_a_model_that_changes_during_the_first_batch_leaves_no_build` |
 | `from_dict` makes a page out of something that is none | `test_results.py`: `test_a_document_that_is_no_page_is_refused_without_its_text` |
