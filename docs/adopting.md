@@ -28,6 +28,7 @@ This page lists what an application must supply, what stays the same after versi
    ```python
    import psycopg
 
+
    def connect():
        connection = psycopg.connect('postgresql://reader@db.example.org/terms')
        cursor = connection.cursor()
