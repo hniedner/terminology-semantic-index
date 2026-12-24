@@ -251,6 +251,29 @@ def test_a_query_vector_with_a_value_that_cannot_be_compared_is_refused(value: f
         _ = index.search_page('alpha')
 
 
+class OnlyLong:
+    def __len__(self) -> int:
+        return 1
+
+
+NO_LIST: dict[str, Callable[[int], Any]] = {
+    'none': lambda _: None,
+    'an-array-of-no-dimension': lambda _: np.array(1.0),
+    'only-a-length': lambda _: OnlyLong(),
+}
+
+
+@pytest.mark.parametrize('answer', NO_LIST.values(), ids=NO_LIST)
+def test_an_answer_to_one_query_that_is_no_list_is_refused(answer: Callable[[int], Any]) -> None:
+    model = Misshapen()
+    index = opened(MemoryStore(Database('m')), model)
+    _ = served(index)
+    model.answer = answer
+
+    with pytest.raises(IndexCompatibilityError, match='unexpected query vector count'):
+        _ = index.search_page('alpha')
+
+
 @pytest.mark.parametrize('repeated', [0, 2])
 def test_a_model_that_answers_one_query_with_another_number_of_vectors_is_refused(repeated: int) -> None:
     model = Answering()

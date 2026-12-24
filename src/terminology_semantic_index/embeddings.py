@@ -6,11 +6,9 @@ from abc import ABC
 from abc import abstractmethod
 from collections.abc import Iterable
 from collections.abc import Sequence
-from collections.abc import Sized
 import hashlib
 import math
 from typing import Literal
-from typing import cast
 from typing import override
 
 from .errors import IndexCompatibilityError
@@ -44,9 +42,13 @@ class EmbeddingProvider(ABC):
     def embed_query(self, text: str) -> Sequence[float]:
         """Return the vector of one search query. Override it for a model that treats queries unlike records."""
         vectors = self.embed([text])
-        if not isinstance(cast('object', vectors), Sized) or len(vectors) != 1:  # a provider can break its type
+        try:
+            found = iter(vectors) if len(vectors) == 1 else None
+        except TypeError:  # a provider can break its type
+            found = None
+        if found is None:
             raise IndexCompatibilityError('Embedding provider returned an unexpected query vector count')
-        return next(iter(vectors))
+        return next(found)  # apart, because an error of the provider in here is not ours
 
     def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:  # noqa: ARG002  # pyright: ignore[reportUnusedParameter] - for those who override it
         """For each text whether the model takes only a part of it, or None if that is not known, as by default.
