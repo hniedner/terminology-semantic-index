@@ -72,7 +72,7 @@ class Query:
         # A number of NumPy would go on into requests and ranks. JSON has no such type, and a small one overflows.
         object.__setattr__(self, 'limit', limit)
         object.__setattr__(self, 'offset', offset)
-        if self.mode not in MODES:
+        if not isinstance(cast('object', self.mode), str) or self.mode not in MODES:
             raise IndexQueryError(f'The search mode must be one of: {", ".join(MODES)}')
         object.__setattr__(self, 'text', _own_text(self.text))
         object.__setattr__(self, 'condition', _own_condition(self.condition))
@@ -200,7 +200,17 @@ class Search:
 
     def candidates(self, mode: Literal['vector', 'hybrid'], vector: bytes) -> Candidates:
         words = self._words() if mode == 'hybrid' else ()
-        return self.store.candidates(self.manifest.build_id, words, vector, self.query.condition)
+        build_id = self.manifest.build_id
+        try:
+            return self.store.candidates(build_id, words, vector, self.query.condition)
+        except IndexCompatibilityError as error:
+            if error.code != 'incompatible':  # such as the format of another version
+                raise
+            # The width of the vector is that of the catalog, so the model is not wrong.
+            raise IndexStorageError(
+                f'Build {build_id} is damaged: the store states another width of its vectors',
+                location=self.store.location,
+            ) from error
 
     def vector(self, provider: EmbeddingProvider) -> bytes:
         before = embedding_of(provider, 0)

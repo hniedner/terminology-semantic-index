@@ -1,1 +1,38 @@
-{"mutmut": {"opensearch": ["opensearch_search.x_asked_of", "opensearch_search.x_assembled", "opensearch_search.x__products", "opensearch_store.x\u01c1OpenSearchStore\u01c1candidates"], "plain": ["vectors.x_vector_bytes", "vectors.x__require_length", "vectors.x__list_bytes", "vectors.x__array_bytes"]}, "decorated": {}}
+{
+ "mutmut": {
+  "plain": [
+   "building.xǁ_Writerǁadd",
+   "catalog.x_activate",
+   "command.x__run",
+   "entries.x__by_kind",
+   "entries.x__pairs",
+   "fusion.xǁRankingǁ__post_init__",
+   "profile.xǁProfileǁ__post_init__",
+   "profile.x__require_ordered",
+   "searching.xǁQueryǁ__post_init__",
+   "searching.xǁSearchǁcandidates",
+   "vectors.x__holds_no_numbers",
+   "vectors.x__is_no_row",
+   "vectors.x__require_real"
+  ],
+  "opensearch": [
+   "opensearch_store.xǁOpenSearchStoreǁ_best",
+   "opensearch_store.x__place",
+   "opensearch_store.x__named",
+   "opensearch_store.x__damaged",
+   "opensearch_store.x__field",
+   "opensearch_store.x__record"
+  ],
+  "postgres": [
+   "postgres_connection.x__require_utf8"
+  ]
+ },
+ "decorated": {
+  "opensearch": [
+   "opensearch_store.x__as_stored"
+  ],
+  "postgres": [
+   "postgres_connection.x_transaction"
+  ]
+ }
+}

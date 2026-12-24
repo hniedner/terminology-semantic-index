@@ -51,6 +51,7 @@ def require_sqlite() -> None:
 # A wrong name in the SQL of this package would look like damage here too; the message and the cause show it. Not in the
 # list is `no such function`: a SQLite can be built without the functions for JSON, and the store is whole.
 _DAMAGED = (
+    'integer overflow',  # of a sum of stored numbers
     'invalid fts5 file format',
     'no such column: ',
     'no such index: ',

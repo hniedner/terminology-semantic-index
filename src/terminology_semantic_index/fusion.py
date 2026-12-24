@@ -52,6 +52,9 @@ class Ranking:
         weights = (self.lexical_weight, self.vector_weight)
         if not all(0 <= weight <= 1 for weight in weights) or not math.isclose(sum(weights), 1):
             raise ValueError('The weights of a ranking must be 0 to 1, and their sum must be 1')
+        # The identity is JSON, which has no numbers of NumPy and no decimal ones.
+        object.__setattr__(self, 'lexical_weight', float(self.lexical_weight))
+        object.__setattr__(self, 'vector_weight', float(self.vector_weight))
 
     def identity(self, store: str) -> str:
         """The identity of everything that decides scores and their order, for a store with the ranking ``store``.

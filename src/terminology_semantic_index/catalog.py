@@ -13,7 +13,9 @@ from dataclasses import field
 from dataclasses import replace
 from functools import partial
 import json
+from operator import index
 from typing import Literal
+from typing import SupportsIndex
 from typing import cast
 
 from .decoding import EACH
@@ -286,7 +288,7 @@ def activate(catalog: Catalog, build_id: str, ranking: str, *, keep: int = 1) ->
 
     What is active after a production build has passed an evaluation too: a sample is refused then.
     """
-    if keep < 1:
+    if isinstance(keep, bool) or not isinstance(cast('object', keep), SupportsIndex) or index(keep) < 1:
         raise ValueError('An activation keeps at least one earlier build')
     return _activated(catalog, _admitted(catalog, build_id, ranking), keep)
 

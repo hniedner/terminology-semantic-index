@@ -211,6 +211,18 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
         replace(record(), attributes=cast('Any', {'status': None})),
         "needs a tuple of texts for the attribute 'status'",
     ),
+    'fields-without-a-comma': (
+        replace(record(), fields=cast('Any', ('name', 'alpha'))),
+        'needs pairs of a kind and a text as its fields',
+    ),
+    'fields-of-three': (
+        replace(record(), fields=cast('Any', (('name', 'alpha', 'x'),))),
+        'needs pairs of a kind and a text as its fields',
+    ),
+    'fields-nothing': (
+        replace(record(), fields=cast('Any', None)),
+        'needs pairs of a kind and a text as its fields',
+    ),
     'payload-nothing': (replace(record(), payload=cast('Any', None)), 'has a payload that is no dictionary'),
     'payload-a-list': (replace(record(), payload=cast('Any', [1])), 'has a payload that is no dictionary'),
     'payload-a-text': (replace(record(), payload=cast('Any', 'x')), 'has a payload that is no dictionary'),

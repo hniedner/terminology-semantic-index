@@ -189,6 +189,12 @@ class _StorageErrors(AbstractContextManager[None]):
         raise kind(f'{self._what}: {type(error).__name__}{reason}') from None
 
 
+def _require_utf8(connection: Connection) -> None:
+    """psycopg says how it sends text. Another encoding would fail only at the first query that it cannot hold."""
+    if getattr(getattr(connection, 'info', None), 'encoding', 'utf-8') != 'utf-8':
+        raise IndexStorageError('The connection must send text as UTF8, so set its client_encoding to that')
+
+
 @contextmanager
 def transaction(connect: Connect, mode: str, names: dict[str, str], location: str) -> Generator[Statements]:
     """One transaction on a connection of its own, which is closed at the end. Closing without a commit undoes it."""
@@ -202,6 +208,7 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
         with connecting:
             if getattr(connection, 'autocommit', False):
                 raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
+            _require_utf8(connection)
             # A connection of a pool can be in the middle of a transaction, which has an old snapshot.
             _ = connection.rollback()
             statements = Statements(connection.cursor(), names)

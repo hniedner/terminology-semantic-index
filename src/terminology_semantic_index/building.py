@@ -147,8 +147,9 @@ class _Writer:
         flat = list(chain.from_iterable(texts))
         before = embedding_of(self.provider, 0)
         vectors = _embed(self.provider, flat)
+        used = require_kept_model(self.provider, before)
         self._count_shortened(batch, _asked(self.provider, flat))
-        kept = require_kept_model(self.provider, before)
+        kept = require_kept_model(self.provider, used)  # again, because the provider was asked something else
         self._begin(replace(kept, dimensions=len(vectors[0]) // 4))
         packed = iter(vectors)
         rows = [self._row(entry, list(islice(packed, len(own)))) for entry, own in zip(batch, texts, strict=True)]

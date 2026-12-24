@@ -496,6 +496,7 @@ DAMAGE: dict[str, tuple[Damage, tuple[str, ...]]] = {
     'slot-far-away': (slot_of_alpha(99), ('candidates',)),
     'slot-negative': (slot_of_alpha(-2), ('candidates',)),
     'kind-too-large': (sql('UPDATE fields SET kind = 300 WHERE slot IS NULL'), SCORED),
+    'words-too-many-to-add': (sql(f'UPDATE fields SET searched = {2**63 - 1} WHERE {ALPHA}'), ('counts',)),  # noqa: S608
     'width-too-large': (sql('UPDATE builds SET dimensions = 1 << 62'), ('embedded',)),
     'record-index-lost-entry': (row_without_entry('records_identity', 'records', K1), ('counts', *SCORED)),
     'record-index-kept-entry': (
