@@ -635,6 +635,10 @@ QUERY_ANSWERS: dict[str, Callable[[], Any]] = {
     'an-array-of-dates': lambda: np.ones(128, dtype='datetime64[s]'),
     'an-array-of-complex-numbers': lambda: np.ones(128, dtype=np.complex64),
     'bytes': lambda: bytes(128),
+    'a-view-of-bytes': lambda: memoryview(bytes(128)),
+    'a-dictionary': lambda: dict.fromkeys(range(128), 1.0),
+    'a-set': lambda: set(map(float, range(128))),
+    'a-list-of-spans-of-time': lambda: [np.timedelta64(1, 'ns')] * 128,
 }
 
 
@@ -667,6 +671,8 @@ BUILD_ANSWERS: dict[str, Callable[[int], Any]] = {
     'lists-of-complex-numbers': lambda count: [list(np.ones(4, dtype=np.complex64))] * count,
     'bytes-for-each-vector': lambda count: [b'alpha'] * count,
     'a-bytearray-for-each-vector': lambda count: [bytearray(b'alpha')] * count,
+    'a-dictionary-for-each-vector': lambda count: [{0: 0.5, 1: 0.5}] * count,
+    'a-set-for-each-vector': lambda count: [{0.5, 1.0}] * count,
 }
 
 
@@ -774,6 +780,26 @@ def test_a_model_that_changes_during_the_first_batch_leaves_no_build(changed: di
             return vectors
 
     index = opened(MemoryStore(Database('m')), Reloaded(revision='v1'))
+
+    with pytest.raises(IndexCompatibilityError, match='The model changed'):
+        _ = built(index)
+
+    assert index.list_builds() == ()
+
+
+def test_a_model_that_learns_its_revision_and_changes_before_the_question_about_shortened_texts_is_refused() -> None:
+    class Learning(Model):
+        @override
+        def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+            self.revision = 'v1'
+            return super().embed(texts)
+
+        @override
+        def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+            self.revision = 'v2'
+            return None
+
+    index = opened(MemoryStore(Database('m')), Learning(revision=None))
 
     with pytest.raises(IndexCompatibilityError, match='The model changed'):
         _ = built(index)

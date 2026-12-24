@@ -71,8 +71,8 @@ class Profile:
     attributes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if isinstance(self.attributes, str):  # which is a sequence of its characters, as far as the type goes
-            raise ValueError('The attributes of a profile must be a tuple of names')
+        _require_ordered(self.attributes, 'The attributes of a profile must be a tuple of names')
+        _require_ordered(self.kinds, 'The kinds of a profile must be a tuple, because their order counts')
         # Copies in the types that a stored profile has, so that an equal one is equal.
         object.__setattr__(self, 'kinds', tuple(self.kinds))
         object.__setattr__(self, 'policies', dict(self.policies))
@@ -91,6 +91,12 @@ class Profile:
         """The identity of the profile: SHA-256 in hexadecimal digits. The order of the kinds counts."""
         document = json.dumps(asdict(self), sort_keys=True, separators=(',', ':'))
         return hashlib.sha256(document.encode()).hexdigest()
+
+
+def _require_ordered(given: object, message: str) -> None:
+    """A text is a sequence of its characters, as far as the type goes. A set has another order in each process."""
+    if isinstance(given, str | set | frozenset):
+        raise ValueError(message)
 
 
 def _require_name(name: str, what: str) -> None:

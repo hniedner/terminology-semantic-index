@@ -72,7 +72,7 @@ class Query:
         # A number of NumPy would go on into requests and ranks. JSON has no such type, and a small one overflows.
         object.__setattr__(self, 'limit', limit)
         object.__setattr__(self, 'offset', offset)
-        if self.mode not in MODES:
+        if not isinstance(cast('object', self.mode), str) or self.mode not in MODES:
             raise IndexQueryError(f'The search mode must be one of: {", ".join(MODES)}')
         object.__setattr__(self, 'text', _own_text(self.text))
         object.__setattr__(self, 'condition', _own_condition(self.condition))

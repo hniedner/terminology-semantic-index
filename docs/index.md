@@ -427,7 +427,7 @@ neither 0 nor from 1e-15 to 1e+15 is refused, because the databases could not co
 
 A search with another name, model, similarity or revision than the build's is refused in every mode, and so is a
 query vector with another number of dimensions. A build that stores no revision is served, and the index reports
-`index_model_revision_unknown` once. To change the model, build again, or `rebuild` with an index that has the new
+`index_model_revision_unknown` once. A provider that knows its revision only after it has loaded the model has to load it before the first search. To change the model, build again, or `rebuild` with an index that has the new
 provider, and activate the result.
 
 ## Vectors for other programs

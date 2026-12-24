@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterable
+from collections.abc import Mapping
 from collections.abc import Sequence
+from collections.abc import Set
 from importlib import import_module
 import math
 from numbers import Complex
@@ -58,12 +60,21 @@ def vector_bytes(vector: Sequence[float]) -> bytes:
 def _holds_no_numbers(vector: Sequence[float]) -> bool:
     """Whether it is an array of any library with a list of vectors, or something else that would pass in silence."""
     kind = getattr(getattr(vector, 'dtype', None), 'kind', '')
-    return getattr(vector, 'ndim', 1) != 1 or kind in _NO_NUMBERS or isinstance(vector, bytes | bytearray)
+    return getattr(vector, 'ndim', 1) != 1 or kind in _NO_NUMBERS or _is_no_row(vector)
+
+
+def _is_no_row(vector: object) -> bool:
+    """Bytes, also a view of them; a dictionary, which would give its keys; and a set, which has an order of its own."""
+    is_view = isinstance(vector, memoryview) and vector.itemsize == 1
+    return is_view or isinstance(vector, bytes | bytearray | Mapping | Set)
 
 
 def _require_real(vector: Sequence[float]) -> None:
-    """Refuse complex numbers, because those of NumPy would lose a part in silence."""
-    if any(issubclass(kind, Complex) and not issubclass(kind, Real) for kind in set(map(type, vector))):
+    """Refuse complex numbers, because those of NumPy would lose a part in silence, and its spans of time."""
+    if any(
+        (issubclass(kind, Complex) and not issubclass(kind, Real)) or kind.__name__ == 'timedelta64'
+        for kind in set(map(type, vector))
+    ):
         raise IndexCompatibilityError(_NO_ROW)
 
 

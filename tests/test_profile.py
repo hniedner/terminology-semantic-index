@@ -7,6 +7,8 @@ from dataclasses import replace
 import os
 import subprocess
 import sys
+from typing import Any
+from typing import cast
 
 import pytest
 
@@ -45,6 +47,11 @@ REFUSED: dict[str, tuple[Callable[[], object], str]] = {
     'attribute-dot': (lambda: one(attributes=('a.b',)), '^The name of an attribute has 1 to 64 ASCII'),
     'attribute-not-ascii': (lambda: one(attributes=('é',)), '^The name of an attribute has 1 to 64 ASCII'),
     'attribute-line-end': (lambda: one(attributes=('status\n',)), '^The name of an attribute has 1 to 64 ASCII'),
+    'attributes-as-a-set': (
+        lambda: one(attributes={'a', 'b'}),
+        '^The attributes of a profile must be a tuple of names$',
+    ),
+    'kinds-as-a-set': (lambda: one(cast('Any', frozenset({NAME}))), '^The kinds of a profile must be a tuple'),
     'attributes-as-one-text': (lambda: one(attributes='abc'), '^The attributes of a profile must be a tuple of names$'),
     'source-with-nul': (lambda: one(policies={'a\0b': TextPolicy(name='p')}), '^A source needs a name without a NUL'),
     'source-with-half-a-character': (

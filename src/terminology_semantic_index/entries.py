@@ -126,13 +126,20 @@ def _texts(record: SourceRecord, profile: Profile) -> tuple[tuple[int, str], ...
 def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
     texts: dict[str, list[str]] = {kind.name: [] for kind in profile.kinds}
     kinds = tuple(texts)  # not a dictionary, for which a wrong name can be of an impossible type
-    for name, text in record.fields:
+    for name, text in _pairs(record):
         if name not in kinds:
             raise _refused(record, f'has a text of the unknown kind {shown(name)}')
         content = _storable(record, 'text', text)
         if content.strip():
             texts[name].append(content)
     return texts
+
+
+def _pairs(record: SourceRecord) -> list[tuple[str, str]]:
+    try:
+        return [(name, text) for name, text in record.fields]
+    except (TypeError, ValueError):
+        raise _refused(record, 'needs pairs of a kind and a text as its fields') from None
 
 
 def _require_number(record: SourceRecord, kind: TextKind, texts: int) -> None:

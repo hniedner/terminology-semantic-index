@@ -307,6 +307,8 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
     'offset true': ({'offset': True}, 'offset'),
     'offset none': ({'offset': None}, 'offset'),
     'unknown mode': ({'mode': 'bm25'}, 'search mode'),
+    'several modes': ({'mode': np.array(['vector', 'hybrid'])}, 'search mode'),
+    'a list as mode': ({'mode': ['vector']}, 'search mode'),
 }
 
 

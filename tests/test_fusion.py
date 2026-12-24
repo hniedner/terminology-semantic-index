@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Iterator
+from decimal import Decimal
+from fractions import Fraction
 import json
 import random
 import subprocess
 import sys
+from typing import Any
 from typing import Literal
 
 import numpy as np
@@ -74,6 +78,14 @@ def test_a_ranking_keeps_weights_whose_sum_is_one_as_they_are_given(lexical: flo
 def test_a_ranking_refuses_weights_outside_0_to_1_or_with_another_sum(lexical: float, vector: float) -> None:
     with pytest.raises(ValueError, match='weights of a ranking'):
         _ = Ranking(lexical_weight=lexical, vector_weight=vector)
+
+
+@pytest.mark.parametrize('kind', [np.float32, np.float64, Decimal, Fraction], ids=lambda kind: kind.__name__)
+def test_the_weights_of_a_ranking_can_be_numbers_of_any_type(kind: Callable[[Any], Any]) -> None:
+    ranking = Ranking(lexical_weight=kind(0.25), vector_weight=kind(0.75))
+
+    assert [type(weight) for weight in (ranking.lexical_weight, ranking.vector_weight)] == [float, float]
+    assert ranking.identity('store/1') == Ranking(lexical_weight=0.25, vector_weight=0.75).identity('store/1')
 
 
 def leaves(value: object) -> Iterator[object]:
