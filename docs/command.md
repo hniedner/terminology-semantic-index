@@ -33,8 +33,8 @@ kind = "sqlite"
 path = "index.sqlite3"
 
 [ranking]
-lexical_weight = 0.55
-vector_weight = 0.45
+lexical_weight = 0.3
+vector_weight = 0.7
 ```
 
 - **Required** are `format` and `[store]`. Everything else is needed only by the steps that use it, and the ranking shown is the

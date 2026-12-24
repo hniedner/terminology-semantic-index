@@ -1,6 +1,6 @@
 {
   "format": 1,
-  "version": "ncit-26.09d-sapbert-v1",
+  "version": "ncit-26.09d-sapbert-v2",
   "test_only": false,
   "releases": {
     "ncit": [
@@ -17,9 +17,9 @@
   "profile": "7cd3aa4e3cb75d928cb8f428f4a2395267ccb19431f9af4e790ff6272722b044",
   "ranking": {
     "fusion": 1,
-    "lexical_weight": 0.55,
+    "lexical_weight": 0.3,
     "store": "sqlite/1 search=exact",
-    "vector_weight": 0.45,
+    "vector_weight": 0.7,
     "words": "words-1"
   },
   "floors": {

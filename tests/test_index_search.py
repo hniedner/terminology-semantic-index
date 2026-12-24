@@ -14,6 +14,7 @@ from typing import cast
 import pytest
 
 from index_subject import KINDS
+from index_subject import ORIGINAL
 from index_subject import PROFILE
 from index_subject import SOURCE
 from index_subject import VERSION
@@ -85,7 +86,7 @@ def recorded_rows(page: Page) -> list[list[object]]:
 
 def test_sqlite_pages_keep_the_recorded_scores_to_the_last_bit(tmp_path: Path) -> None:
     # PRD-P4: the scores of the original implementation, to the last bit.
-    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'), ranking=ORIGINAL)
     build = served(index).build_id
 
     found = []
