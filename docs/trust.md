@@ -1,7 +1,7 @@
 # Who can send what, and what must never happen
 
 Several kinds of people or programs give something to this package. Their rights differ, so each has a part of its own. **Held by** names the test: `check` is a check of the conformance suite, [`tests/store_contract.py`](../tests/store_contract.py), which
-runs on every store; the others are in the named file below [`tests/`](../tests). A row without a test says so.
+runs on every store; the others are in the named file below [`tests/`](../tests). Every row has one.
 
 ## Who asks: query text, filter, page and pin
 
@@ -56,7 +56,7 @@ They can change every answer, and no check of this package stops that. What it d
 | --- | --- |
 | A build that has lost rows before a handle first reads it is served. The rows are counted then, and at each activation and rollback | `test_sqlite_store.py`: `test_damage_in_a_finished_build_is_a_storage_error`; `test_postgres_store.py`: `test_candidates_of_a_damaged_build_raise`; check `counts_notices_a_lost_record` |
 | A store of another program or format is read as ours | `test_sqlite_store.py`: `test_a_store_of_another_schema_is_refused_by_number_and_not_changed`; `test_postgres_store.py`: `test_a_catalog_of_another_format_is_refused_by_number` |
-| A stored value runs as a program or as Python | No test of its own. The package reads JSON and numbers, and never unpickles. A trigger or a function in the database does run, there |
+| A stored value runs as a program or as Python | check `a_stored_value_is_never_run`. A trigger or a function in the database does run, there |
 | An error shows a password, or the stored text of a refused row | checks `no_error_names_a_credential`, `the_location_holds_no_credentials`; `test_postgres_store.py`: `test_an_error_does_not_show_stored_text` |
 
 **Not noticed:** a value that changed while the rows stayed, and rows that are lost after a handle has counted them, unless the search itself meets the gap. See [checks and errors](index.md#checks-and-errors).
@@ -68,7 +68,7 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 | Must never happen | Held by |
 | --- | --- |
 | A value of the file, which can be a password, is shown in an error | `test_command.py`: `test_an_unknown_key_is_refused_by_name_and_its_value_never_appears` |
-| A source file, an evaluation set or a file of questions names a function to run | No test of its own. Only the deployment file has keys for functions; the others refuse a key that they do not know, `test_sources.py`: `test_an_unknown_key_is_refused_by_name_and_its_value_is_not_repeated` |
+| A source file, an evaluation set or a file of questions names a function to run | `test_operator_files_run_nothing.py`: `test_a_function_that_a_file_names_as_a_value_is_not_loaded`, `test_a_key_for_a_function_is_refused`. The part "ranking" of an evaluation set takes any key, and is only compared |
 
 ## The model, and a service that sends JSON
 

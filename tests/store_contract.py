@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from dataclasses import replace
 import functools
 import itertools
+import json
 import math
 import random
 import re
@@ -36,6 +37,7 @@ from urllib.parse import quote_plus
 import numpy as np
 import pytest
 
+from started_code import started_code
 from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
@@ -578,6 +580,41 @@ def a_payload_comes_back_to_the_byte(subject: Subject) -> None:
 
     assert dict(store.read(BUILD, [rid('K1')])) == {rid('K1'): payload}
     assert [row.payload for row in store.scan(BUILD)] == [payload]
+
+
+# Texts that Python, a shell, a template or a database would run. The last one is a pickle.
+PROGRAMS = (
+    '__import__("tsi_must_not_run")',
+    '$(tsi-must-not-run)',
+    '{{ self.tsi_must_not_run() }}',
+    "'); SELECT tsi_must_not_run(); --",
+    'ctsi_must_not_run\nrun\n(tR.',
+)
+
+
+@check
+def a_stored_value_is_never_run(subject: Subject) -> None:
+    def everything(build: str, texts: Sequence[str]) -> list[object]:
+        rows = [
+            record(text, cell(text, name=text), payload=json.dumps(text), attributes={'status': (text,)})
+            for text in sorted(texts)
+        ]
+        built(subject.open(), rows, build)
+        store = subject.open()
+        ids = [row.id for row in rows]
+        assert dict(store.read(build, ids)) == {row.id: row.payload for row in rows}
+        assert {row.id.key for row in store.scan(build)} == set(texts)
+        for text in texts:
+            only = Filter(any_of={'status': (text,)})
+            assert [found.key for found in store.exact(build, text, only)] == [text]
+        return [read(store, build) for read, _ in READS.values()]
+
+    _ = everything(OTHER_BUILD, ['harmless'])  # which imports what the store needs
+
+    with started_code() as started:
+        _ = everything(BUILD, PROGRAMS)
+
+    assert started == []
 
 
 @check

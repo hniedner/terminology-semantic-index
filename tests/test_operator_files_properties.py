@@ -15,7 +15,7 @@ from terminology_semantic_index.deployment import load_deployment
 from terminology_semantic_index.errors import ConfigurationError
 from terminology_semantic_index.sources import read_source
 
-_SOURCE = {
+SOURCE = {
     'format': 1,
     'source': 's',
     'key': 'k',
@@ -48,16 +48,16 @@ def _toml(value: object) -> str:
     return json.dumps(value)
 
 
-def _file(document: Any) -> bytes:
+def toml_file(document: Any) -> bytes:
     if not isinstance(document, dict):
         return _toml(document).encode()
     return ''.join(f'{json.dumps(key)} = {_toml(value)}\n' for key, value in document.items()).encode()
 
 
-@given(edited(st.just(_SOURCE)))
+@given(edited(st.just(SOURCE)))
 def test_any_source_file_is_read_or_refused(document: Any) -> None:
     try:
-        source = read_source(_file(document))
+        source = read_source(toml_file(document))
     except ConfigurationError as error:
         assert error.code == 'invalid_configuration' and str(error)
         return
@@ -76,7 +76,7 @@ def test_any_source_file_is_read_or_refused(document: Any) -> None:
 def test_any_deployment_file_is_read_or_refused_and_loads_no_function(document: Any) -> None:
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / 'deployment.toml'
-        _ = path.write_bytes(_file(document))
+        _ = path.write_bytes(toml_file(document))
         try:
             deployment = load_deployment(path)
         except ConfigurationError as error:

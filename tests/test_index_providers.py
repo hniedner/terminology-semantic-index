@@ -607,7 +607,7 @@ def test_a_query_answer_of_a_wrong_shape_is_incompatible(answer: Callable[[], An
     _ = served(index)
     model.answer = answer
 
-    with pytest.raises(IndexCompatibilityError) as refused:
+    with pytest.raises(IndexCompatibilityError, match=r'(?i)embedding') as refused:
         _ = index.search_page('alpha', mode=mode)
 
     assert refused.value.code == 'incompatible'
@@ -631,7 +631,7 @@ def test_an_answer_of_a_wrong_shape_stops_a_build_as_incompatible(answer: Callab
     model.answer = answer
     index = opened(MemoryStore(Database('m')), model)
 
-    with pytest.raises(IndexCompatibilityError) as refused:
+    with pytest.raises(IndexCompatibilityError, match=r'(?i)embedding') as refused:
         _ = built(index)
 
     assert refused.value.code == 'incompatible'

@@ -243,12 +243,12 @@ def test_the_page_on_who_can_send_what_names_only_checks_and_tests_that_exist() 
     for never, by in rows:
         if never in {'Must never happen', '---'}:
             continue
-        file = ''
+        file, before = '', held
         for name in re.findall(r'`([\w.]+)`', by):
             if name.endswith('.py'):
                 file = name
             else:
                 assert name in (tests[file] if name.startswith('test_') else CHECKS), (never, file, name)
                 held += 1
-        assert 'No test of its own' in by or '`' in by, never
+        assert held > before, never
     assert held > 20
