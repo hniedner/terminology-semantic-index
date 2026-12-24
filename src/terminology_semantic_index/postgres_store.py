@@ -27,6 +27,7 @@ from .errors import StoreLockedError
 from .postgres_connection import READ
 from .postgres_connection import WRITE
 from .postgres_connection import transaction
+from .postgres_scan import NarrowedScan
 from .postgres_scan import Part
 from .postgres_scan import scan
 from .store import BuildGoneError
@@ -453,11 +454,15 @@ class PostgresStore:
     def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
         passes = _condition(condition)
         with self._read(build_id) as run:
-            similarity, dimensions = cast('tuple[str, int]', _entry(run, build_id, 'similarity, dimensions'))
-            if len(vector) != 4 * dimensions:
-                raise IndexCompatibilityError('Query embedding dimensions do not match the build')
-            hits = _hits(run, build_id, words, 'f.record, f.position', passes)
-            return scan(run, passes, Part(_COMPARED[similarity], (_vector(vector),)), hits)
+            compared = _compared(run, build_id, vector)
+            return scan(run, passes, compared, _hits(run, build_id, words, 'f.record, f.position', passes))
+
+    @contextmanager
+    def narrow(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Generator[NarrowedScan]:
+        passes = _condition(condition)
+        with self._read(build_id) as run:
+            compared = _compared(run, build_id, vector)
+            yield NarrowedScan(run, passes, compared, _hits(run, build_id, words, 'f.record, f.position', passes))
 
     def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
         passes = _condition(condition)
@@ -573,6 +578,14 @@ def _indexed(words: Sequence[str]) -> str:
         f'{_lexeme(word)}:{",".join(map(str, range(1, min(times, _MOST_PLACES) + 1)))}'
         for word, times in Counter(words).items()
     )
+
+
+def _compared(run: Statements, build: str, vector: bytes) -> Part:
+    """The similarity of a vector ``v`` to that of the query."""
+    similarity, dimensions = cast('tuple[str, int]', _entry(run, build, 'similarity, dimensions'))
+    if len(vector) != 4 * dimensions:
+        raise IndexCompatibilityError('Query embedding dimensions do not match the build')
+    return Part(_COMPARED[similarity], (_vector(vector),))
 
 
 def _hits(run: Statements, build: str, words: Sequence[str], columns: str, passes: Part) -> Part | None:

@@ -6,11 +6,14 @@ Needs a server, see ``postgres_subject``. Damage is made with SQL, as another pr
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Iterator
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextlib import contextmanager
 from contextlib import suppress
+from dataclasses import dataclass
 from dataclasses import replace
 import math
 from pathlib import Path
@@ -20,9 +23,12 @@ import sqlite3
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
+from typing import TYPE_CHECKING
 from typing import Any
 import uuid
 
+import numpy as np
 import pg8000.dbapi  # pyright: ignore[reportMissingTypeStubs] - it has none
 import pytest
 
@@ -40,26 +46,44 @@ from store_contract import OTHER_BUILD
 from store_contract import READS
 from store_contract import SAMPLE
 from store_contract import built
+from store_contract import by_record
 from store_contract import cell
 from store_contract import collection
 from store_contract import error_text
 from store_contract import hits
 from store_contract import layout
 from store_contract import leaked
+from store_contract import narrow
 from store_contract import pack
 from store_contract import record
 from store_contract import rid
 from store_contract import table
+from store_contract import turned
 from terminology_semantic_index import postgres_store
 from terminology_semantic_index.catalog import Counts
+from terminology_semantic_index.embeddings import EmbeddingProvider
+from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.fusion import Ranking
+from terminology_semantic_index.ingest import SourceRecord
+from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.postgres_store import PostgresStore
+from terminology_semantic_index.profile import Profile
+from terminology_semantic_index.profile import TextKind
+from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
+from terminology_semantic_index.store import Store
+
+if TYPE_CHECKING:
+    from terminology_semantic_index.embeddings import Similarity
+    from terminology_semantic_index.fusion import Mode
+    from terminology_semantic_index.results import Page
+    from terminology_semantic_index.store import RecordRow
 
 type Operation = Callable[[PostgresStore], object]
 
@@ -69,7 +93,19 @@ def on_build(name: str) -> Operation:
     return lambda store: read(store, BUILD)
 
 
-BUILD_READS: dict[str, Operation] = {name: on_build(name) for name in READS}
+def narrowed_nearest(store: PostgresStore) -> object:
+    with narrow(store, ['alpha']) as asked:
+        found = asked.nearest(10)
+    return by_record(found), found.threshold, found.lowest, found.highest, found.total
+
+
+def narrowed_identify(store: PostgresStore) -> object:
+    with narrow(store) as asked:
+        return asked.identify([0, 1])
+
+
+NARROWED_READS: dict[str, Operation] = {'nearest': narrowed_nearest, 'identify': narrowed_identify}
+BUILD_READS: dict[str, Operation] = {name: on_build(name) for name in READS} | NARROWED_READS
 OPERATIONS: dict[str, Operation] = {
     'ranking': lambda store: store.ranking,
     'catalog_version': lambda store: store.catalog_version(),
@@ -140,7 +176,7 @@ def test_the_location_names_the_schema(schema: str) -> None:
 
 
 @pytest.mark.parametrize('build', ['', 'A' * 32, '0' * 31, '0' * 33, "0'; DROP TABLE x; --".ljust(32), '0' * 32 + '\n'])
-@pytest.mark.parametrize('name', ['create', 'write', 'finish', 'remove', *READS])
+@pytest.mark.parametrize('name', ['create', 'write', 'finish', 'remove', 'narrow', *READS])
 def test_only_a_hexadecimal_build_id_becomes_part_of_a_statement(name: str, build: str) -> None:
     store = PostgresStore(unused, 'terms')
     calls: dict[str, Callable[[], object]] = {
@@ -149,6 +185,7 @@ def test_only_a_hexadecimal_build_id_becomes_part_of_a_statement(name: str, buil
         'finish': lambda: store.finish(build),
         'remove': lambda: store.remove(build),
         **{read: lambda call=call: call(store, build) for read, (call, _) in READS.items()},
+        'narrow': lambda: narrow(store, build=build).__enter__(),
     }
 
     with pytest.raises(ValueError, match='build id'):
@@ -257,11 +294,19 @@ PLANS = {
     'client_min_messages': 'log',
 }
 SOME = Filter(any_of={'status': ('active',)}, none_of={'type': ('old',)})
+
+
+def nearest_with_filter(store: PostgresStore) -> object:
+    with narrow(store, ['alpha'], SOME) as asked:
+        return asked.nearest(10)
+
+
 PLANNED: dict[str, Operation] = BUILD_READS | {
     'exact with filter': lambda store: store.exact(BUILD, 'alpha', SOME),
     'words with filter': lambda store: hits(store, 'alpha', condition=SOME),
     'candidates with filter': lambda store: table(store, ['alpha'], condition=SOME),
     'total with filter': lambda store: store.total(BUILD, ['alpha'], 'alpha', SOME),
+    'nearest with filter': nearest_with_filter,
 }
 
 
@@ -1079,3 +1124,320 @@ def test_a_field_without_words_counts_for_the_scores(store: PostgresStore) -> No
 def test_nothing_is_abandoned_or_known_to_be(store: PostgresStore) -> None:
     with store.lease(NOT_BUILT):
         assert store.is_abandoned(NOT_BUILT) is None
+
+
+# Searching without sending every field: the pages, what is sent, one read, and damage.
+
+
+class Written(EmbeddingProvider):
+    """Vectors of 8 numbers that depend on the text alone, with a few texts that share one and a few of zeros."""
+
+    name = 'written'
+    model = 'written-8'
+    revision = '1'
+
+    def __init__(self, similarity: Similarity) -> None:
+        self.similarity = similarity
+
+    def embed(self, texts: Iterable[str]) -> list[list[float]]:
+        return [self._vector(text) for text in texts]
+
+    def _vector(self, text: str) -> list[float]:
+        if text == 'void':
+            return [0.0] * 8
+        if text in {'crowd', 'crowded'}:
+            return [3.0] * 8
+        draw = random.Random(text)  # noqa: S311 - the same vector each time
+        return [draw.gauss(0, 1) for _ in range(8)]
+
+
+KINDS = (
+    TextKind(name='name', required=True, single=True, exact=True),
+    TextKind(name='synonym'),
+    TextKind(name='definition'),
+    TextKind(name='note', words=False),  # fields without words
+    TextKind(name='code', embedded=False),  # fields without a vector
+)
+MADE_UP = Profile(kinds=KINDS, policies={'made-up': TextPolicy(name='1')}, attributes=('status', 'group'))
+RECORDS = 1500
+
+
+def notes(one: int) -> list[str]:
+    """The text without words of the record with this number, if it has one."""
+    if one % 37 == 0:
+        return ['crowded']
+    if one % 211 == 3:
+        return ['void']
+    return [f'note {one}'] if one % 2 else []
+
+
+def made_up() -> list[SourceRecord]:
+    """Some 4,500 fields. 15 records are named ``twin``, 41 share the vector of ``crowd``."""
+    draw = random.Random(5)  # noqa: S311 - the same records each time
+    words = [f'w{one}' for one in range(400)]
+    rows: list[SourceRecord] = []
+    for one in range(RECORDS):
+        phrase = f'{draw.choice(words)} {draw.choice(words)}' + (' common' if one % 10 else '')
+        texts = [('name', 'twin' if one % 100 == 0 else f'name{one} {draw.choice(words)}')]
+        if one % 3 == 0:  # written before the synonym with the same words and vector, which has to win
+            texts.append(('definition', phrase))
+        texts.append(('synonym', phrase))
+        texts += [('note', note) for note in notes(one)]
+        if one % 90 == 1:
+            texts.append(('code', 'rare'))
+        attributes = {'status': ('rare' if one % 150 == 7 else 'live',), 'group': ('abc'[one % 3],)}
+        rows.append(SourceRecord(f'R{one:05}', tuple(texts), payload={}, attributes=attributes))
+    return rows
+
+
+class OnlyStore:
+    """The store as one that offers only the methods of ``Store``, so the engine asks it for every field."""
+
+    def __init__(self, store: PostgresStore) -> None:
+        self._store = store
+
+    def __getattr__(self, name: str) -> Any:
+        if name not in vars(Store):
+            raise AttributeError(name)
+        return getattr(self._store, name)
+
+
+@pytest.fixture(scope='module')
+def filled_stores() -> Iterator[tuple[Server, dict[Similarity, PostgresStore]]]:
+    """A collection with an active build for each similarity. The tests only read them."""
+    made = Server(server())
+    try:
+        stores: dict[Similarity, PostgresStore] = {}
+        for similarity in ('cosine', 'dot'):
+            stores[similarity] = PostgresStore(made.connect, made.schema())
+            index = SemanticIndex(stores[similarity], Written(similarity))
+            manifest = index.build(made_up(), [SourceRelease('made-up', '1', '2026-01-01')], MADE_UP, kind='sample')
+            _ = index.activate(manifest.build_id)
+        yield made, stores
+    finally:
+        made.close()
+
+
+@dataclass(frozen=True, kw_only=True)
+class Case:
+    query: str
+    limit: int = 10
+    offset: int = 0
+    condition: Filter = ALL
+    similarity: Similarity = 'cosine'
+    lexical_weight: float = 0.3
+    # The number of hits, the same in both modes.
+    hits: int = 10
+
+    def page(self, store: Any, mode: Mode, **asked: Any) -> Page:
+        ranking = Ranking(lexical_weight=self.lexical_weight, vector_weight=1 - self.lexical_weight)
+        index = SemanticIndex(store, Written(self.similarity), ranking=ranking)
+        asked = {'limit': self.limit, 'offset': self.offset, 'condition': self.condition} | asked
+        return index.search_page(self.query, mode=mode, **asked)
+
+
+def only_status(*values: str) -> Filter:
+    return Filter(any_of={'status': values})
+
+
+PAGES = {
+    'no word of the query is held': Case(query='nobody'),
+    'a word of few fields': Case(query='w7'),
+    'a word of most fields': Case(query='common'),
+    'a word asked twice': Case(query='w7 w7 w8'),
+    'a later page': Case(query='w7', offset=40),
+    'the last record': Case(query='w7', offset=RECORDS - 1, hits=1),
+    'beyond the end': Case(query='w7', offset=RECORDS + 10, hits=0),
+    'a limit larger than the build': Case(query='w7', limit=RECORDS + 10, hits=RECORDS),
+    'any of': Case(query='w7', condition=Filter(any_of={'group': ('a',)})),
+    'none of': Case(query='w7', condition=Filter(none_of={'group': ('a',)})),
+    'both': Case(query='w7', condition=Filter(any_of={'group': ('a', 'b')}, none_of={'status': ('rare',)})),
+    'nothing passes': Case(query='w7', condition=only_status('unknown'), hits=0),
+    'few pass': Case(query='w7', condition=only_status('rare')),
+    'nearly all pass': Case(query='w7', condition=Filter(none_of={'status': ('rare',)})),
+    'many equal scores at the edge': Case(query='crowd'),
+    'many equal scores at both edges': Case(query='crowd', offset=15),
+    'more exact matches than the page holds': Case(query='twin'),
+    'from the exact matches into the others': Case(query='twin', offset=10),
+    'all similarities equal, with a query of zeros': Case(query='void'),
+    'dot': Case(query='w7', similarity='dot'),
+    'dot with equal scores': Case(query='crowd', similarity='dot', offset=15),
+    'dot with a query of zeros': Case(query='void', similarity='dot'),
+    'words alone decide': Case(query='w7', lexical_weight=1.0),
+    'words alone decide, and few fields hold one': Case(query='rare', lexical_weight=1.0, limit=40, hits=40),
+    'words alone decide, and no field holds one': Case(query='nobody', lexical_weight=1.0),
+    'vectors alone decide': Case(query='w7', lexical_weight=0.0),
+}
+
+
+def shown(page: Page) -> list[tuple[object, ...]]:
+    return [(hit.record.key, hit.record.source, hit.rank, hit.matched_on) for hit in page.hits]
+
+
+def scores(page: Page) -> list[float]:
+    return [score for hit in page.hits for score in (hit.score, hit.lexical, hit.vector)]
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+@pytest.mark.parametrize('name', PAGES)
+def test_a_page_is_the_same_as_when_every_field_is_sent(
+    filled_stores: tuple[Server, dict[Similarity, PostgresStore]], name: str, mode: Mode
+) -> None:
+    case = PAGES[name]
+    store = filled_stores[1][case.similarity]
+    expected = case.page(OnlyStore(store), mode)
+
+    page = case.page(store, mode)
+
+    assert len(expected.hits) == case.hits
+    assert shown(page) == shown(expected)
+    assert scores(page) == pytest.approx(scores(expected), abs=1e-6)
+    assert page.total == expected.total
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+def test_the_cases_of_equal_scores_cut_between_equal_ones(
+    filled_stores: tuple[Server, dict[Similarity, PostgresStore]], mode: Mode
+) -> None:
+    for name in ('many equal scores at the edge', 'dot with equal scores'):
+        case = PAGES[name]
+        page = case.page(OnlyStore(filled_stores[1][case.similarity]), mode, limit=case.limit + 1)
+
+        assert page.hits[-1].score == page.hits[-2].score, name
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+def test_a_search_has_the_server_send_only_a_part_of_the_fields(
+    filled_stores: tuple[Server, dict[Similarity, PostgresStore]], mode: Mode
+) -> None:
+    made, stores = filled_stores
+    store = PostgresStore(made.connect, made.schemas[0])  # the cosine build, on a handle of its own to watch
+    assert store.catalog_version() == stores['cosine'].catalog_version()
+    original = getattr(store, 'narrow', None)
+    assert original is not None, "the store has no 'narrow'"
+    sent: list[int] = []
+
+    @contextmanager
+    def watched(*search: Any) -> Iterator[Any]:
+        with original(*search) as read:
+
+            def nearest(fields: int) -> Any:
+                answer = read.nearest(fields)
+                sent.append(len(answer.record))
+                return answer
+
+            yield SimpleNamespace(nearest=nearest, identify=read.identify)
+
+    setattr(store, 'narrow', watched)  # noqa: B010
+    setattr(store, 'candidates', lambda *search: pytest.fail('the search asked for every field'))  # noqa: B010
+
+    page = PAGES['no word of the query is held'].page(store, mode)
+
+    assert len(page.hits) == 10
+    assert sent, 'the search did not ask for the nearest fields'
+    assert sum(sent) < 2000, f'{sent} fields were sent of some 4,500'
+
+
+def test_one_search_is_one_read_that_a_removal_waits_for(made: Server, store: PostgresStore) -> None:
+    built(store, SAMPLE)
+    other = PostgresStore(made.connect, made.schemas[0])
+    readers: list[int] = []
+
+    def lend() -> Any:
+        # With a limit: a second read in the same search would wait behind the removal for ever.
+        connection = connect(made.address, lock_timeout='20s')
+        readers.append(process(connection))
+        return connection
+
+    searched = PostgresStore(lend, made.schemas[0])
+    with ThreadPoolExecutor(1) as pool:
+        with narrow(searched) as asked:
+            found = asked.nearest(10)
+            removal = pool.submit(other.remove, BUILD)
+            until_blocked(made, readers[0])
+
+            names = asked.identify([of for of, _ in by_record(found)])
+        removal.result(timeout=30)
+
+    assert sorted(names) == [rid('K1'), rid('K2')]
+    assert len(readers) == 1, 'one search, one connection'
+
+
+def spread() -> list[RecordRow]:
+    """2,000 records with three fields, and one record with 200, so that sums of large numbers have many parts."""
+    rows = [
+        record(
+            f'K{one:05}',
+            cell('apple' if one == 499 else 'fig', vector=turned(one / 1000)),
+            cell('fig', kind=1, vector=turned(one / 1000 + 0.0003)),
+            cell('fig', kind=2, vector=turned(one / 1000 + 0.0006)),
+            attributes={'status': ('old' if one % 100 == 1 else 'active',)},
+        )
+        for one in range(2000)
+    ]
+    return [*rows, record('Z', *(cell('fig', kind=one % 100, vector=turned(2.5)) for one in range(200)))]
+
+
+# Numbers follow the order of writing, which `built` turns round: record 7 is one of the furthest from the query, and
+# record 1501 is ``K00499``, the only one with ``apple``. Both pass the filter.
+_LOSE = 'DELETE FROM {schema}.vectors_{build} WHERE record = 7 AND position = 1'
+_ADD = (
+    'INSERT INTO {schema}.vectors_{build} SELECT record, 9, kind, embedding FROM {schema}.vectors_{build} '
+    'WHERE record = 1501 AND position = 1'
+)
+DAMAGE = {
+    'a lost row of vectors': (_LOSE,),
+    'a row too many': (_ADD,),
+    'a row lost in one record and one too many in another': (_LOSE, _ADD),
+    'a row at another position than the field with the word': (
+        'UPDATE {schema}.vectors_{build} SET position = 9 WHERE record = 1501 AND position = 0',
+    ),
+    'a lost record': ('DELETE FROM {schema}.records_{build} WHERE number = 7',),
+}
+NOT_OLD = Filter(none_of={'status': ('old',)})
+
+
+def apple_nearest(store: PostgresStore, condition: Filter) -> Any:
+    with narrow(store, ['apple'], condition) as asked:
+        return asked.nearest(32)
+
+
+@pytest.mark.parametrize(
+    ('name', 'filtered'),
+    [(name, filtered) for name in DAMAGE for filtered in (False, True) if not (filtered and name == 'a lost record')],
+)
+def test_damage_is_an_error_also_among_the_fields_that_are_not_sent(
+    made: Server, store: PostgresStore, name: str, filtered: bool
+) -> None:
+    condition = NOT_OLD if filtered else ALL
+    built(store, spread())
+    before = apple_nearest(store, condition)
+    assert len(before.record) < 2000, 'the damaged record would be sent'
+    assert sql(made, 'SELECT key FROM {schema}.records_{build} WHERE number = 1501') == [('K00499',)]
+    for statement in DAMAGE[name]:
+        _ = sql(made, statement)
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = apple_nearest(store, condition)
+
+    assert not isinstance(refused.value, BuildGoneError)
+
+
+def test_the_bounds_are_exact_over_a_connection_that_rounds_numbers(made: Server, store: PostgresStore) -> None:
+    built(store, spread())
+    every = store.candidates(BUILD, [], pack(ALIGNED), ALL).similarity
+    rounding = PostgresStore(lambda: connect(made.address, extra_float_digits='-15'), made.schemas[0])
+
+    with narrow(rounding) as asked:
+        found = asked.nearest(32)
+
+    assert (found.lowest, found.highest) == (float(every.min()), float(every.max()))
+    assert found.threshold == float(np.float32(found.threshold))
+    assert int((every >= found.threshold).sum()) <= len(found.record), 'a field at the threshold or above is missing'
+
+
+def test_a_vector_with_other_dimensions_is_refused_by_a_narrowed_search(store: PostgresStore) -> None:
+    built(store, SAMPLE)
+
+    with pytest.raises(IndexCompatibilityError, match='dimensions'), narrow(store, query=(1.0, 0.0)) as asked:
+        _ = asked.nearest(10)

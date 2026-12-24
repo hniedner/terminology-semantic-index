@@ -11,6 +11,7 @@ iterator is read to its end before the next call.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -73,7 +74,7 @@ class Subject:
     """One store under test, on collections that are empty at the start.
 
     ``open`` returns a new handle on the same collection, ``other`` one on a second collection. What a store cannot do
-    is stated here: ``tells_abandoned`` and ``weighs_rarity``; whether it has a window is its ``window``. ``secrets``
+    is stated here: ``tells_abandoned``, ``weighs_rarity`` and ``narrows``; whether it has a window is its ``window``. ``secrets``
     are the credentials that the handles were given. The three hooks make the database misbehave; a subject that cannot
     do one leaves it out, and the check that needs it is skipped.
     """
@@ -82,6 +83,8 @@ class Subject:
     other: Callable[[], Store]
     tells_abandoned: bool
     weighs_rarity: bool = True
+    # The store has the ability ``Narrowing``: it need not send every field.
+    narrows: bool = False
     secrets: tuple[str, ...] = ()
     # The next ``write`` fails after it has stored some of its rows, with ``IndexStorageError``.
     fail_next_write: Callable[[], None] | None = None
@@ -98,9 +101,18 @@ type Check = Callable[[Subject], None]
 CHECKS: dict[str, Check] = {}
 
 
+# Those among them about an optional ability, which nobody need run on a store without it.
+ABOUT_NARROWING: set[str] = set()
+
+
 def check(function: Check) -> Check:
     CHECKS[function.__name__] = function
     return function
+
+
+def check_of_narrowing(function: Check) -> Check:
+    ABOUT_NARROWING.add(function.__name__)
+    return check(function)
 
 
 def require[T](ability: T | None, what: str) -> T:
@@ -1960,3 +1972,250 @@ def the_ranking_is_named_and_the_same_for_every_handle(subject: Subject) -> None
 
     assert ranking.strip()
     assert [store.ranking for store in (first, *later)] == [ranking] * 3
+
+
+# The ability ``Narrowing``: a store that sends only the fields that can decide the first places.
+
+type Sent = dict[RecordId, list[tuple[int, float | None, float | None]]]
+EVERYTHING = 2**62
+
+
+def narrowing(subject: Subject) -> None:
+    if not subject.narrows:
+        pytest.skip('the subject has not the ability to narrow')
+
+
+def narrow(
+    store: Store,
+    words: Sequence[str] = (),
+    condition: Filter = ALL,
+    build: str = BUILD,
+    query: Sequence[float] = ALIGNED,
+) -> Any:
+    """One search in one read of the build."""
+    method = getattr(store, 'narrow', None)
+    assert method is not None, "the store has no 'narrow'"
+    return method(build, words, pack(query), condition)
+
+
+def by_record(found: Any) -> list[tuple[int, list[tuple[int, float | None, float | None]]]]:
+    """The fields of each record in the order in which they came, which has to be that of the record numbers."""
+    types = (found.record.dtype, found.kind.dtype, found.lexical.dtype, found.similarity.dtype)
+    assert types == (np.int32, np.int8, np.float64, np.float32)
+    records = found.record.tolist()
+    assert records == sorted(records), 'the fields are not ordered by record'
+    rows = zip(records, found.kind.tolist(), found.lexical.tolist(), found.similarity.tolist(), strict=True)
+    return [
+        (of, [(kind, number(lexical), number(similar)) for _, kind, lexical, similar in some])
+        for of, some in itertools.groupby(rows, key=lambda row: row[0])
+    ]
+
+
+def named_fields(asked: Any, found: Any) -> Sent:
+    groups = by_record(found)
+    ids = asked.identify([of for of, _ in groups])
+    return {record: rows for record, (_, rows) in zip(ids, groups, strict=True)}
+
+
+def every_field(store: Store, words: Sequence[str], condition: Filter) -> Sent:
+    """The same from ``candidates``, which sends everything."""
+    found = store.candidates(BUILD, words, pack(ALIGNED), condition)
+    rows = zip(
+        found.record.tolist(), found.kind.tolist(), found.lexical.tolist(), found.similarity.tolist(), strict=True
+    )
+    return {
+        found.records[at]: [(kind, number(lexical), number(similar)) for _, kind, lexical, similar in some]
+        for at, some in itertools.groupby(rows, key=lambda row: row[0])
+    }
+
+
+def is_part(some: Sequence[object], of: Sequence[object]) -> bool:
+    """Whether all of ``some`` are in ``of``, in the same order."""
+    rest = iter(of)
+    return all(one in rest for one in some)
+
+
+def keeps_the_promise(found: Any, sent: Sent, every: Sent, fields: int, case: object) -> None:
+    assert sent.keys() <= every.keys(), case
+    for record, rows in every.items():
+        kept = sent.get(record, [])
+        assert is_part(kept, rows), (case, record, kept, rows)
+        for kind, lexical, similar in Counter(rows) - Counter(kept):
+            assert lexical is None, (case, record, kind, 'holds a word and is missing')
+            assert found.threshold > -math.inf, (case, record, kind, 'missing although none is said to be')
+            assert similar is None or similar < found.threshold, (case, record, kind, similar, found.threshold)
+    similarities = [similar for rows in every.values() for _, _, similar in rows if similar is not None]
+    bounds = (min(similarities), max(similarities)) if similarities else (None, None)
+    assert (number(found.lowest), number(found.highest)) == bounds, case
+    assert found.total == len(every), case
+    if fields >= sum(map(len, every.values())):
+        assert found.threshold == -math.inf, case
+        assert sent == every, case
+
+
+def turned(angle: float, length: float = 1.0) -> tuple[float, float, float]:
+    return (length * math.cos(angle), length * math.sin(angle), 0.0)
+
+
+def mixed(count: int) -> list[RecordRow]:
+    """Records with fields of every sort, in another order than that of their kinds.
+
+    Every seventh has the same vector, so that many similarities are equal.
+    """
+    draw = random.Random(7)  # noqa: S311 - the same records each time
+    rows: list[RecordRow] = []
+    for one in range(count):
+        angle = 0.3 if one % 7 == 0 else draw.uniform(0, math.pi)
+        fields = (
+            cell('apple' if one % 11 == 0 else 'fig', kind=2, vector=turned(angle, draw.uniform(0.5, 2))),
+            cell('pear', kind=0, searched=False, vector=turned(draw.uniform(0, math.pi))),
+            cell('apple plum' if one % 13 == 0 else 'plum', kind=1, vector=None),
+            cell('kiwi', kind=3, vector=(0.0, 0.0, 0.0)),
+        )
+        attributes = {'status': ('rare' if one % 50 == 3 else 'active',), 'type': (str(one % 3),)}
+        rows.append(record(f'K{one:05}', *fields[: 2 + one % 3], attributes=attributes))
+    return rows
+
+
+NARROWED = (
+    ALL,
+    Filter(any_of={'type': ('0',)}),
+    Filter(none_of={'status': ('rare',)}),
+    Filter(any_of={'type': ('0', '1')}, none_of={'status': ('rare',)}),
+    Filter(any_of={'status': ('rare',)}),
+    Filter(any_of={'status': ('unknown',)}),
+)
+
+
+@check_of_narrowing
+def nearest_sends_fields_as_candidates_has_them_and_says_what_it_left_out(subject: Subject) -> None:
+    narrowing(subject)
+    store = subject.open()
+    rows = mixed(400)
+    builds: dict[str, Similarity] = {BUILD: 'cosine', OTHER_BUILD: 'dot'}
+    for build, similarity in builds.items():
+        built(store, rows, build, similarity)
+        for condition, words in itertools.product(NARROWED, ((), ('apple',), ('apple', 'apple', 'plum', 'nobody'))):
+            found = store.candidates(build, words, pack(ALIGNED), condition)
+            fields_of = zip(
+                found.record.tolist(),
+                found.kind.tolist(),
+                found.lexical.tolist(),
+                found.similarity.tolist(),
+                strict=True,
+            )
+            every = {
+                found.records[at]: [(kind, number(lexical), number(similar)) for _, kind, lexical, similar in some]
+                for at, some in itertools.groupby(fields_of, key=lambda row: row[0])
+            }
+            with narrow(store, words, condition, build) as asked:
+                for fields in (1, 40, EVERYTHING):
+                    answer = asked.nearest(fields)
+                    case = (similarity, words, condition, fields)
+                    keeps_the_promise(answer, named_fields(asked, answer), every, fields, case)
+
+
+@check_of_narrowing
+def nearest_sends_far_fewer_fields_than_a_large_build_has(subject: Subject) -> None:
+    """6,000 fields, of which about 100 are asked. "About" is taken widely: from a quarter to ten times as many."""
+    narrowing(subject)
+    draw = random.Random(11)  # noqa: S311 - the same records each time
+    rows = [
+        record(
+            f'K{one:05}',
+            *(cell('fig', kind=kind, vector=turned(draw.uniform(0, math.pi))) for kind in range(3)),
+            attributes={'status': ('rare' if one % 500 == 3 else 'active',)},
+        )
+        for one in range(2000)
+    ]
+    store = filled(subject, *rows)
+
+    for condition, passing in ((ALL, 2000), (Filter(none_of={'status': ('rare',)}), 1996)):
+        every = every_field(store, (), condition)
+        with narrow(store, (), condition) as asked:
+            found = asked.nearest(100)
+            sent = named_fields(asked, found)
+        with narrow(subject.open(), (), condition) as asked:
+            again = asked.nearest(100)
+            repeated = named_fields(asked, again)
+
+        assert 25 <= len(found.record) <= 1000, (condition, len(found.record))
+        assert found.total == passing
+        keeps_the_promise(found, sent, every, 100, condition)
+        assert (repeated, again.threshold, again.lowest, again.highest, again.total) == (
+            sent,
+            found.threshold,
+            found.lowest,
+            found.highest,
+            found.total,
+        ), 'the same question gave another answer'
+
+
+def numbered(asked: Any) -> dict[RecordId, int]:
+    """The number that the store gave each record."""
+    numbers = [of for of, _ in by_record(asked.nearest(EVERYTHING))]
+    return dict(zip(asked.identify(numbers), numbers, strict=True))
+
+
+@check_of_narrowing
+def identify_gives_the_records_in_the_order_asked(subject: Subject) -> None:
+    narrowing(subject)
+    ids = [rid(key, source) for key in ('b', 'a', 'é') for source in ('t', 's')]
+    store = filled(subject, *(record(one.key, source=one.source) for one in ids))
+
+    with narrow(store) as asked:
+        numbers = numbered(asked)
+        for wanted in (sorted(ids), sorted(ids, reverse=True), ids, ids[2:3]):
+            assert asked.identify([numbers[one] for one in wanted]) == wanted
+        assert asked.identify([]) == []
+    for unknown in (max(numbers.values()) + 1000, -1):
+        with pytest.raises(IndexStorageError), narrow(store) as asked:
+            _ = asked.identify([numbers[rid('a')], unknown])
+    if subject.lose_record is not None:
+        subject.lose_record(BUILD, rid('a'))
+        with pytest.raises(IndexStorageError), narrow(subject.open()) as asked:
+            _ = asked.identify([numbers[rid('a')]])
+
+
+@check_of_narrowing
+def a_narrowed_read_of_a_build_that_is_not_there_raises(subject: Subject) -> None:
+    narrowing(subject)
+    gone = (removed(subject), NOT_BUILT)
+    store = subject.open()
+
+    for build in gone:
+        with pytest.raises(BuildGoneError), narrow(store, ['alpha'], build=build) as asked:
+            _ = asked.nearest(10)
+            pytest.fail('nearest answered for a build that is not there')
+        with pytest.raises(BuildGoneError), narrow(store, build=build) as asked:
+            _ = asked.identify([0])
+            pytest.fail('identify answered for a build that is not there')
+
+
+def narrowed_answer(store: Store, build: str) -> object:
+    """A whole narrowed search of ``SAMPLE``, in a comparable form."""
+    with narrow(store, ['alpha'], build=build) as asked:
+        found = asked.nearest(10)
+        sent = named_fields(asked, found)
+    return sent, found.threshold, found.lowest, found.highest, found.total
+
+
+@check_of_narrowing
+def a_narrowed_read_that_a_removal_interrupts_is_complete_or_raises(subject: Subject) -> None:
+    narrowing(subject)
+    hook = require(subject.during_next_read, 'act during a read')
+    built(subject.open(), SAMPLE)
+    complete = narrowed_answer(subject.open(), BUILD)
+    removals: list[str] = []
+
+    def remove() -> None:
+        subject.open().remove(BUILD)
+        removals.append(BUILD)
+
+    hook(remove)
+    try:
+        answer = narrowed_answer(subject.open(), BUILD)
+    except BuildGoneError:
+        answer = complete
+    assert removals == [BUILD], 'the hook did not run'
+    assert answer == complete

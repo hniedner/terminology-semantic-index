@@ -20,6 +20,7 @@ from .arrays import load_numpy
 from .words import ANALYSER
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from collections.abc import Iterable
     from collections.abc import Mapping
     from collections.abc import Sequence
@@ -28,9 +29,21 @@ if TYPE_CHECKING:
 
     from .arrays import Array
     from .store import Candidates
+    from .store import Nearest
     from .store import RecordId
 
-__all__ = ['MODES', 'Mode', 'Ranked', 'Ranking', 'Span', 'rank_by_places', 'rank_candidates', 'rank_matches']
+__all__ = [
+    'MODES',
+    'Asked',
+    'Mode',
+    'Ranked',
+    'Ranking',
+    'Span',
+    'rank_by_places',
+    'rank_candidates',
+    'rank_matches',
+    'rank_nearest',
+]
 
 type Mode = Literal['lexical', 'vector', 'hybrid']
 
@@ -76,6 +89,15 @@ class Span(NamedTuple):
     limit: int
 
 
+class Asked(NamedTuple):
+    """What decides a page in vector or hybrid mode, besides the scores of the fields."""
+
+    exact: Mapping[RecordId, int]
+    ranking: Ranking
+    mode: Literal['vector', 'hybrid']
+    span: Span
+
+
 class Ranked(NamedTuple):
     """A record on the page. ``kind`` is the position of the kind of its best field in the order of priority."""
 
@@ -89,11 +111,15 @@ class Ranked(NamedTuple):
 def _scaled(values: Array[np.float32] | Array[np.float64]) -> Array[np.float64]:
     """From 0 to 1 over the values that are there. A missing one, which is NaN, becomes 0."""
     numpy = load_numpy()
+    there: Array[np.floating] = values[~numpy.isnan(values)]
+    low, high = (float(there.min()), float(there.max())) if len(there) else (math.nan, math.nan)
+    return _placed(values, low, high)
+
+
+def _placed(values: Array[np.float32] | Array[np.float64], low: float, high: float) -> Array[np.float64]:
+    """Where each value is between two others, from 0 to 1. A missing one becomes 0."""
+    numpy = load_numpy()
     missing = numpy.isnan(values)
-    if missing.all():
-        return numpy.zeros(len(values), dtype=numpy.float64)
-    there: Array[np.floating] = values[~missing]
-    low, high = float(there.min()), float(there.max())
     if low == high:
         return numpy.where(missing, 0.0, 1.0)
     scaled = (values.astype(numpy.float64) - low) / (high - low)
@@ -115,25 +141,87 @@ def rank_candidates(
     compete in vector mode. A record has the score of its best field, on equal scores of the kind that comes first.
     Records with equal scores are in the order of ``RecordId``.
     """
+    asked = Asked(exact, ranking, mode, span)
+    scores = _scores(fields, _scaled(fields.similarity), asked)
+    best, winning = _winners(scores.sum, fields.record, fields.kind, len(fields.records))
+    return _page(_Best(fields.records, best, winning), scores, fields.kind, asked)
+
+
+def rank_nearest(fields: Nearest, identify: Callable[[list[int]], list[RecordId]], asked: Asked) -> list[Ranked] | None:
+    """The page of ``rank_candidates`` from a part of the fields, or None if a missing field could change it.
+
+    A missing field reaches at most the score of the threshold. So the page is right if as many records as it needs
+    score above that. An exact match among these is on the page itself, or before it, so none is lost by it.
+    """
     numpy = load_numpy()
-    lexical, vector = _scaled(fields.lexical), _scaled(fields.similarity)
-    if mode == 'vector':
-        scores = numpy.where(numpy.isnan(fields.similarity), -numpy.inf, vector)
-    else:
-        scores = ranking.lexical_weight * lexical + ranking.vector_weight * vector
-    best, winning = _winners(scores, fields)
-    best[_positions(fields.records, exact)] = -numpy.inf  # never on the page twice
-    first, rest = _split(exact, span)
-    page = [Ranked(record, 1.0, float(mode == 'hybrid'), 1.0, exact[record]) for record in first]
+    numbers: Array[np.int32] = numpy.unique(fields.record)
+    record = numpy.searchsorted(numbers, fields.record)
+    scores = _scores(fields, _placed(fields.similarity, fields.lowest, fields.highest), asked)
+    best, winning = _winners(scores.sum, record, fields.kind, len(numbers))
+    last = _score_at(best, asked.span.offset + asked.span.limit)
+    if last <= _reach(fields, asked) and fields.threshold > -math.inf:
+        return None
+    # All that tie with the last one, because their names decide.
+    leading = numpy.flatnonzero(numpy.logical_and(best >= last, numpy.isfinite(best)))
+    names = identify(cast('list[int]', numbers[leading].tolist()))
+    order = sorted(range(len(names)), key=names.__getitem__)
+    leading = leading[order]
+    found = _Best([names[at] for at in order], best[leading], winning[leading])
+    return _page(found, scores, fields.kind, asked)
+
+
+def _score_at(best: Array[np.float64], place: int) -> float:
+    """The score at this place from 1 on, or minus infinity if there are fewer records."""
+    at = len(best) - place
+    return load_numpy().partition(best, at).item(at) if at >= 0 else -math.inf
+
+
+def _reach(fields: Nearest, asked: Asked) -> float:
+    """What a missing field scores at most, by the same steps as the others, so that rounding cannot turn the order."""
+    threshold = load_numpy().array([fields.threshold], dtype='f4')
+    vector: float = _placed(threshold, fields.lowest, fields.highest).item(0)
+    return vector if asked.mode == 'vector' else asked.ranking.vector_weight * vector
+
+
+class _Scores(NamedTuple):
+    """Of each field."""
+
+    lexical: Array[np.float64]
+    vector: Array[np.float64]
+    sum: Array[np.float64]
+
+
+class _Best(NamedTuple):
+    """Records in the order of ``RecordId``, with the score of each and the number of the field that has it."""
+
+    records: Sequence[RecordId]
+    scores: Array[np.float64]
+    fields: Array[np.int64]
+
+
+def _scores(fields: Candidates | Nearest, vector: Array[np.float64], asked: Asked) -> _Scores:
+    numpy = load_numpy()
+    lexical = _scaled(fields.lexical)
+    if asked.mode == 'vector':
+        return _Scores(lexical, vector, numpy.where(numpy.isnan(fields.similarity), -numpy.inf, vector))
+    weights = asked.ranking
+    return _Scores(lexical, vector, weights.lexical_weight * lexical + weights.vector_weight * vector)
+
+
+def _page(found: _Best, scores: _Scores, kinds: Array[np.int8], asked: Asked) -> list[Ranked]:
+    exact, best = asked.exact, found.scores
+    best[_positions(found.records, exact)] = -math.inf  # never on the page twice
+    first, rest = _split(exact, asked.span)
+    page = [Ranked(record, 1.0, float(asked.mode == 'hybrid'), 1.0, exact[record]) for record in first]
     for index in _best_first(best, rest):
-        field = winning.item(index)
+        field = found.fields.item(index)
         page.append(
             Ranked(
-                fields.records[index],
+                found.records[index],
                 best.item(index),
-                lexical.item(field),
-                vector.item(field),
-                fields.kind.item(field),
+                scores.lexical.item(field),
+                scores.vector.item(field),
+                kinds.item(field),
             )
         )
     return page
@@ -177,10 +265,11 @@ def _places(fields: Candidates, values: Array[np.float32] | Array[np.float64]) -
     return numpy.where(numpy.isfinite(best), places, 0)
 
 
-def _winners(scores: Array[np.float64], fields: Candidates) -> tuple[Array[np.float64], Array[np.int64]]:
+def _winners(
+    scores: Array[np.float64], records: Array[np.integer], kinds: Array[np.int8], count: int
+) -> tuple[Array[np.float64], Array[np.int64]]:
     """The best score of each record, and the number of the field that has it."""
     numpy = load_numpy()
-    records, kinds, count = fields.record, fields.kind, len(fields.records)
     best = numpy.full(count, -numpy.inf, dtype=numpy.float64)
     numpy.maximum.at(best, records, scores)
     matches = numpy.equal(scores, best[records])
