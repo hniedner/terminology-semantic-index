@@ -31,4 +31,4 @@ jobs:
           docker run -d --name server -p 5432:5432 -e POSTGRES_USER=tsi -e POSTGRES_PASSWORD=only-for-the-tests -e POSTGRES_DB=tsi --shm-size 2g docker.io/pgvector/pgvector:1.0.0-pg19@sha256:982950097fbc56a7e66f3e2a064d767c7421bd58cf879d9ea1e4be403e2bb837 -c shared_buffers=6GB -c maintenance_work_mem=1GB
           timeout 90 bash -c 'until docker exec server pg_isready -h 127.0.0.1 -U tsi; do sleep 2; done'
           docker exec server psql -h 127.0.0.1 -U tsi -d tsi -c 'CREATE EXTENSION vector'
-          uv run --frozen python probe/profile.py material vectors
+          uv run --frozen --with 'psycopg[binary]' python probe/profile.py material vectors

@@ -30,7 +30,8 @@ class Connection:
     def __getattr__(self, name): return getattr(self._inner, name)
     def cursor(self, *a, **k): return Cursor(self._inner.cursor(*a, **k))
 def connect(workers):
-    return Connection(postgres_client.connect(address, max_parallel_workers_per_gather=str(workers), max_parallel_workers='8', work_mem='256MB'))
+    import psycopg
+    return Connection(psycopg.connect(address, options=f'-c max_parallel_workers_per_gather={workers} -c max_parallel_workers=8 -c work_mem=256MB'))
 def index(workers): return SemanticIndex(PostgresStore(lambda: connect(workers), 'measured'), Prepared(vectors))
 source = load_source(example.SOURCE)
 one = index(2)
@@ -39,6 +40,7 @@ with source.read_pages(RELEASE, lambda address: page(folder, address, '')) as re
 with closing(postgres_client.connect(address)) as plain:
     plain.autocommit = True; plain.cursor().execute('VACUUM ANALYZE')
 asked = json.loads((folder / 'queries.json').read_text())['queries'][:100]
+import psycopg; print('driver psycopg', psycopg.__version__, psycopg.pq.__impl__)
 print('processors', os.cpu_count(), 'searches', len(asked))
 for workers in (2, 4):
     used = index(workers)
