@@ -90,20 +90,23 @@ def searching_filter():
     return Filter()
 
 
-SENT = (("int4send(record)", '>i4'), ("int4send(position)", '>i4'), ("int2send(kind)", '>i2'), ("float4send(s)", '>f4'),
-        ("float8send(coalesce(score, 'NaN'))", '>f8'))
-ALL = "min(s) FILTER (WHERE s < 'NaN')::float8, max(s) FILTER (WHERE s < 'NaN')::float8, count(*), sum(record::bigint)"
+# One value for each field that is kept: as few aggregates as possible, because each computes the similarity again.
+FIELD = np.dtype([('record', '>i4'), ('position', '>i4'), ('kind', '>i2'), ('s', '>f4'), ('score', '>f8')])
+SENT = "string_agg(int4send(record) || int4send(position) || int2send(kind) || float4send(s) || float8send(coalesce(score, 'NaN')), '')"
+# NaN, of a field without a vector, is above every number for PostgreSQL. No subquery with OFFSET 0: that is not aggregated in parallel.
+LOW = 'min(s)::float8, count(*), sum(record::bigint)'
 
 
-def arrays(values):
-    return [np.frombuffer(value or b'', kind) for value, (_, kind) in zip(values, SENT, strict=True)]
+def arrays(value):
+    rows = np.frombuffer(value or b'', FIELD)
+    return [rows[name] for name in FIELD.names]
 
 
 def scored(compared, hits):
-    """All fields with their similarity ``s`` and the score of their words. OFFSET 0: each is computed once."""
+    """All fields with their similarity ``s`` and the score of their words."""
     join = f'LEFT JOIN ({hits.text}) h ON h.record = v.record AND h.position = v.position' if hits else ''
     return Part(f"SELECT v.record, v.position, v.kind, {compared.text} AS s, {'h.score' if hits else 'NULL::float8'} AS score "
-                f'FROM {{vectors}} v {join} OFFSET 0', (*compared.values, *(hits.values if hits else ())))
+                f'FROM {{vectors}} v {join}', (*compared.values, *(hits.values if hits else ())))
 
 
 def one_scan(run, compared, hits, weights, wanted, factor):
@@ -113,12 +116,13 @@ def one_scan(run, compared, hits, weights, wanted, factor):
                     f"OFFSET 0) x WHERE s < 'NaN' ORDER BY s DESC LIMIT {rank}", *compared.values).fetchall()
     threshold = found[-1][0] if len(found) == rank else -1e30
     inner = scored(compared, hits)
-    sent = ', '.join(f"string_agg({text}, '') FILTER (WHERE keep)" for text, _ in SENT)
-    low, high, count, numbers, *values = run.row(
-        f"SELECT {ALL}, {sent} FROM (SELECT *, (s >= %s::real AND s < 'NaN') OR score IS NOT NULL AS keep "
-        f'FROM ({inner.text}) y OFFSET 0) x', threshold, *inner.values)
+    keep = 's >= %s::real' if not hits else 'score IS NOT NULL OR s >= %s::real'
+    low, count, numbers, value = run.row(f'SELECT {LOW}, {SENT} FILTER (WHERE {keep}) FROM ({inner.text}) x',
+                                         threshold, *inner.values)
+    found = arrays(value)
+    high = float(np.nanmax(found[3]))
     bound = weights[1] * ((float(np.float32(threshold)) - low) / (high - low) if high > low else 1.0) if threshold > -1e29 else -1.0
-    return arrays(values), (low, high), None, (count, numbers), bound
+    return found, (low, high), None, (count, numbers), bound
 
 
 def scale(name, low, high):
@@ -127,7 +131,7 @@ def scale(name, low, high):
 
 def two_scans(run, compared, hits, weights, wanted, factor):
     low, high, count, numbers = run.row(
-        f'SELECT {ALL} FROM (SELECT v.record, {compared.text} AS s FROM {{vectors}} v OFFSET 0) x', *compared.values)
+        f"SELECT min(s)::float8, max(s)::float8, count(*), sum(record::bigint) FROM (SELECT v.record, {compared.text} AS s FROM {{vectors}} v) x", *compared.values)
     least = most = None
     if hits:
         least, most = run.row(f'SELECT min(score), max(score) FROM ({hits.text}) x', *hits.values)
@@ -135,11 +139,10 @@ def two_scans(run, compared, hits, weights, wanted, factor):
     if hits:
         total = f'{weights[0]!r}::float8 * CASE WHEN score IS NULL THEN 0 ELSE {scale("score", least, most)} END + ' + total
     inner, limit = scored(compared, hits), wanted * factor
-    sent = ', '.join(f"string_agg({text}, '')" for text, _ in SENT)
-    count_of, last, *values = run.row(
-        f"SELECT count(*), min(total), {sent} FROM (SELECT * FROM (SELECT *, {total} AS total FROM ({inner.text}) y) z "
-        f"WHERE total < 'NaN' ORDER BY total DESC LIMIT {limit}) x", *inner.values)
-    return arrays(values), (low, high), (least, most) if hits else None, (count, numbers), last if count_of == limit else -1.0
+    count_of, last, value = run.row(
+        f'SELECT count(*), min(total), {SENT} FROM (SELECT *, {total} AS total FROM ({inner.text}) y '
+        f'ORDER BY total DESC LIMIT {limit}) x', *inner.values)
+    return arrays(value), (low, high), (least, most) if hits else None, (count, numbers), last if count_of == limit else -1.0
 
 
 def scaled(values, low, high):
@@ -312,9 +315,9 @@ def explain():
         def execute(self, query, params=None, **k): seen.append((query, params)); return super().execute(query, params, **k)
     connection = psycopg.connect(ADDRESS, cursor_factory=Cursor, options=' '.join(f'-c {k}={v}' for k, v in (SETTINGS | {'max_parallel_workers_per_gather': '4'}).items()))
     store = SemanticIndex(PostgresStore(lambda: Kept(connection), 'measured'), provider())
-    for way, mode, query in (('two+stored', 'hybrid', 'a'), ('one+now', 'hybrid', 'a'), ('one+stored', 'hybrid', 'a'), ('one+stored', 'hybrid', QUERIES[1]), ('one+now', 'vector', QUERIES[1])):
+    for way, mode, query in (('two+stored', 'hybrid', 'a'), ('two+now', 'vector', QUERIES[1]), ('one+now', 'hybrid', 'a'), ('one+stored', 'hybrid', 'a'), ('one+stored', 'hybrid', QUERIES[1]), ('one+now', 'vector', QUERIES[1])):
         use(way); store.search_page(query, mode=mode); seen.clear(); store.search_page(query, mode=mode)
-        for text, values in [s for s in seen if 'vectors_' in str(s[0]) or 'number::bigint' in str(s[0])]:
+        for text, values in [s for s in seen if 'vectors_' in str(s[0]) and 'SAMPLE' not in str(s[0])]:
             print('===', way, mode, query)
             for (line,) in psycopg.Cursor(connection).execute('EXPLAIN (ANALYZE, BUFFERS) ' + text, values).fetchall(): print('   ', line[:170])
         connection.rollback()
@@ -323,6 +326,6 @@ def explain():
 if __name__ == '__main__':
     if step == 'build': build()
     elif step == 'equal': equal()
-    elif step == 'one': cells(1, 1 if SMALL else 5, ('pg8000', 'psycopg'), (4,), tuple(WAYS))
+    elif step == 'one': cells(1, 1 if SMALL else 5, tuple(os.environ.get('DRIVERS', 'pg8000 psycopg').split()), (4,), tuple(WAYS))
     elif step == 'four': cells(4, 1 if SMALL else 3, tuple(os.environ.get('DRIVERS', 'pg8000 psycopg').split()), (4, 0), ('now', 'one+now', 'one+stored', 'two+stored'))
     else: explain()

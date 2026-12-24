@@ -16,7 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: one, steps: 'equal explain one', drivers: 'pg8000 psycopg' }
+          - { name: one-pg8000, steps: 'equal one', drivers: pg8000 }
+          - { name: one-psycopg, steps: 'explain one', drivers: psycopg }
           - { name: four-pg8000, steps: 'four', drivers: pg8000 }
           - { name: four-psycopg, steps: 'four', drivers: psycopg }
     name: ${{ matrix.name }}
