@@ -16,10 +16,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: one-pg8000, steps: 'equal one', drivers: pg8000 }
-          - { name: one-psycopg, steps: 'explain one', drivers: psycopg }
-          - { name: four-pg8000, steps: 'four', drivers: pg8000 }
-          - { name: four-psycopg, steps: 'four', drivers: psycopg }
+          - { name: equal, steps: equal, drivers: psycopg, clients: 1, workers: 4 }
+          - { name: one-pg8000, steps: time, drivers: pg8000, clients: 1, workers: 4 }
+          - { name: one-psycopg, steps: time, drivers: psycopg, clients: 1, workers: 4 }
+          - { name: four-pg8000, steps: time, drivers: pg8000, clients: 4, workers: 0 }
+          - { name: four-psycopg, steps: time, drivers: psycopg, clients: 4, workers: 0 }
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -37,9 +38,9 @@ jobs:
           timeout 90 bash -c 'until docker exec server pg_isready -h 127.0.0.1 -U tsi; do sleep 2; done'
           docker exec server psql -h 127.0.0.1 -U tsi -d tsi -c 'CREATE EXTENSION vector'
       - name: Build
-        run: uv run --frozen --with 'psycopg[binary]' python probe/rank_sql.py build material vectors
+        run: uv run --frozen --with 'psycopg[binary]' python probe/branch.py build material vectors
       - name: Measure
-        env: { DRIVERS: '${{ matrix.drivers }}', STEPS: '${{ matrix.steps }}' }
+        env: { DRIVERS: '${{ matrix.drivers }}', STEPS: '${{ matrix.steps }}', CLIENTS: '${{ matrix.clients }}', WORKERS: '${{ matrix.workers }}' }
         run: |
-          for step in $STEPS; do uv run --frozen --with 'psycopg[binary]' python probe/rank_sql.py "$step" material vectors; done
+          for step in $STEPS; do uv run --frozen --with 'psycopg[binary]' python probe/branch.py "$step" material vectors; done
           free -g

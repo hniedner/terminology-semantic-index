@@ -60,7 +60,7 @@ Version numbers follow [semantic versioning](https://semver.org). From 1.0.0 on,
 | `evaluation_sets` | Evaluation sets and files of questions |
 | `comparison`, `exporting` | Only `difference` and `EmbeddedText` |
 | `sqlite_store`, `postgres_store`, `opensearch_store` | The stores |
-| `store` | Only `Store` and its optional ability `Compacting`, `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `Layout`, `Candidates`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
+| `store` | Only `Store` and its optional abilities `Compacting` and `Narrowing` (with `Narrowed`), `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `Layout`, `Candidates`, `Nearest`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
 | `errors` | All other errors. `IngestError` and `DuplicateKeyError` are in `ingest`; `OperatorFunctionError` appears only in the output of `tsi` |
 
 Everything else is internal and can change with each version, also without an underscore in its name.
