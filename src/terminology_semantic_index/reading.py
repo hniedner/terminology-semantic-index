@@ -117,7 +117,9 @@ class Source:
 
     def _require_own(self, release: SourceRelease) -> None:
         if release.source != self.name:
-            raise IngestError(f'The release is one of the source {release.source!r}, not of {self.name!r}')
+            raise IngestError(
+                f'The release is one of the source {release.source!r}, not of {self.name!r}', code='invalid_release'
+            )
 
 
 def _line(line: bytes, number: int) -> object:
