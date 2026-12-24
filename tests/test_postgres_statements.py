@@ -354,8 +354,13 @@ def test_a_lock_has_a_code_of_its_own_because_it_is_worth_another_try(driver: st
     assert refused.value.code == code
 
 
-def test_a_lock_on_the_tables_of_a_build_keeps_its_code_after_the_look_whether_the_build_is_there() -> None:
-    pretended = server(**{'LOCK TABLE': [[failed('55P03', 'psycopg')]]})
+def test_a_lock_on_the_tables_of_a_build_keeps_its_code_also_if_the_server_goes_away_then() -> None:
+    pretended = server(
+        **{
+            'LOCK TABLE': [[failed('55P03', 'psycopg')]],
+            'to_regclass': [[failed('57P01', 'psycopg')]],
+        }
+    )
 
     with pytest.raises(IndexStorageError) as refused:
         _ = store_on(pretended).counts(BUILD)

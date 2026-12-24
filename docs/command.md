@@ -100,8 +100,8 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
 
 - **5 with a result** means that the step was done and the result is not good enough: the evaluation did not pass, or the mode of
   `check` cannot be served.
-- **`--show-errors`,** after any step, prints an error of a function of yours with its traceback on standard error before the last line. Without it only the type is told,
-  because the text can hold a password or a key. With that flag, the text of your function's error is printed as it is, so do not use it where standard error is kept in a log that others read.
+- **`--show-errors`,** after any step, prints the whole traceback of an error on standard error before the last line, with the errors of your functions and of the database driver as they are.
+  Without it only their type is told, because the text can hold a password or a key. So do not use the flag where standard error is kept in a log that others read.
 - **What is told without the flag too:** the first line of what PostgreSQL says about a statement after the connection was made; the text of an error class of this package that your
   provider raises; an error in an object that a function of yours returned, if it is not an error of the database driver; and what Python or a library prints itself, such as from a thread.
 - **The `code` of the error** says more than the exit code. A lock (`store_locked`) and an unsupported schema

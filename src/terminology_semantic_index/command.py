@@ -80,29 +80,44 @@ class _Result(NamedTuple):
 
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run one step and return its exit code. ``arguments`` are those of the command line by default."""
+    given = _Given()
     try:
-        given = _parser().parse_args(arguments, _Given())
-    except SemanticIndexError as error:
-        return _refused(error)
+        _ = _parser().parse_args(arguments, given)  # `--help` ends here with `SystemExit`
+    except (SemanticIndexError, KeyboardInterrupt) as error:
+        return _ended(error)
     try:
         return _run(given)
-    except KeyboardInterrupt:
-        return _fail(_INTERRUPTED, 'interrupted', 'The step was interrupted', {})
-    except SemanticIndexError as error:
-        return _refused(error)
     except BaseException as error:  # also what is no `Exception`, such as a task of `asyncio` that was cancelled
-        traceback.print_exc()
-        return _fail(_UNEXPECTED, 'unexpected', f'{type(error).__name__}: {error}', {})
+        if given.show_errors:
+            _uncover(error)
+        return _ended(error, is_shown=given.show_errors)
 
 
-def _refused(error: SemanticIndexError) -> int:
-    return _fail(_exit_code(error), error.code, str(error), error.details)
+def _uncover(error: BaseException) -> None:
+    """Let the traceback show the errors that were left out of it because their text can hold a password."""
+    inner: BaseException | None = error
+    while inner is not None:
+        inner.__suppress_context__ = False
+        inner = inner.__cause__ or inner.__context__
+
+
+def _ended(error: BaseException, *, is_shown: bool = False) -> int:
+    match error:
+        case KeyboardInterrupt():
+            return _fail(_INTERRUPTED, 'interrupted', 'The step was interrupted', {})
+        case SemanticIndexError():
+            if is_shown:
+                traceback.print_exception(error)
+            return _fail(_exit_code(error), error.code, str(error), error.details)
+        case _:
+            traceback.print_exception(error)
+            return _fail(_UNEXPECTED, 'unexpected', f'{type(error).__name__}: {error}', {})
 
 
 def _run(given: _Given) -> int:
     step, _ = _STEPS[given.step]
     with redirect_stdout(sys.stderr):
-        result = step(load_deployment(given.deployment, _show if given.show_errors else _keep_quiet), given)
+        result = step(load_deployment(given.deployment), given)
     try:
         print(json.dumps(result.value), flush=True)  # noqa: T201
     except OSError as error:
@@ -141,14 +156,6 @@ def _say(event: str, details: Mapping[str, object], **more: object) -> None:
     print(line, file=sys.stderr, flush=True)  # noqa: T201
 
 
-def _show(error: BaseException) -> None:
-    traceback.print_exception(error)
-
-
-def _keep_quiet(_: BaseException) -> None:
-    pass
-
-
 # Arguments
 
 
@@ -183,7 +190,7 @@ def _parser() -> ArgumentParser:
         _ = added.add_argument(
             '--show-errors',
             action='store_true',
-            help='print errors of your functions as they are on standard error; they can hold a password',
+            help='print the whole traceback of an error, with texts that can hold a password',
         )
     for name in ('activate', 'rollback', 'discard', 'binding', 'evaluate', 'compare', 'rebuild', 'export'):
         _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')

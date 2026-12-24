@@ -42,6 +42,7 @@ from terminology_semantic_index.errors import IndexQueryError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
+from terminology_semantic_index.errors import StoreLockedError
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import TextKind
@@ -50,10 +51,13 @@ from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import RecordId
+from terminology_semantic_index.store import StoredCatalog
 from terminology_semantic_index.words import LONGEST_WORD
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from terminology_semantic_index.catalog import Counts
 
 OTHER = 'other-source'
 BOTH = replace(PROFILE, policies={SOURCE: TextPolicy(name='p'), OTHER: TextPolicy(name='p')})
@@ -543,3 +547,25 @@ def test_a_record_of_a_source_that_the_build_does_not_have_is_damage() -> None:
     for operation in (lambda: index.search_page('alpha'), lambda: index.rebuild(build_id)):
         with pytest.raises(IndexStorageError, match=r'^Stored records have an unknown source \(memory://m\)$'):
             _ = operation()
+
+
+def test_a_lock_keeps_its_code_if_the_catalog_cannot_be_read_after_it_either() -> None:
+    database = Database('m')
+    build_id = built(opened(MemoryStore(database))).build_id
+
+    class Locked(MemoryStore):
+        was_locked: bool = False
+
+        @override
+        def read_catalog(self) -> StoredCatalog | None:
+            if self.was_locked:
+                raise IndexStorageError('gone away')
+            return super().read_catalog()
+
+        @override
+        def counts(self, build_id: str) -> Counts:
+            self.was_locked = True
+            raise StoreLockedError('locked')
+
+    with pytest.raises(StoreLockedError):
+        _ = opened(Locked(database)).search_build(build_id, 'alpha')

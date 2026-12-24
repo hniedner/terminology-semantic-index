@@ -1435,10 +1435,23 @@ def test_a_connection_that_connects_only_with_its_first_statement_hides_the_text
 ) -> None:
     name = site.function('database', LATE.format(raises=SECRET.replace('RuntimeError', 'DatabaseError')))
 
-    run = tsi('list', site.deployment(store=POSTGRES_OF.format(name), provider=None))
+    call = ['list', site.deployment(store=POSTGRES_OF.format(name), provider=None)]
+
+    run, shown = tsi(*call), tsi(*call, '--show-errors')
 
     assert 'DatabaseError' in run.failed(3, 'storage')
     assert SENTINEL not in run.out + run.err
+    assert any(line.endswith(f'DatabaseError: {TEXT}') for line in shown.err.splitlines())
+    assert SENTINEL not in shown.out + shown.err.splitlines()[-1]
+
+
+def test_an_interrupt_while_the_arguments_are_read_ends_with_130(tsi: Tsi, monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupted(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr('argparse.ArgumentParser.parse_args', interrupted)
+
+    _ = tsi('list', 'deployment.toml').failed(130, 'interrupted')
 
 
 @pytest.mark.parametrize('error', ['SystemExit', 'CancelledError'])

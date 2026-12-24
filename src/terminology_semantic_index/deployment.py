@@ -46,9 +46,6 @@ if TYPE_CHECKING:
 
 __all__ = ['Deployment', 'OperatorFunctionError', 'load_deployment']
 
-# Gets an error of a function of the operator as it is. Everywhere else its text is left out, which can hold a secret.
-type Tell = Callable[[BaseException], None]
-
 _FUNCTION = re.compile(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*', re.ASCII)
 
 
@@ -69,11 +66,10 @@ class Deployment:
     evaluation: pathlib.Path | None
     provider: str | None
     fetch: str | None
-    tell: Tell
 
     def open(self, on_event: Callable[[str, dict[str, object]], None], *, with_provider: bool) -> SemanticIndex:
         """The index. ``with_provider`` loads the model, if the file names one."""
-        provider = _provider(self.provider, self.tell) if with_provider and self.provider else None
+        provider = _provider(self.provider) if with_provider and self.provider else None
         return SemanticIndex(self.store(), provider, ranking=self.ranking, on_event=on_event)
 
     def read_sources(self) -> list[Source]:
@@ -94,7 +90,7 @@ class Deployment:
         """What gives the function for each source by its name, so that an error says for which one it was."""
         if self.fetch is None:
             raise ConfigurationError('fetch is missing, and a source without a file of records needs it')
-        named = _Named(self.fetch, 'fetch must name a function that takes an address and returns bytes', self.tell)
+        named = _Named(self.fetch, 'fetch must name a function that takes an address and returns bytes')
         return partial(named.fetching, named.imported())
 
 
@@ -115,7 +111,6 @@ class _Named(NamedTuple):
 
     name: str
     contract: str
-    tell: Tell
 
     # The wrappers take every error but that of the keyboard: a cancelled task of `asyncio` is no `Exception`.
 
@@ -136,7 +131,6 @@ class _Named(NamedTuple):
             raise self.failed(error) from None
 
     def failed(self, error: BaseException, where: str = '', **details: object) -> OperatorFunctionError:
-        self.tell(error)
         return self.refused(f'{type(error).__name__}{where}', **details)
 
     def refused(self, reason: str, **details: object) -> OperatorFunctionError:
@@ -148,10 +142,7 @@ class _Named(NamedTuple):
         def call(*args: Given.args, **kwargs: Given.kwargs) -> Result:
             try:
                 return function(*args, **kwargs)
-            except SemanticIndexError as error:
-                self.tell(error)
-                raise
-            except KeyboardInterrupt:
+            except (SemanticIndexError, KeyboardInterrupt):
                 raise
             except BaseException as error:
                 raise self.failed(error) from None
@@ -185,7 +176,6 @@ class _Named(NamedTuple):
             except BaseException as error:
                 kind = storage_error_of(error)
                 if kind is not None:
-                    self.tell(error)
                     raise kind(f'{self.name} got no connection: {type(error).__name__}') from None
                 raise self.failed(error) from None
 
@@ -197,10 +187,7 @@ class _Named(NamedTuple):
         def call(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
             try:
                 return _answer(function(method, path, body))
-            except OSError as error:
-                self.tell(error)
-                raise
-            except KeyboardInterrupt:
+            except (OSError, KeyboardInterrupt):
                 raise
             except BaseException as error:
                 raise self.failed(error) from None
@@ -266,8 +253,8 @@ class _Provider(EmbeddingProvider):
         return self._named.guarded(call)()
 
 
-def _provider(name: str, tell: Tell) -> EmbeddingProvider:
-    named = _Named(name, 'provider must name a function without arguments that returns an EmbeddingProvider', tell)
+def _provider(name: str) -> EmbeddingProvider:
+    named = _Named(name, 'provider must name a function without arguments that returns an EmbeddingProvider')
     made = named.guarded(named.imported())()
     if not isinstance(made, EmbeddingProvider):
         raise named.refused('a value of another kind')
@@ -277,12 +264,12 @@ def _provider(name: str, tell: Tell) -> EmbeddingProvider:
 # The file
 
 
-def load_deployment(path: pathlib.Path, tell: Tell) -> Deployment:
+def load_deployment(path: pathlib.Path) -> Deployment:
     """Read a deployment file. ``ConfigurationError`` names the key at fault. Paths in it are relative to it."""
-    return _read(path, lambda file: _deployment(file.read_bytes(), file.absolute().parent, tell))
+    return _read(path, lambda file: _deployment(file.read_bytes(), file.absolute().parent))
 
 
-def _deployment(content: bytes, folder: pathlib.Path, tell: Tell) -> Deployment:
+def _deployment(content: bytes, folder: pathlib.Path) -> Deployment:
     table = read_format_1(
         content, needed=('store',), optional=('sources', 'evaluation', 'provider', 'fetch', 'keep', 'ranking')
     )
@@ -294,14 +281,13 @@ def _deployment(content: bytes, folder: pathlib.Path, tell: Tell) -> Deployment:
     _require_own_module(provider, (fetch, connect, send))
     evaluation = _optional_text(table, 'evaluation')
     return Deployment(
-        store=_store(store, connect or send, folder, tell),
+        store=_store(store, connect or send, folder),
         ranking=_ranking(table.get('ranking')),
         keep=_keep(table.get('keep', 1)),
         sources=tuple(folder / name for name in _names(table.get('sources', []))),
         evaluation=None if evaluation is None else folder / evaluation,
         provider=provider,
         fetch=fetch,
-        tell=tell,
     )
 
 
@@ -350,7 +336,7 @@ def _ranking(value: object) -> Ranking:
         raise ConfigurationError(f'ranking: {error}') from error
 
 
-def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Path, tell: Tell) -> Callable[[], Store]:
+def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Path) -> Callable[[], Store]:
     kind = text_of(table, 'kind', 'store.')
     if kind == 'sqlite':
         [path] = _exactly(table, 'path')
@@ -359,7 +345,7 @@ def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Pa
         raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
     name, key, opened = _REMOTE[kind]
     chosen, _ = _exactly(table, name, key)
-    return opened(partial(_Named, cast('str', function), tell=tell), chosen)
+    return opened(partial(_Named, cast('str', function)), chosen)
 
 
 def _exactly(table: Mapping[str, object], *keys: str) -> list[str]:
