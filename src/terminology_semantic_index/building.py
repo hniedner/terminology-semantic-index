@@ -214,6 +214,7 @@ def _tell_empty(collection: Collection, finished: Manifest) -> None:
 def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:
     """Which of the texts the model shortened, if the provider can say it."""
     answers = provider.shortened(texts)
+    _require_limit(provider)  # again, because a provider may load its tokenizer only for this question
     if answers is None:
         return None
     _require_one_for_each(texts, answers)
