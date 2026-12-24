@@ -736,6 +736,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 - **Migration** of stores from earlier versions.
 - **Reuse of vectors** between builds.
 - **Text units longer than the model's input.** The provider decides how it shortens a text.
+- **The conformance suite as a public module,** so that others can write a store for any vector database and prove it. A candidate for a minor version.
 
 ## Decisions left to later pull requests
 

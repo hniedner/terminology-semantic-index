@@ -299,8 +299,8 @@ second = index.search_page(
   that a service can send them. A client ignores fields that a later version added. Anything else that does not fit raises
   `IndexCompatibilityError` with the code `unreadable_answer`. An activation and a build status have only `to_dict`.
 - **Limits:** a query has at most 10,000 characters, and its first 64 words are searched. The time grows with the store and
-  with how common the words are. Measured on a laptop with 214,000 records and 909,000 texts in SQLite: 0.2 to 0.3 seconds for
-  a search by words, 1.8 for one with 64 words, 1.1 to 1.3 with vectors. A search that runs cannot be cancelled, so a service should
+  with how common the words are. With 214,000 records and 932,000 texts, a hybrid search takes about 2 seconds ([size and time](adopting.md#size-and-time)). In SQLite on a laptop, a search with
+  64 words took 1.8 seconds. A search that runs cannot be cancelled, so a service should
   set a lower limit on the length of a query.
 
 An index without a provider can do everything that computes no vector: search by words, list, check, activate, roll back and
