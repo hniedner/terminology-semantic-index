@@ -38,6 +38,9 @@ def case(name, steps):
         if isinstance(step, int):
             time.sleep(step)
             continue
+        if step == 'raw':
+            print(json.dumps({'raw': ask('GET', f'/{name}-{build}/_stats/docs,segments,merge?level=shards&filter_path=_shards,indices.*.shards.*.*.routing,indices.*.shards.*.*.commit,indices.*.shards.*.*.seq_no,indices.*.shards.*.*.retention_leases,indices.*.shards.*.*.segments.count,indices.*.shards.*.*.merges.current')}), flush=True)
+            continue
         at = round(time.monotonic() - done)
         if step == 'lease':
             def moved():
@@ -47,7 +50,7 @@ def case(name, steps):
                 time.sleep(1)
             said = f'moved after {time.monotonic() - done:.0f} s'
         else:
-            said = None if step == 'state' else ask('POST', f'/{name}-{build}/{step}')[1].get('_shards')
+            said = None if step == 'state' else ask('POST', f'/{name}-{build}/{step}')[1]
         _ = ask('POST', f'/{name}-{build}/_refresh')
         if step not in {'state', 'lease'}:
             time.sleep(15)  # the server keeps the size of a store for 10 seconds
@@ -60,12 +63,7 @@ def case(name, steps):
 
 
 ONE = '_forcemerge?max_num_segments=1'
-CASES = {
-    'flush-lease-merge': ['_flush', 'lease', ONE],
-    'lease-merge': ['lease', ONE],
-    'flush-35-merge': ['_flush', 35, ONE],
-    'flush-lease-no-number': ['_flush', 'lease', '_forcemerge'],
-}
+CASES = {'flush-lease-merge': ['raw', '_flush', 'raw', 'lease', 'raw', ONE, 'raw', '_forcemerge?max_num_segments=1&wait_for_completion=false', 'raw']}
 threads = [threading.Thread(target=case, args=one) for one in CASES.items()]
 for one in threads:
     one.start()
