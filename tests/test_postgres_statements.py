@@ -126,7 +126,10 @@ def test_a_driver_that_does_not_tell_its_autocommit_mode_is_accepted() -> None:
                 raise AttributeError(name)
             return getattr(pretended, name)
 
-    store = PostgresStore(Silent, 'terms')
+    def connect() -> Any:
+        return Silent()
+
+    store = PostgresStore(connect, 'terms')
     store.write(BUILD, SAMPLE)
 
     assert pretended.statements('INSERT INTO')
