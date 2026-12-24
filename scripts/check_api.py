@@ -53,8 +53,12 @@ def breaks(old: str, new: str) -> list[str]:
     found = [*griffe.find_breaking_changes(before, after)]
     for was, now in moved(before, after):
         found += compared(was, now)
-    public = public_paths(before, after, listed_modules(old))
-    lines = (CONTROL.sub('?', ESCAPE.sub('', b.explain())) for b in found if is_public(b.obj.path, public))
+    listed = listed_modules(old)
+    public = public_paths(before, after, listed)
+    # Only the removal of a module is filed under the module itself.
+    modules = {f'{PACKAGE}.{name}' for name in listed or ()}
+    counting = (b for b in found if b.obj.path in modules or is_public(b.obj.path, public))
+    lines = (CONTROL.sub('?', ESCAPE.sub('', b.explain())) for b in counting)
     return list(dict.fromkeys(lines))
 
 
@@ -75,8 +79,8 @@ def listed_modules(ref: str) -> dict[str, list[str]] | None:
 
 def public_paths(before: _Loaded, after: _Loaded, listed: dict[str, list[str]] | None) -> set[str]:
     """The paths below which a change can break a user. What a listed name stands for counts under its own path too,
-    in both commits, because Griffe files a break under either, and so does each class of the package that it derives
-    from."""
+    in both commits, because Griffe files a break under either, and so does each member that a class inherits from an
+    internal one."""
     if listed is None:
         return {PACKAGE}
     paths = {f'{PACKAGE}.__version__'}
@@ -94,11 +98,13 @@ def offered(package: _Loaded, name: str, only: list[str]) -> list[str]:
 
 
 def standing_for(package: _Loaded, path: str) -> set[str]:
-    """The path of the object that ``path`` names in ``package``, and those of the classes that it derives from."""
+    """The path of the object that ``path`` names in ``package``, and those of the members that a class inherits. What
+    the class defines itself is no longer that of its base."""
     target = previous(package, path)
     if target is None:
         return set()
-    return {target.path, *(base.path for base in (target.mro() if isinstance(target, griffe.Class) else []))}
+    inherited = map(resolved, target.inherited_members.values()) if isinstance(target, griffe.Class) else ()
+    return {target.path, *(member.path for member in inherited if member is not None)}
 
 
 def is_public(path: str, public: set[str]) -> bool:

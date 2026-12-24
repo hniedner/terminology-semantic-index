@@ -68,7 +68,7 @@ Everything else is internal and can change with each version, also without an un
 **What a reader can rely on.** These are the [promises to the caller](design.md#promises-to-the-caller): a build is complete or invisible, one read uses one build, a result names its
 releases, and a failure is an error and never another result.
 
-**What the package never does in 1.x:** it needs no other package to be installed, except NumPy for vectors: search by meaning, evaluation, comparison and export. It reads no credential and opens no network
+**What the package never does in 1.x:** it needs no other package to be installed, except NumPy for vectors: search by meaning, evaluation, comparison and export. The driver for PostgreSQL is yours to choose. It reads no credential and opens no network
 connection of its own. It runs no code out of records, stores, evaluation sets or source files. Only a deployment file of `tsi` names functions to run, which are yours.
 
 - **Deprecation:** a public name that is to go is first marked in a minor version, with a `DeprecationWarning` that names the new way. It goes in the next major version
@@ -86,8 +86,8 @@ connection of its own. It runs no code out of records, stores, evaluation sets o
   builds are made again from the source, so keep the source.
 - **Ranking:** a ranking that you use keeps its rules in all of 1.x. A better rule comes as another ranking with an [identity](design.md#identity-of-a-ranking) of its own, which you choose. So an upgrade
   does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The one exception is the repair of a wrong result, which the notes of the version announce.
-- **Scores:** the same build and query give the same scores and pages in one installation. With another version of NumPy, or another minor version of the database, they are equal within rounding, and only
-  results whose scores are that close can change places. A new major version of PostgreSQL or OpenSearch needs a new evaluation. Another version of Python can know more letters, so words in scripts that are
+- **Scores:** the same build and query give the same scores and pages in one installation. With another version of NumPy, or another minor version of the database, the similarities are equal within rounding, so records
+  that are that close can change places. If all similarities of a search are close together, the scaling to 0 to 1 enlarges the rounding, and scores and order can change more. A new major version of PostgreSQL or OpenSearch needs a new evaluation. Another version of Python can know more letters, so words in scripts that are
   new in Unicode can be found differently.
 - **Your functions:** `connect`, `send`, `fetch`, `on_event` and the methods of your `EmbeddingProvider` are called with the same arguments in all of 1.x, and what they have to give back stays the
   same. A method that is added to `EmbeddingProvider` has a default.

@@ -195,7 +195,7 @@ The reason: OpenSearch's own hybrid search takes minimum and maximum
 so its scores depend on how many hits a request asks for. PostgreSQL has no hybrid search.
 Three implementations of the same rules would drift apart. The cost is that candidates travel to the
 application: all fields for an exact scan, as today with SQLite, and a fixed number for a remote store.
-The times at the size of NCIt are on the page [Adopt the package](adopting.md#size-and-time).
+The times at the size of NCIt are on the page [Adopt this package](adopting.md#size-and-time).
 
 ### Rules for every store
 

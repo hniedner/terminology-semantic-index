@@ -234,7 +234,7 @@ and the records that answer them:
 **What is compared,** all on one build: words alone (`lexical`), the vector alone (`vector`), weights of the words from 0.1 to 0.9
 (`weighted-0.1` and so on), the ranking of the index (`index`), and [reciprocal rank
 fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciprocal-rank`). The last one exists only here. With the default weights, `index` and
-`weighted-0.3` are the same ranking, so their numbers are equal and `chosen` names `index`.
+`weighted-0.3` are the same ranking, so their numbers are equal, and if they are the best, `chosen` names `index`.
 
 **Two halves.** One half of the questions chooses the ranking with the highest `mrr_at_10`, and gives numbers for every ranking. The other
 half is set aside, and nothing is ranked or embedded for it. With `final=True` it scores the ranking of the index, the chosen one and the
@@ -299,8 +299,9 @@ questions again: the scripts, the public source files and the digests to compare
   "kinase inhibition" fell from the first place to the second with the new weights.
 - **SapBERT was trained on synonyms of UMLS,** which contains the names of both terminologies, so it has an advantage here. The other model was not, and gives the same
   order of 0.55 and 0.3.
-- **All of this was measured with SQLite.** PostgreSQL compares every record too. OpenSearch scales the scores over at most 1,000 records by words and 1,000 by vector, so the same
-  weights mix a little differently there: measure with `compare` on your own store.
+- **The table was measured with SQLite.** PostgreSQL compares every record too. OpenSearch scales the scores over at most 1,000 records by words and 1,000 by vector, so the same weights mix a little
+  differently there. With the 984 questions that proposed the weights and SapBERT, 0.3 was better than 0.55 in OpenSearch too: 0.700 and 0.674, a difference of 0.026 with an interval of 0.015 to 0.037. The vector
+  alone had 0.697.
 - **No person checked the pairs from caDSR.** Some name a wrong or a too general concept, which lowers every column alike.
 
 Your terminology, model and users can differ from all of this: measure with your own questions as described above.
