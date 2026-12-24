@@ -73,6 +73,28 @@ class Model(HashingEmbeddingProvider):
         return super().embed(texts)
 
 
+class Limited(Model):
+    """A model that reads ``longest`` characters of a text and says which texts it shortened; None: it cannot say."""
+
+    def __init__(self, longest: int | None, limit: str | None = None) -> None:
+        super().__init__()
+        self.longest: int | None = longest
+        self.longest_input = limit
+        self.embedded: list[str] = []
+        self.asked: list[str] = []
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        given = list(texts)
+        self.embedded += given
+        return super().embed(given)
+
+    @override
+    def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+        self.asked += texts
+        return None if self.longest is None else [len(text) > self.longest for text in texts]
+
+
 class Events(list[tuple[str, dict[str, object]]]):
     def __bool__(self) -> bool:
         return True

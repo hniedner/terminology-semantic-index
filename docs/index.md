@@ -108,6 +108,10 @@ with Path('colours.jsonl').open('rb') as lines:
 
 - **Paths** are keys joined by dots. One of them can be followed by `[]` for every entry of a list, or by `[key=text]` for the
   entries that have this text there. What is absent, null or blank gives no text; a value of another type is refused, also where a text is compared.
+  So a wrong path gives a kind without texts and no error. The manifest of a build has in `texts` how many texts it holds of each kind, and the index
+  reports `index_kinds_without_texts` with the names of the empty ones. A text that repeats one of an earlier kind is not counted again unless
+  the build keeps a copy of it.
+  Nothing joins two fields or fills a template. If a text needs that, make the records in Python, or prepare a file of records before.
 - **Optional keys:** `key_pattern` is a regular expression for the whole key. `[must_equal]` has the paths `source` and
   `release`, whose values must be those of the build.
 - **Pages over HTTPS** need `[pages]` with `address`, `size`, `total` and `records`, and to ask for the newest release `[release]`
@@ -232,6 +236,7 @@ with one file and confirm with another.
 - **`shared_words` and `other_words`** split the questions: do all their words occur in one text of an expected record? Questions that were
   made from the texts of a terminology favour the words.
 - **`window`** names the limit of a store such as OpenSearch. All rankings are then made from the records inside of it.
+- **`shortened`** repeats the number of the manifest: a model that cuts many texts starts with a disadvantage.
 - **`answers`** holds the rank of each question. A question has only the answers that your file names, so the numbers are too low if other
   records are right too.
 
@@ -298,6 +303,25 @@ provider's identity with every build and compares it:
   default that method calls `embed`. Override it for a model that needs another prefix or
   instruction for queries. A change of it is a change of `revision`, so it needs a new build and
   a new calibration.
+
+**Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
+found by meaning. The package neither cuts nor refuses such a text. A provider that can tell overrides two things:
+
+- **`shortened(texts)`** returns for each text whether the model takes only a part of it. A build asks with exactly the texts that it embeds.
+  The answers are booleans of Python or NumPy, and everything else is refused; call `.tolist()` on a tensor of another library. If you cannot tell for each of them, return `None` instead of a list.
+- **`longest_input`** names the limit in your words, such as `512 tokens`.
+
+```python
+class Encoder(EmbeddingProvider):
+    longest_input = '512 tokens'
+
+    def shortened(self, texts):
+        return [len(self.tokenizer.encode(text)) > 512 for text in texts]
+```
+
+The manifest then says for each embedded kind how many texts were shortened: `{"limit": "512 tokens", "kinds": {"name": 0, "definition": 41}}`. Many shortened names
+are a reason for another model; a few long definitions may not matter. `shortened` is `null` if the provider cannot tell, which does not mean 0. If a text was
+shortened, the index reports `index_texts_shortened` at the end of the build. Queries are not counted, although a model shortens a long one too.
 
 The index changes no vector. A model that needs vectors of the length 1 for `dot` has to give such vectors.
 
@@ -394,7 +418,7 @@ data:
 Other errors are not of this class: those of your provider and of your records arrive unchanged, a wrong value in your code, such
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
-`on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`,
+`on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
 `index_build_unfinished`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
 
 A damaged store is not repaired. Restore it from a copy, or build again from the source.
