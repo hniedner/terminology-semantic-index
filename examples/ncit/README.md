@@ -40,7 +40,7 @@ same figures. With the [default weights](https://hniedner.github.io/terminology-
 | Vector alone | 10 of 12 | 0.917 | 0.885 | 0.833 and 0.835 |
 
 The difference is one question: "kinase inhibition" finds its concept second and not first, because the vector alone puts it eighth. The
-floors were not changed.
+floors were not changed. So little is left above the second one that a further question that falls from the first place to the second fails the evaluation.
 
 Both NCIt sets are bound to commit `090663c3ae57bf35ffe4d0d468a2a88d03051a4d` of
 `cambridgeltl/SapBERT-from-PubMedBERT-fulltext`. That revision stands for the weights as they were

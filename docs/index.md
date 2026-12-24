@@ -272,8 +272,9 @@ The figures are not those of an evaluation, also with the same questions: questi
 `Ranking()` gives 0.3 to the words and 0.7 to the vector. Name both weights, `Ranking(lexical_weight=0.55, vector_weight=0.45)`, to
 use others: for example those with which your evaluation set was measured.
 
-The default was chosen in December 2026 by a rule that was written down before the numbers existed: 984 questions with two models proposed 0.3, and
-4,285 others, set aside until then, were ranked once and confirmed it. The table shows `mrr_at_10` for those 4,285. The
+The default was chosen in December 2026: 984 questions with two models proposed 0.3, and 4,285 others, set aside until then, were ranked once and
+confirmed it. The rule for the choice was changed once, after the first results on the 984, and was fixed before the others were ranked. The table shows
+`mrr_at_10` for those 4,285. The terms and definitions of NCI-GLOSS and the lay phrases were left out of the builds that they were asked on. The
 [whole measurement](https://github.com/hniedner/terminology-semantic-index/issues/85) has the intervals.
 
 | Questions about | Model | Words alone | 0.55 and 0.45 | **0.3 and 0.7** | Vector alone |
@@ -290,10 +291,10 @@ The default was chosen in December 2026 by a rule that was written down before t
 - **0.3 is better than 0.55 in every row.** The vector alone is better still in five of the eight, most of all where laypeople describe
   something in other words. So if your model was trained on the names of your terminology and your users ask in other words, try the mode `vector` or a lower
   weight of the words first.
-- **What was not measured:** every question is another wording of a name. None is a query that somebody typed, with a code, an abbreviation or a part of
-  a word, where a search by words is strong. The 0.3 for the words is the precaution for those. The only sign is small: of the twelve questions of the
-  [NCIt example](https://github.com/hniedner/terminology-semantic-index/tree/main/examples/ncit#the-measured-sets), "kinase inhibition" fell from the first
-  place to the second, and the others kept theirs.
+- **What was not measured:** every question is another wording of a name, or a definition. None is a query that somebody typed, with a code, an abbreviation or a part of
+  a word, where a search by words is strong. The 0.3 for the words is the precaution for those. There are only small signs of it: of the twelve questions of the
+  [NCIt example](https://github.com/hniedner/terminology-semantic-index/tree/main/examples/ncit#the-measured-sets), the words alone find all in the first five and the vector alone eleven, and
+  "kinase inhibition" fell from the first place to the second with the new weights.
 - **SapBERT was trained on synonyms of UMLS,** which contains the names of both terminologies, so it has an advantage here. The other model was not, and gives the same
   order of 0.55 and 0.3.
 - **No person checked the pairs from caDSR.** Some name a wrong or a too general concept, which lowers every column alike.
