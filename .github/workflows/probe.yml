@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        part: [1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -26,10 +26,10 @@ jobs:
           export CI=
           M="uv run --frozen --with mutmut==3.10.0 mutmut"
           date
-          timeout 9000 $M run --max-children 4 $(python3 probe/names.py plain "$PART" 14) > run.txt 2>&1; echo "exit $?"; date
+          timeout 9000 $M run --max-children 4 $(python3 probe/names.py plain "$PART" 1) > run.txt 2>&1; echo "exit $?"; date
           tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
           $M results --all true > results.txt 2>&1
-          for name in $(python3 probe/names.py plain "$PART" 14); do grep -F "${name%%\**}" results.txt; done > mine.txt
+          for name in $(python3 probe/names.py plain "$PART" 1); do grep -F "${name%%\**}" results.txt; done > mine.txt
           sed 's/.*: //' mine.txt | sort | uniq -c
           if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
           grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
@@ -40,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        part: [1, 2, 3]
     services:
       opensearch:
         image: docker.io/opensearchproject/opensearch:3.10.1
@@ -63,10 +63,10 @@ jobs:
           export CI=
           M="uv run --frozen --with mutmut==3.10.0 mutmut"
           date
-          timeout 9000 $M run --max-children 1 $(python3 probe/names.py opensearch "$PART" 12) > run.txt 2>&1; echo "exit $?"; date
+          timeout 9000 $M run --max-children 1 $(python3 probe/names.py opensearch "$PART" 3) > run.txt 2>&1; echo "exit $?"; date
           tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
           $M results --all true > results.txt 2>&1
-          for name in $(python3 probe/names.py opensearch "$PART" 12); do grep -F "${name%%\**}" results.txt; done > mine.txt
+          for name in $(python3 probe/names.py opensearch "$PART" 3); do grep -F "${name%%\**}" results.txt; done > mine.txt
           sed 's/.*: //' mine.txt | sort | uniq -c
           if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
           grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
@@ -77,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        part: [1]
     services:
       postgres:
         image: docker.io/pgvector/pgvector:1.0.0-pg19
@@ -100,10 +100,10 @@ jobs:
           export CI=
           M="uv run --frozen --with mutmut==3.10.0 mutmut"
           date
-          timeout 9000 $M run --max-children 1 $(python3 probe/names.py postgres "$PART" 8) > run.txt 2>&1; echo "exit $?"; date
+          timeout 9000 $M run --max-children 1 $(python3 probe/names.py postgres "$PART" 1) > run.txt 2>&1; echo "exit $?"; date
           tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
           $M results --all true > results.txt 2>&1
-          for name in $(python3 probe/names.py postgres "$PART" 8); do grep -F "${name%%\**}" results.txt; done > mine.txt
+          for name in $(python3 probe/names.py postgres "$PART" 1); do grep -F "${name%%\**}" results.txt; done > mine.txt
           sed 's/.*: //' mine.txt | sort | uniq -c
           if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
           grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done

@@ -39,6 +39,13 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # every branch, for origin/main below
+      # The command of `draft-release`, with the same Python of the runner and before uv is there: a tag cannot be moved,
+      # so nothing should run on it for the first time. It prints the notes and writes no file.
+      - name: The CHANGELOG has notes for the version in the source (a rehearsal)
+        if: github.ref_type != 'tag'
+        run: |
+          version="$(sed -n "s/^__version__ = '\(.*\)'$/\1/p" src/terminology_semantic_index/__init__.py)"
+          python3 scripts/changelog_notes.py "$version"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: false
@@ -55,12 +62,6 @@ jobs:
         run: |
           uv run --frozen --only-group release --python 3.14 python scripts/check_release.py release \
             | tee -a "$GITHUB_STEP_SUMMARY"
-      # What `draft-release` will put in the release, for the version in the source: a missing or empty CHANGELOG entry
-      # fails the rehearsal, before a tag is pushed. It prints the notes and writes no file.
-      - name: The CHANGELOG has notes for the version in the source (a rehearsal)
-        if: github.ref_type != 'tag'
-        run: |
-          uv run --no-project --python 3.14 python scripts/changelog_notes.py
 
   # The whole CI workflow on this commit, `gate` included. Its `dist` job builds and uploads the two files, and its
   # `dist-check` job checks that upload.
@@ -94,9 +95,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
       - name: Require this run's tested distribution
         env:
           ARTIFACT_ID: ${{ needs.ci.outputs.dist-artifact-id }}
@@ -105,13 +103,14 @@ jobs:
         with:
           artifact-ids: ${{ needs.ci.outputs.dist-artifact-id }}
           path: dist
-      # The repository's script runs in a step without the token, which only the next step, running `gh`, holds.
+      # The repository's script runs in a step without the token, which only the next step, running `gh`, holds. With the
+      # Python of the runner: no uv runs in this job, where it could change the checked files or the next step.
       - name: The release notes, from the CHANGELOG
         env:
           TAG: ${{ github.ref_name }}
         run: |
           version="${TAG#v}" # check-tag proved the tag is v plus the version in the source
-          uv run --no-project --python 3.14 python scripts/changelog_notes.py "$version" > "$RUNNER_TEMP/notes.md"
+          python3 scripts/changelog_notes.py "$version" > "$RUNNER_TEMP/notes.md"
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}

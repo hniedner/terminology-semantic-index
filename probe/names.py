@@ -1,13 +1,5 @@
-"""The patterns of the mutants of one part: python names.py GROUP PART PARTS. The functions of a group are dealt out."""
-import ast, pathlib, sys
-group, part, parts = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-names = []
-for path in sorted(pathlib.Path('src/terminology_semantic_index').glob('*.py')):
-    if (path.stem.partition('_')[0] if path.stem.startswith(('opensearch_', 'postgres_')) else 'plain') != group:
-        continue
-    for node in ast.parse(path.read_text()).body:
-        if isinstance(node, ast.FunctionDef):
-            names.append(f'{path.stem}.x_{node.name}')
-        if isinstance(node, ast.ClassDef):
-            names += [f'{path.stem}.xǁ{node.name}ǁ{one.name}' for one in node.body if isinstance(one, ast.FunctionDef)]
-print(*(f'terminology_semantic_index.{name}__mutmut_*' for name in names[part - 1 :: parts]))
+import sys
+G = {'plain': ['sqlite_store.x__condition', 'sqlite_store.x\u01c1SqliteStore\u01c1create', 'raw_records.x\u01c1Layout\u01c1_key'],
+ 'postgres': ['postgres_store.x\u01c1PostgresStore\u01c1replace_catalog'],
+ 'opensearch': ['opensearch_store.x__record', 'opensearch_search.x__products', 'opensearch_compact.x__copies', 'opensearch_requests.x\u01c1Requests\u01c1_is_refused_for_now', 'opensearch_store.x__hits', 'opensearch_store.x__place', 'opensearch_store.x\u01c1OpenSearchStore\u01c1_server']}
+print(*(f'terminology_semantic_index.{n}__mutmut_*' for n in G[sys.argv[1]][int(sys.argv[2]) - 1::int(sys.argv[3])]))

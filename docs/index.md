@@ -18,11 +18,10 @@ Search by words needs no other package. Search by meaning needs NumPy, which the
 ## Installation
 
 ```bash
-pip install 'terminology-semantic-index[index]'
+pip install 'terminology-semantic-index[index]==1.0.0rc1'
 ```
 
-Leave out `[index]` if you only search by words. Python 3.12 or later is needed. Until 1.0.0 is on PyPI, install from the repository:
-`pip install 'terminology-semantic-index[index] @ git+https://github.com/hniedner/terminology-semantic-index'`. A driver for PostgreSQL, an HTTP
+Leave out `[index]` if you only search by words. Python 3.12 or later is needed. This installs the candidate, until 1.0.0 is on PyPI. A driver for PostgreSQL, an HTTP
 client and the library that runs your model are yours to choose and to install.
 
 ## Example

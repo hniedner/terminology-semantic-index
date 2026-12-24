@@ -16,6 +16,7 @@ import numpy as np
 
 from memory_store import Database
 from memory_store import MemoryStore
+from terminology_semantic_index import __version__
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.evaluation_sets import read_set
@@ -32,6 +33,15 @@ if TYPE_CHECKING:
     import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_the_readme_links_to_the_files_of_its_own_version() -> None:
+    """It is the page on PyPI too, where a relative link leads nowhere and one to `main` changes with each commit."""
+    links = re.findall(r'\]\(([^)]+)\)', (ROOT / 'README.md').read_text(encoding='utf-8'))
+    files = [link for link in links if '/blob/' in link or '://' not in link]
+    start = f'https://github.com/hniedner/terminology-semantic-index/blob/v{__version__}/'
+    assert files and [link for link in files if not link.startswith(start)] == []
+    assert [link for link in files if not (ROOT / link.removeprefix(start).partition('#')[0]).is_file()] == []
 
 
 def test_readme_development_commands_use_the_locked_environment_and_project_scripts() -> None:
