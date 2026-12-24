@@ -77,7 +77,8 @@ So a store needs no transaction over several documents, and the lifecycle rules 
 5. **What is active after a production build has passed an evaluation too.** An activation refuses a sample while a production
    build is active, and a rollback from a production build does not go to a sample. The sample that was active before the first
    production build is no longer kept from then on; the next activation removes it. Pages that were begun on it can be finished.
-6. **Pages are stable.** The same query on the same build with the same ranking gives the same pages. A pin with the
+6. **Pages are stable.** In one installation, the same query on the same build with the same ranking gives the same pages.
+   With other versions, scores can differ [by rounding](adopting.md#what-stays-the-same-after-100). A pin with the
    build id keeps the following pages on that build, or raises.
 
 **Cost for each search:** two reads of the catalog's version, a few bytes. The parsed catalog is kept in

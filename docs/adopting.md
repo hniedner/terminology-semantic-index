@@ -210,8 +210,8 @@ same build in SQLite took between 1.6 and 3.2 minutes on three of them.
   compiled driver of psycopg, against 1.5 s with pg8000. The two ran on different machines, so a part of the difference can be theirs. 4 workers in place of 2 saved less than 0.1 s. One hybrid search in twenty
   took 3.4 s or more with either driver, because very many texts hold one of its words.
 - **PostgreSQL takes longer for several clients at once, and for very common words.** OncoSpec, an application, [measured](https://github.com/hniedner/oncospec/blob/b2c4156ea7c6a969b2efdc9a5cb9e648a7d290ae/docs/evidence/s1-tsi-speed-26.11e.json) the same release on 24 December 2026, with the search code of 1.0.0, PostgreSQL 18.7 and pgvector 1.0.0
-  in a virtual machine with 8 processors and 24 GB of memory, and every table in memory. The settings: `shared_buffers` 8 GB, 4 parallel workers for a query and no JIT. Every run made 12 searches 20 times each, without the
-  time of the model. 95 of 100 took at most:
+  in a virtual machine with 8 processors and 24 GB of memory, and every table in memory. The settings: `shared_buffers` 8 GB, `effective_cache_size` 16 GB, `work_mem` 64 MB, 4 parallel workers for a query and no JIT. Every run made 12 searches 20 times each, three of them with a filter that few records pass,
+  without the time of the model. 95 of 100 took at most:
 
     | | pg8000 | psycopg |
     | --- | --- | --- |
@@ -220,9 +220,10 @@ same build in SQLite took between 1.6 and 3.2 minutes on three of them.
     | By meaning, four clients at once | 2.25 s | 1.26 s |
     | Hybrid, four clients at once | 3.22 s | 2.04 s |
 
-    With one client, the hybrid searches above 1 s were those for the single letter "a", which 142,113 of the texts hold. Of each of the others, 95 of 100 took at most 0.67 s with pg8000. With the default settings of PostgreSQL, one client
+    With one client, the hybrid searches above 1 s were those for the single letter "a", which 142,113 of the texts hold ([their notes](https://github.com/hniedner/oncospec/blob/b2c4156ea7c6a969b2efdc9a5cb9e648a7d290ae/docs/DECISIONS.md)). Of each of the others, 95 of 100 took at most 0.67 s with pg8000. With the default settings of PostgreSQL, one client
     needed 0.78 s by meaning and 1.46 s in hybrid search with pg8000. So measure with your own queries and with as many clients
     as you expect.
+
 - **The model comes on top.** On such machines, without a graphics processor, SapBERT needed about 11 minutes for a twentieth of these texts, so nearly 4 hours for all.
 - **All three find the same records by meaning:** of the first ten in 800 searches, OpenSearch had 1 of 8,000 records that SQLite does not have, and PostgreSQL in 160 searches none of 1,600. By words PostgreSQL
   gives the same too. OpenSearch has 2.1 % other records by words and 4.7 % in hybrid search with the default weights, because only its best 1,000 candidates compete, the scores are scaled over them alone, and it weighs words a little differently.
