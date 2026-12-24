@@ -295,7 +295,8 @@ class PostgresStore:
 
     def _create_collection(self, run: Statements) -> None:
         _require_server(run)
-        # Until the end of the transaction. Whoever waits for it finds the collection there.
+        # Until the end of the transaction. Whoever waits for it finds the collection there. The key stays the same in
+        # 1.x: two versions with different keys would not wait for each other.
         _ = run.run('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', self._table('catalog'))
         if self._has_catalog(run):
             raise CatalogConflictError('The collection exists already')

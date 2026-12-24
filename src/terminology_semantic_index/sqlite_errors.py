@@ -42,9 +42,16 @@ def require_sqlite() -> None:
         )
 
 
-# What SQLite says when a table or an index that the store created is gone, or part of a full-text table.
-_LOST = ('no such table: ', 'no such index: ', 'vtable constructor failed: ', 'invalid fts5 file format')
-_UNDECODABLE = 'The store holds text that is not valid UTF-8'
+# What SQLite says without a code of its own when a table or an index that the store created is gone, or part of a
+# full-text table, or when the header names a format that no version of SQLite writes.
+_DAMAGED = (
+    'no such table: ',
+    'no such index: ',
+    'vtable constructor failed: ',
+    'invalid fts5 file format',
+    'unsupported file format',
+)
+UNDECODABLE = 'The store holds text that is not valid UTF-8'
 
 
 def _result_code(error: sqlite3.Error) -> int:
@@ -65,13 +72,13 @@ def _storage_failure(error: sqlite3.Error) -> str | None:
     if _result_code(error) in _STORAGE_ERROR_CODES:
         return message
     if message.startswith('Could not decode to UTF-8'):
-        return _UNDECODABLE
-    return message if message.startswith(_LOST) else None
+        return UNDECODABLE
+    return message if message.startswith(_DAMAGED) else None
 
 
 def _cause(error: sqlite3.Error, message: str) -> sqlite3.Error | None:
     """The original error, unless it quotes stored text, which would then be in every traceback."""
-    return None if message is _UNDECODABLE else error
+    return None if message is UNDECODABLE else error
 
 
 @contextmanager
