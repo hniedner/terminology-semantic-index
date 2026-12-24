@@ -1,7 +1,6 @@
 # Adopt this package
 
-This page lists what an application must supply, and what `nci-sip-mcp`, where this code comes from,
-must change to use it.
+This page lists what an application must supply, what stays the same after version 1.0.0, and what the package does not do.
 
 ## What the application supplies
 
@@ -23,7 +22,8 @@ must change to use it.
    the moment, it is a `StoreLockedError`, and the same call can succeed later. Its `location` names the file or schema. Its message can hold a path;
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md#search) gives measured
-   times. A search that runs cannot be cancelled, so a timeout does not stop its work.
+   times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
+   function `connect` can set `statement_timeout`, which ends the statement. For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
    `embed_query`, do the same for a query.
@@ -43,44 +43,171 @@ places:
 - **An implementation that is switched off**, chosen by a setting, which answers "not available" instead of failing to
   start.
 
-## Move `nci-sip-mcp` from its Git pin
+## What stays the same after 1.0.0
 
-The pinned commit is `6c7c5d9`. Almost every call changes, so the module of the application that uses this package is written
-anew; the rest of the application should not notice.
+Version numbers follow [semantic versioning](https://semver.org). From 1.0.0 on, only a new major version may break what is listed here.
 
-| At the pin | Now |
+**Modules that you can import,** all below `terminology_semantic_index`. Public are the names in the `__all__` of each, or only the ones that the table names, and `__version__` of the package itself:
+
+| Module | For |
 | --- | --- |
-| `LocalIndex(data_dir, on_event=...)` | `SemanticIndex(store, provider, on_event=...)` with `SqliteStore(path)` or `PostgresStore(connect, schema)` |
-| `records.Concept` | The application's own type. It makes a `SourceRecord` of a concept, and a concept of the payload of a `Record` |
-| Fixed kinds `name`, `synonym`, `definition` | The same three as `TextKind` values in a `Profile`; `name` is `single` and `exact` |
-| Status of a concept, `PageQuery.retired_status` | The attribute `status`, and a `Filter` over it |
-| `build(concepts, date, provider, ...)` | `build(records, [release], profile, kind=...)` |
-| `upsert_concepts` | `upsert_records(records, [release], profile)` |
-| `get_concept_snapshot` | `get_record_snapshot`, which gives a manifest and a record. Without an active build it raises `NoActiveIndexError`; a missing record is still None |
-| `search_page(PageQuery(...), provider)`, a tuple | `search_page(query, limit=..., mode=..., offset=..., condition=..., pin=...)`, a `Page` |
-| Mode and score `bm25`, `score_components` | `lexical`; a hit has `lexical` and `vector` |
-| `SearchHit.concept` | `Hit.record.payload` |
-| `terminology`, `release_version`, `concept_count` of a manifest | `releases`, `counts` |
-| `evaluation_sets.production_set` | The application or its operator supplies the evaluation set |
-| `IndexCursorError.details`: `cursorRelease`, `currentRelease` | `requested`, `served`, each from source to version |
-| Event `index_embedding_progress`: `concepts` | `records` |
+| `engine` | `SemanticIndex`, and `IndexReader`, the protocol of the read operations |
+| `results` | What the operations return: `Page`, `Hit`, `Record`, `RecordSnapshot`, `Readiness`, `Activation`, `BuildStatus` |
+| `catalog` | Only `Manifest`, `Embedding`, `Counts`, `Shortened` and `Pin` |
+| `ingest`, `profile`, `sources` | Records, releases, text kinds, source files |
+| `embeddings` | Only `EmbeddingProvider` and `HashingEmbeddingProvider` |
+| `fusion` | Only `Ranking` |
+| `evaluation_sets` | Evaluation sets and files of questions |
+| `comparison`, `exporting` | Only `difference` and `EmbeddedText` |
+| `sqlite_store`, `postgres_store`, `opensearch_store` | The stores |
+| `store` | Only `Store` and its optional ability `Compacting`, `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `Layout`, `Candidates`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
+| `errors` | All other errors. `IngestError` and `DuplicateKeyError` are in `ingest`; `OperatorFunctionError` appears only in the output of `tsi` |
 
-**What needs more than a new name**
+Everything else is internal and can change with each version, also without an underscore in its name.
 
-- **A new build:** stores of schema 6 and lower are refused, not converted. Build again from the source.
-- **Scores with a filter** change: the word scores are now scaled over the records that pass the filter. Scores without
-  a filter are the same except for the rounding of 32-bit numbers. Records with equal vectors are now equally good, where the original code could round them
-  apart, so they can change places.
-- **Words:** the package splits texts itself. Results change only for the rare texts that the
-  [design page](design.md#rules-for-every-store) names in rule 10.
-- **Errors:** each has a `code` and `details` that can go into a response. The server must map the new keys to those that it
-  has today. A query of more than 10,000 characters is refused.
-- **Next steps:** messages name no commands of the server.
-- **A model from a directory:** the provider of the server reports the path as `model` and a hash of the files as `revision`.
-  It should report the public name, and the original revision only after the check in step 2 above.
-- **Evaluation:** a set names the model, the profile and the ranking that it was measured with, in a
-  [new format](index.md#evaluation). The two NCIt sets of the server are in it in [`examples/ncit`](https://github.com/hniedner/terminology-semantic-index/tree/main/examples/ncit), for the source file there, with
-  the [default weights](index.md#default-weights) 0.3 and 0.7. The server uses 0.55 and 0.45 today: to keep its scores, name them in `Ranking` and in your copy of the set.
-  The floors hold for both.
-- **Samples:** `activate` refuses a sample while a production build is active, and a rollback never goes from a production build
-  to a sample. Keep samples in a collection of their own.
+**What a reader can rely on.** These are the [promises to the caller](design.md#promises-to-the-caller): a build is complete or invisible, one read uses one build, a result names its
+releases, and a failure is an error and never another result.
+
+**What the package never does in 1.x:** it needs no other package to be installed, except NumPy for vectors: search by meaning, evaluation, comparison and export. The driver for PostgreSQL is yours to choose. It reads no credential and opens no network
+connection of its own. It runs no code out of records, stores, evaluation sets or source files. Only a deployment file of `tsi` names functions to run, which are yours.
+
+- **Deprecation:** a public name that is to go is first marked in a minor version, with a `DeprecationWarning` that names the new way. It goes in the next major version
+  and not before.
+- **JSON:** what `to_dict` gives, the reports of `evaluate` and `compare`, and the output and events of `tsi` only get more fields, and `from_dict` ignores fields that it does not
+  know. A minor version can also add a value, such as a search mode, a state of a build or an event, so your code needs a case for one that it does not know.
+  `from_dict` of an older version refuses a value that it does not know, with the code `unreadable_answer`. **So upgrade the clients first, then the service that gives the answers.**
+- **Errors:** a cause keeps its `code`, the names in its `details` and its class. A class can get another parent, but keeps those that it has. Messages can change.
+- **`tsi`:** steps, arguments and [exit codes](command.md#output-and-exit-codes) keep their meaning. A new error code can appear in a class of exit codes; an existing one does not move.
+- **Files** with `format = 1`, which are source files, deployment files, evaluation sets and files of questions, are read by every later 1.x. A later version can allow more keys. An older
+  one refuses a file with a key that it does not know.
+- **Exports** keep their three files and what they mean. `manifest.json` only gets more fields.
+- **Stored collections:** a later 1.x reads what an earlier one wrote. It can write new builds in a newer format. An older version that meets a newer format refuses it with the code
+  `unsupported_format` and never misreads it. **So upgrade the readers first, then what builds.** A new major version can refuse the format of the one before it. Nothing is ever converted silently:
+  builds are made again from the source, so keep the source.
+- **Ranking:** a ranking that you use keeps its rules in all of 1.x. A better rule comes as another ranking with an [identity](design.md#identity-of-a-ranking) of its own, which you choose. So an upgrade
+  does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The one exception is the repair of a wrong result, which the notes of the version announce.
+- **Scores:** the same build and query give the same scores and pages in one installation. With another version of NumPy, or another minor version of the database, the similarities are equal within rounding, so records
+  that are that close can change places. If all similarities of a search are close together, the scaling to 0 to 1 enlarges the rounding, and scores and order can change more. A new major version of PostgreSQL or OpenSearch needs a new evaluation. Another version of Python can know more letters, so words in scripts that are
+  new in Unicode can be found differently.
+- **Your functions:** `connect`, `send`, `fetch`, `on_event` and the methods of your `EmbeddingProvider` are called with the same arguments in all of 1.x, and what they have to give back stays the
+  same. A method that is added to `EmbeddingProvider` has a default.
+- **Your own store:** you may implement `Store`. What a store must do is stated by the conformance suite, `tests/store_contract.py` in the repository at the tag of each version, which is
+  not part of the installed package. The interface grows only by optional abilities: a new field of a row has a default, and a new kind of search is a protocol of its own. Whoever writes a store supports it.
+- **Versions of others:** a minor version can drop a version of Python, PostgreSQL, pgvector or OpenSearch that its makers no longer support.
+
+### Codes of errors
+
+| Code | Class | Cause |
+| --- | --- | --- |
+| `invalid_query` | `IndexQueryError` | The search cannot be answered as it is asked |
+| `missing_capability` | `IndexCapabilityError` | No provider, no NumPy, or a database that is too old or lacks something that the store needs |
+| `no_active_build` | `NoActiveIndexError` | No build is active |
+| `other_release` | `IndexReleaseError` | The pinned release is not kept |
+| `build_replaced` | `IndexCursorError` | The pinned build is not kept |
+| `incompatible` | `IndexCompatibilityError` | Another model than that of the build, another profile for a sample that is to grow, or a provider whose answers do not fit |
+| `unreadable_answer` | `IndexCompatibilityError` | `from_dict` cannot read the document |
+| `unsupported_format` | `IndexCompatibilityError` | The collection has another format |
+| `unknown_similarity` | `IndexCompatibilityError` | The similarity of the provider is neither `cosine` nor `dot` |
+| `model_revision_mismatch` | `IndexModelRevisionError` | Another revision of the same model |
+| `invalid_build` | `IndexBuildError` | A record or a release that cannot be built |
+| `build_state` | `IndexStateError` | The build does not allow the step |
+| `build_gone` | `BuildGoneError` | The build was removed meanwhile |
+| `catalog_conflict` | `CatalogConflictError` | Others kept changing the collection meanwhile |
+| `evaluation_required` | `IndexEvaluationError` | The build is not admitted, or a sample would replace a production build |
+| `calibration_mismatch` | `IndexEvaluationError` | The evaluation set was measured for something else |
+| `too_few_questions`, `not_scored`, `reports_differ` | `IndexEvaluationError` | A comparison without enough questions, or two reports that do not fit together |
+| `invalid_evaluation_set` | `EvaluationSetError` | The file of a set or of questions is wrong. `tsi` says `invalid_configuration` instead |
+| `invalid_configuration` | `ConfigurationError` | A source file or deployment file is wrong or lacks something; in `tsi` also an evaluation set or a file of questions |
+| `invalid_record` | `IngestError` | A record of the source is refused as it is. Reading it again does not help |
+| `invalid_page` | `IngestError` | An answer of the source is not what the source file says |
+| `invalid_release` | `IngestError` | The release that was asked for is blank, or of another source |
+| `duplicate_key` | `DuplicateKeyError` | The release has two records with one key |
+| `incomplete_release` | `IngestError` | The pages do not add up to one release. Read it again |
+| `storage` | `IndexStorageError` | The store cannot be read or written |
+| `no_collection` | `IndexStorageError` | There is no collection at this place, such as before the first build |
+| `store_locked` | `StoreLockedError` | Another connection locks the store. The same call can succeed when the lock is gone |
+| `store_overloaded` | `IndexStorageError` | OpenSearch had too much to do, also after a pause |
+| `operator_function` | `OperatorFunctionError` | `tsi`: a function of yours failed |
+| `invalid_call` | | `tsi`: wrong arguments, or a folder for an export that cannot be written |
+| `interrupted` | | `tsi`: an interrupt from the keyboard |
+| `unexpected` | | `tsi`: a failure that the package does not know, or a result that could not be written |
+| `index_failure` | `SemanticIndexError` | The class of all others; not raised by the package itself |
+
+## What fits, and what does not
+
+Check this list before you choose the package or a store. "Later" says what lifting a limit would take.
+
+**What it is**
+
+| Limit of 1.0.0 | Reason | Later |
+| --- | --- | --- |
+| It is a library with a command. It has no HTTP service, no sign-in and no access control of its own | Who may ask belongs to your application, who may write to the rights in the database | |
+| The interface is synchronous. An asynchronous application calls it in a thread, such as with `asyncio.to_thread` | One interface for every store | A second interface |
+| A search that runs cannot be cancelled by a call. In SQLite nothing stops it. For PostgreSQL and OpenSearch your functions `connect` and `send` can set a time limit | | |
+| A build is made whole, from complete releases. No record of it can be added, changed or removed. Only a sample can grow, and it is written anew for that | One read must never see half of a change | |
+| One collection has one set of sources. Other sources need another collection | A build is one release of each source | |
+
+**Search**
+
+| Limit of 1.0.0 | Reason | Later |
+| --- | --- | --- |
+| No approximate vector search. Every vector that passes the filter is compared, so time and memory grow with the build. [Measured times](#size-and-time) are below | Results are exact and repeatable | Possible inside a store, as another ranking |
+| Similarity by `cosine` or `dot` only | Most text models use one of them | A new value that each store has to support |
+| One dense vector for each text; no sparse vectors and no several vectors for one text | The rows of a store have one place for a vector | An optional ability of a store and a new kind of ranking |
+| One rule to rank: words and vector, each with a weight that you choose, or one of them alone | A rule must be measured before it serves | Another rule after it won a [comparison](index.md#comparing-rankings) |
+| One way to split words, which does not split scripts without spaces, such as Chinese | All stores must find the same words | Another analyser with its own name in the identity |
+| A filter names values that a record must have one of, or must not have. It has no ranges | | A new condition that each store has to support |
+| An evaluation set is valid for one store and ranking. A new major version of PostgreSQL or OpenSearch needs a new one | Each gives other scores | |
+
+**Data**
+
+| Limit of 1.0.0 | Reason | Later |
+| --- | --- | --- |
+| A text comes from one path of the source. Joined fields or a template need records that you make in Python, or a file that was prepared before | The package invents no text | A template in the source file |
+| A text that is longer than the model takes is shortened by the provider | The package does not know the model. The manifest [counts such texts](index.md#embedding-provider) if the provider can tell | |
+| Key and source of a record have at most 2,048 bytes together. A longer one is refused | What all stores can index | |
+| A word of more than 255 characters is not found by words. The manifest counts them | As above | |
+| No text holds a NUL character or half of a surrogate pair. A record with one is refused | PostgreSQL cannot store them | |
+| A query has at most 10,000 characters, and its first 64 words are searched | Bounds the work of a search | |
+| Stores that `nci-sip-mcp` wrote before are refused. Build again from the source | | |
+
+**Stores**
+
+| Limit of 1.0.0 | Reason | Later |
+| --- | --- | --- |
+| SQLite: a local disk, no network file system | Its write-ahead log needs shared memory | |
+| PostgreSQL: the primary server, no replica | A replica can lag behind | |
+| OpenSearch: tested with the security plugin and two nodes, not on Amazon OpenSearch Service. Ties between two copies follow the rule of the query; this was not tested with copies that number their documents differently | | A test there |
+| OpenSearch: only the first 1,000 records of a search by words and by vector compete, and only the first 1,000 results can be read. [Measured](#size-and-time): searches by meaning lose nothing by it, the others 2 to 5 of 100 records | Bounds the work of a request | A larger window, as another ranking |
+| OpenSearch: one primary shard for each build | The weight of a word is counted for each shard | Counting over all shards inside the store |
+| OpenSearch: no instances with segment replication (OR1, OR2, OM2, OI2) | A copy can lag behind | Wait until every copy has caught up |
+| OpenSearch: no compatibility mode | The server then does not say that it is OpenSearch | |
+| OpenSearch: no Serverless | It has no refresh, and takes no ids of our own | Another store |
+| OpenSearch: inline scripts must be allowed | With the function of the plugin, scores on 3.10.1 moved a little after the server started; the cause is not known | That function, or approximate search |
+
+## Size and time
+
+Measured once on 23 December 2026 with a whole release of the NCI Thesaurus (26.11e): 213,992 records and 931,725 texts, each with a vector of 768 numbers; 879,553 of the texts are different. The
+application and the server ran on one Linux machine with 4 processors (Intel Xeon 6975P-C) and 16 GB of memory: first SQLite, then PostgreSQL 19 with pgvector 1.0, 4 GB of `shared_buffers` and its default of 2 parallel workers for a query, then OpenSearch 3.10.1 with a
+heap of 4 GB. The server and the files of one store were removed before the next one began; the page cache was not emptied apart from that. Times are the median of 20 different
+phrases, in brackets the middle half of them. They grow with the number of texts, and searches that run at the same time share the processors. Another machine can need twice as long: the
+same build in SQLite took between 1.6 and 3.2 minutes on three of them.
+
+| | SQLite | PostgreSQL | OpenSearch |
+| --- | --- | --- | --- |
+| Build, without the time of the model | 3 minutes | 8 minutes | 10 minutes, 3 of them to free space |
+| Size of one build | 3.9 GB | 4.5 GB | 3.1 GB |
+| Space on the disk at most during the build | 4.3 GB | 6.0 GB | 13 GB, on another machine 14 GB |
+| Search by words | 0.4 s (0.03 to 0.5) | 2.1 s (0.2 to 2.6) | 0.1 s (0.1 to 0.1) |
+| Search by meaning | 2.3 s (2.3 to 2.3) | 1.4 s (1.4 to 1.5) | 1.3 s (1.3 to 1.3) |
+| Hybrid search | 2.6 s (2.3 to 2.6) | 2.9 s (1.5 to 3.3) | 1.4 s (1.4 to 1.4) |
+| Hybrid search with a filter that keeps 55 % of the records | 2.0 s (1.9 to 2.1) | 1.8 s (1.1 to 2.0) | 0.9 s (0.9 to 0.9) |
+| Hybrid search with a filter that keeps 11 % | 0.5 s (0.5 to 0.6) | 0.8 s (0.6 to 0.8) | 0.3 s (0.2 to 0.3) |
+| Export of all vectors | 16 s | 2 minutes | 3 minutes |
+| Memory of the application at most, before and after a hybrid search | 59 and 148 MB | 63 and 207 MB | 59 and 68 MB |
+
+- **The model comes on top.** On such machines, without a graphics processor, SapBERT needed about 11 minutes for a twentieth of these texts, so nearly 4 hours for all.
+- **All three find the same records by meaning:** of the first ten in 800 searches, OpenSearch had 1 of 8,000 records that SQLite does not have, and PostgreSQL in 160 searches none of 1,600. By words PostgreSQL
+  gives the same too. OpenSearch has 2.1 % other records by words and 4.7 % in hybrid search with the default weights, because only its best 1,000 candidates compete, the scores are scaled over them alone, and it weighs words a little differently.
+
+The repository is in a personal account. If it moves, the name on PyPI stays, and nothing changes for you.

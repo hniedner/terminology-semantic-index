@@ -1,7 +1,6 @@
 # Design for 1.0.0
 
-This page fixes the design of version 1.0.0. The engine and the stores for SQLite and PostgreSQL exist; the issues of
-the milestone [Production grade](https://github.com/hniedner/terminology-semantic-index/milestone/1) track the rest.
+This page is the design of version 1.0.0.
 "Today" and "as today" mean the first engine, which `nci-sip-mcp` uses at its pinned commit and which this package no
 longer contains.
 
@@ -72,7 +71,7 @@ So a store needs no transaction over several documents, and the lifecycle rules 
 3. **One read uses one build, and a removed build raises.** Rows are deleted only after the catalog says
    `superseded` or `discarded`. A read takes its build from the catalog, reads the rows, and then checks the catalog again: if
    the build is no longer `complete`, the read raises instead of returning a part. This replaces the single
-   read transaction that SQLite has today. A search of the active build is safe from one activation, because the
+   read transaction of the first engine. A search of the active build is safe from one activation, because the
    predecessor stays.
 4. **Only one of two competing changes wins.** The other one is checked again or raises.
 5. **What is active after a production build has passed an evaluation too.** An activation refuses a sample while a production
@@ -196,7 +195,7 @@ The reason: OpenSearch's own hybrid search takes minimum and maximum
 so its scores depend on how many hits a request asks for. PostgreSQL has no hybrid search.
 Three implementations of the same rules would drift apart. The cost is that candidates travel to the
 application: all fields for an exact scan, as today with SQLite, and a fixed number for a remote store.
-Issue 42 measures search time and memory at NCIt size before and after the change.
+The times at the size of NCIt are on the page [Adopt this package](adopting.md#size-and-time).
 
 ### Rules for every store
 
@@ -224,10 +223,10 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    embedded has no similarity: it adds nothing to the vector part and does not compete in vector mode. Every
    record needs at least one embedded text.
 8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
-   these are all matching fields. Without a filter, today's scores do not change for ordinary text; rule 10 names the exceptions.
-   One more is rounding: any similarity can differ from the original in its last bits. Equal vectors now have equal similarities, so such records can
+   these are all matching fields. Without a filter and with the same weights, the scores of the original code do not change for ordinary text; rule 10 names the exceptions.
+   One more is rounding: any similarity can differ from the original by up to 0.000001, and a scaled score by more if all similarities of a search are close together. Equal vectors now have equal similarities, so such records can
    change places, and if all vectors found are equal, their scaled scores are all 1 and no longer 0 to 1. With a filter, lexical scores
-   and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
+   and possibly ranks differ from the original code, which scaled them over the whole build, although it scaled the vector scores after the filter.
 9. The number of candidates does not depend on the page. A page that ends beyond the window is refused. Each page names
    the window beside the total, so that a caller can stop in time.
 10. **Words are made by the engine, not by the database.** Databases disagree about single characters: the word index of
@@ -618,7 +617,7 @@ refused, so a store of that time has to be built again.
 
 A store with schema 6 or lower is not migrated. It is refused with its schema number and the advice to build
 again from the source, and it is never opened for writing. The recorded scores of the original code stay as
-expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter, for ordinary text (rules 8 and 10).
+expected values: the same records, built with schema 7, must give them to the last bit in a search without a filter and with the same weights, for ordinary text (rules 8 and 10).
 
 ## PostgreSQL format 1
 
@@ -644,6 +643,11 @@ create, because that can need more rights.
   for its own values (`plan_cache_mode`), until the end of its transaction.
 - **Rights:** a reader needs `USAGE` on the schema and `SELECT` on its tables, which `ALTER DEFAULT PRIVILEGES` can
   grant for the tables of later builds. Builds are made and removed by the role that owns the tables.
+- **Search path:** put pgvector into a schema of its own, in which only its owner can create objects, and set the search path of the connection to that
+  schema alone. The store needs nothing else there: its tables are named with their schema, and PostgreSQL always searches its own functions. A role other than the owner needs `USAGE`
+  on the schema of pgvector. The reason: the store calls functions by their name, and PostgreSQL prefers one whose types fit exactly, also over its own. So whoever may create
+  a function in a schema on the path could have it run with the rights of the one who searches or builds. In a database that comes from PostgreSQL 14 or older, `public` can
+  still be open to everybody.
 - **A read** is one transaction with one snapshot. It first locks the build against a removal, and nothing else.
 - **A write** first commits the state `writing`. Only the transaction with all its rows sets it back to `open`. So no
   handle finishes a build whose write stopped after that. If a write fails before, for example without a connection, the
@@ -697,7 +701,8 @@ Each index has an alias `<index>-write`. Every write goes through it and require
     request may be repeated soon after: a document has the same id each time and one that is there stays, and an index and the catalog
     say which call made them. A creation that arrives after the build was removed leaves an empty index that no catalog names.
 - **Rights** in the terms of OpenSearch's security plugin. Every check of the store passes with them in CI, on two nodes of 3.10.1. A trial on
-  2.19.0 and 3.10.1 showed that a step fails without any one of those on the indexes. No request holds a wildcard.
+  2.19.0 and 3.10.1 showed that a step fails without any one of those on the indexes. No request holds a wildcard. Rights on `ncit-*` also cover a collection
+  with the prefix `ncit-internal`, so give collections that need separate rights prefixes of which none begins with another one and `-`.
 
   | Role | On the cluster | On `<prefix>-*` |
   | --- | --- | --- |
@@ -722,9 +727,8 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   handle remembers it and does not finish the build, but another handle cannot know.
 - **Space.** OpenSearch keeps a second copy of each document, vectors included, to bring other copies of the shard up to date. When the catalog
   has a build as complete, the engine calls `compact`, which frees it: a commit, a wait until no copy of the shard needs the documents again, a merge to
-  one segment, and a refresh. For NCIt without replicas this takes 11.5 GB to 3.1 GB, and needs up to 13.3 GB meanwhile.
-    - The server renews its retention leases every 30 seconds, so a build takes up to about a minute longer, and at the size of NCIt up to another
-      minute for the merge. If the merge request gets no answer, or a copy does not show one segment after it, the engine watches for up to 10 minutes. The nodes that serve do this work.
+  one segment, and a refresh. For NCIt without replicas a build then takes 3.1 GB, where it took 11.5 GB before. Meanwhile it needs up to 14 GB.
+    - The server renews its retention leases every 30 seconds, and the merge takes its time: at the size of NCIt it all took between 1.3 and 3.4 minutes on three machines, part of it waiting. If the merge request gets no answer, or a copy does not show one segment after it, the engine watches for up to 10 minutes. The nodes that serve do this work.
     - The order matters. A merge that comes before the leases have moved leaves one segment that still has everything, and no later merge writes that segment again.
       A copy that has one segment already therefore stays as it is.
     - A copy whose node leaves in this time holds up the merge only by its lease. If the lease had not moved yet, it can stay for up to 12 hours: the wait
@@ -751,6 +755,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 - **Migration** of stores from earlier versions.
 - **Reuse of vectors** between builds.
 - **Text units longer than the model's input.** The provider decides how it shortens a text.
+- **The conformance suite as a public module,** so that others can write a store for any vector database and prove it. A candidate for a minor version.
 
 ## Decisions left to later pull requests
 

@@ -9,6 +9,7 @@ from 1.0. A break in commits typed ``fix:`` would release as a patch.
 removed public name, a removed or renamed parameter, a parameter that changes kind or loses its default, a new required
 parameter, a removed attribute. A leading underscore denotes a private name unless the module explicitly exports it.
 Additions are not breaks; a public name that refers to an object in a private module is compared by that object.
+Only the modules and names count that the table on the adoption page of the older commit lists.
 Griffe does not compare annotations, so changes to parameter, attribute, and return types can pass unseen. When BASE
 is empty or not a commit of the clone, the check compares ``HEAD~1``, as ``check_commits.py`` does. A break that no
 commit of ``BASE..HEAD`` declares fails: each break goes to stderr on its own line, then the fix, with exit status 1.
@@ -32,6 +33,8 @@ import sys
 import griffe
 
 PACKAGE = 'terminology_semantic_index'
+PAGE = 'docs/adopting.md'
+NAME = re.compile(r'`(\w+)`')
 ESCAPE = re.compile(r'\x1b\[[0-9;]*m')  # griffe colours its explanation
 CONTROL = re.compile(r'[\x00-\x1f\x7f]')  # no other control character reaches a CI log
 BANG = re.compile(r'^[a-z]+(\([^)]*\))?!: ')
@@ -50,8 +53,62 @@ def breaks(old: str, new: str) -> list[str]:
     found = [*griffe.find_breaking_changes(before, after)]
     for was, now in moved(before, after):
         found += compared(was, now)
-    lines = (CONTROL.sub('?', ESCAPE.sub('', b.explain())) for b in found)
+    listed = listed_modules(old)
+    public = public_paths(before, after, listed)
+    # Only the removal of a module is filed under the module itself.
+    modules = {f'{PACKAGE}.{name}' for name in listed or ()}
+    counting = (b for b in found if b.obj.path in modules or is_public(b.obj.path, public))
+    lines = (CONTROL.sub('?', ESCAPE.sub('', b.explain())) for b in counting)
     return list(dict.fromkeys(lines))
+
+
+def listed_modules(ref: str) -> dict[str, list[str]] | None:
+    """The modules that the adoption page of ``ref`` lists, each with the names of a row that says "Only", else none.
+    None without such a page: then every name counts. The older commit decides, so a break cannot take itself off the
+    list."""
+    page = git('show', f'{ref}:{PAGE}').stdout
+    table = page.partition('**Modules that you can import,**')[2].partition('Everything else is internal')[0]
+    rows = re.findall(r'^\| (`.*?) \| (.*?) \|$', table, re.MULTILINE)
+    listed = {
+        module: NAME.findall(what) if what.startswith('Only ') else []
+        for modules, what in rows
+        for module in NAME.findall(modules)
+    }
+    return listed or None
+
+
+def public_paths(before: _Loaded, after: _Loaded, listed: dict[str, list[str]] | None) -> set[str]:
+    """The paths below which a change can break a user. What a listed name stands for counts under its own path too,
+    in both commits, because Griffe files a break under either, and so does each member that a class inherits from an
+    internal one."""
+    if listed is None:
+        return {PACKAGE}
+    paths = {f'{PACKAGE}.__version__'}
+    for name, only in listed.items():
+        paths |= {f'{PACKAGE}.{name}.{member}' for member in only} or {f'{PACKAGE}.{name}'}
+        for path in offered(before, name, only):
+            paths |= standing_for(before, path) | standing_for(after, path)
+    return paths
+
+
+def offered(package: _Loaded, name: str, only: list[str]) -> list[str]:
+    """The paths of the public names of a module, or of those that the page names alone."""
+    members = package.modules[name].members.values() if name in package.modules else ()
+    return [one.path for one in members if one.is_public and one.name in (only or [one.name])]
+
+
+def standing_for(package: _Loaded, path: str) -> set[str]:
+    """The path of the object that ``path`` names in ``package``, and those of the members that a class inherits. What
+    the class defines itself is no longer that of its base."""
+    target = previous(package, path)
+    if target is None:
+        return set()
+    inherited = map(resolved, target.inherited_members.values()) if isinstance(target, griffe.Class) else ()
+    return {target.path, *(member.path for member in inherited if member is not None)}
+
+
+def is_public(path: str, public: set[str]) -> bool:
+    return any(path == known or path.startswith(f'{known}.') for known in public)
 
 
 type _Loaded = griffe.Object | griffe.Alias

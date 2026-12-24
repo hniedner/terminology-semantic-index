@@ -5,6 +5,7 @@ Scratch repositories model the public package version and use a synthetic module
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import os
 from pathlib import Path
 import re
@@ -37,9 +38,13 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.run(['git', *args], cwd=repo, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def commit(repo: Path, message: str, files: dict[str, str]) -> None:
+def commit(repo: Path, message: str, files: Mapping[str, str | None]) -> None:
+    """A file without contents is deleted."""
     for name, contents in files.items():
         path = repo / name
+        if contents is None:
+            path.unlink()
+            continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(contents, encoding='utf-8')
     git(repo, 'add', '-A')
@@ -246,3 +251,65 @@ def test_a_name_that_named_another_librarys_object_is_left_to_griffe(repo: Path)
     commit(repo, 'feat: export an external name', {MODULE: public})
     commit(repo, 'fix: x', MOVED)
     assert check_api.main(['HEAD', 'HEAD~1']) == 0
+
+
+PAGE = 'docs/adopting.md'
+
+
+def page(*rows: str) -> str:
+    """The adoption page with a table of the modules that a user may import."""
+    table = '\n'.join(['| Module | For |', '| --- | --- |', *rows])
+    return f'# Adopt\n\n**Modules that you can import,** all of them:\n\n{table}\n\nEverything else is internal.\n'
+
+
+ONLY_PUBLIC = page('| `public`, `other` | Anything `else` |')
+ONLY_EXAMPLE = page('| `public` | Only `Example` and `other` |')
+WITHOUT_TRANSFORM = MEMBERS.replace('def transform(value): ...\n', '')
+INNER = f'{PACKAGE}/inner.py'
+FROM_INNER = "from .inner import Example, transform\n\n__all__ = ['Example', 'transform']\n"
+BASE = 'class Base:\n    def other(self, x): ...\n'
+DERIVED = 'from .inner import Base\n\n\nclass Example(Base):\n    def read(self, key): ...\n'
+OVERRIDDEN = DERIVED + '    def other(self, x): ...\n'
+THROUGH = {MODULE: "from .extra import more\n\n__all__ = ['more']\n", EXTRA: 'def more(x): ...\n'}
+
+
+@pytest.mark.parametrize(
+    ('before', 'after', 'breaks'),
+    [
+        ({PAGE: ONLY_PUBLIC, EXTRA: 'def more(x): ...\n'}, {EXTRA: 'def more(): ...\n'}, False),
+        ({PAGE: ONLY_PUBLIC}, {MODULE: WITHOUT_TRANSFORM}, True),
+        ({PAGE: ONLY_EXAMPLE}, {MODULE: WITHOUT_TRANSFORM}, False),
+        ({PAGE: ONLY_EXAMPLE}, KEYWORD_ONLY, True),
+        ({PAGE: ONLY_PUBLIC}, {PAGE: page('| `other` | Anything |'), MODULE: WITHOUT_TRANSFORM}, True),
+        ({PAGE: ONLY_PUBLIC, **THROUGH}, {EXTRA: 'def more(): ...\n'}, True),
+        ({PAGE: ONLY_PUBLIC}, REMOVED, True),
+        ({PAGE: ONLY_EXAMPLE}, {MODULE: None}, True),
+        ({PAGE: ONLY_PUBLIC}, {MODULE: FROM_INNER, INNER: MEMBERS.replace('(value)', '(value, extra)')}, True),
+        ({PAGE: ONLY_EXAMPLE}, {MODULE: FROM_INNER, INNER: KEYWORD_ONLY[MODULE]}, True),
+        ({PAGE: ONLY_PUBLIC}, {MODULE: FROM_INNER, INNER: MEMBERS}, False),
+        ({PAGE: ONLY_EXAMPLE, MODULE: DERIVED, INNER: BASE}, {INNER: BASE.replace(', x', '')}, True),
+        ({PAGE: ONLY_EXAMPLE, MODULE: OVERRIDDEN, INNER: BASE}, {INNER: BASE.replace(', x', '')}, False),
+    ],
+    ids=[
+        'module that is not listed',
+        'listed module',
+        'name that is not listed',
+        'listed name',
+        'module that leaves the list with the break',
+        'object of an internal module under a listed name',
+        'version of the package',
+        'module of a listed name that is deleted',
+        'function that moves to an internal module and breaks',
+        'listed class that moves to an internal module and breaks',
+        'both moved unchanged',
+        'method that a listed class has from an internal one',
+        'method of an internal class that the listed one replaces',
+    ],
+)
+def test_only_what_the_adoption_page_lists_is_public(
+    repo: Path, before: Mapping[str, str | None], after: Mapping[str, str | None], breaks: bool
+) -> None:
+    commit(repo, 'chore: list the modules', before)
+    commit(repo, 'fix: x', after)
+
+    assert check_api.main(['HEAD', 'HEAD~1']) == int(breaks)

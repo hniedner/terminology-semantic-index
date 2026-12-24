@@ -27,6 +27,7 @@ from typing import Any
 from typing import cast
 from typing import override
 
+import numpy as np
 import pytest
 
 from index_subject import PROFILE
@@ -1367,3 +1368,22 @@ def test_an_index_is_created_and_served_under_any_directory_name(
     assert index.search_page('alpha').total == 4
     assert [path.name for path in tmp_path.iterdir()] == [name]
     assert (tmp_path / name / 'index.sqlite3').is_file()
+
+
+@pytest.mark.parametrize('dimensions', [3, 64, 768, 3072])
+@pytest.mark.parametrize('count', [1, 7, 600])
+def test_a_similarity_differs_from_that_of_the_original_code_by_rounding_only(
+    tmp_path: Path, dimensions: int, count: int
+) -> None:
+    # PRD-P4: the original code multiplied the matrix of all vectors with the query.
+    draw = np.random.default_rng(4)
+    matrix = draw.normal(size=(count, dimensions)).astype('<f4')
+    query = draw.normal(size=dimensions).astype('<f4')
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    rows = [record(f'K{number:03}', cell(vector=vector.tolist())) for number, vector in enumerate(matrix)]
+    built(store, rows, dimensions=dimensions)
+
+    found = [similarity for _, _, _, similarity in table(store, query=query.tolist())]
+
+    original = matrix @ (query / np.linalg.norm(query)) / np.linalg.norm(matrix, axis=1)
+    assert found == pytest.approx(original.tolist(), rel=0, abs=1e-6)
