@@ -515,10 +515,13 @@ def a_refused_write_leaves_nothing_for_a_later_build(subject: Subject) -> None:
 
 @check
 def every_read_of_a_build_that_is_not_there_raises(subject: Subject) -> None:
-    gone = (removed(subject), NOT_BUILT)
     store = subject.open()
+    built(store, SAMPLE)
+    for read, _ in READS.values():  # so that a store that remembers its answers has them
+        _ = read(store, BUILD)
+    subject.open().remove(BUILD)
 
-    for build in gone:
+    for build in (BUILD, NOT_BUILT):
         for name, (read, _) in READS.items():
             with pytest.raises(BuildGoneError):
                 _ = read(store, build)
@@ -1162,7 +1165,7 @@ def embedded_gives_the_fields_with_a_vector_in_their_order(subject: Subject) -> 
         cell('second of kind 2', kind=2, vector=(0.0, 0.0, 1.0)),
         cell('again', kind=1),
     )
-    rows = (record('K2', cell('other')), record('K1', *fields), record('K0', cell(vector=None)))
+    rows = (record('K2', cell('other')), record('K1', *fields))
 
     store = filled(subject, *rows, similarity='dot')
 

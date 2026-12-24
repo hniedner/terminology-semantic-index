@@ -302,6 +302,20 @@ class ReadsAGoneBuildAsEmpty(MemoryStore):
         return super()._rows(build_id) if build_id in self._db.builds else []
 
 
+@breaks('every_read_of_a_build_that_is_not_there_raises', raises=pytest.fail.Exception)
+class RemembersTheCandidatesOfAGoneBuild(MemoryStore):
+    @override
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._remembered: dict[str, Candidates] = {}
+
+    @override
+    def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        if build_id not in self._remembered:
+            self._remembered[build_id] = super().candidates(build_id, words, vector, condition)
+        return self._remembered[build_id]
+
+
 @breaks('remove_may_be_repeated_and_leaves_other_builds', raises=BuildGoneError)
 class RefusesASecondRemoval(MemoryStore):
     @override
