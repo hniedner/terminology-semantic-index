@@ -423,7 +423,7 @@ are a reason for another model; a few long definitions may not matter. `shortene
 shortened, the index reports `index_texts_shortened` at the end of the build. Queries are not counted, although a model shortens a long one too.
 
 The index changes no vector. A model that needs vectors of the length 1 for `dot` has to give such vectors. A vector whose length is
-neither 0 nor from 1e-15 to 1e+15 is refused, because the databases could not compare it correctly.
+neither 0 nor from 1e-15 to 1e+15 is refused, because the databases could not compare it correctly, and so is one of more than 65,536 numbers.
 
 A search with another name, model, similarity or revision than the build's is refused in every mode, and so is a
 query vector with another number of dimensions. A build that stores no revision is served, and the index reports

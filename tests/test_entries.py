@@ -102,6 +102,12 @@ class Apart(str):
         return 1
 
 
+@pytest.mark.parametrize('wrong', [None, 'C1', {'key': 'C1'}], ids=str)
+def test_what_is_no_record_is_refused(wrong: Any) -> None:
+    with pytest.raises(IndexBuildError, match='must be a SourceRecord'):
+        _ = prepare(wrong, PROFILE)
+
+
 def test_a_record_that_names_an_attribute_twice_is_refused() -> None:
     twice = {Apart('status'): ('live',), 'status': ('old',)}
     assert len(twice) == 2
@@ -218,6 +224,22 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
     'fields-of-three': (
         replace(record(), fields=cast('Any', (('name', 'alpha', 'x'),))),
         'needs pairs of a kind and a text as its fields',
+    ),
+    'fields-a-text-of-two-letters': (
+        replace(record(), fields=cast('Any', ('na',))),
+        'needs pairs of a kind and a text as its fields',
+    ),
+    'fields-a-set': (
+        replace(record(), fields=cast('Any', ({'name', 'alpha'},))),
+        'needs pairs of a kind and a text as its fields',
+    ),
+    'attributes-nothing': (
+        replace(record(), attributes=cast('Any', None)),
+        'needs a mapping of names to tuples of texts as its attributes',
+    ),
+    'attributes-a-list': (
+        replace(record(), attributes=cast('Any', ['status'])),
+        'needs a mapping of names to tuples of texts as its attributes',
     ),
     'fields-nothing': (
         replace(record(), fields=cast('Any', None)),

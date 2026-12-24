@@ -30,10 +30,14 @@ type _Line = tuple[list[str], str, list[tuple[int, str]], dict[str, list[str]]]
 
 
 def stored_entries(store: Store, manifest: Manifest) -> Generator[Entry]:
-    """The records of a build as they were prepared for it."""
+    """The records of a build as they were prepared for it, or an error at the end if some are lost."""
+    records = fields = 0
     with closing(store.scan(manifest.build_id)) as rows:
         for row in rows:
+            records, fields = records + 1, fields + len(row.fields)
             yield _entry(store, manifest, row)
+    if manifest.counts is not None and (records, fields) != (manifest.counts.records, manifest.counts.fields):
+        raise IndexStorageError(f'Build {manifest.build_id} has lost records or texts', location=store.location)
 
 
 def _entry(store: Store, manifest: Manifest, row: RecordRow) -> Entry:

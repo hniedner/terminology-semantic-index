@@ -9,6 +9,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+from typing import Any
 from urllib.parse import parse_qs
 from urllib.parse import urlsplit
 
@@ -766,6 +767,17 @@ def test_a_page_response_without_total_and_records_is_refused(content: bytes, na
     assert (named or 'JSON') in str(refusal.value)
     assert str(refusal.value.details.get('path', '')).startswith(named or '')
     assert SENTINEL not in str(refusal.value)
+
+
+@pytest.mark.parametrize('content', [None, '[]', 7, [b'[]']], ids=str)
+def test_what_the_function_that_fetches_returns_must_be_bytes(content: Any) -> None:
+    for ask in (
+        lambda: source_of().latest_release(lambda _address: content),
+        lambda: source_of().read_pages(RELEASE, lambda _address: content).__enter__(),
+    ):
+        with pytest.raises(IngestError, match='bytes') as refusal:
+            _ = ask()
+        assert refusal.value.code == 'invalid_page'
 
 
 class OfflineError(ValueError):

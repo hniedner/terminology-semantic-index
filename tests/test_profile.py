@@ -47,11 +47,19 @@ REFUSED: dict[str, tuple[Callable[[], object], str]] = {
     'attribute-dot': (lambda: one(attributes=('a.b',)), '^The name of an attribute has 1 to 64 ASCII'),
     'attribute-not-ascii': (lambda: one(attributes=('é',)), '^The name of an attribute has 1 to 64 ASCII'),
     'attribute-line-end': (lambda: one(attributes=('status\n',)), '^The name of an attribute has 1 to 64 ASCII'),
+    'kind-name-a-number': (lambda: TextKind(name=cast('Any', 5)), '^A kind of text needs a name'),
+    'kinds-of-texts': (lambda: one(cast('Any', ('name',))), '^The kinds of a profile must be a tuple of TextKind'),
+    'policy-a-text': (lambda: one(policies={'ncit': 'p'}), '^The policies of a profile must be a mapping of sources'),
+    'policies-a-list': (lambda: one(policies=['ncit']), '^The policies of a profile must be a mapping of sources'),
+    'attribute-a-number': (lambda: one(attributes=(5,)), '^The name of an attribute has 1 to 64 ASCII'),
     'attributes-as-a-set': (
         lambda: one(attributes={'a', 'b'}),
         '^The attributes of a profile must be a tuple of names$',
     ),
-    'kinds-as-a-set': (lambda: one(cast('Any', frozenset({NAME}))), '^The kinds of a profile must be a tuple'),
+    'kinds-as-a-set': (
+        lambda: one(cast('Any', frozenset({NAME}))),
+        '^The kinds of a profile must be a tuple of TextKind',
+    ),
     'attributes-as-one-text': (lambda: one(attributes='abc'), '^The attributes of a profile must be a tuple of names$'),
     'source-with-nul': (lambda: one(policies={'a\0b': TextPolicy(name='p')}), '^A source needs a name without a NUL'),
     'source-with-half-a-character': (

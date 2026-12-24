@@ -102,9 +102,9 @@ class Statements:
 
 
 def _require_sequence(row: object) -> None:
-    """Refuse the rows of a driver that is set to mappings, whose items would be the names of the columns."""
-    if isinstance(row, Mapping):
-        raise IndexStorageError('The connection gives rows as mappings, and the store needs them as sequences')
+    """Refuse the rows of a driver that is set to mappings, or to the first value of each row alone."""
+    if row is not None and (isinstance(row, Mapping | str | bytes) or not hasattr(row, '__getitem__')):
+        raise IndexStorageError('The connection must give rows as sequences, and not as mappings or single values')
 
 
 def is_unknown_name(error: IndexStorageError) -> bool:
@@ -189,9 +189,13 @@ class _StorageErrors(AbstractContextManager[None]):
         raise kind(f'{self._what}: {type(error).__name__}{reason}') from None
 
 
-def _require_utf8(connection: Connection) -> None:
-    """psycopg says how it sends text. Another encoding would fail only at the first query that it cannot hold."""
-    if getattr(getattr(connection, 'info', None), 'encoding', 'utf-8') != 'utf-8':
+def _require_utf8(run: Statements) -> None:
+    """Refuse a connection whose text cannot hold every character, which would fail only at the first query with one.
+
+    With ``SHOW``, because the first query of a transaction takes its snapshot, and a read locks its tables before that.
+    A database of another encoding is refused as what it is when the collection is created.
+    """
+    if run.row('SHOW client_encoding') != ('UTF8',) and run.row('SHOW server_encoding') == ('UTF8',):
         raise IndexStorageError('The connection must send text as UTF8, so set its client_encoding to that')
 
 
@@ -208,10 +212,10 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
         with connecting:
             if getattr(connection, 'autocommit', False):
                 raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
-            _require_utf8(connection)
             # A connection of a pool can be in the middle of a transaction, which has an old snapshot.
             _ = connection.rollback()
             statements = Statements(connection.cursor(), names)
             _ = statements.run(mode)  # with which some connections of a pool connect
+            _require_utf8(statements)
         yield statements
         _ = connection.commit()

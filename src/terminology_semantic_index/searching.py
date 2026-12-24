@@ -135,7 +135,7 @@ def _own_values(name: str, values: object) -> tuple[str, ...]:
         raise IndexQueryError(f'The values of the attribute {shown(name)} must be a tuple of texts')
     for text in texts:
         _require_storable(text)
-    return texts
+    return tuple(dict.fromkeys(texts))  # each value once, because a store compares it with every record
 
 
 def find_page(

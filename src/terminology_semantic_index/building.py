@@ -13,6 +13,7 @@ from itertools import chain
 from itertools import compress
 from itertools import islice
 from typing import TYPE_CHECKING
+from typing import cast
 
 from .catalog import Counts
 from .catalog import Embedding
@@ -234,12 +235,20 @@ def _tell_empty(collection: Collection, finished: Manifest) -> None:
 def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:
     """Which of the texts the model shortened, if the provider can say it."""
     answers = provider.shortened(texts)
-    answers = None if answers is None else list(answers)
+    answers = None if answers is None else _own_answers(texts, answers)
     _require_identity(provider)  # again, because a provider may load its tokenizer only for this question
     if answers is None:
         return None
     _require_one_for_each(texts, answers)
     return [bool(answer) for answer in answers]
+
+
+def _own_answers(texts: Sequence[str], answers: object) -> list[bool]:
+    try:
+        found = iter(cast('Iterable[bool]', answers))
+    except TypeError:
+        raise IndexCompatibilityError('Embedding provider gave no list that says whether texts are shortened') from None
+    return list(islice(found, len(texts) + 1))  # it could have no end
 
 
 def _require_one_for_each(texts: Sequence[str], answers: Sequence[object]) -> None:
@@ -282,7 +291,7 @@ def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[bytes]:
     except TypeError as error:  # a provider can break its type
         raise IndexCompatibilityError('Embedding provider returned no vectors') from error
     # Packed one after the other, because a library can fill one array again for each text.
-    vectors = list(map(vector_bytes, found))
+    vectors = list(map(vector_bytes, islice(found, len(texts) + 1)))  # it could have no end
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
     _require_one_width(set(map(len, vectors)))

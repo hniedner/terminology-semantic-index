@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Collection
 from collections.abc import Mapping
 from dataclasses import Field
 from dataclasses import asdict
@@ -15,6 +16,9 @@ from typing import cast
 from .errors import IndexCompatibilityError
 
 EACH = '*'
+
+# How many parts an answer can have, and how many times as many as it has objects and lists of its own.
+_MOST_PARTS, _MOST_TIMES = 1_000_000, 1_000
 
 
 def read_json(document: str) -> object:
@@ -67,9 +71,31 @@ def _known_part(value: dict[str, object], known: Mapping[str, object]) -> dict[s
     return {key: _without_news(part, inner[key]) for key, part in value.items() if key in inner}
 
 
+def _require_no_more_than_it_holds(value: object) -> None:
+    """Refuse containers that hold each other several times, because written out they can be many times as long."""
+    sizes = dict[int, int]()
+
+    def size(one: object) -> int:
+        parts = _parts(one)
+        if parts is not None and id(one) not in sizes:
+            sizes[id(one)] = 0  # one that holds itself is refused by JSON
+            sizes[id(one)] = 1 + sum(map(size, parts))
+        return sizes.get(id(one), 1)
+
+    if size(value) > _MOST_PARTS + _MOST_TIMES * len(sizes):
+        raise ValueError
+
+
+def _parts(value: object) -> Collection[object] | None:
+    if isinstance(value, dict):
+        return cast('dict[object, object]', value).values()
+    return cast('Collection[object]', value) if isinstance(value, list | tuple) else None
+
+
 def read_answer[Kind](name: str, read: Callable[[object], Kind], known: Mapping[str, object], value: object) -> Kind:
     """What another process sent, without its news, or an error that does not repeat its text."""
     try:
+        _require_no_more_than_it_holds(value)
         # Through JSON, because a value can hold what JSON has not, such as NaN, which Python also reads.
         document = cast('object', json.loads(json.dumps(value, allow_nan=False)))
         return read(_without_news(document, known))

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import re
+from typing import cast
 
 from .decoding import read_flag
 from .decoding import read_list
@@ -23,6 +24,7 @@ __all__ = ['Profile', 'TextKind', 'TextPolicy', 'read_profile']
 ATTRIBUTE = re.compile(r'[A-Za-z0-9_-]{1,64}')
 # A store keeps the position of a kind in one signed byte.
 _MOST_KINDS = 127
+_KINDS = 'The kinds of a profile must be a tuple of TextKind, because their order counts'
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -72,17 +74,18 @@ class Profile:
 
     def __post_init__(self) -> None:
         _require_ordered(self.attributes, 'The attributes of a profile must be a tuple of names')
-        _require_ordered(self.kinds, 'The kinds of a profile must be a tuple, because their order counts')
+        _require_ordered(self.kinds, _KINDS)
         # Copies in the types that a stored profile has, so that an equal one is equal.
         object.__setattr__(self, 'kinds', tuple(self.kinds))
-        object.__setattr__(self, 'policies', dict(self.policies))
+        object.__setattr__(self, 'policies', _own_policies(self.policies))
         object.__setattr__(self, 'attributes', tuple(self.attributes))
+        _require_only_kinds(self.kinds)
         _require_kinds(self.kinds)
         if not self.policies:
             raise ValueError('A profile needs a text policy for each source')
         for source in self.policies:
             _require_name(source, 'source')
-        if not all(map(ATTRIBUTE.fullmatch, self.attributes)):
+        if not all(map(_is_attribute, self.attributes)):
             raise ValueError('The name of an attribute has 1 to 64 ASCII letters, digits, "-" and "_"')
         _require_different(self.attributes, 'attribute')
 
@@ -93,6 +96,17 @@ class Profile:
         return hashlib.sha256(document.encode()).hexdigest()
 
 
+def _own_policies(given: object) -> dict[str, TextPolicy]:
+    policies = dict(cast('Mapping[str, object]', given)) if isinstance(given, Mapping) else {'': None}
+    if not all(isinstance(policy, TextPolicy) for policy in policies.values()):
+        raise ValueError('The policies of a profile must be a mapping of sources to a TextPolicy')
+    return cast('dict[str, TextPolicy]', policies)
+
+
+def _is_attribute(name: object) -> bool:
+    return isinstance(name, str) and ATTRIBUTE.fullmatch(name) is not None
+
+
 def _require_ordered(given: object, message: str) -> None:
     """A text is a sequence of its characters, as far as the type goes. A set has another order in each process."""
     if isinstance(given, str | set | frozenset):
@@ -100,8 +114,13 @@ def _require_ordered(given: object, message: str) -> None:
 
 
 def _require_name(name: str, what: str) -> None:
-    if not name.strip() or not is_storable(name):
+    if not isinstance(cast('object', name), str) or not name.strip() or not is_storable(name):
         raise ValueError(f'A {what} needs a name without a NUL character or a lone surrogate')
+
+
+def _require_only_kinds(kinds: Sequence[object]) -> None:
+    if not all(isinstance(kind, TextKind) for kind in kinds):
+        raise ValueError(_KINDS)
 
 
 def _require_kinds(kinds: Sequence[TextKind]) -> None:

@@ -7,6 +7,7 @@ import json
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 
 import pytest
 
@@ -196,3 +197,27 @@ def test_the_largest_number_is_still_a_score() -> None:
     sent: Any = small_index().search_page('alpha').hits[0].to_dict()
 
     assert Hit.from_dict(sent | {'score': sys.float_info.max}).score == sys.float_info.max
+
+
+def test_lists_that_hold_each_other_twice_are_refused_before_they_are_written_out() -> None:
+    """Thirty of them would be a text of gigabytes. JSON never gives such a value, but code can."""
+    twice: list[object] = []
+    for _ in range(30):
+        twice = [twice, twice]
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = Page.from_dict({'hits': twice})
+
+    assert refused.value.code == 'unreadable_answer'
+
+
+def test_hits_can_share_one_object_and_a_list_that_holds_itself_is_refused() -> None:
+    sent = small_index().search_page('alpha').to_dict()
+    (hit, *_) = cast('list[object]', sent['hits'])
+    many = Page.from_dict(sent | {'hits': [hit] * 5_000})
+    assert len(many.hits) == 5_000
+
+    itself: list[object] = []
+    itself.append(itself)
+    with pytest.raises(IndexCompatibilityError):
+        _ = Page.from_dict(sent | {'hits': itself})

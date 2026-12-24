@@ -117,7 +117,7 @@ class _Places:
 def _columns(run: Statements, rows: Part, **types: str) -> tuple[object, ...]:
     """Each column of a query as an array. All have the same order, because one pass over the rows makes them."""
     numpy = load_numpy()
-    sent = ', '.join(f"string_agg({_SENT[kind]}({name}), '')" for name, kind in types.items())
+    sent = ', '.join(f"string_agg({_SENT[kind]}({name}), '') AS {name}" for name, kind in types.items())
     values = run.row(f'SELECT {sent} FROM ({rows.text}) x', *rows.values) or ()  # noqa: S608
     return tuple(
         numpy.frombuffer(cast('bytes', value or b''), dtype=f'>{kind}')
