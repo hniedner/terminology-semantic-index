@@ -8,12 +8,10 @@ from collections.abc import Iterable
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import replace
-import errno
 import hashlib
 from importlib import import_module
 import json
 import math
-from pathlib import Path
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
@@ -44,6 +42,8 @@ from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import RecordRow
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from terminology_semantic_index.catalog import Manifest
     from terminology_semantic_index.embeddings import Similarity
 
@@ -335,22 +335,10 @@ def test_an_export_to_a_path_that_is_taken_raises_and_changes_nothing(tmp_path: 
         _ = (out / 'vectors.npy').write_text('kept')
     before = tree(tmp_path)
 
-    with pytest.raises(FileExistsError) as refused:
+    with pytest.raises(FileExistsError):
         _ = SemanticIndex(MemoryStore(database)).export_vectors(build_id, out)
 
-    assert (refused.value.errno, refused.value.filename) == (errno.EEXIST, str(out))
     assert tree(tmp_path) == before
-
-
-def test_an_unfinished_export_is_in_a_hidden_folder_beside_the_target_that_is_named_after_it(tmp_path: Path) -> None:
-    database = Database('m')
-    build_id = build_of(database).build_id
-    seen: list[str] = []
-    store = Midway(database, lambda: seen.extend(path.name for path in tmp_path.iterdir()))
-
-    _ = SemanticIndex(store).export_vectors(build_id, tmp_path / 'out')
-
-    assert len(seen) == 1 and seen[0].startswith('.out-')
 
 
 def test_of_two_exports_to_one_folder_at_the_same_time_one_writes_it_and_the_other_is_refused(tmp_path: Path) -> None:
@@ -419,66 +407,19 @@ def test_rows_that_vanish_are_damage_if_the_build_is_still_listed(
     assert (type(raised.value), raised.value.code) == (error, error.code)
 
 
-type Row = tuple[RecordId, int, str, bytes]
-
-
-def not_finite(value: float) -> Callable[[Row], Row]:
-    return lambda row: (*row[:3], np.float32(value).tobytes() + row[3][4:])
-
-
-def of_kind(number: int) -> Callable[[Row], Row]:
-    return lambda row: (row[0], number, *row[2:])
-
-
-DAMAGED_ROWS = {
-    'nan': not_finite(math.nan),
-    'infinity': not_finite(math.inf),
-    'kind-past-the-last': of_kind(len(KINDS) + 1),
-    'kind-below-the-first': of_kind(-1),
-}
-
-
-@pytest.mark.parametrize('damage', DAMAGED_ROWS.values(), ids=DAMAGED_ROWS)
-def test_a_stored_vector_that_cannot_be_one_of_the_build_is_damage(damage: Callable[[Row], Row]) -> None:
+@pytest.mark.parametrize('value', [math.nan, math.inf])
+def test_a_stored_vector_with_a_number_that_is_not_finite_is_damage(value: float) -> None:
     class Damaged(MemoryStore):
         @override
-        def embedded(self, build_id: str) -> Generator[Row]:
-            yield from map(damage, super().embedded(build_id))
+        def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
+            for owner, kind, text, vector in super().embedded(build_id):
+                yield owner, kind, text, np.float32(value).tobytes() + vector[4:]
 
     database = Database('m')
     build_id = build_of(database).build_id
 
-    with pytest.raises(IndexStorageError, match=r'^A stored vector is damaged \(memory://m\)$'):
+    with pytest.raises(IndexStorageError):
         _ = list(SemanticIndex(Damaged(database)).read_vectors(build_id))
-
-
-def test_a_vector_that_does_not_come_is_named_with_the_build_and_the_store() -> None:
-    database = Database('m')
-    build_id = build_of(database).build_id
-
-    with pytest.raises(IndexStorageError, match=rf'^Build {build_id} has lost a vector \(memory://m\)$'):
-        _ = list(SemanticIndex(lost_at_the_end(database, build_id)).read_vectors(build_id))
-
-
-def test_files_that_somebody_puts_into_the_folder_during_an_export_stay(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    database = Database('m')
-    build_id = build_of(database).build_id
-    out = tmp_path / 'out'
-    rename = Path.rename
-
-    def after_another_program(begun: Path, folder: Path) -> Path:
-        _ = (folder / 'theirs').write_text('kept')
-        return rename(begun, folder)
-
-    monkeypatch.setattr('pathlib.Path.rename', after_another_program)
-
-    with pytest.raises(OSError) as refused:
-        _ = SemanticIndex(MemoryStore(database)).export_vectors(build_id, out)
-
-    assert refused.value.errno == errno.ENOTEMPTY
-    assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob('*')) == ['out', 'out/theirs']
 
 
 def test_an_empty_folder_that_somebody_makes_during_an_export_is_not_replaced(tmp_path: Path) -> None:

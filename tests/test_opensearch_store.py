@@ -51,6 +51,9 @@ from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.store import BuildGoneError
 
+# A search tells an application nothing by a warning.
+pytestmark = pytest.mark.filterwarnings('error::RuntimeWarning')
+
 type Sent = Callable[[bytes | None], Answer]
 
 COMPLETE = Counts(records=2, fields=3, vectors=2)
@@ -488,7 +491,8 @@ def test_a_search_with_a_partial_answer_raises(made: Server, store: OpenSearchSt
     built(store, SAMPLE)
     spoiled = spoiling(made, how)
 
-    with pytest.raises(IndexStorageError):
+    said = {'timed_out': 'stopped a search before its end', 'failed_shard': 'a copy of the shard failed'}
+    with pytest.raises(IndexStorageError, match=rf'tsi-test-.*{said[how]}$'):
         _ = READS[name][0](store, BUILD)
 
     assert spoiled

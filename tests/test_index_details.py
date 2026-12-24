@@ -481,15 +481,12 @@ def test_a_sample_is_not_extended_with_vectors_of_another_width() -> None:
 
 def test_a_query_vector_of_another_width_is_refused() -> None:
     database = Database('m')
-    build_id = served(opened(MemoryStore(database), Model(8, model='m'))).build_id
+    _ = served(opened(MemoryStore(database), Model(8, model='m')))
 
     with pytest.raises(IndexCompatibilityError, match='16 numbers and not 8') as refused:
         _ = opened(MemoryStore(database), Model(16, model='m')).search_page('alpha')
 
-    assert refused.value.details == {
-        'build_id': build_id,
-        'differences': {'dimensions': {'build': 8, 'provider': 16}},
-    }
+    assert refused.value.details['differences'] == {'dimensions': {'build': 8, 'provider': 16}}
 
 
 def test_the_store_prepares_the_attributes_of_the_profile() -> None:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextlib import suppress
@@ -338,6 +339,26 @@ def test_a_lost_race_is_a_conflict_in_a_database_with_strict_isolation(made: Ser
             _ = late.result(timeout=30)
 
 
+def test_a_collection_that_another_process_creates_at_the_same_moment_is_a_conflict(made: Server) -> None:
+    schema = made.schema()
+    first, late = PostgresStore(made.connect, schema), PostgresStore(lambda: connect(made.address), schema)
+    with ThreadPoolExecutor(1) as pool:
+        started: list[Future[str]] = []
+
+        def begin_another(number: int, query: str) -> None:
+            if query.startswith('INSERT'):  # the tables are made, but not committed yet
+                made.before = None
+                started.append(pool.submit(late.replace_catalog, 'late', None))
+                until_blocked(made, number)
+
+        made.before = begin_another
+        version = first.replace_catalog('first', None)
+
+        with pytest.raises(CatalogConflictError, match='exists already'):
+            _ = started[0].result(timeout=30)
+    assert first.read_catalog() == (version, 'first')
+
+
 def until_blocked(made: Server, number: int) -> None:
     """Returns when another session waits for a lock of this server process."""
     waiting = 'SELECT count(*) FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))'
@@ -420,6 +441,9 @@ def test_a_version_below_the_lowest_is_refused(made: Server, monkeypatch: pytest
         _ = PostgresStore(made.connect, made.schema()).replace_catalog('first', None)
 
     assert str(refused.value) == f'The index needs {what} 99.9 or later; this server has {major}.{minor}'
+    # The lowest version itself is good.
+    monkeypatch.setattr(postgres_store, minimum, (int(major), int(minor)))
+    assert PostgresStore(made.connect, made.schema()).replace_catalog('first', None)
 
 
 def test_a_schema_that_an_administrator_made_is_used(made: Server, store: PostgresStore) -> None:
@@ -497,8 +521,9 @@ def test_a_catalog_of_another_format_is_refused_by_number(made: Server, store: P
     _ = sql(made, 'UPDATE {schema}.catalog SET format = 999')
 
     for read in (store.catalog_version, store.read_catalog):
-        with pytest.raises(IndexCompatibilityError, match=r'\b999\b'):
+        with pytest.raises(IndexCompatibilityError, match=r'\b999\b') as refused:
             _ = read()
+        assert refused.value.code == 'unsupported_format'
 
 
 def test_a_catalog_without_its_row_is_damage_and_not_a_missing_collection(made: Server, store: PostgresStore) -> None:
@@ -722,6 +747,31 @@ def test_candidates_of_a_damaged_build_raise(
         _ = store.counts(BUILD)
 
 
+def test_a_build_that_loses_its_row_during_a_write_is_named(made: Server, store: PostgresStore) -> None:
+    collection(store).create(BUILD, layout())
+
+    def lose(_: int, query: str) -> None:
+        if 'written = written' in query:
+            made.before = None
+            _ = sql(made, 'DELETE FROM {schema}.builds')
+
+    made.before = lose
+    with pytest.raises(IndexStorageError, match=f'has lost what it knew about build {BUILD}'):
+        store.write(BUILD, SAMPLE)
+
+
+@pytest.mark.parametrize('number', range(3))
+def test_a_word_in_a_field_that_has_no_vector_beside_it_is_damage(
+    made: Server, store: PostgresStore, number: int
+) -> None:
+    """The number of vectors of the record is still right, so only the place of the word shows it."""
+    built(store, [record(f'K{one}', cell('beta'), cell('alpha', kind=1)) for one in range(3)])
+    _ = sql(made, 'UPDATE {schema}.fields_{build} SET position = 7 WHERE record = %s AND position = 1', number)
+
+    with pytest.raises(IndexStorageError, match=r'^The tables of the build do not match each other$'):
+        _ = store.candidates(BUILD, ['alpha'], pack(ALIGNED), ALL)
+
+
 LOST_QUIETLY = {
     'words': "UPDATE {schema}.fields_{build} SET words = NULL WHERE text = 'alpha gamma'",
     'one-word': "UPDATE {schema}.fields_{build} SET words = ts_delete(words, 'gamma')",
@@ -772,9 +822,9 @@ def test_a_build_without_its_entry_is_damage_and_not_a_missing_build(made: Serve
     _ = sql(made, 'DELETE FROM {schema}.builds')
 
     for name in ('counts', 'words', 'candidates'):
-        with pytest.raises(IndexStorageError, match='has lost what it knew'):
+        with pytest.raises(IndexStorageError, match=f'has lost what it knew about build {BUILD}'):
             _ = BUILD_READS[name](store)
-    with pytest.raises(IndexStorageError, match='has lost what it knew'):
+    with pytest.raises(IndexStorageError, match=f'has lost what it knew about build {BUILD}'):
         store.write(BUILD, SAMPLE)
 
 

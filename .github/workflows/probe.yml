@@ -8,21 +8,36 @@ jobs:
   suite:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgres: pgvector:1.0.0-pg19
+            opensearch: '3.10.1'
+          - postgres: pgvector:0.8.0-pg15
+            opensearch: '2.19.0'
+    services:
+      postgres:
+        image: docker.io/pgvector/${{ matrix.postgres }}
+        env: { POSTGRES_USER: tsi, POSTGRES_PASSWORD: only-for-the-tests }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s --health-retries 30
+      opensearch:
+        image: docker.io/opensearchproject/opensearch:${{ matrix.opensearch }}
+        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms2g -Xmx2g }
+        ports: ['9200:9200']
+        options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
+    env:
+      TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
+      TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
+        with:
+          persist-credentials: false
       - run: |
-          pip install -q uv; export CI=
-          uv run --frozen --with pytest-xdist pytest -q -n 4 --tb=short tests 2>&1 | grep -v SKIPPED | tail -40 | cut -c1-300
-          uv run --frozen pre-commit run --all-files 2>&1 | grep -vE 'Passed|Skipped|probe' | head -40 || true
-  kill:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    strategy: { fail-fast: false, matrix: { part: [0, 1, 2, 3, 4, 5, 6, 7] } }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - run: |
-          pip install -q uv; uv sync --frozen -q; export CI= TMPDIR=$PWD/tmp; mkdir tmp
-          T=$(ls tests/test_*.py | grep -vE 'opensearch|postgres|neutrality|release_config|package')
-          python3 probe/recheck.py . probe/part${{ matrix.part }}.out . 4 $T
+          pip install -q uv; uv sync --frozen -q; export TMPDIR=$PWD/tmp; mkdir tmp
+          uv run --frozen --with pytest-xdist pytest -q -n 4 --tb=short tests/test_opensearch_store.py tests/test_postgres_store.py tests/test_opensearch_requests.py 2>&1 | grep -v SKIPPED | tail -30 | cut -c1-300
+          export CI=
+          echo "OPENSEARCH"; timeout 600 python3 probe/recheck.py . probe/survivors.out '_is_refused_for_now__mutmut_24' 1 tests/test_opensearch_requests.py
+          echo "POSTGRES"; timeout 900 python3 probe/recheck.py . probe/survivors.out '_create_collection__mutmut_(2|10|11|12)$|_write__mutmut_38|x__entry__mutmut_8' 1 tests/test_postgres_store.py
+          for i in 1 2 3 4 5 6 7 8 9 10; do uv run --frozen pytest -q tests/test_postgres_store.py -k 'same_moment or loses_its_row' 2>&1 | tail -1; done

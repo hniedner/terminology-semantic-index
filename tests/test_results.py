@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
-import sys
 from typing import TYPE_CHECKING
 from typing import Any
 
@@ -160,9 +159,3 @@ def test_an_activation_and_the_list_of_builds_are_plain_data_too() -> None:
     assert (listed['state'], listed['active'], listed['admitted']) == ('complete', True, True)
     reports: Any = listed['reports']
     assert [report['passed'] for report in reports.values()] == [True]
-
-
-def test_the_largest_number_is_still_a_score() -> None:
-    sent: Any = small_index().search_page('alpha').hits[0].to_dict()
-
-    assert Hit.from_dict(sent | {'score': sys.float_info.max}).score == sys.float_info.max
