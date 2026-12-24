@@ -36,7 +36,7 @@ class Asked(Prepared):
 
 address = os.environ['TSI_TEST_OPENSEARCH']
 store = OpenSearchStore(lambda method, path, body: opensearch_client.send(address, method, path, body), 'measured')
-index = SemanticIndex(store, Asked(), ranking=Ranking(0.55, 0.45))
+index = SemanticIndex(store, Asked(), ranking=Ranking(lexical_weight=0.55, vector_weight=0.45))
 source = load_source(example.SOURCE)
 with source.read_pages(RELEASE, lambda address: page(folder, address, '')) as records:
     build = index.build(records, [RELEASE], profile_of([source]), kind='sample').build_id
