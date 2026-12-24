@@ -1,6 +1,6 @@
 """Step 3: build and search in one store.
 
-python measure/store.py FOLDER VECTORS STORE check|build|time|rank|memory|evaluate|export|segments|rest|merge [MODE] [QUERIES]
+python measure/store.py FOLDER VECTORS STORE check|build|time|rank|memory|evaluate|export|segments|rest|merge|refresh [MODE] [QUERIES]
 
 STORE is sqlite, postgres or opensearch. Each step is a process of its own.
 """
@@ -136,7 +136,7 @@ elif step == 'export':
     took = time.perf_counter() - start
     say(step='export', store=name, seconds=round(took), peak_mb=peak(), peak_mb_before=before,
         bytes={one.name: one.stat().st_size for one in target.iterdir()})
-elif step in {'segments', 'rest', 'merge'}:
+elif step in {'segments', 'rest', 'merge', 'refresh'}:
     # What takes the space in OpenSearch: the files of all segments by their kind, before and after a merge into one.
     import opensearch_client
 
@@ -148,6 +148,8 @@ elif step in {'segments', 'rest', 'merge'}:
     if step == 'merge':
         said = ask('POST', '/measured*/_forcemerge?max_num_segments=1&wait_for_completion=false')
         say(step='asked', answer=said)
+    if step == 'refresh':
+        say(step='refreshed', answer=ask('POST', '/measured*/_refresh'))
     if step in {'merge', 'rest'}:
         # Until nothing has been merged for a minute.
         quiet = 0
