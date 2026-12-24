@@ -338,7 +338,8 @@ second = index.search_page(
   `IndexCompatibilityError` with the code `unreadable_answer`. An activation and a build status have only `to_dict`.
 - **Limits:** a query has at most 10,000 characters, and its first 64 words are searched. The time grows with the store and
   with how common the words are. With 214,000 records and 932,000 texts, a hybrid search takes 1.4 to 2.9 seconds, depending on the store ([size and time](adopting.md#size-and-time)). In SQLite on a laptop, a search with
-  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, and for the other stores only a time limit in your function does ([error handling](adopting.md)), so a service should
+  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` does, and in OpenSearch a
+  time limit in `send` ends only the wait ([what the application supplies](adopting.md#what-the-application-supplies)), so a service should
   set a lower limit on the length of a query.
 
 An index without a provider can do everything that computes no vector: search by words, list, check, activate, roll back and
