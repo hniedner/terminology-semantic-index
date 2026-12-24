@@ -276,7 +276,8 @@ use others: for example those with which your evaluation set was measured.
 The default was chosen in December 2026: 984 questions with two models proposed 0.3, and 4,285 others, set aside until then, were ranked once and
 confirmed it. The rule for the choice was changed once, after the first results on the 984, and was fixed before the others were ranked. The table shows
 `mrr_at_10` for those 4,285. The terms and definitions of NCI-GLOSS and the lay phrases were left out of the builds that they were asked on. The
-[whole measurement](https://github.com/hniedner/terminology-semantic-index/issues/85) has the intervals.
+[whole measurement](https://github.com/hniedner/terminology-semantic-index/issues/85) has the intervals, and says how to make the
+questions again: the scripts, the public source files and the digests to compare. The texts out of caDSR are not published here.
 
 | Questions about | Model | Words alone | 0.55 and 0.45 | **0.3 and 0.7** | Vector alone |
 | --- | --- | --- | --- | --- | --- |
