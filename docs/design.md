@@ -543,8 +543,8 @@ kind = "sqlite"
 path = "/var/lib/ncit/index.sqlite3"
 
 [ranking]
-lexical_weight = 0.55
-vector_weight = 0.45
+lexical_weight = 0.3
+vector_weight = 0.7
 ```
 
 - **Only what a step needs is imported.** `list`, `activate`, `rollback` and `discard` never import the module of the

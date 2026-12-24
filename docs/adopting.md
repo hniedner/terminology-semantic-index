@@ -79,7 +79,7 @@ anew; the rest of the application should not notice.
 - **A model from a directory:** the provider of the server reports the path as `model` and a hash of the files as `revision`.
   It should report the public name, and the original revision only after the check in step 2 above.
 - **Evaluation:** a set names the model, the profile and the ranking that it was measured with, in a
-  [new format](index.md#evaluation). The two NCIt sets of the server are in it in [`examples/ncit`](https://github.com/hniedner/terminology-semantic-index/tree/main/examples/ncit), for the source file there; their floors stay valid on SQLite
-  for the same model and the same texts, because the scores are the same.
+  [new format](index.md#evaluation). The two NCIt sets of the server are in it in [`examples/ncit`](https://github.com/hniedner/terminology-semantic-index/tree/main/examples/ncit), for the source file there, with
+  the [default weights](index.md#default-weights) 0.3 and 0.7. The server uses 0.55 and 0.45 today: name them in `Ranking` to keep its scores.
 - **Samples:** `activate` refuses a sample while a production build is active, and a rollback never goes from a production build
   to a sample. Keep samples in a collection of their own.
