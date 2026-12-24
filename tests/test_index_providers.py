@@ -366,6 +366,16 @@ def test_a_build_counts_by_kind_the_embedded_texts_that_the_model_shortened(
     assert events.named('index_texts_shortened') == [{'build_id': manifest.build_id, 'limit': limit, 'kinds': kinds}]
 
 
+@pytest.mark.parametrize('answer', [7, True, itertools.repeat(True)], ids=['number', 'one-truth', 'without-end'])
+def test_an_answer_about_shortened_texts_that_is_no_list_is_refused(answer: Any) -> None:
+    index = opened(MemoryStore(Database('m')), Answered(None, lambda _: answer))
+
+    with pytest.raises(IndexCompatibilityError, match='whether'):
+        _ = built(index)
+
+    assert index.list_builds() == ()
+
+
 ANEW: dict[str, tuple[Callable[[SemanticIndex, str], catalog.Manifest], int]] = {
     'rebuild': (lambda index, build: index.rebuild(build), 3),
     # The new record has a long name; the four records that are kept are embedded again and counted too.
@@ -638,6 +648,10 @@ QUERY_ANSWERS: dict[str, Callable[[], Any]] = {
     'a-view-of-bytes': lambda: memoryview(bytes(128)),
     'a-dictionary': lambda: dict.fromkeys(range(128), 1.0),
     'a-set': lambda: set(map(float, range(128))),
+    'a-view-that-python-cannot-read': lambda: memoryview(np.ones(128, dtype='>f4')),
+    'an-array-with-a-masked-number': lambda: np.ma.masked_equal(np.arange(128.0), 3),
+    'numbers-without-end': lambda: itertools.repeat(1.0),
+    'too-many-numbers': lambda: [1.0] * 65_537,
     'a-list-of-spans-of-time': lambda: [np.timedelta64(1, 'ns')] * 128,
 }
 
@@ -671,6 +685,8 @@ BUILD_ANSWERS: dict[str, Callable[[int], Any]] = {
     'lists-of-complex-numbers': lambda count: [list(np.ones(4, dtype=np.complex64))] * count,
     'bytes-for-each-vector': lambda count: [b'alpha'] * count,
     'a-bytearray-for-each-vector': lambda count: [bytearray(b'alpha')] * count,
+    'vectors-without-end': lambda _: itertools.repeat([1.0, 0.0]),
+    'a-vector-without-end': lambda count: [itertools.repeat(1.0)] * count,
     'a-dictionary-for-each-vector': lambda count: [{0: 0.5, 1: 0.5}] * count,
     'a-set-for-each-vector': lambda count: [{0.5, 1.0}] * count,
 }

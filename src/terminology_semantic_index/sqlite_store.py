@@ -18,6 +18,7 @@ from typing import cast
 from uuid import uuid4
 
 from .catalog import Counts
+from .embeddings import SIMILARITIES
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
@@ -467,6 +468,8 @@ class SqliteStore:
             similarity, dimensions = cast(
                 'tuple[str, int]', _row(conn, 'SELECT similarity, dimensions FROM builds WHERE id = ?', (build,))
             )
+            if similarity not in SIMILARITIES:
+                raise IndexStorageError('The stored similarity of the vectors is unknown')
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
             passes, values = _condition(build, condition)
@@ -523,8 +526,10 @@ def _is_empty(conn: sqlite3.Connection) -> bool:
 
 def _delete(lease: Path) -> None:
     """A lease that nobody holds. One that stays, because its directory cannot be written, says nothing else."""
-    with suppress(OSError):
-        lease.unlink()
+    # SQLite leaves the second file if the process was killed while it held the lock.
+    for file in (lease, lease.with_name(f'{lease.name}-journal')):
+        with suppress(OSError):
+            file.unlink()
 
 
 def _new_version() -> str:

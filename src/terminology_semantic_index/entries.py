@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from collections.abc import Mapping
 import json
 from typing import TYPE_CHECKING
 from typing import NamedTuple
@@ -9,6 +11,7 @@ from typing import cast
 
 from .errors import IndexBuildError
 from .errors import shown
+from .ingest import SourceRecord
 from .ingest import has_text_keys
 from .store import LONGEST_ID
 from .store import FieldRow
@@ -21,16 +24,15 @@ from .words import own_texts
 from .words import plain
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
     from collections.abc import Iterator
-    from collections.abc import Mapping
     from collections.abc import Sequence
 
-    from .ingest import SourceRecord
     from .profile import Profile
     from .profile import TextKind
 
 __all__ = ['Entry', 'embedded_kinds', 'embedded_texts', 'prepare', 'store_row']
+
+_PAIR = 2
 
 
 class Entry(NamedTuple):
@@ -54,15 +56,23 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
     NUL or a lone surrogate in a key, a text or the value of an attribute; a key that is too long together with its
     source; and a payload that is not JSON. The error names the record.
     """
+    if not isinstance(cast('object', record), SourceRecord):
+        raise IndexBuildError('A record must be a SourceRecord')
     record_id = _record_id(record, profile)
     if record_id.source not in profile.policies:
         raise _refused(record, 'names a source that the build does not have')
     _require_short(record, record_id)
+    return Entry(record_id, _payload(record), _texts(record, profile), _attributes(record, profile))
+
+
+def _attributes(record: SourceRecord, profile: Profile) -> dict[str, tuple[str, ...]]:
+    if not isinstance(cast('object', record.attributes), Mapping):
+        raise _refused(record, 'needs a mapping of names to tuples of texts as its attributes')
     values = [_values(record, profile, name) for name in record.attributes]
     attributes = dict(values)
     if len(attributes) != len(values):  # a class of texts can hold two apart that have the same content
         raise _refused(record, 'names an attribute twice')
-    return Entry(record_id, _payload(record), _texts(record, profile), attributes)
+    return attributes
 
 
 def _payload(record: SourceRecord) -> str:
@@ -136,10 +146,12 @@ def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
 
 
 def _pairs(record: SourceRecord) -> list[tuple[str, str]]:
-    try:
-        return [(name, text) for name, text in record.fields]
-    except (TypeError, ValueError):
-        raise _refused(record, 'needs pairs of a kind and a text as its fields') from None
+    given = cast('object', record.fields)
+    pairs = list(given) if isinstance(given, Iterable) else [None]
+    # A text of two letters and a set of two texts could be taken apart too.
+    if not all(isinstance(pair, tuple | list) and len(cast('Sequence[object]', pair)) == _PAIR for pair in pairs):
+        raise _refused(record, 'needs pairs of a kind and a text as its fields')
+    return cast('list[tuple[str, str]]', pairs)
 
 
 def _require_number(record: SourceRecord, kind: TextKind, texts: int) -> None:

@@ -56,6 +56,7 @@ from .exporting import embedded_texts_of
 from .exporting import write_vectors
 from .fusion import MODES
 from .fusion import Ranking
+from .ingest import SourceRelease
 from .ingest import utc_now
 from .results import Activation
 from .results import BuildStatus
@@ -92,7 +93,6 @@ if TYPE_CHECKING:
     from .exporting import EmbeddedText
     from .fusion import Mode
     from .ingest import SourceRecord
-    from .ingest import SourceRelease
     from .profile import Profile
     from .store import Store
 
@@ -587,8 +587,14 @@ def _require_pin(pin: object) -> None:
         raise IndexQueryError('The build id of a pin must be a text')
 
 
+def _require_a_release(release: object) -> None:
+    if not isinstance(release, SourceRelease):
+        raise IndexBuildError('A release must be a SourceRelease')
+
+
 def require_release(release: SourceRelease) -> None:
     """Refuse a release that no build can have."""
+    _require_a_release(release)
     _require_texts(release)
     if not release.source.strip() or not release.version.strip():
         raise IndexBuildError('A release needs a source and a version')

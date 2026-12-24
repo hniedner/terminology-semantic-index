@@ -19,6 +19,7 @@ from .decoding import read_list
 from .decoding import read_number
 from .decoding import read_optional
 from .decoding import read_text
+from .embeddings import SIMILARITIES
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
@@ -520,7 +521,10 @@ class OpenSearchStore:
             dimensions = part(mappings, '_meta', 'dimensions')
             if dimensions != part(mappings, 'properties', 'vector', 'dimension'):  # which the server keeps
                 raise IndexStorageError(f'Build {build_id} is damaged: it states another width of its vectors')
-            self._layouts[build_id] = cast('int', dimensions), cast('str', part(mappings, '_meta', 'similarity'))
+            similarity = part(mappings, '_meta', 'similarity')
+            if similarity not in SIMILARITIES:
+                raise IndexStorageError(f'Build {build_id} is damaged: it states an unknown similarity')
+            self._layouts[build_id] = cast('int', dimensions), cast('str', similarity)
         return self._layouts[build_id]
 
     def _search(self, name: str, body: Json) -> Json:

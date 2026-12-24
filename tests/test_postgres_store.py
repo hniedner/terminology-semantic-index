@@ -5,6 +5,7 @@ Needs a server, see ``postgres_subject``. Damage is made with SQL, as another pr
 
 from __future__ import annotations
 
+from collections import namedtuple
 from collections.abc import Callable
 from collections.abc import Iterator
 from concurrent.futures import Future
@@ -692,19 +693,26 @@ def test_remove_in_a_missing_collection_is_no_error(store: PostgresStore) -> Non
     assert store.read_catalog() is None
 
 
+def test_vectors_are_compared_also_if_the_server_sends_binary_data_in_another_form(made: Server) -> None:
+    usual = new_collection(made)
+    other = PostgresStore(lambda: connect(made.address, bytea_output='escape'), made.schemas[0])
+
+    assert table(other, ['alpha']) == table(usual, ['alpha'])
+
+
 # A removal while a read runs.
 
 
 @pytest.mark.parametrize('name', READS)
 def test_a_removal_waits_for_a_read_that_began(made: Server, store: PostgresStore, name: str) -> None:
-    """The read holds its tables from its second statement on. The removal starts before its last one."""
+    """The read holds its tables before its first query. The removal starts before its last one."""
     built(store, SAMPLE)
     complete = BUILD_READS[name](store)
     with ThreadPoolExecutor(1) as pool:
         removals: list[Any] = []
 
         def remove(number: int, query: str) -> None:
-            if 'LOCK' not in query and 'SET' not in query:
+            if not query.startswith(('LOCK', 'SET', 'SHOW')):  # which take no snapshot
                 made.before = None
                 removals.append(pool.submit(store.remove, BUILD))
                 until_blocked(made, number)
@@ -1424,10 +1432,23 @@ READING_ROWS: dict[str, Operation] = {
 }
 
 
+def as_scalar(_columns: list[str], row: Any) -> Any:
+    """As ``scalar_row`` of psycopg."""
+    return row[0]
+
+
+def as_named_tuple(columns: list[str], row: Any) -> Any:
+    """As ``namedtuple_row`` of psycopg, which refuses two columns of one name."""
+    return namedtuple('Row', [re.sub(r'\W', 'f', name) for name in columns])._make(row)  # pyright: ignore[reportUntypedNamedTuple]
+
+
+@pytest.mark.parametrize('shape', [as_mapping, as_scalar], ids=['mapping', 'scalar'])
 @pytest.mark.parametrize('operation', READING_ROWS)
-def test_rows_as_mappings_are_refused_as_what_they_are(made: Server, operation: str) -> None:
+def test_rows_that_are_no_sequences_are_refused_as_what_they_are(
+    made: Server, operation: str, shape: Callable[[list[str], Any], Any]
+) -> None:
     collection(new_collection(made)).create(OTHER_BUILD, layout())
-    handle = with_rows(made, as_mapping)
+    handle = with_rows(made, shape)
 
     with pytest.raises(IndexStorageError) as failed:
         _ = READING_ROWS[operation](handle)
@@ -1453,13 +1474,17 @@ class OwnRow:
         return iter(self._values)
 
 
-@pytest.mark.parametrize('shape', [tuple, OwnRow], ids=['tuple', 'own-class'])
+@pytest.mark.parametrize(
+    'shape',
+    [lambda _, row: tuple(row), lambda _, row: OwnRow(row), as_named_tuple],
+    ids=['tuple', 'own-class', 'named-tuple'],
+)
 @pytest.mark.parametrize('name', ['read_catalog', *BUILD_READS])
 def test_rows_that_are_no_mappings_are_read_as_rows_as_lists_are(
-    made: Server, name: str, shape: Callable[[Any], Any]
+    made: Server, name: str, shape: Callable[[list[str], Any], Any]
 ) -> None:
     plain = new_collection(made)
-    handle = with_rows(made, lambda _, row: shape(row))
+    handle = with_rows(made, shape)
     read = OPERATIONS[name]
 
     found, expected = read(handle), read(plain)

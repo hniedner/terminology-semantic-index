@@ -1,35 +1,58 @@
 {
  "mutmut": {
   "plain": [
-   "building.xǁ_Writerǁadd",
-   "catalog.x_activate",
-   "command.x__run",
-   "entries.x__by_kind",
+   "building.x__asked",
+   "building.x__own_answers",
+   "building.x__embed",
+   "decoding.x__require_no_more_than_it_holds",
+   "decoding.x__parts",
+   "decoding.x_read_answer",
+   "deployment.xǁ_Namedǁloaded",
+   "deployment.xǁ_Namedǁconnecting",
+   "deployment.x__deployment",
+   "deployment.x__require_path",
+   "deployment.x__files",
+   "deployment.x__store",
+   "deployment.x__postgres",
+   "deployment.x__opensearch",
+   "engine.x__require_a_release",
+   "engine.x_require_release",
+   "entries.x_prepare",
+   "entries.x__attributes",
    "entries.x__pairs",
    "fusion.xǁRankingǁ__post_init__",
+   "fusion.x__float",
+   "fusion.x_rank_candidates",
    "profile.xǁProfileǁ__post_init__",
-   "profile.x__require_ordered",
-   "searching.xǁQueryǁ__post_init__",
-   "searching.xǁSearchǁcandidates",
-   "vectors.x__holds_no_numbers",
-   "vectors.x__is_no_row",
-   "vectors.x__require_real"
+   "profile.x__own_policies",
+   "profile.x__is_attribute",
+   "profile.x__require_name",
+   "profile.x__require_only_kinds",
+   "reading.x__answer",
+   "searching.x__own_values",
+   "spool.x_stored_entries",
+   "sqlite_store.xǁSqliteStoreǁcandidates",
+   "sqlite_store.x__delete",
+   "vectors.x_vector_bytes",
+   "vectors.x__require_length",
+   "vectors.x__array_bytes"
   ],
   "opensearch": [
-   "opensearch_store.xǁOpenSearchStoreǁ_best",
-   "opensearch_store.x__place",
-   "opensearch_store.x__named",
-   "opensearch_store.x__damaged",
-   "opensearch_store.x__field",
-   "opensearch_store.x__record"
+   "opensearch_store.xǁOpenSearchStoreǁ_layout"
   ],
   "postgres": [
-   "postgres_connection.x__require_utf8"
+   "postgres_connection.x__require_sequence",
+   "postgres_connection.x__require_utf8",
+   "postgres_scan.x__columns",
+   "postgres_store.xǁPostgresStoreǁcandidates",
+   "postgres_store.x__searched",
+   "postgres_store.x__hits"
   ]
  },
  "decorated": {
-  "opensearch": [
-   "opensearch_store.x__as_stored"
+  "plain": [
+   "deployment.xǁ_Providerǁembed",
+   "deployment.xǁ_Providerǁshortened"
   ],
   "postgres": [
    "postgres_connection.x_transaction"

@@ -65,6 +65,7 @@ from terminology_semantic_index.store import RecordId
 if TYPE_CHECKING:
     from terminology_semantic_index.fusion import Mode
     from terminology_semantic_index.results import Page
+    from terminology_semantic_index.store import Candidates
 
 RECORDED = json.loads((Path(__file__).parent / 'fixtures' / 'engine' / 'expected.json').read_text(encoding='utf-8'))
 READS: dict[str, Callable[[SemanticIndex, str], object]] = {
@@ -412,6 +413,24 @@ def test_values_that_could_be_gone_at_the_next_search_are_refused(
     for _ in range(2):
         with pytest.raises(IndexQueryError, match="'status' must be a tuple of texts"):
             _ = index.search_page('alpha', condition=condition)
+
+
+def test_a_value_that_a_filter_repeats_is_compared_once() -> None:
+    class Noted(MemoryStore):
+        given: Filter | None = None
+
+        @override
+        def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+            self.given = condition
+            return super().candidates(build_id, words, vector, condition)
+
+    store = Noted(Database('m'))
+    index = opened(store)
+    _ = served(index)
+
+    page = index.search_page('alpha', mode='vector', condition=Filter(any_of={'status': ('Active', 'Old') * 10_000}))
+
+    assert page.total and store.given == Filter(any_of={'status': ('Active', 'Old')})
 
 
 class Apart(str):

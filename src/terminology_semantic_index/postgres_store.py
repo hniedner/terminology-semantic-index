@@ -475,11 +475,12 @@ class PostgresStore:
     def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
         passes = _condition(condition)
         with self._comparing(), self._read(build_id) as run:
-            similarity, dimensions = cast('tuple[str, int]', _entry(run, build_id, 'similarity, dimensions'))
-            if similarity not in _COMPARED:
+            similarity, dimensions = cast('tuple[str, int | None]', _entry(run, build_id, 'similarity, dimensions'))
+            if similarity not in _COMPARED or dimensions is None:
                 raise _damaged(build_id)
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
+            _ = run.run("SET LOCAL bytea_output = 'hex'")  # not every driver reads the other form
             hits = _hits(run, build_id, words, 'f.record, f.position', passes)
             return scan(run, passes, Part(_COMPARED[similarity], (_vector(vector),)), hits)
 
@@ -622,9 +623,17 @@ def _indexed(words: Sequence[str]) -> str:
     )
 
 
+def _searched(run: Statements, build: str) -> tuple[int, float]:
+    """How many fields of a build are searched by words, and their mean length."""
+    searched, length = cast('tuple[int | None, float | None]', _entry(run, build, 'searched, length'))
+    if searched is None or length is None or not math.isfinite(length):
+        raise _damaged(build)
+    return searched, length
+
+
 def _hits(run: Statements, build: str, words: Sequence[str], columns: str, passes: Part) -> Part | None:
     """A query for the fields ``f`` of records ``r`` that hold one of the words, or None if no field does."""
-    searched, length = cast('tuple[int, float]', _entry(run, build, 'searched, length'))
+    searched, length = _searched(run, build)
     rows = cast(
         'list[tuple[str, int]]',
         run.rows('SELECT word, holders FROM {words} WHERE word = ANY(%s::text[])', [*words]),

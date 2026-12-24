@@ -16,7 +16,6 @@ import re
 import sys
 import traceback
 from types import ModuleType
-from types import SimpleNamespace
 from typing import Any
 from typing import override
 
@@ -100,6 +99,7 @@ def server(**answers: list[list[Any]]) -> Pretended:
     """A primary server with a finished build. An answer is named by its key, or by the text of a statement."""
     totals = {'records': 2, 'fields': 3, 'written': 3, 'vectors': 2, 'statistics': [3, 4]}
     usual: dict[str, list[list[Any]]] = {
+        'SHOW': [[('UTF8',)]],
         'pg_is_in_recovery': [[(False,)]],
         'to_regclass': [[(True,)]],
         'FOR UPDATE': [[('open', 2, 'cosine')]],
@@ -137,24 +137,44 @@ def test_a_driver_that_does_not_tell_its_autocommit_mode_is_accepted() -> None:
     assert pretended.statements('INSERT INTO')
 
 
-def test_a_connection_that_cannot_send_every_character_is_refused_before_a_statement() -> None:
-    """psycopg says how it sends text. Else only the first query with such a character would fail."""
-    pretended = server()
-    connection: Any = SimpleNamespace(
-        info=SimpleNamespace(encoding='iso8859-1'),
-        cursor=pretended.cursor,
-        commit=pretended.commit,
-        rollback=pretended.rollback,
-        close=pretended.close,
-    )
-    store = PostgresStore(lambda: connection, 'terms')
+@pytest.mark.parametrize(
+    ('statement', 'row'),
+    [
+        ('SELECT searched', (None, 1.0)),
+        ('SELECT searched', (3, None)),
+        ('SELECT searched', (3, float('nan'))),
+        ('SELECT searched', (3, float('inf'))),
+        ('SELECT similarity', ('cosine', None)),
+        ('SELECT similarity', (None, 3)),
+    ],
+)
+def test_a_build_that_lacks_a_number_is_damaged(statement: str, row: tuple[object, ...]) -> None:
+    store = store_on(server(**{statement: [[row]]}))
+
+    with pytest.raises(IndexStorageError, match=f'build {BUILD} is damaged'):
+        _ = store.candidates(BUILD, ['alpha'], pack(ALIGNED), ALL)
+
+
+@pytest.mark.parametrize('encoding', ['LATIN1', 'SQL_ASCII', b'UTF8'], ids=str)
+def test_a_connection_that_cannot_send_every_character_is_refused(encoding: object) -> None:
+    """Else only the first query with such a character would fail."""
+    pretended = server(**{'SHOW client_encoding': [[(encoding,)]]})
+    pretended.answers = {'SHOW client_encoding': [[(encoding,)]]} | pretended.answers
 
     with pytest.raises(IndexStorageError, match='client_encoding'):
-        _ = store.read_catalog()
-    assert pretended.sent == []
+        _ = store_on(pretended).read_catalog()
 
-    connection.info.encoding = 'utf-8'
-    assert store.read_catalog() is not None
+    assert not pretended.statements('SELECT format')
+
+
+def test_a_read_locks_its_tables_before_its_first_query() -> None:
+    """The query takes the snapshot, which must not be older than the lock."""
+    pretended = server()
+
+    _ = store_on(pretended).total(BUILD, None, None, ALL)
+
+    before = [query for query, _ in pretended.sent[: [query[:4] for query, _ in pretended.sent].index('LOCK')]]
+    assert before and all(query.startswith(('SET', 'SHOW')) for query in before), before
 
 
 # A write that fails before the database knows of it.
@@ -445,7 +465,7 @@ def test_an_error_of_a_statement_gives_its_first_line_also_if_the_connection_can
         def close(self) -> None:
             raise ValueError('cannot be closed')
 
-    pretended = Broken({'pg_is_in_recovery': [[error]]})
+    pretended = Broken({'SHOW': [[('UTF8',)]], 'pg_is_in_recovery': [[error]]})
 
     with pytest.raises(ValueError, match='cannot be closed') as raised:
         _ = store_on(pretended).read_catalog()

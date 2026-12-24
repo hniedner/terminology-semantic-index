@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from collections.abc import Set
 from importlib import import_module
+from itertools import islice
 import math
 from numbers import Complex
 from numbers import Real
@@ -36,6 +36,8 @@ class _FiniteMask(Protocol):
     def all(self) -> bool: ...
 
 
+# Far more than a model gives and than a server stores.
+_MOST_NUMBERS = 65_536
 # Stores multiply in float32. Beyond these lengths a square or a product can become 0 or infinite there, and then the
 # order of the results is wrong without an error.
 _SHORTEST, LONGEST = 1e-15, 1e15
@@ -51,10 +53,11 @@ def vector_bytes(vector: Sequence[float]) -> bytes:
     if isinstance(vector, _ArrayRow):  # a NumPy row, not just a byte-exporting sequence
         return _array_bytes(vector)
     try:
-        values = iter(vector)
-    except TypeError:
+        values = iter(vector.tolist() if isinstance(vector, memoryview) else vector)
+    except (TypeError, NotImplementedError):  # the second one of a view with a format that Python cannot read
         raise IndexCompatibilityError(_NO_ROW) from None
-    return _list_bytes(list(values))  # apart, because an error of the provider in here is not ours
+    # Apart, because an error of the provider in here is not ours. One more than allowed, as it could have no end.
+    return _list_bytes(list(islice(values, _MOST_NUMBERS + 1)))
 
 
 def _holds_no_numbers(vector: Sequence[float]) -> bool:
@@ -78,8 +81,10 @@ def _require_real(vector: Sequence[float]) -> None:
         raise IndexCompatibilityError(_NO_ROW)
 
 
-def _require_length(vector: Iterable[float]) -> None:
+def _require_length(vector: Sequence[float]) -> None:
     """Of the numbers as they were given: small ones could all become 0 in 32 bits."""
+    if len(vector) > _MOST_NUMBERS:
+        raise IndexCompatibilityError(f'An embedding can have at most {_MOST_NUMBERS} numbers')
     length = math.hypot(*vector)
     if length and not _SHORTEST <= length <= LONGEST:
         raise IndexCompatibilityError(f'The length of an embedding must be 0 or from {_SHORTEST:g} to {LONGEST:g}')
@@ -113,5 +118,8 @@ def _array_bytes(vector: _ArrayRow) -> bytes:
         rounded = vector.astype('<f4')
     if not isfinite(rounded).all():
         raise IndexCompatibilityError('An embedding value cannot be stored as float32')
-    _require_length(vector.astype('<f8').tolist())
+    try:
+        _require_length(vector.astype('<f8').tolist())
+    except TypeError:  # a masked number, for which the list has None
+        raise IndexCompatibilityError(_NO_ROW) from None
     return rounded.tobytes()

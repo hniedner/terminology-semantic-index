@@ -497,6 +497,7 @@ DAMAGE: dict[str, tuple[Damage, tuple[str, ...]]] = {
     'slot-negative': (slot_of_alpha(-2), ('candidates',)),
     'kind-too-large': (sql('UPDATE fields SET kind = 300 WHERE slot IS NULL'), SCORED),
     'words-too-many-to-add': (sql(f'UPDATE fields SET searched = {2**63 - 1} WHERE {ALPHA}'), ('counts',)),  # noqa: S608
+    'unknown-similarity': (sql("UPDATE builds SET similarity = 'x'"), SCORED),
     'width-too-large': (sql('UPDATE builds SET dimensions = 1 << 62'), ('embedded',)),
     'record-index-lost-entry': (row_without_entry('records_identity', 'records', K1), ('counts', *SCORED)),
     'record-index-kept-entry': (
@@ -1601,3 +1602,15 @@ def test_a_filter_can_have_as_many_attributes_as_the_index_allows(tmp_path: Path
     assert len(store.exact(BUILD, 'alpha', condition)) == 2
     assert len(hits(store, 'alpha', condition=condition)) == 2
     assert len(table(store, ['alpha'], condition=condition)) == 3
+
+
+def test_the_lease_of_a_killed_process_goes_with_all_its_files(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    _ = store.replace_catalog('{}', None)
+    lease = store.path.with_name(f'{store.path.name}.{BUILD}.lease')
+    for file in (lease, lease.with_name(f'{lease.name}-journal')):
+        _ = file.write_bytes(b'')
+
+    store.remove(BUILD)
+
+    assert list(tmp_path.glob('*.lease*')) == []

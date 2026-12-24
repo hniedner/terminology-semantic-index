@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Generator
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
@@ -54,6 +55,7 @@ from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import Layout
 from terminology_semantic_index.store import RecordId
+from terminology_semantic_index.store import RecordRow
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -260,6 +262,32 @@ def test_without_a_model_that_is_said_before_what_else_is_wrong_with_the_call(op
 
     with pytest.raises(IndexCapabilityError):
         _ = calls[operation]()
+
+
+def test_a_rebuild_of_a_build_that_lost_a_text_is_refused_and_leaves_no_build() -> None:
+    class Shortened(MemoryStore):
+        loses: bool = False
+
+        @override
+        def scan(self, build_id: str) -> Generator[RecordRow]:
+            rows = super().scan(build_id)
+            return (replace(row, fields=row.fields[:1]) for row in rows) if self.loses else rows
+
+    store = Shortened(Database('m'))
+    index = opened(store)
+    old = served(index, [record('C1', 'alpha', 'beta'), record('C2', 'gamma')]).build_id
+    store.loses = True
+
+    with pytest.raises(IndexStorageError, match=f'^Build {old} has lost records or texts'):
+        _ = index.rebuild(old)
+
+    assert [status.manifest.build_id for status in index.list_builds()] == [old]
+
+
+@pytest.mark.parametrize('wrong', ['2026-01', None])
+def test_what_is_no_release_is_refused(wrong: Any) -> None:
+    with pytest.raises(IndexBuildError, match='must be a SourceRelease'):
+        _ = opened(MemoryStore(Database('m'))).build([record('C1', 'alpha')], [wrong], PROFILE, kind='sample')
 
 
 def test_a_rebuild_with_another_model_holds_the_same_records_under_a_new_id(tmp_path: Path) -> None:
