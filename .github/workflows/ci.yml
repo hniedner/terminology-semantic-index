@@ -339,7 +339,8 @@ jobs:
         with:
           artifact-ids: ${{ needs.dist.outputs.artifact-id }}
           path: dist
-      - run: uv run --no-project --python 3.14 python scripts/check_dist.py dist dist
+      # With the Python of the runner and not with uv, which has built the files and could hide what it did to them.
+      - run: python3 scripts/check_dist.py dist dist
       # check_dist.py has tied the wheel's file name to the version in the source; here the installed metadata and
       # `__version__` must both be the version in that name.
       - name: The wheel installs into an empty environment and imports from there

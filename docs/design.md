@@ -644,6 +644,9 @@ create, because that can need more rights.
   for its own values (`plan_cache_mode`), until the end of its transaction.
 - **Rights:** a reader needs `USAGE` on the schema and `SELECT` on its tables, which `ALTER DEFAULT PRIVILEGES` can
   grant for the tables of later builds. Builds are made and removed by the role that owns the tables.
+- **Search path:** the statements name functions and operators without their schema, so that pgvector can be in any. Let only roles that you trust create
+  objects in the schemas on the search path of the connection, also in the one of pgvector. Otherwise a function of the same name can run with the rights of the one who
+  searches or builds. A database that comes from PostgreSQL 14 or older can still need `REVOKE CREATE ON SCHEMA public FROM PUBLIC`.
 - **A read** is one transaction with one snapshot. It first locks the build against a removal, and nothing else.
 - **A write** first commits the state `writing`. Only the transaction with all its rows sets it back to `open`. So no
   handle finishes a build whose write stopped after that. If a write fails before, for example without a connection, the
@@ -697,7 +700,8 @@ Each index has an alias `<index>-write`. Every write goes through it and require
     request may be repeated soon after: a document has the same id each time and one that is there stays, and an index and the catalog
     say which call made them. A creation that arrives after the build was removed leaves an empty index that no catalog names.
 - **Rights** in the terms of OpenSearch's security plugin. Every check of the store passes with them in CI, on two nodes of 3.10.1. A trial on
-  2.19.0 and 3.10.1 showed that a step fails without any one of those on the indexes. No request holds a wildcard.
+  2.19.0 and 3.10.1 showed that a step fails without any one of those on the indexes. No request holds a wildcard. Rights on `ncit-*` also cover a collection
+  with the prefix `ncit-internal`, so give collections that need separate rights prefixes of which none begins with another one and `-`.
 
   | Role | On the cluster | On `<prefix>-*` |
   | --- | --- | --- |
