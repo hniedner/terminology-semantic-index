@@ -18,6 +18,7 @@ import pytest
 from index_subject import KINDS
 from index_subject import ORIGINAL
 from index_subject import PROFILE
+from index_subject import RELEASE
 from index_subject import SOURCE
 from index_subject import VERSION
 from index_subject import Events
@@ -312,9 +313,26 @@ def test_a_filter_narrows_the_page_and_the_total_in_every_mode() -> None:
 
 def test_a_limit_can_be_a_whole_number_of_numpy() -> None:
     index = opened(MemoryStore(Database('m')))
-    _ = served(index)
+    build = served(index).build_id
+    one, second = cast('Any', np.int64(1)), cast('Any', np.int32(1))
 
-    assert len(index.search_page('alpha', limit=cast('Any', np.int64(1)), offset=cast('Any', np.int32(1))).hits) == 1
+    for mode in MODES:
+        page = index.search_page('alpha', mode=mode, limit=one, offset=second)
+        assert json.dumps(page.to_dict()) == json.dumps(
+            index.search_page('alpha', mode=mode, limit=1, offset=1).to_dict()
+        )
+        assert len(index.search_build(build, 'alpha', mode=mode, limit=one).hits) == 1
+
+
+def test_a_small_number_type_of_numpy_does_not_overflow() -> None:
+    """100 + 100 is -56 in eight bits."""
+    index = opened(MemoryStore(Database('m')))
+    many = [record(f'K{number:03}', 'alpha') for number in range(120)]
+    index.activate(index.build(many, [RELEASE], PROFILE, kind='sample').build_id)
+    small = cast('Any', np.int8(100))
+
+    for mode in MODES:
+        assert len(index.search_page('alpha', mode=mode, limit=small, offset=100).hits) == 20
 
 
 def test_a_query_of_the_longest_length_is_answered() -> None:

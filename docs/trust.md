@@ -19,7 +19,7 @@ This can be anybody on the internet, through your service. Nothing here is trust
 | A condition that the build cannot answer is ignored, such as an attribute that it does not have, or a limit that is no whole number is taken for one | `test_index_search.py`: `test_a_search_that_cannot_be_answered_as_asked_is_refused` |
 | A long query makes more work than the longest one that is allowed: 10,000 characters, of which 64 words are searched | `test_index_search.py`: `test_a_query_of_the_longest_length_is_answered`, `test_only_the_first_64_words_of_a_query_are_searched` |
 
-**Not limited here:** how many records a page has, how far one can page, how many values a filter has and how long they are, and how many searches run at once. A search compares every vector that passes the filter, so each one is work for the server. Your service sets these limits, and a
+**Not limited here:** how many records a page has, how far one can page, how many values a filter has and how long they are, and how many searches run at once. On SQLite, a few searches in several threads can take far longer than the same ones one after the other. A search compares every vector that passes the filter, so each one is work for the server. Your service sets these limits, and a
 [limit of time](adopting.md#what-the-application-supplies).
 
 **Your service decides who may see which record.** The package knows no users. A filter is a condition of a search and no protection: whoever can choose the filter can leave it out. If some records are not for everybody, add the condition in your service, or keep them

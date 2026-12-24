@@ -60,6 +60,9 @@ class Query:
 
     def __post_init__(self) -> None:
         _require_page(self.limit, self.offset)
+        # A number of NumPy would go on into requests and ranks. JSON has no such type, and a small one overflows.
+        object.__setattr__(self, 'limit', int(self.limit))
+        object.__setattr__(self, 'offset', int(self.offset))
         if self.mode not in MODES:
             raise IndexQueryError(f'The search mode must be one of: {", ".join(MODES)}')
         _require_text(self.text)
