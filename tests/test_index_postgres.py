@@ -301,6 +301,22 @@ def test_what_needs_vectors_says_that_the_connection_lacks_the_capability(elsewh
     assert read == stored != []
 
 
+def test_the_first_failure_is_told_if_nobody_can_ask_for_its_reason(elsewhere: Elsewhere) -> None:
+    build_id = served(elsewhere.index()).build_id
+    settings, left = elsewhere.settings('search-path'), [2]  # for the search, and to see whether the build is there
+
+    def failing() -> Any:
+        left[0] -= 1
+        if left[0] < 0:
+            raise pg8000.dbapi.InterfaceError('the server went away')
+        return connect(elsewhere.server.address, elsewhere.database, **settings)
+
+    with pytest.raises(IndexStorageError, match='"vector" does not exist'):
+        _ = PostgresStore(failing, 'terms').candidates(build_id, (), bytes(4 * 128), Filter())
+
+    assert left == [-1]
+
+
 LIMITS = {'statement_timeout': 'storage', 'lock_timeout': 'store_locked'}
 
 
@@ -333,7 +349,7 @@ def test_a_time_limit_and_a_lock_keep_their_codes_on_a_connection_without_the_ty
 
 
 def test_a_missing_right_on_a_table_stays_a_storage_error(elsewhere: Elsewhere) -> None:
-    """Without the type, a search by words; with it, a search by vector, whose own statement is refused."""
+    """Without the type, what needs none: a search by words, and reading vectors. With it, a search by vector."""
     build_id = served(elsewhere.index()).build_id
     without_type, able = elsewhere.index('search-path'), elsewhere.index()
     for index in (without_type, able):
@@ -341,10 +357,11 @@ def test_a_missing_right_on_a_table_stays_a_storage_error(elsewhere: Elsewhere) 
     elsewhere.execute(f'REVOKE SELECT ON terms.vectors_{build_id} FROM {elsewhere.role}')  # noqa: S608
 
     vector = outcome(lambda: able.search_page('alpha', mode='vector'))
+    stored = outcome(lambda: list(without_type.read_vectors(build_id)))
     elsewhere.execute(f'REVOKE SELECT ON terms.fields_{build_id} FROM {elsewhere.role}')  # noqa: S608
     words = outcome(lambda: without_type.search_page('alpha', mode='lexical'))
 
-    assert (words[0], vector[0]) == ('storage', 'storage'), (words, vector)
+    assert [words[0], vector[0], stored[0]] == ['storage'] * 3, (words, vector, stored)
 
 
 @pytest.mark.parametrize('cause', CAUSES)

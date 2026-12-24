@@ -182,7 +182,9 @@ class SemanticIndex:
     def verify_active(self, *, pin: Pin = _ACTIVE) -> Readiness:
         build = self._serving(pin)
         self._require_served(build)
-        return Readiness(manifest=deepcopy(build.manifest), modes=self._modes(build.manifest.build_id))
+        with self._reading(build):
+            modes = self._modes(build.manifest.build_id)
+        return Readiness(manifest=deepcopy(build.manifest), modes=modes)
 
     def _modes(self, build_id: str) -> tuple[Mode, ...]:
         if self.provider is None:

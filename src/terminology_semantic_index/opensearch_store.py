@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextlib import nullcontext
+from contextlib import suppress
 from functools import partial
 from itertools import batched
 import json
@@ -243,7 +244,8 @@ class OpenSearchStore:
             yield
         except RefusedRequestError as error:
             if error.status == _NO_SCRIPT:
-                self.require_vectors(build_id)
+                with suppress(IndexStorageError):  # if nobody can ask now, the first refusal is what counts
+                    self.require_vectors(build_id)
             raise
 
     def _require_scripts(self, name: str, query: Json) -> None:

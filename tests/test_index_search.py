@@ -49,6 +49,7 @@ from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import Profile
 from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.sqlite_store import SqliteStore
+from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import RecordId
 
@@ -632,3 +633,15 @@ def test_a_store_that_fails_while_it_is_asked_about_vectors_fails_the_probe() ->
         _ = opened(handle).verify_active()
 
     assert raised.value is failed
+
+
+def test_a_build_that_the_store_lost_is_damage_for_the_probe_as_for_a_search() -> None:
+    database = Database('m')
+    lost = served(opened(MemoryStore(database))).build_id
+    handle = OwnStore(database)
+    handle.refusal = BuildGoneError('the store holds no such build')
+
+    with pytest.raises(IndexStorageError, match=lost) as raised:
+        _ = opened(handle).verify_active()
+
+    assert raised.value.code == 'storage'

@@ -22,8 +22,6 @@ __all__ = ['vector_bytes', 'width_of']
 
 @runtime_checkable
 class _ArrayRow(Protocol):
-    @property
-    def ndim(self) -> int: ...
     def astype(self, _dtype: str, /) -> _ArrayRow: ...
     def tobytes(self) -> bytes: ...
 
@@ -45,6 +43,8 @@ def width_of(vector: Sequence[float]) -> int:
 
 def vector_bytes(vector: Sequence[float]) -> bytes:
     """Round all providers consistently to the stored little-endian float32 format."""
+    if getattr(vector, 'ndim', 1) != 1:  # an array of any library that holds a list of vectors
+        raise IndexCompatibilityError(_NO_ROW)
     if isinstance(vector, _ArrayRow):  # a NumPy row, not just a byte-exporting sequence
         return _array_bytes(vector)
     try:
@@ -59,7 +59,7 @@ def _list_bytes(vector: Sequence[float]) -> bytes:
         if not all(math.isfinite(value) for value in vector):
             raise IndexCompatibilityError('An embedding contains non-finite values')
         return struct.pack(f'<{len(vector)}f', *vector)
-    except TypeError:
+    except (TypeError, ValueError):  # a value that is no number, also a row of another library
         raise IndexCompatibilityError(_NO_ROW) from None
     except (OverflowError, struct.error):
         raise IndexCompatibilityError('An embedding value cannot be stored as float32') from None
@@ -67,8 +67,6 @@ def _list_bytes(vector: Sequence[float]) -> bytes:
 
 def _array_bytes(vector: _ArrayRow) -> bytes:
     np = import_module('numpy')  # an array exists only where NumPy is installed
-    if vector.ndim != 1:
-        raise IndexCompatibilityError(_NO_ROW)
     isfinite: Callable[[_ArrayRow], _FiniteMask] = cast('Callable[[_ArrayRow], _FiniteMask]', np.isfinite)
     suppress_overflow = cast('type[errstate]', np.errstate)
     try:

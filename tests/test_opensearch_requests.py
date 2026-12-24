@@ -466,6 +466,22 @@ def test_a_passing_fault_of_a_search_by_vector_stays_a_storage_error(status: int
     assert failed.value.code == 'storage'
 
 
+def test_the_first_refusal_is_told_if_nobody_can_ask_for_its_reason() -> None:
+    pretended, refused = Pretended(), [False]
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if b'"script"' not in (body or b''):
+            return pretended.send(method, path, body)
+        if refused[0]:
+            raise ConnectionResetError
+        refused[0] = True
+        return failure(400, 'too_many_clauses')
+
+    with pytest.raises(IndexStorageError, match='400 too_many_clauses'):
+        _ = vector_search(OpenSearchStore(send, 'terms'))
+
+
 # A request without an answer, and errors of the caller's function.
 
 type Operation = Callable[[OpenSearchStore], object]

@@ -152,7 +152,7 @@ An operator can do all of this with the command [`tsi`](command.md).
 | `activate` | Serves a build from now on and keeps the builds that were active last, one by default |
 | `rollback` | Leaves the active build, which is its argument, and serves the one before it |
 | `discard_build` | Deletes a build that is neither active nor kept, such as one whose process was killed. In SQLite the next build removes that one. In PostgreSQL and OpenSearch nobody can tell whether its builder still runs, so it stays until you discard it, and every new build reports it with the event `index_build_unfinished` |
-| `list_builds` | Every build with its state and evaluations. `admitted` says whether this index may serve it with its ranking. A sample is always admitted, and still never takes the place of a production build |
+| `list_builds` | Every build with its state and evaluations. `admitted` says whether the build has the evaluation that it needs under the ranking of this index. It does not look at the state or the model. A sample needs none, so it is always admitted, and still never takes the place of a production build |
 
 **An activation deletes every complete build that it does not keep**, also one that was never activated and one that waits for its
 evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one. To activate the
@@ -201,7 +201,7 @@ passes if vector and hybrid search both reach their floors and every expected re
   set, but it is evaluated like every build. The report names expected records that a release no longer has.
 - **`expected`:** the keys of the records that answer the question; the first one in the ranking counts. If the set has several
   sources, each is an object with `source` and `key`.
-- **The report** that `evaluate` returns says under `passed` whether the build reached every floor and holds every expected record; `missing` names the ones it lacks. `score` is the smaller of the two `mrr_at_10`. A build that does not pass is no error here: `activate`
+- **The report** that `evaluate` returns says under `passed` whether the build reached every floor and holds every expected record; with a `test_only` set it is always false for a production build. `missing` has the `count` of the records that it lacks and names the first 100. `score` is the smaller of the two `mrr_at_10`. A build that does not pass is no error here: `activate`
   refuses it.
 - **A set is valid for one ranking.** Another store, other weights or a new major version of PostgreSQL or OpenSearch give other scores, so they
   need a set of their own with floors that were measured there.
@@ -333,7 +333,7 @@ second = index.search_page(
   the build that it expects. If the build is gone, the search raises instead of answering from another one.
 - **`get_record_snapshot`** gives one record. **`verify_active`** checks the build that serves without computing a vector, for
   a readiness probe, and names the modes that can be served. `vector` and `hybrid` are missing there without a provider or NumPy, and if the store cannot compare vectors: with PostgreSQL if the connection does not
-  find the type `vector`, and with OpenSearch if the server refuses scripts. The search then raises `IndexCapabilityError`, whose message says what to do.
+  find the type `vector`, and with OpenSearch if the server refuses scripts. The search then raises `IndexCapabilityError`, whose message says what to do. So the role of a probe needs the rights of a search. A service that searches only by words is ready without them if its index has no provider.
 - **Score:** a number from 0 to 1 that orders the hits of one query. It is not a probability, and not comparable between two queries: the
   scores by words and by meaning, `lexical` and `vector`, are scaled in each search, so that the best text that was found has 1 and the weakest one 0; if all are
   equally good, all have 1. Hybrid search adds the two with their [weights](#default-weights). An exact match has 1. So do not cut a list at a fixed score.
@@ -396,11 +396,11 @@ class Encoder(EmbeddingProvider):
     revision = '4f2c81d with mean pooling, 512 tokens'
 
     def __init__(self):
-        self.loaded = SentenceTransformer(self.model, revision='4f2c81d')
-        self.loaded.max_seq_length = 512
+        self._loaded = SentenceTransformer(self.model, revision='4f2c81d')
+        self._loaded.max_seq_length = 512
 
     def embed(self, texts):
-        return self.loaded.encode(list(texts)).tolist()
+        return self._loaded.encode(list(texts)).tolist()
 ```
 
 **Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
@@ -415,7 +415,7 @@ class TellingEncoder(Encoder):
     longest_input = '512 tokens'
 
     def shortened(self, texts):
-        return [len(self.loaded.tokenizer.encode(text)) > 512 for text in texts]
+        return [len(self._loaded.tokenizer.encode(text)) > 512 for text in texts]
 ```
 
 The manifest then says for each embedded kind how many texts were shortened: `{"limit": "512 tokens", "kinds": {"name": 0, "definition": 41}}`. Many shortened names
@@ -519,7 +519,7 @@ Other errors are not of this class: those of your provider and of your records a
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
 `on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
-`index_build_unfinished` (a build of somebody else that has not ended), `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
+`index_build_unfinished` (an earlier build that has not ended: it still runs, or its process was killed), `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
 
 **Give a user of a service only the `code`** and, for an `IndexStorageError`, the `public_message`. Every other message, the `details` and the data of an event are for the operator: they can hold a path, the
 name of a schema, the text of another error, or the name and revision of the model as your provider states them.

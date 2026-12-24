@@ -46,7 +46,7 @@ class EmbeddingProvider(ABC):
         vectors = self.embed([text])
         if not isinstance(cast('object', vectors), Sized) or len(vectors) != 1:  # a provider can break its type
             raise IndexCompatibilityError('Embedding provider returned an unexpected query vector count')
-        return vectors[0]
+        return next(iter(vectors))
 
     def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:  # noqa: ARG002  # pyright: ignore[reportUnusedParameter] - for those who override it
         """For each text whether the model takes only a part of it, or None if that is not known, as by default.

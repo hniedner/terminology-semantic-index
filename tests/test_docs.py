@@ -16,6 +16,7 @@ import numpy as np
 
 from memory_store import Database
 from memory_store import MemoryStore
+from store_contract import CHECKS
 from terminology_semantic_index import __version__
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.engine import SemanticIndex
@@ -228,3 +229,26 @@ def test_the_adoption_page_names_only_modules_and_names_that_exist_and_says_what
     classes = set(re.findall(r'^\| `.*?` \| `(\w+)` ', codes, re.MULTILINE)) - {'OperatorFunctionError'}
     public = {name for key, module in modules.items() if key not in alone for name in module.__all__} | named
     assert classes and classes <= public
+
+
+def test_the_page_on_who_can_send_what_names_only_checks_and_tests_that_exist() -> None:
+    page = (ROOT / 'docs' / 'trust.md').read_text(encoding='utf-8')
+    rows = re.findall(r'^\| (.+?) \| (.+) \|$', page, re.MULTILINE)
+    tests = {
+        path.name: set(re.findall(r'^def (test_\w+)', path.read_text(encoding='utf-8'), re.MULTILINE))
+        for path in (ROOT / 'tests').glob('test_*.py')
+    }
+
+    held = 0
+    for never, by in rows:
+        if never in {'Must never happen', '---'}:
+            continue
+        file = ''
+        for name in re.findall(r'`([\w.]+)`', by):
+            if name.endswith('.py'):
+                file = name
+            else:
+                assert name in (tests[file] if name.startswith('test_') else CHECKS), (never, file, name)
+                held += 1
+        assert 'No test of its own' in by or '`' in by, never
+    assert held > 20
