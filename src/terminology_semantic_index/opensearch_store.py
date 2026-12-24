@@ -233,9 +233,11 @@ class OpenSearchStore:
     def require_vectors(self, build_id: str) -> None:
         """Whether a search may still bring a script, which an operator can switch off after the build."""
         with self._build(build_id):
-            dimensions, _ = self._layout(build_id)
-            # No document has this role, so nothing is computed.
-            self._require_scripts(self._name(build_id), compared([1.0] * dimensions, [_role('none')]))
+            name, (dimensions, _) = self._name(build_id), self._layout(build_id)
+            # No document has this role, so nothing is computed. First without a script: if the server refuses that too,
+            # such as for a closed index, scripts are not the reason.
+            _ = self._search(name, {'query': all_of([_role('none')])})
+            self._require_scripts(name, compared([1.0] * dimensions, [_role('none')]))
 
     @contextmanager
     def _comparing(self, build_id: str) -> Generator[None]:
