@@ -1,0 +1,83 @@
+@@ x__embed__mutmut_13
+-        raise IndexCompatibilityError('Embedding provider returned inconsistent vector dimensions')
++        raise IndexCompatibilityError(None)
+@@ x__activate__mutmut_7
+-        raise _CallError('--keep must be a positive whole number')
++        raise _CallError(None)
+@@ x__add_records__mutmut_24
+-        _ = parser.add_argument(name, action='append', default=[], metavar=f'[SOURCE=]{value}', help=help_)
++        _ = parser.add_argument(name, action='append', default=[], metavar=None, help=help_)
+@@ x__parts__mutmut_10
+-    files = _by_source('--records', given.records, names)
++    files = _by_source('--RECORDS', given.records, names)
+@@ x__parts__mutmut_35
+-    _require('--release', files, versions)
++    _require('XX--releaseXX', files, versions)
+@@ x__uncover__mutmut_8
+-        seen.append(inner)
++        seen.append(None)
+@@ x__run__mutmut_10
+-        print(json.dumps(result.value), flush=True)  # noqa: T201
++        print(json.dumps(result.value), flush=None)  # noqa: T201
+@@ x__run__mutmut_21
+-        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
++        return _fail(_UNEXPECTED, f'The step was done, but its result was not written: {error}', {})
+@@ x__say__mutmut_21
+-        line = json.dumps({'event': event, **more, 'details': {'unreadable': type(error).__name__}})
++        line = json.dumps({'event': event, **more, 'details': {'unreadable': type(None).__name__}})
+@@ xǁDeploymentǁload_fetch__mutmut_4
+-        raise ConfigurationError('fetch is missing, and a source without a file of records needs it')
++        raise ConfigurationError('FETCH IS MISSING, AND A SOURCE WITHOUT A FILE OF RECORDS NEEDS IT')
+@@ xǁ_Namedǁfetching__mutmut_7
+-        number, asked = next(numbers), address.partition('?')[0]
++        number, asked = next(numbers), address.rpartition('?')[0]
+@@ x__names__mutmut_3
+-        raise ConfigurationError('sources must be a list of paths')
++        raise ConfigurationError('XXsources must be a list of pathsXX')
+@@ xǁDeploymentǁread_sources__mutmut_2
+-        raise ConfigurationError('sources names no file, and this step needs one')
++        raise ConfigurationError(None)
+@@ x__store__mutmut_28
+-        raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
++        raise ConfigurationError(None)
+@@ xǁSemanticIndexǁ_extending__mutmut_2
+-        raise IndexCompatibilityError(f'Sample {base.build_id} has another profile; build a new sample')
++        raise IndexCompatibilityError(None)
+@@ x__moment__mutmut_8
+-        raise IndexBuildError('The time of a retrieval needs a time zone')
++        raise IndexBuildError(None)
+@@ xǁIndexReleaseErrorǁ__init____mutmut_1
+-        'The index holds another release. Rebuild it for the requested release.', requested=requested, served=served
++        None, requested=requested, served=served
+@@ xǁSourceǁ_require_own__mutmut_2
+-            f'The release is one of the source {release.source!r}, not of {self.name!r}', code='invalid_release'
++            None, code='invalid_release'
+@@ x_profile_of__mutmut_11
+-        raise ConfigurationError('Two files describe the same source')
++        raise ConfigurationError('TWO FILES DESCRIBE THE SAME SOURCE')
+@@ x__catalog__mutmut_11
+-            f'The catalog has format {version}; this version of the package reads {FORMAT}', code='unsupported_format'
+-        )
++            f'The catalog has format {version}; this version of the package reads {FORMAT}', )
+@@ x__parser__mutmut_6
+-    parser = _Parser(prog='tsi', description='Build, evaluate and serve an index as a deployment file describes it.')
++    parser = _Parser(prog='XXtsiXX', description='Build, evaluate and serve an index as a deployment file describes it.')
+@@ x__parser__mutmut_31
+-        name: steps.add_parser(name, help=help_, description=help_, allow_abbrev=False)
++        name: steps.add_parser(name, description=help_, allow_abbrev=False)
+@@ x__parser__mutmut_77
+-        _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')
++        _ = parsers[name].add_argument('build_id', metavar=None, help='the id of a build')
+@@ x__parser__mutmut_109
+-    _ = check.add_argument('--without-provider', action='store_true', help='do not load the model')
++    _ = check.add_argument('--without-provider', action='store_true', help=None)
+@@ x__parser__mutmut_134
+-        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
++        '--to', type=Path, required=False, metavar='FOLDER', help='a folder that is not there'
+@@ x__parser__mutmut_152
+-        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
+-    )
++        '--questions', type=Path, required=True, metavar='FILE', )
+@@ x__parser__mutmut_189
+-    _ = parsers['build'].add_argument('--sample', action='store_true', help='a sample, which needs no evaluation')
++    _ = parsers['build'].add_argument('--sample', action='store_true', help=None)

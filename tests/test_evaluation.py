@@ -568,8 +568,9 @@ def test_without_numpy_nothing_is_evaluated_or_embedded(monkeypatch: pytest.Monk
     content, calls = passing(index), model.calls
     monkeypatch.setitem(sys.modules, 'numpy', None)
 
-    with pytest.raises(IndexCapabilityError):
-        _ = index.evaluate(build_id, content)
+    for asked in (build_id, '0' * 32):  # what is missing from the installation is said first
+        with pytest.raises(IndexCapabilityError):
+            _ = index.evaluate(asked, content)
 
     assert model.calls == calls and reports(index, build_id) == {}
 

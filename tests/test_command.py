@@ -12,6 +12,7 @@ from importlib.metadata import entry_points
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import subprocess
 import sys
@@ -573,29 +574,40 @@ TWO_SOURCES = ['colours.toml', 'shapes.toml']
 FILE = ['--records', 'records.jsonl', '--release', '1']
 NAMED = ['--records', 'colours=records.jsonl', '--release', 'colours=1']
 WRONG_SOURCES = {
-    'records-without-source-of-two': (TWO_SOURCES, FILE),
-    'release-without-source-of-two': (TWO_SOURCES, ['--release', '1']),
-    'records-of-unknown': (ONE_SOURCE, ['--records', 'other=records.jsonl', '--release', 'other=1']),
-    'release-of-unknown': (ONE_SOURCE, [*FILE, '--release', 'other=1']),
-    'retrieved-of-unknown': (ONE_SOURCE, [*FILE, '--retrieved', f'other={RETRIEVED}']),
-    'records-twice': (TWO_SOURCES, [*NAMED, '--records', 'colours=records.jsonl']),
-    'release-twice': (ONE_SOURCE, [*FILE, '--release', 'colours=2']),
-    'retrieved-twice': (ONE_SOURCE, [*FILE, '--retrieved', RETRIEVED, '--retrieved', f'colours={RETRIEVED}']),
-    'file-without-release': (ONE_SOURCE, ['--records', 'records.jsonl']),
-    'retrieved-without-file': (ONE_SOURCE, ['--release', '1', '--retrieved', RETRIEVED]),
+    'records-without-source-of-two': (TWO_SOURCES, FILE, '--records', 'colours, shapes'),
+    'release-without-source-of-two': (TWO_SOURCES, ['--release', '1'], '--release', 'colours, shapes'),
+    'records-of-unknown': (
+        ONE_SOURCE,
+        ['--records', 'other=records.jsonl', '--release', 'other=1'],
+        '--records',
+        'colours',
+    ),
+    'release-of-unknown': (ONE_SOURCE, [*FILE, '--release', 'other=1'], '--release', 'colours'),
+    'retrieved-of-unknown': (ONE_SOURCE, [*FILE, '--retrieved', f'other={RETRIEVED}'], '--retrieved', 'colours'),
+    'records-twice': (TWO_SOURCES, [*NAMED, '--records', 'colours=records.jsonl'], '--records', 'colours'),
+    'release-twice': (ONE_SOURCE, [*FILE, '--release', 'colours=2'], '--release', 'colours'),
+    'retrieved-twice': (
+        ONE_SOURCE,
+        [*FILE, '--retrieved', RETRIEVED, '--retrieved', f'colours={RETRIEVED}'],
+        '--retrieved',
+        'colours',
+    ),
+    'file-without-release': (ONE_SOURCE, ['--records', 'records.jsonl'], '--release', 'colours'),
+    'retrieved-without-file': (ONE_SOURCE, ['--release', '1', '--retrieved', RETRIEVED], '--records', 'colours'),
 }
 
 
 @pytest.mark.parametrize('step', ['build', 'sample'])
-@pytest.mark.parametrize(('sources', 'arguments'), WRONG_SOURCES.values(), ids=WRONG_SOURCES)
-def test_arguments_that_do_not_fit_the_sources_are_a_wrong_call(
-    site: Site, tsi: Tsi, step: str, sources: list[str], arguments: list[str]
+@pytest.mark.parametrize(('sources', 'arguments', 'option', 'named'), WRONG_SOURCES.values(), ids=WRONG_SOURCES)
+def test_arguments_that_do_not_fit_the_sources_are_a_wrong_call(  # noqa: PLR0913, PLR0917
+    site: Site, tsi: Tsi, step: str, sources: list[str], arguments: list[str], option: str, named: str
 ) -> None:
     file = site.deployment(sources=sources, fetch=site.function('http', pages(SHAPES)))
     _ = site.records(COLOURS)
 
-    _ = tsi(step, file, *arguments).failed(2, 'invalid_call')
+    message = tsi(step, file, *arguments).failed(2, 'invalid_call')
 
+    assert message.startswith(f'{option} ') and named in message
     assert not site.store.exists()
 
 
@@ -627,6 +639,46 @@ def test_what_is_wrong_for_the_second_source_is_told_before_the_first_is_read(  
     assert asked == []
 
 
+@pytest.mark.parametrize(
+    ('retrieved', 'reason'), [('2026-01-05', 'time zone'), ('yesterday', 'ISO 8601')], ids=['no-zone', 'no-time']
+)
+def test_a_time_of_retrieval_that_is_refused_says_why(site: Site, tsi: Tsi, retrieved: str, reason: str) -> None:
+    _ = site.records(COLOURS)
+
+    message = tsi('build', site.deployment(), *FILE, '--retrieved', retrieved).failed(2, 'invalid_call')
+
+    assert '--retrieved' in message and reason in message
+
+
+def test_a_source_without_a_release_section_is_read_from_its_pages_if_the_release_is_named(
+    site: Site, tsi: Tsi
+) -> None:
+    path = site.etc / 'colours.toml'
+    before, _, after = path.read_text().partition('[release]')
+    _ = path.write_text(before + '[pages]' + after.partition('[pages]')[2])
+    file = site.deployment(fetch=site.function('http', pages(COLOURS)))
+
+    message = tsi('build', file, '--sample').failed(2, 'invalid_configuration')
+    named = tsi('build', file, '--sample', '--release', '7').succeeded()
+
+    assert 'colours' in message and '--release' in message
+    assert [release['version'] for release in named['releases']] == ['7']
+
+
+@pytest.mark.parametrize('step', ['build', 'sample'])
+def test_the_help_of_a_step_with_records_says_what_each_argument_takes(
+    step: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        _ = main([step, '--help'])
+
+    said = ' '.join(capsys.readouterr().out.split())
+    for argument in ('--records [SOURCE=]FILE', '--release [SOURCE=]VERSION', '--retrieved [SOURCE=]TIME'):
+        assert argument in said
+    for explained in ('json lines', 'for a file it is needed', 'was retrieved'):
+        assert explained in said.lower()
+
+
 WRONG_CALLS = {
     'nothing': [],
     'unknown-step': ['destroy', 'FILE'],
@@ -637,15 +689,24 @@ WRONG_CALLS = {
     'unknown-mode': ['check', 'FILE', '--mode', 'fuzzy'],
     'keep-zero': ['activate', 'FILE', 'ID', '--keep', '0'],
     'keep-text': ['activate', 'FILE', 'ID', '--keep', 'all'],
+    'abbreviated-option': ['check', 'FILE', '--without'],
+    'export-without-a-folder': ['export', 'FILE', 'ID'],
+    'compare-without-questions': ['compare', 'FILE', 'ID'],
 }
+# What the message of a wrong call has to name.
+TOLD = {'keep-zero': '--keep', 'export-without-a-folder': '--to', 'compare-without-questions': '--questions'}
 
 
-@pytest.mark.parametrize('arguments', WRONG_CALLS.values(), ids=WRONG_CALLS)
-def test_a_wrong_call_returns_2_with_an_error_line(site: Site, tsi: Tsi, arguments: list[str]) -> None:
+@pytest.mark.parametrize(('case', 'arguments'), WRONG_CALLS.items(), ids=WRONG_CALLS)
+def test_a_wrong_call_returns_2_with_an_error_line(site: Site, tsi: Tsi, case: str, arguments: list[str]) -> None:
     _ = site.built(activate=True)
     given = {'FILE': site.deployment(), 'ID': site.built()}
 
-    _ = tsi(*[given.get(one, one) for one in arguments]).failed(2, 'invalid_call')
+    run = tsi(*[given.get(one, one) for one in arguments])
+
+    message = run.failed(2, 'invalid_call')
+    assert len(run.events) == 1  # no traceback before it
+    assert TOLD.get(case, '') in message
 
 
 @pytest.mark.parametrize(
@@ -659,6 +720,30 @@ def test_help_is_printed_and_ends_with_0(arguments: list[str], capsys: pytest.Ca
 
     assert ended.value.code == 0
     assert 'usage' in capsys.readouterr().out.lower()
+
+
+# The arguments, what is shown as it is written, and what is explained in some words.
+HELP = {
+    'tsi': ([], ['usage: tsi [-h] step '], ['build, evaluate and serve an index', 'list all builds']),
+    'list': (['list'], ['usage: tsi list '], ['list all builds', 'the deployment file', 'traceback']),
+    'activate': (['activate'], [' deployment build '], ['the id of a build', 'earlier builds stay']),
+    'check': (['check'], [], ['mode that is needed', 'not load the model']),
+    'build': (['build'], [], ['needs no evaluation']),
+    'export': (['export'], ['--to FOLDER'], ['a folder that is not there']),
+    'compare': (['compare'], ['--questions FILE'], ['questions with their answers', 'half that was set aside']),
+}
+
+
+@pytest.mark.parametrize(('arguments', 'shown', 'explained'), HELP.values(), ids=HELP)
+def test_the_help_names_the_command_its_arguments_and_what_they_are_for(
+    arguments: list[str], shown: list[str], explained: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        _ = main([*arguments, '--help'])
+
+    said = ' '.join(capsys.readouterr().out.split())
+    assert [text for text in shown if text not in said] == []
+    assert [text for text in explained if text not in said.lower()] == []
 
 
 def test_without_arguments_in_the_call_those_of_the_process_are_read(
@@ -758,6 +843,13 @@ def test_a_wrong_deployment_file_is_refused_and_named(site: Site, tsi: Tsi, cont
         (with_top('sources = ["a.toml", "b\\u0000.toml"]'), 'sources[1]'),
         (with_top('ranking = 1'), 'ranking'),
         (HEAD + '[ranking]\nlexical_weight = 1.0\n', 'ranking.vector_weight'),
+        (HEAD + '[ranking]\nlexical_weight = "1"\nvector_weight = 0\n', 'ranking'),
+        (HEAD + '[ranking]\nlexical_weight = 0.9\nvector_weight = 0.9\n', 'ranking'),
+        ('format = 1\n[store]\nkind = "files"\n', 'store.kind'),
+        ('format = 1\n[store]\nkind = "opensearch"\nprefix = "terms"\nsend = "x"\n', 'store.send'),
+        (with_top('keep = 0'), 'keep'),
+        (with_top('sources = "a.toml"'), 'sources'),
+        (with_top('provider = "operator.one:model"\nfetch = "operator.one:fetch"'), 'provider'),
     ],
 )
 def test_the_message_names_the_key_at_fault(site: Site, tsi: Tsi, content: str, key: str) -> None:
@@ -766,6 +858,14 @@ def test_the_message_names_the_key_at_fault(site: Site, tsi: Tsi, content: str, 
     assert f'wrong.toml: {key} ' in tsi('list', '../etc/wrong.toml').failed(2, 'invalid_configuration').replace(
         f'{key}:', f'{key} '
     )
+
+
+def test_an_unknown_kind_of_store_is_answered_with_the_kinds_that_there_are(site: Site, tsi: Tsi) -> None:
+    _ = (site.etc / 'wrong.toml').write_text('format = 1\n[store]\nkind = "files"\n')
+
+    message = tsi('list', '../etc/wrong.toml').failed(2, 'invalid_configuration')
+
+    assert 'sqlite, postgresql or opensearch' in message
 
 
 @pytest.mark.parametrize(
@@ -856,7 +956,8 @@ def test_a_step_that_needs_what_the_file_does_not_name_ends_with_2(
 
     run = tsi(step, site.deployment(**keys), *[build_id if one == 'ID' else one for one in arguments])
 
-    _ = run.failed(2, 'invalid_configuration')
+    [key] = keys
+    assert key in run.failed(2, 'invalid_configuration')
     assert site.complete() == {build_id}
 
 
@@ -1028,7 +1129,7 @@ FAILING_FUNCTIONS = {
         'IngestError',
     ),
     'provider-raises': ('provider', RAISES, 'RuntimeError'),
-    'provider-is-none-of-its-kind': ('provider', 'def make():\n    return object()\n', None),
+    'provider-is-none-of-its-kind': ('provider', 'def make():\n    return object()\n', 'another kind'),
     'embed-raises': ('provider', provider_with(EMBED_RAISES), 'RuntimeError'),
     'embed-raises-later': ('provider', provider_with(EMBED_LATER), 'RuntimeError'),
     'embed-ends-the-process': (
@@ -1092,7 +1193,7 @@ def test_a_failing_function_of_the_operator_ends_with_4_and_is_told_without_its_
 
     _ = run.failed(4, 'operator_function')
     line = run.events[-1]
-    assert name in line['message'] and (kind or '') in line['message']
+    assert name in line['message'] and re.search(rf'failed with .*\b{kind or ""}\b', line['message'])
     assert CALLED[key] in line['details']['expected']
     assert SENTINEL not in run.out + run.err
     assert site.complete() == {kept}
@@ -1139,7 +1240,8 @@ def test_a_request_that_the_function_cannot_fetch_is_named_without_its_query(  #
 ) -> None:
     for name in ('colours', 'shapes'):
         path = site.etc / f'{name}.toml'
-        keyed = path.read_text().replace('items?', f'items?key={KEY}&').replace('/releases"', f'/releases?key={KEY}"')
+        text = path.read_text().replace('items?', f'items?key={KEY}&')
+        keyed = text.replace('/releases"', f'/releases?key={KEY}?v=1"')  # a query can hold a second question mark
         _ = path.write_text(keyed)
     raising = f'    if {when}:\n        raise OSError(f"{TEXT} at {{address}}")'
     fetch = site.function('http', pages(COLOURS, before_answer=raising))
@@ -1154,6 +1256,35 @@ def test_a_request_that_the_function_cannot_fetch_is_named_without_its_query(  #
     told = {key: line['details'].get(key) for key in ('source', 'address', 'request')}
     assert told == {'source': source, 'address': address, 'request': request_number}
     assert CALLED['fetch'] in line['details']['expected']
+
+
+def test_a_request_without_a_query_is_named_as_it_was_made(site: Site, tsi: Tsi) -> None:
+    fetch = site.function('http', FETCH_RAISES)
+
+    run = tsi('build', site.deployment(fetch=fetch), '--sample')
+
+    _ = run.failed(4, 'operator_function')
+    assert run.events[-1]['details']['address'] == 'https://colours.test/releases'
+
+
+@pytest.mark.parametrize(
+    ('key', 'body', 'reason'),
+    [
+        ('provider', 'make = 1\n', 'TypeError: it is no function'),
+        ('fetch', 'def make(address):\n    return "{}"\n', 'TypeError: it returned no bytes'),
+    ],
+    ids=['no-function', 'no-bytes'],
+)
+def test_show_errors_says_what_a_function_of_the_operator_got_wrong(
+    site: Site, tsi: Tsi, key: str, body: str, reason: str
+) -> None:
+    keys: dict[str, Any] = {key: site.function('failing', body)}
+    arguments = ['--release', '1'] if key == 'fetch' else ['--records', site.records(COLOURS), '--release', '1']
+
+    run = tsi('build', site.deployment(**keys), '--sample', *arguments, '--show-errors')
+
+    assert run.code == 4, run.err
+    assert reason in run.err
 
 
 @pytest.mark.parametrize(
@@ -1186,9 +1317,15 @@ def test_an_error_of_the_package_keeps_its_code_also_out_of_a_function(
 
 
 @pytest.mark.parametrize(
-    'details', ["{(1, 2): 'x'}", "float('nan')", '[]; error.details["cause"].append(error.details)']
+    ('details', 'unreadable'),
+    [
+        ("{(1, 2): 'x'}", 'TypeError'),
+        ("float('nan')", 'ValueError'),
+        ('[]; error.details["cause"].append(error.details)', 'ValueError'),
+    ],
+    ids=['key-no-text', 'not-a-number', 'holds-itself'],
 )
-def test_details_that_are_no_json_do_not_hide_the_error(site: Site, tsi: Tsi, details: str) -> None:
+def test_details_that_are_no_json_do_not_hide_the_error(site: Site, tsi: Tsi, details: str, unreadable: str) -> None:
     method = f"""
     def embed(self, texts):
         from terminology_semantic_index import errors
@@ -1202,7 +1339,7 @@ def test_details_that_are_no_json_do_not_hide_the_error(site: Site, tsi: Tsi, de
     run = tsi('build', site.deployment(provider=provider), *FILE)
 
     assert 'the reason' in run.failed(5, 'incompatible')
-    assert run.events[-1]['details'].keys() == {'unreadable'}
+    assert run.events[-1]['details'] == {'unreadable': unreadable}
 
 
 def test_a_model_that_changes_during_a_build_is_noticed(site: Site, tsi: Tsi) -> None:
@@ -1377,6 +1514,27 @@ def test_a_request_that_fails_is_told_without_the_message_of_the_function(  # no
     assert SENTINEL not in run.out + run.err
 
 
+def test_the_function_that_sends_gets_the_method_the_path_and_the_body_of_each_request(site: Site, tsi: Tsi) -> None:
+    answering = """
+asked.append((method, path, body))
+if path == '/':
+    return 200, b'{"version": {"distribution": "opensearch", "number": "3.10.1"}}'
+if method == 'GET':
+    return 404, b'{"found": false}'
+return 500, b'{}'
+"""
+    name = site.function('search', sending(answering.strip().replace('\n', '\n    '), module='asked = []'))
+    _ = site.records(COLOURS)
+
+    run = tsi('build', site.deployment(store=OPENSEARCH_OF.format(name)), '--sample', *FILE)
+
+    _ = run.failed(3, 'storage')
+    asked = import_module(name.partition(':')[0]).asked
+    read, write = asked[0], next(request for request in asked if request[0] == 'PUT')
+    assert read[0] == 'GET' and read[1].startswith('/terms-catalog/') and read[2] is None
+    assert write[1].startswith('/terms-') and json.loads(write[2])
+
+
 def test_the_named_function_opens_a_connection_that_the_store_closes(site: Site, tsi: Tsi) -> None:
     connection = """
 opened, closed = [], []
@@ -1485,9 +1643,26 @@ def test_what_would_end_the_process_ends_it_with_a_last_line(site: Site, tsi: Ts
     raises = f'from asyncio import CancelledError; raise {error}("ended")'
     name = site.function('database', LATE.format(raises=raises))
 
-    message = tsi('list', site.deployment(store=POSTGRES_OF.format(name), provider=None)).failed(1, 'unexpected')
+    run = tsi('list', site.deployment(store=POSTGRES_OF.format(name), provider=None))
 
-    assert error in message
+    assert error in run.failed(1, 'unexpected')
+    assert 'Traceback (most recent call last):' in run.err and f'{error}: ended' in run.err
+
+
+def test_show_errors_prints_also_the_error_that_a_function_left_out(site: Site, tsi: Tsi) -> None:
+    fetch = f"""
+def make(address):
+    try:
+        {SECRET}
+    except RuntimeError:
+        raise OSError('again') from None
+"""
+    file = site.deployment(fetch=site.function('failing', fetch))
+
+    run = tsi('build', file, '--sample', '--release', '1', '--show-errors')
+
+    _ = run.failed(4, 'operator_function')
+    assert f'RuntimeError: {TEXT}' in run.err
 
 
 # The errors of the functions, on request
@@ -1658,7 +1833,9 @@ def test_a_result_that_cannot_be_written_is_an_error_and_not_a_success(site: Sit
 
     os.close(writing if closed else reading)
     assert done.returncode == 1, done.stderr
-    assert json.loads(done.stderr.splitlines()[-1])['code'] == 'unexpected'
+    line = json.loads(done.stderr.splitlines()[-1])
+    assert (line['code'], line['details']) == ('unexpected', {})
+    assert ('Broken pipe' if closed else 'Bad file descriptor') in line['message']
 
 
 def test_a_module_in_the_current_directory_is_not_imported(site: Site) -> None:

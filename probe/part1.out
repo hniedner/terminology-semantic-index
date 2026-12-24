@@ -1,0 +1,84 @@
+@@ x_require_known_similarity__mutmut_7
+-            f'The similarity of a model must be one of: {", ".join(SIMILARITIES)}', code='unknown_similarity'
++            f'The similarity of a model must be one of: {"XX, XX".join(SIMILARITIES)}', code='unknown_similarity'
+@@ x_without_repeated_keys__mutmut_3
+-            raise IndexBuildError(f'Record {entry.id.key!r} of {entry.id.source!r} was supplied twice')
++            raise IndexBuildError(None)
+@@ x__add_records__mutmut_3
+-        ('--records', 'FILE', 'a file of JSON lines with the records of a source'),
++        ('--records', 'XXFILEXX', 'a file of JSON lines with the records of a source'),
+@@ x__add_records__mutmut_29
+-        _ = parser.add_argument(name, action='append', default=[], metavar=f'[SOURCE=]{value}', help=help_)
++        _ = parser.add_argument(name, action='append', default=[], help=help_)
+@@ x__parts__mutmut_18
+-    versions = _by_source('--release', given.release, names)
++    versions = _by_source('XX--releaseXX', given.release, names)
+@@ x__parts__mutmut_37
+-    _require('--records', times, files)
++    _require(None, times, files)
+@@ x__uncover__mutmut_12
+-        inner = inner.__cause__ or inner.__context__
++        inner = inner.__cause__ and inner.__context__
+@@ x__run__mutmut_14
+-        print(json.dumps(result.value), flush=True)  # noqa: T201
++        print(json.dumps(result.value), flush=False)  # noqa: T201
+@@ x__run__mutmut_23
+-        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
++        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', )
+@@ x_read_written_json__mutmut_13
+-        json.loads(document, parse_constant=_finite, parse_float=_finite, object_pairs_hook=_once),
++        json.loads(document, parse_constant=_finite, object_pairs_hook=_once),
+@@ xǁ_Namedǁload__mutmut_20
+-        raise TypeError('it is no function')
++        raise TypeError('XXit is no functionXX')
+@@ x__require_own_module__mutmut_11
+-        raise ConfigurationError('provider needs a module of its own, without another function that the file names')
++        raise ConfigurationError('XXprovider needs a module of its own, without another function that the file namesXX')
+@@ x__content__mutmut_2
+-        raise TypeError('it returned no bytes')
++        raise TypeError(None)
+@@ x__ranking__mutmut_19
+-        raise ConfigurationError('ranking needs numbers')
++        raise ConfigurationError(None)
+@@ x__store__mutmut_31
+-        raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
++        raise ConfigurationError(f'store.kind must be sqlite, {" OR ".join(_REMOTE)}')
+@@ xǁSemanticIndexǁ_require_provider__mutmut_5
+-        raise IndexCapabilityError('This index has no embedding provider')
++        raise IndexCapabilityError('THIS INDEX HAS NO EMBEDDING PROVIDER')
+@@ xǁSemanticIndexǁ_serving__mutmut_11
+-            f'Build {build.manifest.build_id} has not passed an evaluation with the ranking of this index'
++            None
+@@ xǁIndexReleaseErrorǁ__init____mutmut_9
+-        'The index holds another release. Rebuild it for the requested release.', requested=requested, served=served
++        'THE INDEX HOLDS ANOTHER RELEASE. REBUILD IT FOR THE REQUESTED RELEASE.', requested=requested, served=served
+@@ x__answer__mutmut_7
+-        raise IngestError('The answer of the source is not JSON in UTF-8', code='invalid_page') from None
++        raise IngestError('the answer of the source is not json in utf-8', code='invalid_page') from None
+@@ x__profile__mutmut_7
+-        raise ConfigurationError(str(error)) from error
++        raise ConfigurationError(None) from error
+@@ x__catalog__mutmut_13
+-            f'The catalog has format {version}; this version of the package reads {FORMAT}', code='unsupported_format'
++            f'The catalog has format {version}; this version of the package reads {FORMAT}', code='UNSUPPORTED_FORMAT'
+@@ x__parser__mutmut_13
+-    steps = parser.add_subparsers(dest='step', metavar='step', required=True, parser_class=_Parser)
++    steps = parser.add_subparsers(dest='step', metavar=None, required=True, parser_class=_Parser)
+@@ x__parser__mutmut_33
+-        name: steps.add_parser(name, help=help_, description=help_, allow_abbrev=False)
++        name: steps.add_parser(name, help=help_, description=help_, )
+@@ x__parser__mutmut_80
+-        _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')
++        _ = parsers[name].add_argument('build_id', help='the id of a build')
+@@ x__parser__mutmut_122
+-        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
++        '--to', type=Path, required=None, metavar='FOLDER', help='a folder that is not there'
+@@ x__parser__mutmut_136
+-        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
++        '--to', type=Path, required=True, metavar='folder', help='a folder that is not there'
+@@ x__parser__mutmut_156
+-        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
++        '--questions', type=Path, required=True, metavar='XXFILEXX', help='questions with their answers'
+@@ xǁSemanticIndexǁ_read__mutmut_1
+-    build_id = build.manifest.build_id
++    build_id = None

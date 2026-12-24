@@ -1,0 +1,81 @@
+@@ x__embed__mutmut_5
+-        raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
++        raise IndexCompatibilityError(None)
+@@ xǁCollectionǁdamage__mutmut_2
+-    return IndexStorageError(message, location=self.store.location)
++    return IndexStorageError(message, location=None)
+@@ x__add_records__mutmut_16
+-        ('--retrieved', 'TIME', 'when the file was retrieved'),
++        ('--retrieved', 'XXTIMEXX', 'when the file was retrieved'),
+@@ x__parts__mutmut_3
+-    files = _by_source('--records', given.records, names)
++    files = _by_source(None, given.records, names)
+@@ x__parts__mutmut_28
+-    times = _by_source('--retrieved', given.retrieved, names)
++    times = _by_source('--RETRIEVED', given.retrieved, names)
+@@ x__uncover__mutmut_3
+-    while inner is not None and not any(inner is one for one in seen):
++    while inner is not None or not any(inner is one for one in seen):
+@@ x__ended__mutmut_29
+-            traceback.print_exception(error)
++            traceback.print_exception(None)
+@@ x__run__mutmut_19
+-        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
++        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', None)
+@@ x__by_source__mutmut_12
+-            raise _CallError(f'{option} needs SOURCE=VALUE with one of the sources {", ".join(names)}')
++            raise _CallError(f'{option} needs SOURCE=VALUE with one of the sources {"XX, XX".join(names)}')
+@@ x__deployment__mutmut_80
+-    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'store.')
++    connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'STORE.')
+@@ x__provider__mutmut_14
+-        raise named.refused('a value of another kind')
++        raise named.refused('A VALUE OF ANOTHER KIND')
+@@ xǁ_Namedǁsending__mutmut_4
+-            return _answer(function(method, path, body))
++            return _answer(function(method, path, None))
+@@ x__keep__mutmut_7
+-        raise ConfigurationError('keep must be a positive whole number')
++        raise ConfigurationError('XXkeep must be a positive whole numberXX')
+@@ xǁDeploymentǁread_evaluation_set__mutmut_2
+-        raise ConfigurationError('evaluation is missing, and this step needs it')
++        raise ConfigurationError(None)
+@@ xǁSemanticIndexǁevaluate__mutmut_2
+-    _ = load_numpy()
++    _ = None
+@@ x__moment__mutmut_3
+-        raise IndexBuildError('The time of a retrieval must be in the form of ISO 8601') from error
++        raise IndexBuildError(None) from error
+@@ xǁIndexCursorErrorǁ__init____mutmut_10
+-        'The active index build changed. Restart the search against the active build.',
++        'the active index build changed. restart the search against the active build.',
+@@ xǁSourceǁlatest_release__mutmut_2
+-        raise ConfigurationError(f'The file of the source {self.name!r} has no [release]')
++        raise ConfigurationError(None)
+@@ x_profile_of__mutmut_5
+-        raise ConfigurationError('A collection needs a source')
++        raise ConfigurationError('A COLLECTION NEEDS A SOURCE')
+@@ x__nowhere_to_return__mutmut_14
+-        return IndexEvaluationError('Only a sample was active before, and a sample never replaces a production build')
++        return IndexEvaluationError('ONLY A SAMPLE WAS ACTIVE BEFORE, AND A SAMPLE NEVER REPLACES A PRODUCTION BUILD')
+@@ x__parser__mutmut_4
+-    parser = _Parser(prog='tsi', description='Build, evaluate and serve an index as a deployment file describes it.')
++    parser = _Parser(description='Build, evaluate and serve an index as a deployment file describes it.')
+@@ x__parser__mutmut_27
+-        name: steps.add_parser(name, help=help_, description=help_, allow_abbrev=False)
++        name: steps.add_parser(name, help=None, description=help_, allow_abbrev=False)
+@@ x__parser__mutmut_49
+-            help='print the whole traceback of an error, with texts that can hold a password',
++            help=None,
+@@ x__parser__mutmut_95
+-    _ = check.add_argument('--mode', choices=MODES, default='lexical', help='the mode that is needed')
++    _ = check.add_argument('--mode', choices=MODES, default='lexical', help=None)
+@@ x__parser__mutmut_128
+-        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
++        '--to', type=Path, required=True, help='a folder that is not there'
+@@ x__parser__mutmut_150
+-        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
++        '--questions', type=Path, metavar='FILE', help='questions with their answers'
+@@ x__parser__mutmut_176
+-    _ = parsers['activate'].add_argument('--keep', type=int, help='how many earlier builds stay for a rollback')
++    _ = parsers['activate'].add_argument('--keep', type=int, help=None)

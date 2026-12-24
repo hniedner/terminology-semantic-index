@@ -77,6 +77,18 @@ def test_the_constructors_keep_their_details(error: Exception, details: dict[str
     assert error.details == details
 
 
+@pytest.mark.parametrize(
+    ('error', 'advice'),
+    [
+        (errors.IndexReleaseError({'s': '1'}, {'s': '2'}), 'Rebuild it for the requested release'),
+        (errors.IndexCursorError({'s': '1'}, {'s': '2'}, build_id='b'), 'Restart the search'),
+    ],
+    ids=['release', 'cursor'],
+)
+def test_an_error_of_a_search_says_what_to_do(error: Exception, advice: str) -> None:
+    assert advice in str(error)
+
+
 def test_a_storage_error_has_a_public_message_without_the_location() -> None:
     error = errors.IndexStorageError('disk gone', location='/srv/secret/index.sqlite3')
 
