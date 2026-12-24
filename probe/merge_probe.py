@@ -39,12 +39,17 @@ def case(name, steps):
             time.sleep(step)
             continue
         at = round(time.monotonic() - done)
-        if step == 'fast':
-            said = ask('PUT', f'/{name}-{build}/_settings', b'{"index.soft_deletes.retention_lease.sync_interval": "1s"}')
+        if step == 'lease':
+            def moved():
+                [one] = next(iter(ask('GET', f'/{name}-{build}/_stats/docs?level=shards')[1]['indices'].values()))['shards'].values()
+                return one[0]['retention_leases']['leases'][0]['retaining_seq_no'] > one[0]['seq_no']['max_seq_no']
+            while not moved() and time.monotonic() - done < 120:
+                time.sleep(1)
+            said = f'moved after {time.monotonic() - done:.0f} s'
         else:
             said = None if step == 'state' else ask('POST', f'/{name}-{build}/{step}')[1].get('_shards')
         _ = ask('POST', f'/{name}-{build}/_refresh')
-        if step not in {'state', 'fast'}:
+        if step not in {'state', 'lease'}:
             time.sleep(15)  # the server keeps the size of a store for 10 seconds
         _, stats = ask('GET', f'/{name}-{build}/_stats/store,segments,docs?level=shards&include_segment_file_sizes=true')
         total = stats['_all']['total']
@@ -56,11 +61,10 @@ def case(name, steps):
 
 ONE = '_forcemerge?max_num_segments=1'
 CASES = {
-    'at-once': [ONE, 40, ONE],
-    'waited': [40, ONE],
-    'waited-more': [70, ONE],
-    'no-number': [40, '_forcemerge'],
-    'fast-lease': ['fast', 5, ONE],
+    'flush-lease-merge': ['_flush', 'lease', ONE],
+    'lease-merge': ['lease', ONE],
+    'flush-35-merge': ['_flush', 35, ONE],
+    'flush-lease-no-number': ['_flush', 'lease', '_forcemerge'],
 }
 threads = [threading.Thread(target=case, args=one) for one in CASES.items()]
 for one in threads:
