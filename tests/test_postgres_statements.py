@@ -13,8 +13,10 @@ from dataclasses import dataclass
 from dataclasses import field
 import json
 import sys
+import traceback
 from types import ModuleType
 from typing import Any
+from typing import override
 
 import numpy as np
 import pytest
@@ -366,3 +368,22 @@ def test_a_lock_on_the_tables_of_a_build_keeps_its_code_also_if_the_server_goes_
         _ = store_on(pretended).counts(BUILD)
 
     assert refused.value.code == 'store_locked'
+
+
+@pytest.mark.parametrize('driver', ['psycopg', 'pg8000'])
+def test_an_error_of_a_statement_gives_its_first_line_also_if_the_connection_cannot_be_closed(driver: str) -> None:
+    error = failed('53100', driver)
+    error.args = ({'C': '53100', 'M': 'disk full\nSENTINEL'},) if driver == 'pg8000' else ('disk full\nSENTINEL',)
+
+    class Broken(Pretended):
+        @override
+        def close(self) -> None:
+            raise ValueError('cannot be closed')
+
+    pretended = Broken({'pg_is_in_recovery': [[error]]})
+
+    with pytest.raises(ValueError, match='cannot be closed') as raised:
+        _ = store_on(pretended).read_catalog()
+
+    shown = ''.join(traceback.format_exception(raised.value))
+    assert 'disk full' in shown and 'SENTINEL' not in shown

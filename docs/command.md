@@ -102,6 +102,7 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
   `check` cannot be served.
 - **`--show-errors`,** after any step, prints the whole traceback of an error on standard error before the last line, with the errors of your functions and of the database driver as they are.
   Without it only their type is told, because the text can hold a password or a key. So do not use the flag where standard error is kept in a log that others read.
+  It shows the error that ends the step, not one that an event reports, such as a removal that failed.
 - **What is told without the flag too:** the first line of what PostgreSQL says about a statement after the connection was made; the text of an error class of this package that your
   provider raises; an error in an object that a function of yours returned, if it is not an error of the database driver; and what Python or a library prints itself, such as from a thread.
 - **The `code` of the error** says more than the exit code. A lock (`store_locked`) and an unsupported schema

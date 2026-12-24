@@ -125,12 +125,13 @@ def storage_error_of(error: BaseException) -> type[IndexStorageError] | None:
 
 
 def _reason(error: BaseException) -> str:
-    """What the server says, without the parts that quote the statement and the stored text."""
+    """The first line of what the server says. The others can quote the statement and the stored text."""
     match cast('tuple[object, ...]', error.args):
         case ({'M': str(message)}, *_):  # pg8000 gives each part by its letter
-            return message
-        case _:  # in other drivers all parts but the first are on lines of their own
-            return str(error).partition('\n')[0]
+            said = message
+        case _:
+            said = str(error)
+    return said.partition('\n')[0]
 
 
 class _StorageErrors(AbstractContextManager[None]):
@@ -159,10 +160,12 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
     connecting = _StorageErrors(f'No connection to {location}', quoted=False)
     with connecting:
         connection = connect()
-    with _StorageErrors(f'{location} failed', quoted=True), closing(connection):
-        if getattr(connection, 'autocommit', False):
-            raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
+    failed = _StorageErrors(f'{location} failed', quoted=True)
+    # Once more inside, so that an error of closing does not show that of a statement as it was.
+    with failed, closing(connection), failed:
         with connecting:
+            if getattr(connection, 'autocommit', False):
+                raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
             # A connection of a pool can be in the middle of a transaction, which has an old snapshot.
             _ = connection.rollback()
             statements = Statements(connection.cursor(), names)

@@ -96,7 +96,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
 def _uncover(error: BaseException) -> None:
     """Let the traceback show the errors that were left out of it because their text can hold a password."""
     inner: BaseException | None = error
-    while inner is not None:
+    seen: list[BaseException] = []  # errors can name each other as their cause
+    while inner is not None and not any(inner is one for one in seen):
+        seen.append(inner)
         inner.__suppress_context__ = False
         inner = inner.__cause__ or inner.__context__
 

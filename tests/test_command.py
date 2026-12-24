@@ -1430,10 +1430,17 @@ def make():
 """
 
 
-def test_a_connection_that_connects_only_with_its_first_statement_hides_the_text_of_the_driver(
-    site: Site, tsi: Tsi
+@pytest.mark.parametrize('at', ['autocommit', 'statement'])
+def test_a_connection_that_connects_only_when_it_is_used_hides_the_text_of_the_driver(
+    site: Site, tsi: Tsi, at: str
 ) -> None:
-    name = site.function('database', LATE.format(raises=SECRET.replace('RuntimeError', 'DatabaseError')))
+    raises = SECRET.replace('RuntimeError', 'DatabaseError')
+    late = LATE.format(raises=raises if at == 'statement' else 'pass')
+    if at == 'autocommit':
+        late = late.replace(
+            'def rollback(self):', f'@property\n    def autocommit(self):\n        {raises}\n\n    def rollback(self):'
+        )
+    name = site.function('database', late)
 
     call = ['list', site.deployment(store=POSTGRES_OF.format(name), provider=None)]
 
@@ -1452,6 +1459,25 @@ def test_an_interrupt_while_the_arguments_are_read_ends_with_130(tsi: Tsi, monke
     monkeypatch.setattr('argparse.ArgumentParser.parse_args', interrupted)
 
     _ = tsi('list', 'deployment.toml').failed(130, 'interrupted')
+
+
+def test_show_errors_ends_also_if_two_errors_name_each_other_as_their_cause(site: Site, tsi: Tsi) -> None:
+    fetch = f"""
+def make(address):
+    try:
+        {SECRET}
+    except RuntimeError as first:
+        try:
+            raise OSError('again') from first
+        except OSError as second:
+            raise first from second
+"""
+    file = site.deployment(fetch=site.function('failing', fetch))
+
+    run = tsi('build', file, '--sample', '--release', '1', '--show-errors')
+
+    _ = run.failed(4, 'operator_function')
+    assert TEXT in run.err
 
 
 @pytest.mark.parametrize('error', ['SystemExit', 'CancelledError'])
