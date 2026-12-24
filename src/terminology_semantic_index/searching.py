@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from itertools import chain
@@ -29,11 +30,10 @@ from .vectors import vector_bytes
 from .words import is_storable
 from .words import name_key
 from .words import own_texts
+from .words import plain
 from .words import split_words
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-
     from .catalog import Manifest
     from .embeddings import EmbeddingProvider
     from .fusion import Mode
@@ -73,6 +73,7 @@ class Query:
             raise IndexQueryError('A condition must be a Filter')
         condition = Filter(any_of=_own(self.condition.any_of), none_of=_own(self.condition.none_of))
         object.__setattr__(self, 'condition', condition)
+        object.__setattr__(self, 'text', plain(self.text))
 
     @property
     def span(self) -> Span:
@@ -102,15 +103,21 @@ def _require_storable(text: str) -> None:
 
 def _own(conditions: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
     """A checked copy, because the caller can change theirs while a model embeds the query."""
-    copied: dict[str, tuple[str, ...]] = {}
-    for name, values in dict(conditions).items():
-        texts = own_texts(values)
-        if texts is None:
-            raise IndexQueryError(f'The values of the attribute {name!r} must be a tuple of texts')
-        for text in texts:
-            _require_storable(text)
-        copied[name] = texts
-    return copied
+    if not isinstance(cast('object', conditions), Mapping):
+        raise IndexQueryError('A condition needs a mapping of attributes to their values')
+    return {
+        plain(name) if isinstance(cast('object', name), str) else name: _own_values(name, values)
+        for name, values in dict(conditions).items()
+    }
+
+
+def _own_values(name: str, values: object) -> tuple[str, ...]:
+    texts = own_texts(values)
+    if texts is None:
+        raise IndexQueryError(f'The values of the attribute {name!r} must be a tuple of texts')
+    for text in texts:
+        _require_storable(text)
+    return texts
 
 
 def find_page(
@@ -213,7 +220,7 @@ def _kind(store: Store, manifest: Manifest, number: int) -> str:
 
 def find_record(store: Store, manifest: Manifest, key: str, source: str | None) -> Record | None:
     """The record with this key, or None. ``IndexQueryError`` if the build has several sources and none is named."""
-    record = RecordId(key, _source(manifest, source))
+    record = RecordId(plain(key), plain(_source(manifest, source)))
     return _records(store, manifest, [record]).get(record) if is_storable(key) else None
 
 

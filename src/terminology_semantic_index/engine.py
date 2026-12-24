@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing
 from contextlib import contextmanager
 from copy import deepcopy
@@ -11,6 +12,7 @@ from functools import partial
 from itertools import chain
 from typing import TYPE_CHECKING
 from typing import Protocol
+from typing import cast
 from uuid import uuid4
 
 from .arrays import load_numpy
@@ -40,6 +42,7 @@ from .errors import IndexBuildError
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexEvaluationError
+from .errors import IndexQueryError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
@@ -75,7 +78,6 @@ if TYPE_CHECKING:
     from collections.abc import Container
     from collections.abc import Generator
     from collections.abc import Iterable
-    from collections.abc import Mapping
     from collections.abc import Sequence
     from pathlib import Path
 
@@ -227,9 +229,12 @@ class SemanticIndex:
         hits, total = self._read(
             build, lambda: find_page(self.store, build.manifest, query, self.ranking, self.provider)
         )
+        if query.mode != 'lexical':
+            self._require_model_of(build.manifest)  # a provider can take another model while it embeds the query
         return Page(hits=hits, total=total, window=self.store.window, manifest=deepcopy(build.manifest))
 
     def _serving(self, pin: Pin) -> Build:
+        _require_pin(pin)
         build = choose(self._collection.read(), pin)
         if not is_admitted(build, self._identity):
             raise IndexEvaluationError(
@@ -575,6 +580,11 @@ def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: Bui
         started_at=utc_now(),
         profile=deepcopy(profile),
     )
+
+
+def _require_pin(pin: object) -> None:
+    if not isinstance(pin, Pin) or not isinstance(cast('object', pin.releases), Mapping):
+        raise IndexQueryError('A pin must be a Pin, and its releases a mapping of sources to versions')
 
 
 def require_release(release: SourceRelease) -> None:

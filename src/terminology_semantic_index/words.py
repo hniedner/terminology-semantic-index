@@ -8,7 +8,7 @@ import re
 from typing import cast
 import unicodedata
 
-__all__ = ['ANALYSER', 'LONGEST_WORD', 'find_words', 'is_storable', 'name_key', 'own_texts', 'split_words']
+__all__ = ['ANALYSER', 'LONGEST_WORD', 'find_words', 'is_storable', 'name_key', 'own_texts', 'plain', 'split_words']
 
 # Part of the identity of a ranking. Raise the number with every change of the words that a text gives.
 ANALYSER = 'words-1'
@@ -88,6 +88,14 @@ def is_storable(text: str) -> bool:
         return False
 
 
+def plain(text: str) -> str:
+    """The characters of a text, whatever its class says about itself.
+
+    A member of ``class Status(str, Enum)`` is equal to its value, but ``str()`` and an f-string give its name.
+    """
+    return str.__str__(text)
+
+
 def own_texts(values: object) -> tuple[str, ...] | None:
     """A copy of several texts, or None if it is something else, such as one text.
 
@@ -95,5 +103,5 @@ def own_texts(values: object) -> tuple[str, ...] | None:
     """
     if isinstance(values, str) or not isinstance(values, Iterable):
         return None
-    texts = tuple(values)
-    return cast('tuple[str, ...]', texts) if all(isinstance(text, str) for text in texts) else None
+    texts = list(values)
+    return tuple(map(plain, cast('list[str]', texts))) if all(isinstance(text, str) for text in texts) else None

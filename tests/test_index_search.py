@@ -279,6 +279,7 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
     'bytes as query': ({'query': b'alpha'}, 'text'),
     'nothing as condition': ({'condition': None}, 'Filter'),
     'dictionary as condition': ({'condition': {'status': ('Active',)}}, 'Filter'),
+    'nothing in the condition': ({'condition': Filter(none_of=cast('Any', None))}, 'condition'),
     'NUL in the query': ({'query': 'al\0pha'}, 'NUL'),
     'surrogate in the query': ({'query': 'alpha \udc00'}, 'surrogate'),
     'query too long': ({'query': 'a' * 10_001}, '10000 characters'),
@@ -371,6 +372,16 @@ def test_a_filter_that_is_changed_during_a_search_does_not_change_the_answer(mod
             page = index.search_page('alpha', mode=mode, condition=Filter(**{kind: held}))
             model.action = lambda: None
             assert page.to_dict() == right.to_dict()
+
+
+@pytest.mark.parametrize('pin', [None, Pin(releases=cast('Any', None)), {'releases': {}}], ids=str)
+def test_a_pin_of_another_type_is_refused_and_does_not_count_as_none(pin: Any) -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    for ask in (lambda: index.search_page('alpha', pin=pin), lambda: index.get_record_snapshot('C1', pin=pin)):
+        with pytest.raises(IndexQueryError, match='pin'):
+            _ = ask()
 
 
 def test_a_limit_can_be_a_whole_number_of_numpy() -> None:

@@ -115,10 +115,18 @@ def _append(records: tuple[SourceRecord, ...], seen: set[str], spool: TextIO) ->
 def _line(record: SourceRecord) -> str:
     try:
         if not has_text_keys(record.payload):
-            raise IngestError(f'The payload of record {record.key!r} has a key that is no text', code='invalid_record')
+            raise _refused(record, 'has a key that is no text')
         return json.dumps(_record_fields(record))
+    except IngestError:
+        raise
+    except (TypeError, ValueError):  # whose text and notes can hold a part of the payload
+        raise _refused(record, 'is not JSON') from None
     except RecursionError:
-        raise IngestError(f'The payload of record {record.key!r} is nested too deeply', code='invalid_record') from None
+        raise _refused(record, 'is nested too deeply') from None
+
+
+def _refused(record: SourceRecord, reason: str) -> IngestError:
+    return IngestError(f'The payload of record {record.key[:200]!r} {reason}', code='invalid_record')
 
 
 def has_text_keys(value: object) -> bool:

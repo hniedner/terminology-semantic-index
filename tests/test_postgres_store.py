@@ -17,7 +17,9 @@ import math
 from pathlib import Path
 import random
 import re
+import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import textwrap
@@ -775,8 +777,10 @@ def test_a_damaged_value_of_a_build_is_a_storage_error(made: Server, store: Post
     assert raised.value.location is not None
 
 
-@pytest.mark.parametrize('error', [TimeoutError, ConnectionResetError])
-def test_a_time_limit_while_the_driver_connects_is_a_storage_error(error: type[OSError]) -> None:
+@pytest.mark.parametrize(
+    'error', [TimeoutError, ConnectionResetError, ssl.SSLCertVerificationError, socket.gaierror, OSError]
+)
+def test_no_answer_while_the_driver_connects_is_a_storage_error(error: type[OSError]) -> None:
     """pg8000 gives the error of the socket as it is."""
 
     def silent() -> Any:
@@ -784,6 +788,30 @@ def test_a_time_limit_while_the_driver_connects_is_a_storage_error(error: type[O
 
     with pytest.raises(IndexStorageError, match=rf'^No connection: {error.__name__} ') as raised:
         _ = PostgresStore(silent, 'terms').read_catalog()
+
+    assert 'not-a-word' not in ''.join(traceback.format_exception(raised.value))
+
+
+def test_a_file_that_the_function_connect_cannot_read_stays_its_own_error(tmp_path: Path) -> None:
+    def connect() -> Any:
+        return (tmp_path / 'password').read_text()
+
+    with pytest.raises(FileNotFoundError):
+        _ = PostgresStore(connect, 'terms').read_catalog()
+
+
+def test_a_lost_connection_during_a_statement_does_not_show_its_text(made: Server, store: PostgresStore) -> None:
+    """Only what the database says is quoted. A tunnel or a pool can put an address into its error."""
+    built(store, SAMPLE)
+
+    def lost(_number: int, query: str) -> None:
+        if 'SELECT totals' in query:
+            made.before = None
+            raise ConnectionResetError('at postgresql://someone:not-a-word@localhost/x')
+
+    made.before = lost
+    with pytest.raises(IndexStorageError, match=r'^The database failed: ConnectionResetError \(') as raised:
+        _ = store.counts(BUILD)
 
     assert 'not-a-word' not in ''.join(traceback.format_exception(raised.value))
 

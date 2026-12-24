@@ -744,6 +744,23 @@ def test_vectors_that_only_have_positions_are_accepted() -> None:
     assert manifest.embedding is not None and manifest.embedding.dimensions == 2
 
 
+def test_an_answer_that_fails_when_it_is_read_keeps_the_error_of_the_provider_as_its_cause() -> None:
+    error = TypeError('the tokenizer got no text')
+
+    class Failing(list[Any]):
+        @override
+        def __iter__(self) -> Iterator[Any]:
+            raise error
+
+    model = Misshapen()
+    model.answer = lambda _: Failing()
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = built(opened(MemoryStore(Database('m')), model))
+
+    assert refused.value.__cause__ is error
+
+
 def test_a_type_error_late_out_of_a_generator_of_embed_query_reaches_the_caller_unchanged() -> None:
     error = TypeError('the tokenizer got no text')
 

@@ -256,8 +256,8 @@ def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[Sequence[float
     given = provider.embed(texts)
     try:
         found = iter(given)
-    except TypeError:  # a provider can break its type
-        raise IndexCompatibilityError('Embedding provider returned no vectors') from None
+    except TypeError as error:  # a provider can break its type
+        raise IndexCompatibilityError('Embedding provider returned no vectors') from error
     vectors = list(found)  # apart, because an error of the provider in here is not ours
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')

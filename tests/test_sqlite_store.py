@@ -1128,6 +1128,77 @@ def test_the_store_waits_a_minute_for_a_lock_and_names_its_file(
     assert store.location == str(tmp_path / 'index.sqlite3')
 
 
+def short_reads(statement: str, times: int) -> tuple[Callable[..., sqlite3.Connection], list[str]]:
+    """Connections on which SQLite finds the log cut off for a moment, as it does while other processes come and go."""
+    begun: list[str] = []
+
+    class Short(sqlite3.Connection):
+        @override
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            if statement in sql and len(begun) < times:
+                begun.append(sql)
+                error = sqlite3.OperationalError('disk I/O error')
+                error.sqlite_errorcode = sqlite3.SQLITE_IOERR_SHORT_READ
+                raise error
+            return super().execute(sql, parameters)
+
+    return partial(sqlite3.connect, factory=Short), begun
+
+
+OPENING: dict[str, Callable[[SqliteStore], object]] = {
+    'read_catalog': lambda store: store.read_catalog(),
+    'counts': lambda store: store.counts(BUILD),
+    'replace_catalog': lambda store: store.replace_catalog('{}', store.catalog_version()),
+}
+
+
+@pytest.mark.parametrize('statement', ['sqlite_master', ' catalog'], ids=['at-the-begin', 'later'])
+@pytest.mark.parametrize('operation', OPENING)
+def test_a_log_that_is_cut_off_for_a_moment_does_not_fail_the_operation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, statement: str
+) -> None:
+    if (operation, statement) == ('counts', ' catalog'):
+        pytest.skip('this operation does not read the catalog')
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, SAMPLE)
+    connect, met = short_reads(statement, 3)
+    monkeypatch.setattr(sqlite3, 'connect', connect)
+
+    assert OPENING[operation](store)
+    assert len(met) == 3
+
+
+def test_a_log_that_stays_cut_off_is_a_storage_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, SAMPLE)
+    connect, met = short_reads('sqlite_master', 1000)
+    monkeypatch.setattr(sqlite3, 'connect', connect)
+
+    with pytest.raises(IndexStorageError, match='disk I/O error') as raised:
+        _ = store.read_catalog()
+
+    assert (raised.value.code, raised.value.location) == ('storage', str(store.path))
+    assert len(met) < 30
+
+
+def test_a_catalog_is_read_from_one_state_of_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, SAMPLE)
+    asked: list[tuple[str, bool]] = []
+
+    class Watched(sqlite3.Connection):
+        @override
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            asked.append((sql, self.in_transaction))
+            return super().execute(sql, parameters)
+
+    monkeypatch.setattr(sqlite3, 'connect', partial(sqlite3.connect, factory=Watched))
+    _ = store.read_catalog()
+
+    assert all(inside for sql, inside in asked if sql.startswith('SELECT'))
+    assert any('FROM catalog' in sql for sql, _ in asked)
+
+
 def test_a_place_where_sqlite_keeps_no_log_is_told_as_that_and_not_as_a_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

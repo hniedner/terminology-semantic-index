@@ -18,6 +18,7 @@ from .words import find_words
 from .words import is_storable
 from .words import name_key
 from .words import own_texts
+from .words import plain
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -60,7 +61,7 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
     if record_id.source not in profile.policies:
         raise _refused(record, 'names a source that the build does not have')
     _require_short(record, record_id)
-    attributes = {name: _values(record, profile, name) for name in record.attributes}
+    attributes = {plain(name): _values(record, profile, name) for name in record.attributes}
     return Entry(record_id, _payload(record), _texts(record, profile), attributes)
 
 
@@ -87,7 +88,7 @@ def _record_id(record: SourceRecord, profile: Profile) -> RecordId:
     _require_storable(record, 'key', record.key)
     if not record.key.strip():
         raise _refused(record, 'has no key')
-    return RecordId(record.key, _only_source(record, profile) if record.source is None else record.source)
+    return RecordId(plain(record.key), plain(_only_source(record, profile) if record.source is None else record.source))
 
 
 def _require_short(record: SourceRecord, record_id: RecordId) -> None:
@@ -125,7 +126,7 @@ def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
             raise _refused(record, f'has a text of the unknown kind {_shown(name)}')
         _require_storable(record, 'text', text)
         if text.strip():
-            texts[name].append(text)
+            texts[name].append(plain(text))
     return texts
 
 
