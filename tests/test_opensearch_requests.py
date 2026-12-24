@@ -291,7 +291,7 @@ def test_an_ordinary_prefix_is_accepted(prefix: str) -> None:
 
 
 @pytest.mark.parametrize('build', ['*', '_all', '0*', '../other', 'A' * 32, '0' * 33])
-@pytest.mark.parametrize('name', ['create', 'write', 'finish', 'remove', *READS])
+@pytest.mark.parametrize('name', ['create', 'write', 'finish', 'compact', 'remove', *READS])
 def test_a_text_that_is_no_build_id_never_becomes_part_of_a_request(name: str, build: str) -> None:
     pretended = Pretended()
     store = store_on(pretended)
@@ -299,6 +299,7 @@ def test_a_text_that_is_no_build_id_never_becomes_part_of_a_request(name: str, b
         'create': lambda: store.create(build, layout()),
         'write': lambda: store.write(build, SAMPLE),
         'finish': lambda: store.finish(build),
+        'compact': lambda: store.compact(build),
         'remove': lambda: store.remove(build),
         **{read: lambda call=call: call(store, build) for read, (call, _) in READS.items()},
     }
@@ -420,6 +421,7 @@ OPERATIONS: dict[str, Operation] = {
     'create': lambda store: store.create(BUILD, layout()),
     'write': lambda store: store.write(BUILD, SAMPLE),
     'finish': lambda store: store.finish(BUILD),
+    'compact': lambda store: store.compact(BUILD),
     'remove': lambda store: store.remove(BUILD),
     **{name: on_build(name) for name in READS},
 }
@@ -821,6 +823,7 @@ def use_every_operation(store: OpenSearchStore) -> None:
         lambda: list(store.words(BUILD, ODD, condition)),
         lambda: store.candidates(BUILD, ODD, pack(ALIGNED), condition),
         lambda: store.total(BUILD, ODD, ODD[8], condition),
+        lambda: store.compact(BUILD),
         lambda: store.remove(BUILD),
     ]
     for call in calls:
@@ -877,3 +880,328 @@ def test_words_and_values_that_look_like_query_syntax_stay_values() -> None:
         for piece in text.split(' '):
             assert 'zq' not in piece or any(piece in (one, f'{one}\0{ODD[3]}') for one in ODD), text
     assert not any('zq' in unquote(path) for _, path, _ in pretended.sent if 'search' in path)
+
+
+# Giving back the space of a finished build.
+
+MAX_SEQ_NO = 24188
+DOCUMENTS = MAX_SEQ_NO + 1
+INDEX = f'terms-{BUILD}'
+PROXY_PAGE = b'<html>gateway time-out</html>'
+# What the merge request can meet when nobody knows whether the merge runs.
+NO_ANSWER: dict[str, Answer | BaseException] = {
+    'time-limit-of-send': TimeoutError('timed out'),
+    'connection-lost': ConnectionResetError('the connection was lost'),
+    'bad-gateway': (502, PROXY_PAGE),
+    'gateway-timeout': (504, PROXY_PAGE),
+}
+
+
+def lease(retained: int) -> dict[str, object]:
+    return {'id': 'peer_recovery/n1', 'retaining_seq_no': retained, 'timestamp': 1, 'source': 'peer recovery'}
+
+
+def copy(*, segments: int = 2, committed: int = MAX_SEQ_NO, retained: tuple[int, ...] = (DOCUMENTS,)) -> Any:
+    """The entry of one assigned copy in the statistics, as 2.19.0 and 3.10.1 give it; ready for a merge by default."""
+    user_data = {'local_checkpoint': str(committed), 'max_seq_no': str(committed)}
+    checkpoints = dict.fromkeys(('max_seq_no', 'local_checkpoint', 'global_checkpoint'), MAX_SEQ_NO)
+    return {
+        'routing': {'state': 'STARTED', 'primary': True, 'node': 'n1', 'relocating_node': None},
+        'merges': {'current': 0},
+        'segments': {'count': segments},
+        'commit': {'generation': 3, 'user_data': user_data, 'num_docs': DOCUMENTS},
+        'seq_no': checkpoints,
+        'retention_leases': {'primary_term': 1, 'version': 2, 'leases': [lease(one) for one in retained]},
+    }
+
+
+def without(*way: str | int) -> Any:
+    """A copy that is ready but for one field, which its entry lacks."""
+    entry = copy()
+    place = entry
+    for step in way[:-1]:
+        place = place[step]
+    del place[way[-1]]
+    return entry
+
+
+def fresh() -> Any:
+    """A copy right after the end of a build, before a flush and before its lease moved."""
+    return copy(committed=-1, retained=(0,))
+
+
+@dataclass
+class Merging:
+    """A server on which the copies of a build change from one answer of the statistics to the next.
+
+    ``before`` are the answers until a merge is asked for and ``after`` the ones from then on; the last of each repeats.
+    A request whose name is ``refused`` is not allowed, from the merge on if ``late``. ``merge`` is what the merge
+    request meets instead of the answer of a merge that is done: an answer, or an error of ``send``.
+    A copy that is None in an answer of the statistics failed to give any, and the answer of ``half_done`` says that a
+    copy failed. The build has ``vectors`` vectors of 256 numbers, by default just enough to be worth a merge.
+    """
+
+    before: list[list[Any]]
+    after: list[list[Any]] = field(default_factory=lambda: [[copy(segments=1)]])
+    refused: str | None = None
+    status: int = 403
+    late: bool = False
+    merge: Answer | BaseException | None = None
+    asked: list[str] = field(default_factory=list[str])
+    queries: dict[str, dict[str, list[str]]] = field(default_factory=dict[str, dict[str, list[str]]])
+    merging: bool = False
+    vectors: int = 32 * 1024
+    half_done: str | None = None
+
+    def send(self, method: str, path: str, _body: bytes | None) -> Answer:
+        parts = urlsplit(path)
+        index, name = parts.path.split('/')[1:3]
+        assert index == INDEX, path
+        if name == '_mapping':  # how the store asks, after a failure, whether the build is still there
+            return answer(200, {INDEX: {'mappings': {'_meta': {'dimensions': 256, 'similarity': 'cosine'}}}})
+        if name == '_mget':  # what `finish` counted
+            stored = {'role': 'totals', 'stored': {'field.vector': self.vectors}}
+            return answer(200, {'docs': [{'_id': 'totals', 'found': True, '_source': stored}]})
+        self.asked.append(f'{method} {name}')
+        assert len(self.asked) < 1000, 'the store does not stop asking'
+        self.queries[name] = parse_qs(parts.query)
+        if self.refused == name and self.merging >= self.late:
+            return failure(self.status, 'security_exception')
+        if name == '_stats':
+            return self._statistics()
+        lost = {'_shards': {'total': 2, 'successful': 1, 'failed': 1}}
+        done = answer(200, lost if name == self.half_done else {'_shards': SHARDS})
+        return self._merge() if name == '_forcemerge' else done
+
+    def _merge(self) -> Answer:
+        self.merging = True
+        if isinstance(self.merge, BaseException):
+            raise self.merge
+        return answer(200, {'_shards': SHARDS}) if self.merge is None else self.merge
+
+    def _statistics(self) -> Answer:
+        answers = self.after if self.merging else self.before
+        copies = answers.pop(0) if len(answers) > 1 else answers[0]
+        failed = copies.count(None)
+        copies = [one for one in copies if one is not None]
+        shards = {'total': 2, 'successful': len(copies), 'failed': failed}
+        return answer(200, {'_shards': shards, 'indices': {INDEX: {'shards': {'0': copies}}}})
+
+    def compact(self) -> None:
+        OpenSearchStore(self.send, 'terms').compact(BUILD)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """No test waits, and time passes only while the store sleeps. The list holds how long it slept each time."""
+    slept: list[float] = []
+    monkeypatch.setattr(time, 'sleep', slept.append)
+    monkeypatch.setattr(time, 'monotonic', lambda: float(sum(slept)))
+    monkeypatch.setattr(time, 'time', lambda: float(sum(slept)))
+    return slept
+
+
+def test_a_build_is_flushed_then_merged_when_each_copy_is_ready_and_then_refreshed(clock: list[float]) -> None:
+    server = Merging(
+        before=[[fresh(), fresh()], [copy(), fresh()], [copy(), copy()]],
+        after=[[copy(segments=1), copy(segments=1)]],
+    )
+
+    server.compact()
+
+    waiting = ['GET _stats'] * 3
+    assert server.asked == ['POST _flush', *waiting, 'POST _forcemerge', 'POST _refresh', 'GET _stats']
+    assert server.queries['_stats']['level'] == ['shards']
+    assert server.queries['_forcemerge'] == {'max_num_segments': ['1']}
+    assert clock and set(clock) == {2}
+
+
+def test_a_build_of_which_every_copy_has_one_segment_is_neither_merged_nor_waited_for(clock: list[float]) -> None:
+    server = Merging(before=[[copy(segments=1, committed=-1, retained=(0,)), copy(segments=0)]])
+
+    server.compact()
+
+    assert server.asked == ['POST _flush', 'GET _stats']
+    assert clock == []
+
+
+def test_a_build_with_less_than_32_mib_of_vectors_is_left_as_it_is_without_a_request_or_a_wait(
+    clock: list[float],
+) -> None:
+    server = Merging(before=[[fresh()]], vectors=32 * 1024 - 1)
+
+    server.compact()
+
+    assert server.asked == []
+    assert clock == []
+
+
+@pytest.mark.parametrize('met', NO_ANSWER)
+def test_a_merge_without_an_answer_is_watched_until_each_copy_has_one_segment(clock: list[float], met: str) -> None:
+    done, not_done = copy(segments=1), copy()
+    server = Merging(
+        before=[[copy()]], after=[[not_done, not_done], [done, not_done], [done, done]], merge=NO_ANSWER[met]
+    )
+
+    server.compact()
+
+    assert server.asked[server.asked.index('POST _forcemerge') + 1 :] == ['POST _refresh', 'GET _stats'] * 3
+    assert clock and set(clock) == {2}
+
+
+NOT_READY: dict[str, Any] = {
+    'old-commit': copy(committed=-1),
+    'commit-one-behind': copy(committed=MAX_SEQ_NO - 1),
+    'old-lease': copy(retained=(0,)),
+    'lease-that-asks-for-the-last-operation': copy(retained=(MAX_SEQ_NO,)),
+    'one-old-lease-of-two': copy(retained=(DOCUMENTS, 0)),
+    'no-commit': without('commit'),
+    'no-checkpoint-of-the-commit': without('commit', 'user_data', 'local_checkpoint'),
+    'no-sequence-numbers': without('seq_no', 'max_seq_no'),
+    'no-leases': without('retention_leases'),
+    'a-lease-without-a-number': without('retention_leases', 'leases', 0, 'retaining_seq_no'),
+}
+
+
+def test_a_copy_that_failed_to_give_its_statistics_is_waited_for_before_and_after_the_merge(
+    clock: list[float],
+) -> None:
+    one = copy(segments=1)
+    server = Merging(before=[[copy(), None], [copy(), copy()]], after=[[one, None], [one, one]])
+
+    server.compact()
+
+    assert server.asked[:4] == ['POST _flush', 'GET _stats', 'GET _stats', 'POST _forcemerge']
+    assert server.asked[4:] == ['POST _refresh', 'GET _stats'] * 2
+
+
+def test_statistics_without_any_copy_are_no_sign_that_the_build_is_ready_or_merged(clock: list[float]) -> None:
+    server = Merging(before=[[], [copy()]], after=[[], [copy(segments=1)]])
+
+    server.compact()
+
+    assert server.asked.count('GET _stats') == 4
+
+
+@pytest.mark.parametrize(('request_name', 'merged'), [('_flush', False), ('_refresh', True)])
+def test_a_flush_or_a_refresh_that_failed_on_a_copy_is_a_failure(
+    clock: list[float], request_name: str, merged: bool
+) -> None:
+    server = Merging(before=[[copy()]], half_done=request_name)
+
+    with pytest.raises(IndexStorageError, match='a copy of the shard failed'):
+        server.compact()
+
+    assert server.merging is merged
+
+
+def requires_the_requests(error: IndexStorageError) -> None:
+    """The text says that the build is complete and how to do the whole work later."""
+    text = str(error)
+    for held in ('complete', '_flush', '_forcemerge?max_num_segments=1', '_refresh'):
+        assert held in text, text
+
+
+@pytest.mark.parametrize('second', NOT_READY)
+def test_nothing_is_merged_while_one_copy_is_not_ready_also_not_when_the_time_runs_out(
+    clock: list[float], second: str
+) -> None:
+    server = Merging(before=[[copy(), NOT_READY[second]]])
+
+    with pytest.raises(IndexStorageError) as failed:
+        server.compact()
+
+    assert 'POST _forcemerge' not in server.asked
+    assert set(clock) == {2} and 118 <= sum(clock) <= 120, sum(clock)
+    requires_the_requests(failed.value)
+
+
+@pytest.mark.parametrize('refused', ['_flush', '_stats'])
+def test_a_refused_flush_or_statistics_fails_at_once_with_nothing_merged(clock: list[float], refused: str) -> None:
+    server = Merging(before=[[copy()]], refused=refused)
+
+    with pytest.raises(IndexStorageError) as failed:
+        server.compact()
+
+    assert server.asked[-1].endswith(refused) and not server.merging, server.asked
+    assert clock == []
+    assert 'Nothing was merged' in str(failed.value)
+    requires_the_requests(failed.value)
+
+
+@pytest.mark.parametrize('status', [403, 429, 500, 503])
+def test_a_refused_merge_fails_at_once_with_the_status_and_kind_of_the_server(clock: list[float], status: int) -> None:
+    server = Merging(before=[[copy()]], after=[[copy()]], refused='_forcemerge', status=status)
+
+    with pytest.raises(IndexStorageError) as failed:
+        server.compact()
+
+    assert server.asked[-1] == 'POST _forcemerge', 'it went on after the refusal'
+    assert clock == []
+    requires_the_requests(failed.value)
+    assert f'{status} security_exception' in str(failed.value)
+
+
+def requires_a_look_and_perhaps_the_merge(error: IndexStorageError) -> None:
+    """The text claims neither that the merge ran nor that it did not, and what it asks for is right in both cases."""
+    text = str(error)
+    assert 'complete' in text and 'not known whether the merge ended' in text, text
+    assert '_flush' not in text, text
+    refresh, look, merge = (
+        text.index(one, text.index('send:')) for one in ('/_refresh', '/_stats/segments', '/_forcemerge?')
+    )
+    assert refresh < look < merge < text.rindex('/_refresh'), text
+
+
+@pytest.mark.parametrize('met', NO_ANSWER)
+def test_a_merge_that_is_not_seen_to_end_is_given_up_after_10_minutes(clock: list[float], met: str) -> None:
+    server = Merging(before=[[copy()]], after=[[copy(segments=1), copy()]], merge=NO_ANSWER[met])
+
+    with pytest.raises(IndexStorageError) as failed:
+        server.compact()
+
+    assert server.asked.count('POST _forcemerge') == 1
+    assert set(clock) == {2} and 598 <= sum(clock) <= 600, sum(clock)
+    assert server.asked.count('POST _refresh') >= 299
+    requires_a_look_and_perhaps_the_merge(failed.value)
+
+
+@pytest.mark.parametrize('refused', ['_refresh', '_stats'])
+def test_a_merge_after_which_the_server_refuses_to_show_the_result_asks_for_a_look_first(
+    clock: list[float], refused: str
+) -> None:
+    server = Merging(before=[[copy()]], refused=refused, late=True)
+
+    with pytest.raises(IndexStorageError) as failed:
+        server.compact()
+
+    requires_a_look_and_perhaps_the_merge(failed.value)
+
+
+def test_the_time_that_the_requests_take_counts_too(clock: list[float], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each look at the clock is 30 seconds after the one before, as if the server were slow."""
+    now = itertools.count(step=30)
+    monkeypatch.setattr(time, 'monotonic', lambda: float(next(now)))
+    server = Merging(before=[[copy(committed=-1)]])
+
+    with pytest.raises(IndexStorageError):
+        server.compact()
+
+    assert 2 <= server.asked.count('GET _stats') <= 7
+
+
+def test_a_merge_that_failed_on_a_shard_is_a_failure(clock: list[float]) -> None:
+    failed_shard = answer(200, {'_shards': {'total': 2, 'successful': 1, 'failed': 1}})
+    server = Merging(before=[[copy()]], after=[[copy(segments=1)]], merge=failed_shard)
+
+    with pytest.raises(IndexStorageError, match='complete') as failed:
+        server.compact()
+
+    # The other copy was merged.
+    assert 'The merge did not succeed on every copy' in str(failed.value)
+    assert 'Nothing was merged' not in str(failed.value)
+
+
+def test_compacting_a_build_that_is_gone_says_so(clock: list[float]) -> None:
+    with pytest.raises(BuildGoneError):
+        store_on(Pretended()).compact(BUILD)
