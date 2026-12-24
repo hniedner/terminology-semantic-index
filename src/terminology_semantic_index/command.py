@@ -81,14 +81,22 @@ class _Result(NamedTuple):
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run one step and return its exit code. ``arguments`` are those of the command line by default."""
     try:
-        return _run(_parser().parse_args(arguments, _Given()))
+        given = _parser().parse_args(arguments, _Given())
+    except SemanticIndexError as error:
+        return _refused(error)
+    try:
+        return _run(given)
     except KeyboardInterrupt:
         return _fail(_INTERRUPTED, 'interrupted', 'The step was interrupted', {})
     except SemanticIndexError as error:
-        return _fail(_exit_code(error), error.code, str(error), error.details)
-    except Exception as error:
+        return _refused(error)
+    except BaseException as error:  # also what is no `Exception`, such as a task of `asyncio` that was cancelled
         traceback.print_exc()
         return _fail(_UNEXPECTED, 'unexpected', f'{type(error).__name__}: {error}', {})
+
+
+def _refused(error: SemanticIndexError) -> int:
+    return _fail(_exit_code(error), error.code, str(error), error.details)
 
 
 def _run(given: _Given) -> int:
@@ -128,8 +136,8 @@ def _say(event: str, details: Mapping[str, object], **more: object) -> None:
     # An error out of a function of the operator can hold anything in its details, also itself.
     try:
         line = json.dumps({'event': event, **more, 'details': details}, default=_type_name)
-    except (TypeError, ValueError, RecursionError):
-        line = json.dumps({'event': event, **more, 'details': {}})
+    except (TypeError, ValueError, RecursionError) as error:
+        line = json.dumps({'event': event, **more, 'details': {'unreadable': type(error).__name__}})
     print(line, file=sys.stderr, flush=True)  # noqa: T201
 
 

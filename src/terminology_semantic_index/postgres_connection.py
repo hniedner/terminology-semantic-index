@@ -165,8 +165,7 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
         with connecting:
             # A connection of a pool can be in the middle of a transaction, which has an old snapshot.
             _ = connection.rollback()
-            cursor = connection.cursor()
-        statements = Statements(cursor, names)
-        _ = statements.run(mode)
+            statements = Statements(connection.cursor(), names)
+            _ = statements.run(mode)  # with which some connections of a pool connect
         yield statements
         _ = connection.commit()

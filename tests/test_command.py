@@ -1022,6 +1022,11 @@ FAILING_FUNCTIONS = {
     'provider-no-module': ('provider', None, 'ModuleNotFoundError'),
     'provider-no-function': ('provider', 'other = 1\n', 'AttributeError'),
     'provider-import-raises': ('provider', SECRET, 'RuntimeError'),
+    'provider-import-raises-an-error-of-the-package': (
+        'provider',
+        'from terminology_semantic_index.ingest import IngestError\n' + SECRET.replace('RuntimeError', 'IngestError'),
+        'IngestError',
+    ),
     'provider-raises': ('provider', RAISES, 'RuntimeError'),
     'provider-is-none-of-its-kind': ('provider', 'def make():\n    return object()\n', None),
     'embed-raises': ('provider', provider_with(EMBED_RAISES), 'RuntimeError'),
@@ -1192,9 +1197,10 @@ def test_details_that_are_no_json_do_not_hide_the_error(site: Site, tsi: Tsi, de
     _ = site.records(COLOURS)
     provider = site.function('failing', provider_with(method))
 
-    message = tsi('build', site.deployment(provider=provider), *FILE).failed(5, 'incompatible')
+    run = tsi('build', site.deployment(provider=provider), *FILE)
 
-    assert message == 'the reason'
+    assert 'the reason' in run.failed(5, 'incompatible')
+    assert run.events[-1]['details'].keys() == {'unreadable'}
 
 
 def test_a_model_that_changes_during_a_build_is_noticed(site: Site, tsi: Tsi) -> None:
@@ -1398,6 +1404,49 @@ def make():
     module = import_module(name.partition(':')[0])
     assert 'PostgreSQL schema terms' in message
     assert module.closed == module.opened != []
+
+
+LATE = """
+class DatabaseError(Exception):
+    pass
+
+class Connection:
+    def rollback(self):
+        pass
+
+    def cursor(self):
+        return self
+
+    def execute(self, *_):
+        {raises}
+
+    def close(self):
+        pass
+
+def make():
+    return Connection()
+"""
+
+
+def test_a_connection_that_connects_only_with_its_first_statement_hides_the_text_of_the_driver(
+    site: Site, tsi: Tsi
+) -> None:
+    name = site.function('database', LATE.format(raises=SECRET.replace('RuntimeError', 'DatabaseError')))
+
+    run = tsi('list', site.deployment(store=POSTGRES_OF.format(name), provider=None))
+
+    assert 'DatabaseError' in run.failed(3, 'storage')
+    assert SENTINEL not in run.out + run.err
+
+
+@pytest.mark.parametrize('error', ['SystemExit', 'CancelledError'])
+def test_what_would_end_the_process_ends_it_with_a_last_line(site: Site, tsi: Tsi, error: str) -> None:
+    raises = f'from asyncio import CancelledError; raise {error}("ended")'
+    name = site.function('database', LATE.format(raises=raises))
+
+    message = tsi('list', site.deployment(store=POSTGRES_OF.format(name), provider=None)).failed(1, 'unexpected')
+
+    assert error in message
 
 
 # The errors of the functions, on request
