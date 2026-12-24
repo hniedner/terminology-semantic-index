@@ -32,7 +32,9 @@ Reject duplicate or missing keys, stalled continuation, changed totals and incom
 
 A build must retain its texts, vectors, the source and release of every record, and the identity of the
 model that embedded it. Reopening must preserve exact ordered scores and pages. A search without a filter in
-SQLite must give the scores of the original implementation to the last bit, for ordinary text.
+SQLite must give the scores of the original implementation for ordinary text, except for rounding: a cosine similarity
+may differ from the original by at most 0.000001 before the scores of a search are scaled to 0 to 1. The recorded sample
+must keep its scores to the last bit.
 Activation and rollback must check the build and its evaluation.
 
 - **Reason:** Results must be repeatable, and an application must be able to move to this package without other results.

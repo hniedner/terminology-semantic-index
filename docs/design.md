@@ -225,7 +225,7 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    record needs at least one embedded text.
 8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
    these are all matching fields. Without a filter, today's scores do not change for ordinary text; rule 10 names the exceptions.
-   One more is rounding: any similarity can differ from the original in its last bits. Equal vectors now have equal similarities, so such records can
+   One more is rounding: any similarity can differ from the original by up to 0.000001, and a scaled score by more if all similarities of a search are close together. Equal vectors now have equal similarities, so such records can
    change places, and if all vectors found are equal, their scaled scores are all 1 and no longer 0 to 1. With a filter, lexical scores
    and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
 9. The number of candidates does not depend on the page. A page that ends beyond the window is refused. Each page names
