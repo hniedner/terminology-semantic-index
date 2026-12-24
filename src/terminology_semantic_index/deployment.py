@@ -16,13 +16,12 @@ from typing import override
 from .embeddings import EmbeddingProvider
 from .engine import SemanticIndex
 from .errors import ConfigurationError
-from .errors import IndexStorageError
 from .errors import SemanticIndexError
 from .evaluation_sets import load_questions
 from .evaluation_sets import load_set
 from .fusion import Ranking
 from .opensearch_store import OpenSearchStore
-from .postgres_connection import is_from_driver
+from .postgres_connection import storage_error_of
 from .postgres_store import PostgresStore
 from .sources import load_source
 from .sqlite_store import SqliteStore
@@ -96,7 +95,7 @@ class Deployment:
         if self.fetch is None:
             raise ConfigurationError('fetch is missing, and a source without a file of records needs it')
         named = _Named(self.fetch, 'fetch must name a function that takes an address and returns bytes', self.tell)
-        return partial(named.fetching, named.guarded(named.load)())
+        return partial(named.fetching, named.imported())
 
 
 def _read[Content](path: pathlib.Path, read: Callable[[pathlib.Path], Content]) -> Content:
@@ -126,6 +125,15 @@ class _Named(NamedTuple):
         if not callable(function):
             raise TypeError('it is no function')
         return function
+
+    def imported(self) -> Callable[..., object]:
+        """The function. An error of the package has no meaning of its own while a module is imported."""
+        try:
+            return self.load()
+        except KeyboardInterrupt:
+            raise
+        except BaseException as error:
+            raise self.failed(error) from None
 
     def failed(self, error: BaseException, where: str = '', **details: object) -> OperatorFunctionError:
         self.tell(error)
@@ -175,9 +183,10 @@ class _Named(NamedTuple):
             except KeyboardInterrupt:
                 raise
             except BaseException as error:
-                if isinstance(error, IndexStorageError) or is_from_driver(error):
+                kind = storage_error_of(error)
+                if kind is not None:
                     self.tell(error)
-                    raise IndexStorageError(f'{self.name} got no connection: {type(error).__name__}') from None
+                    raise kind(f'{self.name} got no connection: {type(error).__name__}') from None
                 raise self.failed(error) from None
 
         return call
@@ -259,7 +268,7 @@ class _Provider(EmbeddingProvider):
 
 def _provider(name: str, tell: Tell) -> EmbeddingProvider:
     named = _Named(name, 'provider must name a function without arguments that returns an EmbeddingProvider', tell)
-    made = named.guarded(named.guarded(named.load)())()
+    made = named.guarded(named.imported())()
     if not isinstance(made, EmbeddingProvider):
         raise named.refused('a value of another kind')
     return _Provider(named, made)

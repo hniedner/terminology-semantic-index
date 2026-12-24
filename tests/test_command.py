@@ -1055,6 +1055,11 @@ FAILING_FUNCTIONS = {
         ),
         'CancelledError',
     ),
+    'fetch-import-raises-an-error-of-the-package': (
+        'fetch',
+        'from terminology_semantic_index.ingest import IngestError\n' + SECRET.replace('RuntimeError', 'IngestError'),
+        'IngestError',
+    ),
     'fetch-raises-an-error-of-the-package': (
         'fetch',
         'from terminology_semantic_index.ingest import IngestError\n'
@@ -1175,6 +1180,23 @@ def test_an_error_of_the_package_keeps_its_code_also_out_of_a_function(
     assert f'{name}: the reason' in shown.err.partition('{')[0]
 
 
+@pytest.mark.parametrize('details', ["{(1, 2): 'x'}", '[]; error.details["cause"].append(error.details)'])
+def test_details_that_are_no_json_do_not_hide_the_error(site: Site, tsi: Tsi, details: str) -> None:
+    method = f"""
+    def embed(self, texts):
+        from terminology_semantic_index import errors
+        error = errors.IndexCompatibilityError('the reason')
+        error.details['cause'] = {details}
+        raise error
+"""
+    _ = site.records(COLOURS)
+    provider = site.function('failing', provider_with(method))
+
+    message = tsi('build', site.deployment(provider=provider), *FILE).failed(5, 'incompatible')
+
+    assert message == 'the reason'
+
+
 def test_a_model_that_changes_during_a_build_is_noticed(site: Site, tsi: Tsi) -> None:
     method = """
     def embed(self, texts):
@@ -1255,6 +1277,20 @@ CONNECTIONS = {
         3,
         'storage',
         'IndexStorageError',
+    ),
+    'locked': (
+        connecting(
+            connect=f'from terminology_semantic_index import errors; raise errors.StoreLockedError("{SENTINEL}")'
+        ),
+        3,
+        'store_locked',
+        'StoreLockedError',
+    ),
+    'locked-by-the-driver': (
+        connecting(connect=f'error = OperationalError("{SENTINEL}"); error.sqlstate = "55P03"; raise error'),
+        3,
+        'store_locked',
+        'OperationalError',
     ),
     'package-error-of-another-kind': (
         connecting(

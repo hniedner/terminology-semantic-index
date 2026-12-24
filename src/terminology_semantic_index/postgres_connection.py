@@ -113,6 +113,17 @@ def _state(error: BaseException) -> object:
             return cast('object', getattr(error, 'sqlstate', None) or getattr(error, 'pgcode', None))
 
 
+def _is_lock(error: BaseException) -> bool:
+    return isinstance(error, StoreLockedError) or _state(error) in _LOCKED
+
+
+def storage_error_of(error: BaseException) -> type[IndexStorageError] | None:
+    """What an error means for a store that asked for a connection, or None if it is no error of a store."""
+    if not (isinstance(error, IndexStorageError) or is_from_driver(error)):
+        return None
+    return StoreLockedError if _is_lock(error) else IndexStorageError
+
+
 def _reason(error: BaseException) -> str:
     """What the server says, without the parts that quote the statement and the stored text."""
     match cast('tuple[object, ...]', error.args):
@@ -136,7 +147,7 @@ class _StorageErrors(AbstractContextManager[None]):
         if error is None or not is_from_driver(error):
             return
         reason = f' - {_reason(error)}' if self._quoted else ''
-        kind = StoreLockedError if _state(error) in _LOCKED else IndexStorageError
+        kind = StoreLockedError if _is_lock(error) else IndexStorageError
         # Not the cause, which would show the same in every traceback.
         raise kind(f'{self._what}: {type(error).__name__}{reason}') from None
 
