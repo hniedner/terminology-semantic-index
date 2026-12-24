@@ -17,7 +17,7 @@ This can be anybody on the internet, through your service. Nothing here is trust
 | A page has a part of a build that is removed at that moment | `test_index_details.py`: `test_a_build_that_is_superseded_and_removed_while_it_is_read_raises`; check `a_read_that_a_removal_interrupts_is_complete_or_raises` |
 | A character of a query or a filter value has a meaning for the database | checks `a_filter_value_is_compared_as_text`, `a_filter_value_is_compared_character_by_character`; `test_postgres_store.py`: `test_a_word_with_a_quote_or_a_backslash_is_stored_and_found_as_it_is`, `test_a_percent_sign_in_a_statement_only_marks_a_parameter`; `test_opensearch_requests.py`: `test_words_and_values_that_look_like_query_syntax_stay_values` |
 | A condition that the build cannot answer is ignored, such as an attribute that it does not have, or a limit that is no whole number is taken for one | `test_index_search.py`: `test_a_search_that_cannot_be_answered_as_asked_is_refused` |
-| A long query makes more work than the longest one that is allowed: 10,000 characters, of which 64 words are searched | `test_index_search.py`: `test_a_query_of_the_longest_length_is_answered`, `test_only_the_first_64_words_of_a_query_are_searched` |
+| A long query makes more work than the longest one that is allowed: 10,000 characters, of which 64 words are searched | `test_index_search.py`: `test_a_query_of_the_longest_length_is_answered`, `test_only_the_first_64_words_of_a_query_are_searched`, `test_a_search_that_cannot_be_answered_as_asked_is_refused` |
 
 **Not limited here:** how many records a page has, how far one can page, how many values a filter has and how long they are, and how many searches run at once. On SQLite, a few searches in several threads can take far longer than the same ones one after the other. A search compares every vector that passes the filter, so each one is work for the server. Your service sets these limits, and a
 [limit of time](adopting.md#what-the-application-supplies).
@@ -54,7 +54,7 @@ They can change every answer, and no check of this package stops that. What it d
 
 | Must never happen | Held by |
 | --- | --- |
-| A build that has lost rows before a handle first reads it is served. The rows are counted then, and at each activation and rollback | `test_sqlite_store.py`: `test_damage_in_a_finished_build_is_a_storage_error`; `test_postgres_store.py`: `test_candidates_of_a_damaged_build_raise`; check `counts_notices_a_lost_record` |
+| A build that has lost rows before a handle first reads it is served. The rows are counted then, and at each activation and rollback | `test_sqlite_store.py`: `test_damage_in_a_finished_build_is_a_storage_error`; `test_postgres_store.py`: `test_candidates_of_a_damaged_build_raise`; check `counts_notices_a_lost_record`; `test_index_builds.py`: `test_a_handle_that_has_read_one_build_still_notices_that_another_has_lost_a_record` |
 | A store of another program or format is read as ours | `test_sqlite_store.py`: `test_a_store_of_another_schema_is_refused_by_number_and_not_changed`; `test_postgres_store.py`: `test_a_catalog_of_another_format_is_refused_by_number` |
 | A stored value runs as a program or as Python | check `a_stored_value_is_never_run`. A trigger or a function in the database does run, there |
 | An error shows a password, or the stored text of a refused row | checks `no_error_names_a_credential`, `the_location_holds_no_credentials`; `test_postgres_store.py`: `test_an_error_does_not_show_stored_text` |
@@ -74,7 +74,7 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 
 | Must never happen | Held by |
 | --- | --- |
-| Vectors of another shape, number or width, or with a value that is no number, are stored or searched | `test_index_providers.py`: `test_a_query_answer_of_a_wrong_shape_is_incompatible`, `test_an_answer_of_a_wrong_shape_stops_a_build_as_incompatible` |
+| Vectors of another shape, number or width, or with a value that is no number, are stored or searched | `test_index_providers.py`: `test_a_query_answer_of_a_wrong_shape_is_incompatible`, `test_an_answer_of_a_wrong_shape_stops_a_build_as_incompatible`; `test_index_details.py`: `test_vectors_that_do_not_fit_the_texts_end_the_build` |
 | A build is searched with another model than its own | `test_index_search.py`: `test_another_model_is_refused_in_every_mode_before_anything_is_embedded` |
 | `from_dict` makes a page out of something that is none | `test_results.py`: `test_a_document_that_is_no_page_is_refused_without_its_text` |
 

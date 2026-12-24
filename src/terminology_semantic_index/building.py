@@ -248,9 +248,11 @@ def _create(collection: Collection, manifest: Manifest, embedding: Embedding) ->
 
 def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[Sequence[float]]:
     given = provider.embed(texts)
-    if not isinstance(cast('object', given), Iterable):  # a provider can break its type
-        raise IndexCompatibilityError('Embedding provider returned no vectors')
-    vectors = list(given)
+    try:
+        found = iter(given)
+    except TypeError:  # a provider can break its type
+        raise IndexCompatibilityError('Embedding provider returned no vectors') from None
+    vectors = list(found)  # apart, because an error of the provider in here is not ours
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
     _require_one_width(vectors)

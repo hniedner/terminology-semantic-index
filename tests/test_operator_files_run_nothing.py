@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from started_code import started_code
+from store_contract import started_code
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.evaluation_sets import read_questions
 from terminology_semantic_index.evaluation_sets import read_set

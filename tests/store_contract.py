@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import replace
 import functools
@@ -37,7 +38,6 @@ from urllib.parse import quote_plus
 import numpy as np
 import pytest
 
-from started_code import started_code
 from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
@@ -55,6 +55,8 @@ from terminology_semantic_index.words import LONGEST_WORD
 from terminology_semantic_index.words import split_words
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from terminology_semantic_index.embeddings import Similarity
 
 SMALL = 8
@@ -167,6 +169,43 @@ def filled(subject: Subject, *rows: RecordRow, similarity: Similarity = 'cosine'
     """Another handle than the one that built these rows."""
     built(subject.open(), rows, similarity=similarity)
     return subject.open()
+
+
+# What Python starts while a check looks: compiled or executed code, modules, pickles and programs.
+
+# Audit events of Python itself. A module that is there already gives no ``import``, so a test does everything once before.
+_STARTS = (
+    'compile',
+    'exec',
+    'import',
+    'pickle.',
+    'marshal.',
+    'subprocess.',
+    'ctypes.',
+    'os.system',
+    'os.exec',
+    'os.posix_spawn',
+)
+_looking: list[list[str]] = []
+
+
+def _note(event: str, arguments: tuple[object, ...]) -> None:
+    if _looking and event.startswith(_STARTS):
+        _looking[-1].append(f'{event} {arguments!r:.200}')
+
+
+sys.addaudithook(_note)  # which stays until the process ends
+
+
+@contextmanager
+def started_code() -> Generator[list[str]]:
+    """The list of what was started, which is complete when the block ends."""
+    started: list[str] = []
+    _looking.append(started)
+    try:
+        yield started
+    finally:
+        _ = _looking.pop()
 
 
 # Answers of reads in a comparable form.

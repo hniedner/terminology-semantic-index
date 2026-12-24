@@ -596,6 +596,9 @@ QUERY_ANSWERS: dict[str, Callable[[], Any]] = {
     'a-text': lambda: 'alpha',
     'texts-for-numbers': lambda: ['1.0'] * 128,
     'an-array-of-texts': lambda: np.array(['alpha'] * 128),
+    'an-array-of-dates': lambda: np.ones(128, dtype='datetime64[s]'),
+    'an-array-of-complex-numbers': lambda: np.ones(128, dtype=np.complex64),
+    'bytes': lambda: bytes(128),
 }
 
 
@@ -622,6 +625,12 @@ BUILD_ANSWERS: dict[str, Callable[[int], Any]] = {
     'rows-of-texts': lambda count: [['alpha', 'beta']] * count,
     'a-list-of-vectors-for-each-text': lambda count: [[[1.0, 0.0]]] * count,
     'an-array-of-numbers': np.ones,
+    'arrays-of-dates': lambda count: np.ones((count, 4), dtype='datetime64[s]'),
+    'arrays-of-spans-of-time': lambda count: np.ones((count, 4), dtype='timedelta64[s]'),
+    'arrays-of-complex-numbers': lambda count: np.ones((count, 4), dtype=np.complex64),
+    'lists-of-complex-numbers': lambda count: [list(np.ones(4, dtype=np.complex64))] * count,
+    'bytes-for-each-vector': lambda count: [b'alpha'] * count,
+    'a-bytearray-for-each-vector': lambda count: [bytearray(b'alpha')] * count,
 }
 
 
@@ -676,6 +685,28 @@ def test_an_accepted_vector_reaches_the_store_as_the_same_32_bit_numbers(vector:
 
     packed = struct.pack('<4f', *NUMBERS)
     assert (store.written, store.asked) == ((packed,), packed)
+
+
+class OldSequence:
+    """What Python can iterate over only because it takes positions."""
+
+    def __init__(self, vectors: Sequence[Sequence[float]]) -> None:
+        self._vectors = vectors
+
+    def __len__(self) -> int:
+        return len(self._vectors)
+
+    def __getitem__(self, position: int) -> Sequence[float]:
+        return self._vectors[position]
+
+
+def test_vectors_that_only_have_positions_are_accepted() -> None:
+    model = Misshapen()
+    model.answer = lambda count: OldSequence([(1.0, 0.0)] * count)
+
+    manifest = built(opened(MemoryStore(Database('m')), model))
+
+    assert manifest.embedding is not None and manifest.embedding.dimensions == 2
 
 
 def test_a_type_error_late_out_of_a_generator_of_embed_query_reaches_the_caller_unchanged() -> None:

@@ -5,6 +5,8 @@ import importlib
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tomllib
 from types import ModuleType
@@ -252,3 +254,13 @@ def test_the_page_on_who_can_send_what_names_only_checks_and_tests_that_exist() 
                 held += 1
         assert held > before, never
     assert held > 20
+
+
+def test_the_conformance_suite_needs_no_other_file_of_the_tests(tmp_path: Path) -> None:
+    """As the page for adopters says to those who write a store."""
+    _ = shutil.copy(ROOT / 'tests' / 'store_contract.py', tmp_path)
+    code = f'import sys; sys.path.insert(0, {str(tmp_path)!r}); import store_contract; assert store_contract.CHECKS'
+
+    done = subprocess.run([sys.executable, '-I', '-c', code], capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603 - this Python
+
+    assert (done.returncode, done.stderr) == (0, '')
