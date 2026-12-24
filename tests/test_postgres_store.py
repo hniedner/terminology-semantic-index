@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextlib import suppress
@@ -336,6 +337,26 @@ def test_a_lost_race_is_a_conflict_in_a_database_with_strict_isolation(made: Ser
 
         with pytest.raises(CatalogConflictError):
             _ = late.result(timeout=30)
+
+
+def test_a_collection_that_another_process_creates_at_the_same_moment_is_a_conflict(made: Server) -> None:
+    schema = made.schema()
+    first, late = PostgresStore(made.connect, schema), PostgresStore(lambda: connect(made.address), schema)
+    with ThreadPoolExecutor(1) as pool:
+        started: list[Future[str]] = []
+
+        def begin_another(number: int, query: str) -> None:
+            if query.startswith('INSERT'):  # the tables are made, but not committed yet
+                made.before = None
+                started.append(pool.submit(late.replace_catalog, 'late', None))
+                until_blocked(made, number)
+
+        made.before = begin_another
+        version = first.replace_catalog('first', None)
+
+        with pytest.raises(CatalogConflictError, match='exists already'):
+            _ = started[0].result(timeout=30)
+    assert first.read_catalog() == (version, 'first')
 
 
 def until_blocked(made: Server, number: int) -> None:
@@ -724,6 +745,19 @@ def test_candidates_of_a_damaged_build_raise(
         _ = store.candidates(BUILD, words, pack(ALIGNED), ALL)
     with pytest.raises(IndexStorageError, match='has lost rows'):
         _ = store.counts(BUILD)
+
+
+def test_a_build_that_loses_its_row_during_a_write_is_named(made: Server, store: PostgresStore) -> None:
+    collection(store).create(BUILD, layout())
+
+    def lose(_: int, query: str) -> None:
+        if 'written = written' in query:
+            made.before = None
+            _ = sql(made, 'DELETE FROM {schema}.builds')
+
+    made.before = lose
+    with pytest.raises(IndexStorageError, match=f'has lost what it knew about build {BUILD}'):
+        store.write(BUILD, SAMPLE)
 
 
 @pytest.mark.parametrize('number', range(3))

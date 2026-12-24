@@ -774,7 +774,7 @@ def test_an_item_that_is_refused_for_another_reason_fails_the_write(naps: list[f
         store.write(BUILD, SAMPLE)
 
     text = shown(failed.value)
-    assert '400' in text and 'mapper_parsing_exception' in text, text
+    assert 'refused a document: 400 mapper_parsing_exception' in text, text
     assert 'zebra' not in text, text
     sent = [number for body in pretended.bulks() for number in ids(body)]
     assert len(sent) == len(set(sent)), 'it was sent again'
