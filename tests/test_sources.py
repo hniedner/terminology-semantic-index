@@ -565,12 +565,13 @@ def test_a_release_of_another_source_is_refused_before_anything_is_read(way: str
 
     lines = iter([b'{}\n'])
 
-    with pytest.raises(IngestError):
+    with pytest.raises(IngestError) as refusal:
         if way == 'lines':
             _ = list(source_of().read_lines(lines, other))
         else:
             with source_of().read_pages(other, unexpected):
                 pytest.fail('records of another source')
+    assert refusal.value.code == 'invalid_release'
     assert next(lines) == b'{}\n'
 
 

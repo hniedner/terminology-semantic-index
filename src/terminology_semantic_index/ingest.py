@@ -79,7 +79,11 @@ class SourcePage:
 
 
 class IngestError(SemanticIndexError, ValueError):  # pyright: ignore[reportUnsafeMultipleInheritance]
-    """The supplied pages do not establish a complete, single-source release."""
+    """The supplied pages do not establish a complete, single-source release.
+
+    ``incomplete_release``: the pages do not add up, so read them again. ``invalid_record``: a record is refused as
+    it is. ``invalid_release``: the release that was asked for is blank or of another source.
+    """
 
     code: str = 'incomplete_release'
 
@@ -100,7 +104,7 @@ def _validate_page(page: SourcePage, release: SourceRelease) -> None:
 def _append(records: tuple[SourceRecord, ...], seen: set[str], spool: TextIO) -> None:
     for record in records:
         if not record.key:
-            raise IngestError('index page contains a missing record key')
+            raise IngestError('index page contains a missing record key', code='invalid_record')
         if record.key in seen:
             raise DuplicateKeyError('index pages contain a duplicate record key')
         _require_tuples(record)
@@ -111,10 +115,10 @@ def _append(records: tuple[SourceRecord, ...], seen: set[str], spool: TextIO) ->
 def _line(record: SourceRecord) -> str:
     try:
         if not has_text_keys(record.payload):
-            raise IngestError(f'The payload of record {record.key!r} has a key that is no text')
+            raise IngestError(f'The payload of record {record.key!r} has a key that is no text', code='invalid_record')
         return json.dumps(_record_fields(record))
     except RecursionError:
-        raise IngestError(f'The payload of record {record.key!r} is nested too deeply') from None
+        raise IngestError(f'The payload of record {record.key!r} is nested too deeply', code='invalid_record') from None
 
 
 def has_text_keys(value: object) -> bool:
@@ -128,7 +132,7 @@ def has_text_keys(value: object) -> bool:
 def _require_tuples(record: SourceRecord) -> None:
     for name, values in record.attributes.items():
         if isinstance(values, str):  # which JSON would give back as its characters
-            raise IngestError(f'the attribute {name} of a record needs a tuple of texts')
+            raise IngestError(f'the attribute {name} of a record needs a tuple of texts', code='invalid_record')
 
 
 def _check_end(page: SourcePage, size: int, cursors: set[str]) -> None:
@@ -219,7 +223,7 @@ def reconcile_pages(
 ) -> Generator[Iterator[SourceRecord]]:
     """Expose records only after every page reconciles, without opening an index."""
     if not release.source.strip() or not release.version.strip():
-        raise IngestError('index source and release version must be pinned')
+        raise IngestError('index source and release version must be pinned', code='invalid_release')
     with TemporaryFile(mode='w+t', encoding='utf-8') as spool:
         _reconcile(release, read_page, spool, progress)
         _ = spool.seek(0)
