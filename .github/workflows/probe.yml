@@ -4,43 +4,107 @@ on:
     branches: [probe/opensearch]
 permissions:
   contents: read
-  actions: read
-env:
-  PYTHONPATH: probe
-  VECTORS_RUN: '51432893487'
-  IMAGE: docker.io/pgvector/pgvector:1.0.0-pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
-  TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
 jobs:
-  sql:
+  plain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: equal, steps: equal, drivers: psycopg, clients: 1, workers: 4 }
-          - { name: one-pg8000, steps: time, drivers: pg8000, clients: 1, workers: 4 }
-          - { name: one-psycopg, steps: time, drivers: psycopg, clients: 1, workers: 4 }
-          - { name: four-pg8000, steps: time, drivers: pg8000, clients: 4, workers: 0 }
-          - { name: four-psycopg, steps: time, drivers: psycopg, clients: 4, workers: 0 }
-    name: ${{ matrix.name }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: Machine and vectors
-        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
+        with:
+          persist-credentials: false
+      - name: Mutants
+        env: { PART: '${{ matrix.part }}' }
         run: |
-          lscpu | grep -E 'Model name|^CPU\(s\)'; free -g; df -h /
-          gh run download "$VECTORS_RUN" -n material -D material
-          gh run download "$VECTORS_RUN" -p 'vectors-*' -D parts; mkdir vectors; mv parts/*/* vectors/
-          pip install -q uv; uv sync --locked -q
-          docker run -d --name server -p 5432:5432 -e POSTGRES_USER=tsi -e POSTGRES_PASSWORD=only-for-the-tests -e POSTGRES_DB=tsi --shm-size 2g "$IMAGE" -c shared_buffers=6GB -c maintenance_work_mem=1GB -c max_worker_processes=16
-          timeout 90 bash -c 'until docker exec server pg_isready -h 127.0.0.1 -U tsi; do sleep 2; done'
-          docker exec server psql -h 127.0.0.1 -U tsi -d tsi -c 'CREATE EXTENSION vector'
-      - name: Build
-        run: uv run --frozen --with 'psycopg[binary]' python probe/branch.py build material vectors
-      - name: Measure
-        env: { DRIVERS: '${{ matrix.drivers }}', STEPS: '${{ matrix.steps }}', CLIENTS: '${{ matrix.clients }}', WORKERS: '${{ matrix.workers }}' }
+          set +e
+          pip install -q uv
+          true
+          cat probe/plain.toml >> pyproject.toml
+          export CI=
+          M="uv run --frozen --with mutmut==3.10.0 mutmut"
+          date
+          timeout 9000 $M run --max-children 4 $(python3 probe/names.py plain "$PART" 14) > run.txt 2>&1; echo "exit $?"; date
+          tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
+          $M results --all true > results.txt 2>&1
+          for name in $(python3 probe/names.py plain "$PART" 14); do grep -F "${name%%\**}" results.txt; done > mine.txt
+          sed 's/.*: //' mine.txt | sort | uniq -c
+          if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
+          grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
+          true
+  opensearch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    services:
+      opensearch:
+        image: docker.io/opensearchproject/opensearch:3.10.1
+        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms3g -Xmx3g }
+        ports: ['9200:9200']
+        options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
+    env:
+      TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Mutants
+        env: { PART: '${{ matrix.part }}' }
         run: |
-          for step in $STEPS; do uv run --frozen --with 'psycopg[binary]' python probe/branch.py "$step" material vectors; done
-          free -g
+          set +e
+          pip install -q uv
+          curl -s -X PUT localhost:9200/_cluster/settings -H 'Content-Type: application/json' -d '{"persistent":{"cluster.max_shards_per_node":20000}}'; echo
+          cat probe/opensearch.toml >> pyproject.toml
+          export CI=
+          M="uv run --frozen --with mutmut==3.10.0 mutmut"
+          date
+          timeout 9000 $M run --max-children 1 $(python3 probe/names.py opensearch "$PART" 12) > run.txt 2>&1; echo "exit $?"; date
+          tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
+          $M results --all true > results.txt 2>&1
+          for name in $(python3 probe/names.py opensearch "$PART" 12); do grep -F "${name%%\**}" results.txt; done > mine.txt
+          sed 's/.*: //' mine.txt | sort | uniq -c
+          if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
+          grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
+          true
+  postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    services:
+      postgres:
+        image: docker.io/pgvector/pgvector:1.0.0-pg19
+        env: { POSTGRES_USER: tsi, POSTGRES_PASSWORD: only-for-the-tests }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Mutants
+        env: { PART: '${{ matrix.part }}' }
+        run: |
+          set +e
+          pip install -q uv
+          true
+          cat probe/postgres.toml >> pyproject.toml
+          export CI=
+          M="uv run --frozen --with mutmut==3.10.0 mutmut"
+          date
+          timeout 9000 $M run --max-children 1 $(python3 probe/names.py postgres "$PART" 8) > run.txt 2>&1; echo "exit $?"; date
+          tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
+          $M results --all true > results.txt 2>&1
+          for name in $(python3 probe/names.py postgres "$PART" 8); do grep -F "${name%%\**}" results.txt; done > mine.txt
+          sed 's/.*: //' mine.txt | sort | uniq -c
+          if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
+          grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
+          true

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import field
@@ -27,10 +28,10 @@ from .errors import IndexModelRevisionError
 from .errors import IndexStateError
 from .store import Layout
 from .vectors import vector_bytes
+from .vectors import width_of
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from collections.abc import Iterable
     from collections.abc import Sequence
 
     from .catalog import Manifest
@@ -246,9 +247,17 @@ def _create(collection: Collection, manifest: Manifest, embedding: Embedding) ->
 
 
 def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[Sequence[float]]:
-    vectors = list(provider.embed(texts))
+    given = provider.embed(texts)
+    if not isinstance(cast('object', given), Iterable):  # a provider can break its type
+        raise IndexCompatibilityError('Embedding provider returned no vectors')
+    vectors = list(given)
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
-    if not len(vectors[0]) or len({len(vector) for vector in vectors}) != 1:
-        raise IndexCompatibilityError('Embedding provider returned inconsistent vector dimensions')
+    _require_one_width(vectors)
     return vectors
+
+
+def _require_one_width(vectors: Iterable[Sequence[float]]) -> None:
+    widths = {width_of(vector) for vector in vectors}
+    if len(widths) != 1 or 0 in widths:
+        raise IndexCompatibilityError('Embedding provider returned inconsistent vector dimensions')

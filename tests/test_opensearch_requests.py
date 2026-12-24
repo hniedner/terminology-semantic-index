@@ -20,6 +20,7 @@ import re
 import time
 import traceback
 from typing import Any
+from typing import cast
 from urllib.parse import parse_qs
 from urllib.parse import unquote
 from urllib.parse import urlsplit
@@ -406,6 +407,65 @@ def test_a_server_with_a_passing_fault_is_not_called_unfit(status: int) -> None:
         begin(OpenSearchStore(send, 'terms'))
 
 
+# What an operator switches off after a build.
+
+SWITCHED_OFF: dict[str, Answer] = {
+    'inline-scripts': forbidden_script(),
+    # As 2.19.0 and 3.10.1 answer with ``search.allow_expensive_queries: false``.
+    'expensive-queries': failure(400, 'exception'),
+}
+
+
+def scripts_answered_by(result: Answer) -> tuple[OpenSearchStore, list[bool]]:
+    """A build that was made where scripts work, and a switch after which a search with one gets ``result``."""
+    pretended, switched = Pretended(), [False]
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if switched[0] and b'"script"' in (body or b''):
+            return result
+        return pretended.send(method, path, body)
+
+    return OpenSearchStore(send, 'terms'), switched
+
+
+def vector_search(store: OpenSearchStore) -> object:
+    return store.candidates(BUILD, [], pack([1.0, 0.0, 0.0]), Filter())
+
+
+ASKING_ABOUT_VECTORS: dict[str, Operation] = {
+    'require_vectors': lambda store: cast('Any', store).require_vectors(BUILD),
+    'candidates': vector_search,
+}
+
+
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+@pytest.mark.parametrize('setting', SWITCHED_OFF)
+def test_a_search_by_vector_that_the_server_no_longer_allows_is_a_missing_capability(setting: str, asking: str) -> None:
+    store, switched = scripts_answered_by(SWITCHED_OFF[setting])
+    assert hasattr(store, 'require_vectors'), 'the store cannot be asked whether it can compare vectors'
+    _ = ASKING_ABOUT_VECTORS[asking](store)
+    switched[0] = True
+
+    with pytest.raises(IndexCapabilityError) as refused:
+        _ = ASKING_ABOUT_VECTORS[asking](store)
+
+    assert refused.value.code == 'missing_capability'
+
+
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+@pytest.mark.parametrize('status', [429, 500, 503])
+def test_a_passing_fault_of_a_search_by_vector_stays_a_storage_error(status: int, asking: str) -> None:
+    store, switched = scripts_answered_by(failure(status, 'some_exception'))
+    assert hasattr(store, 'require_vectors'), 'the store cannot be asked whether it can compare vectors'
+    switched[0] = True
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = ASKING_ABOUT_VECTORS[asking](store)
+
+    assert failed.value.code == 'storage'
+
+
 # A request without an answer, and errors of the caller's function.
 
 type Operation = Callable[[OpenSearchStore], object]
@@ -450,6 +510,7 @@ def test_a_server_that_does_not_answer_is_a_storage_error_by_the_type_alone(oper
     text = shown(failed.value)
     assert 'ConnectionRefusedError' in text and 'terms-*' in text
     assert 'hunter2' not in text and 'search.example' not in text, text
+    names_its_place_once(failed.value)
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)
@@ -460,6 +521,12 @@ def test_a_failure_of_the_caller_s_own_function_is_passed_on(operation: str) -> 
         _ = OPERATIONS[operation](answering(error))
 
     assert passed.value is error
+
+
+def names_its_place_once(error: IndexStorageError) -> None:
+    place = 'OpenSearch indexes terms-*'
+    assert error.location == place
+    assert str(error).count(place) == 1, str(error)
 
 
 # Answers that cannot be used.
@@ -482,13 +549,15 @@ UNUSABLE: dict[str, Answer] = {
 @pytest.mark.parametrize('unusable', UNUSABLE)
 @pytest.mark.parametrize('operation', OPERATIONS)
 def test_an_answer_that_cannot_be_used_is_a_storage_error(operation: str, unusable: str) -> None:
-    with pytest.raises(IndexStorageError):
+    with pytest.raises(IndexStorageError) as failed:
         _ = OPERATIONS[operation](answering(UNUSABLE[unusable]))
+
+    names_its_place_once(failed.value)
 
 
 @pytest.mark.parametrize('unusable', ['page-of-a-proxy', 'empty', 'a-list'])
 def test_a_success_without_an_object_names_the_indexes_and_what_is_wrong(unusable: str) -> None:
-    with pytest.raises(IndexStorageError, match=r'terms-.* gave an answer that is not JSON$'):
+    with pytest.raises(IndexStorageError, match=r'gave an answer that is not JSON \(.*terms-\*\)'):
         _ = answering(UNUSABLE[unusable]).read_catalog()
 
 
@@ -497,7 +566,7 @@ def test_a_refusal_without_a_known_type_gives_the_request_and_the_status_alone(c
     with pytest.raises(IndexStorageError) as refused:
         _ = answering((401, content)).read_catalog()
 
-    assert re.fullmatch(r'OpenSearch refused GET /terms-catalog/[\w/]+: 401', str(refused.value))
+    assert re.match(r'OpenSearch refused GET /terms-catalog/[\w/]+: 401($| \(OpenSearch )', str(refused.value))
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)
@@ -616,19 +685,19 @@ UNCONFIRMED: dict[str, tuple[Operation, str, Answer, str]] = {
         lambda store: store.create(OTHER_BUILD, layout()),
         f'PUT /terms-{OTHER_BUILD}',
         answer(200, {'acknowledged': True, 'shards_acknowledged': False}),
-        r'terms-\*: the shard of a new index did not start',
+        r'shard of a new index did not start in time \(.*terms-\*\)',
     ),
     'finish': (
         lambda store: store.finish(BUILD),
         '_block/write',
         answer(200, {'acknowledged': False}),
-        r'terms-\* did not block writes',
+        r'did not block writes to a finished build \(.*terms-\*\)',
     ),
     'remove': (
         lambda store: store.remove(BUILD),
         'DELETE',
         answer(200, {'acknowledged': False}),
-        r'terms-\* did not delete a build',
+        r'did not delete a build \(.*terms-\*\)',
     ),
     'replace_catalog': (
         lambda store: store.replace_catalog('new', store.catalog_version()),
@@ -640,7 +709,7 @@ UNCONFIRMED: dict[str, tuple[Operation, str, Answer, str]] = {
         lambda store: store.write(BUILD, SAMPLE),
         '_bulk',
         answer(200, {'items': []}),
-        r'terms-\* answered for 0 of 1 documents',
+        r'answered for 0 of 1 documents \(.*terms-\*\)',
     ),
 }
 
@@ -655,8 +724,10 @@ def test_a_step_that_the_server_does_not_confirm_raises(operation: str) -> None:
         result = pretended.send(method, path, body)
         return unconfirmed if request in f'{method} {path}' else result
 
-    with pytest.raises(IndexStorageError, match=message):
+    with pytest.raises(IndexStorageError, match=message) as failed:
         _ = run(OpenSearchStore(send, 'terms'))
+
+    names_its_place_once(failed.value)
 
 
 def test_a_search_without_words_still_notices_that_the_build_is_not_there() -> None:
@@ -697,7 +768,8 @@ def test_a_queue_that_stays_full_ends_in_an_error_after_a_limited_number_of_trie
         store.write(BUILD, SAMPLE)
 
     assert failed.value.code == 'store_overloaded'
-    assert re.search(r'terms-.* is overloaded', str(failed.value))
+    assert re.search(r'is overloaded .*\(.*terms-\*\)', str(failed.value))
+    names_its_place_once(failed.value)
     assert 1 < len(pretended.bulks()) <= 100
     assert naps and all(nap > 0 for nap in naps)
     with pytest.raises(IndexStateError, match=f'{BUILD} lacks the records of a write that failed'):
@@ -1125,10 +1197,11 @@ def test_a_flush_or_a_refresh_that_failed_on_a_copy_or_reached_none_is_a_failure
     server = Merging(before=[[copy()]], half_done=request_name)
     server.lost = {'total': 2, 'successful': successful, 'failed': successful}
 
-    with pytest.raises(IndexStorageError, match='a copy of the shard failed'):
+    with pytest.raises(IndexStorageError, match='A copy of the shard failed') as failed:
         server.compact()
 
     assert server.merging is merged
+    names_its_place_once(failed.value)
 
 
 def requires_the_requests(error: IndexStorageError) -> None:

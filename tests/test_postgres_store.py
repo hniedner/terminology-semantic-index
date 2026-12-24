@@ -6,14 +6,12 @@ Needs a server, see ``postgres_subject``. Damage is made with SQL, as another pr
 from __future__ import annotations
 
 from collections.abc import Callable
-from collections.abc import Iterable
 from collections.abc import Iterator
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextlib import contextmanager
 from contextlib import suppress
-from dataclasses import dataclass
 from dataclasses import replace
 import math
 from pathlib import Path
@@ -23,12 +21,12 @@ import sqlite3
 import subprocess
 import sys
 import time
-from types import SimpleNamespace
-from typing import TYPE_CHECKING
+import traceback
 from typing import Any
+from urllib.parse import unquote
+from urllib.parse import urlsplit
 import uuid
 
-import numpy as np
 import pg8000.dbapi  # pyright: ignore[reportMissingTypeStubs] - it has none
 import pytest
 
@@ -46,44 +44,27 @@ from store_contract import OTHER_BUILD
 from store_contract import READS
 from store_contract import SAMPLE
 from store_contract import built
-from store_contract import by_record
 from store_contract import cell
 from store_contract import collection
 from store_contract import error_text
 from store_contract import hits
 from store_contract import layout
 from store_contract import leaked
-from store_contract import narrow
 from store_contract import pack
 from store_contract import record
 from store_contract import rid
 from store_contract import table
-from store_contract import turned
 from terminology_semantic_index import postgres_store
 from terminology_semantic_index.catalog import Counts
-from terminology_semantic_index.embeddings import EmbeddingProvider
-from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
-from terminology_semantic_index.fusion import Ranking
-from terminology_semantic_index.ingest import SourceRecord
-from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.errors import StoreLockedError
 from terminology_semantic_index.postgres_store import PostgresStore
-from terminology_semantic_index.profile import Profile
-from terminology_semantic_index.profile import TextKind
-from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
-from terminology_semantic_index.store import Store
-
-if TYPE_CHECKING:
-    from terminology_semantic_index.embeddings import Similarity
-    from terminology_semantic_index.fusion import Mode
-    from terminology_semantic_index.results import Page
-    from terminology_semantic_index.store import RecordRow
 
 type Operation = Callable[[PostgresStore], object]
 
@@ -93,19 +74,7 @@ def on_build(name: str) -> Operation:
     return lambda store: read(store, BUILD)
 
 
-def narrowed_nearest(store: PostgresStore) -> object:
-    with narrow(store, ['alpha']) as asked:
-        found = asked.nearest(10)
-    return by_record(found), found.threshold, found.lowest, found.highest, found.total
-
-
-def narrowed_identify(store: PostgresStore) -> object:
-    with narrow(store) as asked:
-        return asked.identify([0, 1])
-
-
-NARROWED_READS: dict[str, Operation] = {'nearest': narrowed_nearest, 'identify': narrowed_identify}
-BUILD_READS: dict[str, Operation] = {name: on_build(name) for name in READS} | NARROWED_READS
+BUILD_READS: dict[str, Operation] = {name: on_build(name) for name in READS}
 OPERATIONS: dict[str, Operation] = {
     'ranking': lambda store: store.ranking,
     'catalog_version': lambda store: store.catalog_version(),
@@ -176,7 +145,7 @@ def test_the_location_names_the_schema(schema: str) -> None:
 
 
 @pytest.mark.parametrize('build', ['', 'A' * 32, '0' * 31, '0' * 33, "0'; DROP TABLE x; --".ljust(32), '0' * 32 + '\n'])
-@pytest.mark.parametrize('name', ['create', 'write', 'finish', 'remove', 'narrow', *READS])
+@pytest.mark.parametrize('name', ['create', 'write', 'finish', 'remove', *READS])
 def test_only_a_hexadecimal_build_id_becomes_part_of_a_statement(name: str, build: str) -> None:
     store = PostgresStore(unused, 'terms')
     calls: dict[str, Callable[[], object]] = {
@@ -185,7 +154,6 @@ def test_only_a_hexadecimal_build_id_becomes_part_of_a_statement(name: str, buil
         'finish': lambda: store.finish(build),
         'remove': lambda: store.remove(build),
         **{read: lambda call=call: call(store, build) for read, (call, _) in READS.items()},
-        'narrow': lambda: narrow(store, build=build).__enter__(),
     }
 
     with pytest.raises(ValueError, match='build id'):
@@ -205,7 +173,7 @@ def test_a_server_that_does_not_answer_is_a_storage_error_without_a_credential(o
 
     text = error_text(lambda: OPERATIONS[operation](PostgresStore(refuse, 'terms')))
 
-    assert 'IndexStorageError: No connection to PostgreSQL schema terms' in text
+    assert 'IndexStorageError: No connection' in text and 'PostgreSQL schema terms' in text
     assert 'InterfaceError' in text, 'the kind of the failure helps an operator'
     assert not leaked([secret, 'someone'], text), text
 
@@ -294,19 +262,11 @@ PLANS = {
     'client_min_messages': 'log',
 }
 SOME = Filter(any_of={'status': ('active',)}, none_of={'type': ('old',)})
-
-
-def nearest_with_filter(store: PostgresStore) -> object:
-    with narrow(store, ['alpha'], SOME) as asked:
-        return asked.nearest(10)
-
-
 PLANNED: dict[str, Operation] = BUILD_READS | {
     'exact with filter': lambda store: store.exact(BUILD, 'alpha', SOME),
     'words with filter': lambda store: hits(store, 'alpha', condition=SOME),
     'candidates with filter': lambda store: table(store, ['alpha'], condition=SOME),
     'total with filter': lambda store: store.total(BUILD, ['alpha'], 'alpha', SOME),
-    'nearest with filter': nearest_with_filter,
 }
 
 
@@ -786,7 +746,7 @@ def test_candidates_of_a_damaged_build_raise(
     built(store, [record(f'K{one}', cell('beta'), cell('alpha', kind=1)) for one in range(3)])
     _ = sql(made, LOST_VECTORS[damage].format(number=number))
 
-    with pytest.raises(IndexStorageError, match=r'^The tables of the build do not match each other$'):
+    with pytest.raises(IndexStorageError, match=r'^The tables of the build do not match each other'):
         _ = store.candidates(BUILD, words, pack(ALIGNED), ALL)
     with pytest.raises(IndexStorageError, match='has lost rows'):
         _ = store.counts(BUILD)
@@ -813,7 +773,7 @@ def test_a_word_in_a_field_that_has_no_vector_beside_it_is_damage(
     built(store, [record(f'K{one}', cell('beta'), cell('alpha', kind=1)) for one in range(3)])
     _ = sql(made, 'UPDATE {schema}.fields_{build} SET position = 7 WHERE record = %s AND position = 1', number)
 
-    with pytest.raises(IndexStorageError, match=r'^The tables of the build do not match each other$'):
+    with pytest.raises(IndexStorageError, match=r'^The tables of the build do not match each other'):
         _ = store.candidates(BUILD, ['alpha'], pack(ALIGNED), ALL)
 
 
@@ -858,7 +818,7 @@ def test_a_build_that_lost_a_row_before_its_end_is_not_finished(made: Server, st
     store.write(BUILD, SAMPLE)
     _ = sql(made, lost)
 
-    with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows before it was finished$'):
+    with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows before it was finished'):
         store.finish(BUILD)
 
 
@@ -877,7 +837,7 @@ def test_scan_of_a_record_without_fields_raises(made: Server, store: PostgresSto
     built(store, SAMPLE)
     _ = sql(made, 'DELETE FROM {schema}.fields_{build} WHERE record = 1')
 
-    with pytest.raises(IndexStorageError, match=r'^A record of the build has lost its fields$'):
+    with pytest.raises(IndexStorageError, match=r'^A record of the build has lost its fields'):
         _ = list(store.scan(BUILD))
 
 
@@ -941,7 +901,9 @@ def test_an_error_names_the_reason_that_a_driver_gives_on_its_first_line(made: S
             raise pg8000.dbapi.DatabaseError('out of shared memory\nDETAIL:  Key (key)=(zebra)\nHINT:  none')
 
     made.before = fail
-    with pytest.raises(IndexStorageError, match=r'failed: DatabaseError - out of shared memory$'):
+    with pytest.raises(
+        IndexStorageError, match=r'failed: DatabaseError - out of shared memory( \(PostgreSQL schema \w+\))?$'
+    ):
         _ = store.counts(BUILD)
 
 
@@ -1126,318 +1088,245 @@ def test_nothing_is_abandoned_or_known_to_be(store: PostgresStore) -> None:
         assert store.is_abandoned(NOT_BUILT) is None
 
 
-# Searching without sending every field: the pages, what is sent, one read, and damage.
+# Where an error comes from.
+
+type Failing = Callable[[Server], Iterator[tuple[PostgresStore, Operation]]]
 
 
-class Written(EmbeddingProvider):
-    """Vectors of 8 numbers that depend on the text alone, with a few texts that share one and a few of zeros."""
-
-    name = 'written'
-    model = 'written-8'
-    revision = '1'
-
-    def __init__(self, similarity: Similarity) -> None:
-        self.similarity = similarity
-
-    def embed(self, texts: Iterable[str]) -> list[list[float]]:
-        return [self._vector(text) for text in texts]
-
-    def _vector(self, text: str) -> list[float]:
-        if text == 'void':
-            return [0.0] * 8
-        if text in {'crowd', 'crowded'}:
-            return [3.0] * 8
-        draw = random.Random(text)  # noqa: S311 - the same vector each time
-        return [draw.gauss(0, 1) for _ in range(8)]
+def of_the_collection(made: Server, **settings: str) -> PostgresStore:
+    """Another handle on the collection of ``made``."""
+    return PostgresStore(lambda: connect(made.address, **settings), made.schemas[0])
 
 
-KINDS = (
-    TextKind(name='name', required=True, single=True, exact=True),
-    TextKind(name='synonym'),
-    TextKind(name='definition'),
-    TextKind(name='note', words=False),  # fields without words
-    TextKind(name='code', embedded=False),  # fields without a vector
-)
-MADE_UP = Profile(kinds=KINDS, policies={'made-up': TextPolicy(name='1')}, attributes=('status', 'group'))
-RECORDS = 1500
+def new_collection(made: Server) -> PostgresStore:
+    handle = PostgresStore(made.connect, made.schema())
+    built(handle, SAMPLE)
+    return handle
 
 
-def notes(one: int) -> list[str]:
-    """The text without words of the record with this number, if it has one."""
-    if one % 37 == 0:
-        return ['crowded']
-    if one % 211 == 3:
-        return ['void']
-    return [f'note {one}'] if one % 2 else []
+def no_connection(_: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+    def refuse() -> Any:
+        raise pg8000.dbapi.InterfaceError('invalid address "postgresql://someone:not-a-word@localhost/x"')
+
+    yield PostgresStore(refuse, 'terms'), OPERATIONS['read_catalog']
 
 
-def made_up() -> list[SourceRecord]:
-    """Some 4,500 fields. 15 records are named ``twin``, 41 share the vector of ``crowd``."""
-    draw = random.Random(5)  # noqa: S311 - the same records each time
-    words = [f'w{one}' for one in range(400)]
-    rows: list[SourceRecord] = []
-    for one in range(RECORDS):
-        phrase = f'{draw.choice(words)} {draw.choice(words)}' + (' common' if one % 10 else '')
-        texts = [('name', 'twin' if one % 100 == 0 else f'name{one} {draw.choice(words)}')]
-        if one % 3 == 0:  # written before the synonym with the same words and vector, which has to win
-            texts.append(('definition', phrase))
-        texts.append(('synonym', phrase))
-        texts += [('note', note) for note in notes(one)]
-        if one % 90 == 1:
-            texts.append(('code', 'rare'))
-        attributes = {'status': ('rare' if one % 150 == 7 else 'live',), 'group': ('abc'[one % 3],)}
-        rows.append(SourceRecord(f'R{one:05}', tuple(texts), payload={}, attributes=attributes))
-    return rows
-
-
-class OnlyStore:
-    """The store as one that offers only the methods of ``Store``, so the engine asks it for every field."""
-
-    def __init__(self, store: PostgresStore) -> None:
-        self._store = store
-
-    def __getattr__(self, name: str) -> Any:
-        if name not in vars(Store):
-            raise AttributeError(name)
-        return getattr(self._store, name)
-
-
-@pytest.fixture(scope='module')
-def filled_stores() -> Iterator[tuple[Server, dict[Similarity, PostgresStore]]]:
-    """A collection with an active build for each similarity. The tests only read them."""
-    made = Server(server())
-    try:
-        stores: dict[Similarity, PostgresStore] = {}
-        for similarity in ('cosine', 'dot'):
-            stores[similarity] = PostgresStore(made.connect, made.schema())
-            index = SemanticIndex(stores[similarity], Written(similarity))
-            manifest = index.build(made_up(), [SourceRelease('made-up', '1', '2026-01-01')], MADE_UP, kind='sample')
-            _ = index.activate(manifest.build_id)
-        yield made, stores
-    finally:
-        made.close()
-
-
-@dataclass(frozen=True, kw_only=True)
-class Case:
-    query: str
-    limit: int = 10
-    offset: int = 0
-    condition: Filter = ALL
-    similarity: Similarity = 'cosine'
-    lexical_weight: float = 0.3
-    # The number of hits, the same in both modes.
-    hits: int = 10
-
-    def page(self, store: Any, mode: Mode, **asked: Any) -> Page:
-        ranking = Ranking(lexical_weight=self.lexical_weight, vector_weight=1 - self.lexical_weight)
-        index = SemanticIndex(store, Written(self.similarity), ranking=ranking)
-        asked = {'limit': self.limit, 'offset': self.offset, 'condition': self.condition} | asked
-        return index.search_page(self.query, mode=mode, **asked)
-
-
-def only_status(*values: str) -> Filter:
-    return Filter(any_of={'status': values})
-
-
-PAGES = {
-    'no word of the query is held': Case(query='nobody'),
-    'a word of few fields': Case(query='w7'),
-    'a word of most fields': Case(query='common'),
-    'a word asked twice': Case(query='w7 w7 w8'),
-    'a later page': Case(query='w7', offset=40),
-    'the last record': Case(query='w7', offset=RECORDS - 1, hits=1),
-    'beyond the end': Case(query='w7', offset=RECORDS + 10, hits=0),
-    'a limit larger than the build': Case(query='w7', limit=RECORDS + 10, hits=RECORDS),
-    'any of': Case(query='w7', condition=Filter(any_of={'group': ('a',)})),
-    'none of': Case(query='w7', condition=Filter(none_of={'group': ('a',)})),
-    'both': Case(query='w7', condition=Filter(any_of={'group': ('a', 'b')}, none_of={'status': ('rare',)})),
-    'nothing passes': Case(query='w7', condition=only_status('unknown'), hits=0),
-    'few pass': Case(query='w7', condition=only_status('rare')),
-    'nearly all pass': Case(query='w7', condition=Filter(none_of={'status': ('rare',)})),
-    'many equal scores at the edge': Case(query='crowd'),
-    'many equal scores at both edges': Case(query='crowd', offset=15),
-    'more exact matches than the page holds': Case(query='twin'),
-    'from the exact matches into the others': Case(query='twin', offset=10),
-    'all similarities equal, with a query of zeros': Case(query='void'),
-    'dot': Case(query='w7', similarity='dot'),
-    'dot with equal scores': Case(query='crowd', similarity='dot', offset=15),
-    'dot with a query of zeros': Case(query='void', similarity='dot'),
-    'words alone decide': Case(query='w7', lexical_weight=1.0),
-    'words alone decide, and few fields hold one': Case(query='rare', lexical_weight=1.0, limit=40, hits=40),
-    'words alone decide, and no field holds one': Case(query='nobody', lexical_weight=1.0),
-    'vectors alone decide': Case(query='w7', lexical_weight=0.0),
-}
-
-
-def shown(page: Page) -> list[tuple[object, ...]]:
-    return [(hit.record.key, hit.record.source, hit.rank, hit.matched_on) for hit in page.hits]
-
-
-def scores(page: Page) -> list[float]:
-    return [score for hit in page.hits for score in (hit.score, hit.lexical, hit.vector)]
-
-
-@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
-@pytest.mark.parametrize('name', PAGES)
-def test_a_page_is_the_same_as_when_every_field_is_sent(
-    filled_stores: tuple[Server, dict[Similarity, PostgresStore]], name: str, mode: Mode
-) -> None:
-    case = PAGES[name]
-    store = filled_stores[1][case.similarity]
-    expected = case.page(OnlyStore(store), mode)
-
-    page = case.page(store, mode)
-
-    assert len(expected.hits) == case.hits
-    assert shown(page) == shown(expected)
-    assert scores(page) == pytest.approx(scores(expected), abs=1e-6)
-    assert page.total == expected.total
-
-
-@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
-def test_the_cases_of_equal_scores_cut_between_equal_ones(
-    filled_stores: tuple[Server, dict[Similarity, PostgresStore]], mode: Mode
-) -> None:
-    for name in ('many equal scores at the edge', 'dot with equal scores'):
-        case = PAGES[name]
-        page = case.page(OnlyStore(filled_stores[1][case.similarity]), mode, limit=case.limit + 1)
-
-        assert page.hits[-1].score == page.hits[-2].score, name
-
-
-@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
-def test_a_search_has_the_server_send_only_a_part_of_the_fields(
-    filled_stores: tuple[Server, dict[Similarity, PostgresStore]], mode: Mode
-) -> None:
-    made, stores = filled_stores
-    store = PostgresStore(made.connect, made.schemas[0])  # the cosine build, on a handle of its own to watch
-    assert store.catalog_version() == stores['cosine'].catalog_version()
-    original = getattr(store, 'narrow', None)
-    assert original is not None, "the store has no 'narrow'"
-    sent: list[int] = []
-
-    @contextmanager
-    def watched(*search: Any) -> Iterator[Any]:
-        with original(*search) as read:
-
-            def nearest(fields: int) -> Any:
-                answer = read.nearest(fields)
-                sent.append(len(answer.record))
-                return answer
-
-            yield SimpleNamespace(nearest=nearest, identify=read.identify)
-
-    setattr(store, 'narrow', watched)  # noqa: B010
-    setattr(store, 'candidates', lambda *search: pytest.fail('the search asked for every field'))  # noqa: B010
-
-    page = PAGES['no word of the query is held'].page(store, mode)
-
-    assert len(page.hits) == 10
-    assert sent, 'the search did not ask for the nearest fields'
-    assert sum(sent) < 2000, f'{sent} fields were sent of some 4,500'
-
-
-def test_one_search_is_one_read_that_a_removal_waits_for(made: Server, store: PostgresStore) -> None:
-    built(store, SAMPLE)
-    other = PostgresStore(made.connect, made.schemas[0])
-    readers: list[int] = []
-
-    def lend() -> Any:
-        # With a limit: a second read in the same search would wait behind the removal for ever.
-        connection = connect(made.address, lock_timeout='20s')
-        readers.append(process(connection))
+def autocommit(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+    def committing() -> Any:
+        connection = made.connect()
+        connection.autocommit = True
         return connection
 
-    searched = PostgresStore(lend, made.schemas[0])
-    with ThreadPoolExecutor(1) as pool:
-        with narrow(searched) as asked:
-            found = asked.nearest(10)
-            removal = pool.submit(other.remove, BUILD)
-            until_blocked(made, readers[0])
-
-            names = asked.identify([of for of, _ in by_record(found)])
-        removal.result(timeout=30)
-
-    assert sorted(names) == [rid('K1'), rid('K2')]
-    assert len(readers) == 1, 'one search, one connection'
+    yield PostgresStore(committing, made.schema()), OPERATIONS['read_catalog']
 
 
-def spread() -> list[RecordRow]:
-    """2,000 records with three fields, and one record with 200, so that sums of large numbers have many parts."""
-    rows = [
-        record(
-            f'K{one:05}',
-            cell('apple' if one == 499 else 'fig', vector=turned(one / 1000)),
-            cell('fig', kind=1, vector=turned(one / 1000 + 0.0003)),
-            cell('fig', kind=2, vector=turned(one / 1000 + 0.0006)),
-            attributes={'status': ('old' if one % 100 == 1 else 'active',)},
-        )
-        for one in range(2000)
-    ]
-    return [*rows, record('Z', *(cell('fig', kind=one % 100, vector=turned(2.5)) for one in range(200)))]
+def held_catalog(setting: str) -> Failing:
+    """Another program holds the catalog until the server gives up, by the limit that ``setting`` names."""
+
+    def failing(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+        _ = new_collection(made)
+        with closing(connect(made.address)) as other:
+            other.cursor().execute(f'LOCK TABLE {made.schemas[0]}.catalog IN ACCESS EXCLUSIVE MODE')
+            yield of_the_collection(made, **{setting: '200'}), OPERATIONS['read_catalog']
+
+    return failing
 
 
-# Numbers follow the order of writing, which `built` turns round: record 7 is one of the furthest from the query, and
-# record 1501 is ``K00499``, the only one with ``apple``. Both pass the filter.
-_LOSE = 'DELETE FROM {schema}.vectors_{build} WHERE record = 7 AND position = 1'
-_ADD = (
-    'INSERT INTO {schema}.vectors_{build} SELECT record, 9, kind, embedding FROM {schema}.vectors_{build} '
-    'WHERE record = 1501 AND position = 1'
-)
-DAMAGE = {
-    'a lost row of vectors': (_LOSE,),
-    'a row too many': (_ADD,),
-    'a row lost in one record and one too many in another': (_LOSE, _ADD),
-    'a row at another position than the field with the word': (
-        'UPDATE {schema}.vectors_{build} SET position = 9 WHERE record = 1501 AND position = 0',
-    ),
-    'a lost record': ('DELETE FROM {schema}.records_{build} WHERE number = 7',),
-}
-NOT_OLD = Filter(none_of={'status': ('old',)})
+def missing_right(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+    _ = new_collection(made)
+    role = made.schemas[0]
+    _ = made.execute(f'CREATE ROLE {role}')
+    try:
+        _ = sql(made, f'GRANT USAGE ON SCHEMA {{schema}} TO {role}')
+        _ = sql(made, f'GRANT SELECT ON ALL TABLES IN SCHEMA {{schema}} TO {role}')
+        yield of_the_collection(made, role=role), OPERATIONS['remove']
+    finally:
+        _ = made.execute(f'DROP OWNED BY {role}')
+        _ = made.execute(f'DROP ROLE {role}')
 
 
-def apple_nearest(store: PostgresStore, condition: Filter) -> Any:
-    with narrow(store, ['apple'], condition) as asked:
-        return asked.nearest(32)
-
-
-@pytest.mark.parametrize(
-    ('name', 'filtered'),
-    [(name, filtered) for name in DAMAGE for filtered in (False, True) if not (filtered and name == 'a lost record')],
-)
-def test_damage_is_an_error_also_among_the_fields_that_are_not_sent(
-    made: Server, store: PostgresStore, name: str, filtered: bool
-) -> None:
-    condition = NOT_OLD if filtered else ALL
-    built(store, spread())
-    before = apple_nearest(store, condition)
-    assert len(before.record) < 2000, 'the damaged record would be sent'
-    assert sql(made, 'SELECT key FROM {schema}.records_{build} WHERE number = 1501') == [('K00499',)]
-    for statement in DAMAGE[name]:
+def damaged(statement: str, operation: Operation) -> Failing:
+    def failing(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+        handle = new_collection(made)
         _ = sql(made, statement)
+        yield handle, operation
 
-    with pytest.raises(IndexStorageError) as refused:
-        _ = apple_nearest(store, condition)
-
-    assert not isinstance(refused.value, BuildGoneError)
+    return failing
 
 
-def test_the_bounds_are_exact_over_a_connection_that_rounds_numbers(made: Server, store: PostgresStore) -> None:
-    built(store, spread())
-    every = store.candidates(BUILD, [], pack(ALIGNED), ALL).similarity
-    rounding = PostgresStore(lambda: connect(made.address, extra_float_digits='-15'), made.schemas[0])
-
-    with narrow(rounding) as asked:
-        found = asked.nearest(32)
-
-    assert (found.lowest, found.highest) == (float(every.min()), float(every.max()))
-    assert found.threshold == float(np.float32(found.threshold))
-    assert int((every >= found.threshold).sum()) <= len(found.record), 'a field at the threshold or above is missing'
+def lost_before_the_end(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+    handle = PostgresStore(made.connect, made.schema())
+    collection(handle).create(BUILD, layout())
+    handle.write(BUILD, SAMPLE)
+    _ = sql(made, 'DELETE FROM {schema}.records_{build}')
+    yield handle, OPERATIONS['finish']
 
 
-def test_a_vector_with_other_dimensions_is_refused_by_a_narrowed_search(store: PostgresStore) -> None:
-    built(store, SAMPLE)
+class ReplicaCursor:
+    """A cursor whose server says that it is in recovery."""
 
-    with pytest.raises(IndexCompatibilityError, match='dimensions'), narrow(store, query=(1.0, 0.0)) as asked:
-        _ = asked.nearest(10)
+    def __init__(self, cursor: Any) -> None:
+        self._cursor = cursor
+        self._asked = ''
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cursor, name)
+
+    def execute(self, query: str, values: Any = ()) -> None:
+        self._asked = query
+        self._cursor.execute(query, values)
+
+    def fetchone(self) -> Any:
+        row = self._cursor.fetchone()
+        return [True] if 'pg_is_in_recovery' in self._asked else row
+
+
+class Cursors:
+    """A connection whose cursors are those of the driver inside ``wrap``."""
+
+    def __init__(self, connection: Any, wrap: Callable[[Any], Any]) -> None:
+        self._connection = connection
+        self._wrap = wrap
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+    def cursor(self) -> Any:
+        return self._wrap(self._connection.cursor())
+
+
+def with_cursors(made: Server, wrap: Callable[[Any], Any], schema: str) -> PostgresStore:
+    def connecting() -> Any:
+        return Cursors(made.connect(), wrap)
+
+    return PostgresStore(connecting, schema)
+
+
+def replica(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+    yield with_cursors(made, ReplicaCursor, made.schema()), OPERATIONS['read_catalog']
+
+
+FAILURES: dict[str, tuple[Failing, type[IndexStorageError]]] = {
+    'no-connection': (no_connection, IndexStorageError),
+    'autocommit': (autocommit, IndexStorageError),
+    'time-limit': (held_catalog('statement_timeout'), IndexStorageError),
+    'lock': (held_catalog('lock_timeout'), StoreLockedError),
+    'missing-right': (missing_right, IndexStorageError),
+    'replica': (replica, IndexStorageError),
+    'catalog-without-its-row': (damaged('DELETE FROM {schema}.catalog', OPERATIONS['read_catalog']), IndexStorageError),
+    'records-lost': (damaged('DELETE FROM {schema}.records_{build}', OPERATIONS['counts']), IndexStorageError),
+    'records-lost-before-the-end': (lost_before_the_end, IndexStorageError),
+    'fields-lost': (damaged('DELETE FROM {schema}.fields_{build}', OPERATIONS['scan']), IndexStorageError),
+    'table-lost': (damaged('DROP TABLE {schema}.records_{build}', OPERATIONS['counts']), IndexStorageError),
+}
+
+
+def names_its_place_once(made: Server, error: IndexStorageError, store: PostgresStore) -> None:
+    """The location is set, the message has it once, and no log of the error shows a credential."""
+    place = f'PostgreSQL schema {store.location.rsplit(" ", 1)[1]}'
+    assert error.location == place
+    assert str(error).count(place) == 1, str(error)
+    text = ''.join(traceback.format_exception(error)) + repr(error) + repr(error.details)
+    password = unquote(urlsplit(made.address).password or '')
+    assert not leaked([password, 'not-a-word', 'someone'], text), text
+
+
+@pytest.mark.parametrize(('failing', 'kind'), FAILURES.values(), ids=FAILURES)
+def test_an_error_of_the_store_says_where_it_happened(
+    made: Server, failing: Failing, kind: type[IndexStorageError]
+) -> None:
+    with contextmanager(failing)(made) as (handle, operation), pytest.raises(IndexStorageError) as failed:
+        _ = operation(handle)
+
+    assert type(failed.value) is kind
+    names_its_place_once(made, failed.value, handle)
+
+
+# The rows of the driver.
+
+
+class ShapedCursor:
+    """A cursor whose rows are what ``shape`` makes of the names of the columns and the values of a row."""
+
+    def __init__(self, cursor: Any, shape: Callable[[list[str], Any], Any]) -> None:
+        self._cursor = cursor
+        self._shape = shape
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cursor, name)
+
+    def _shaped(self, row: Any) -> Any:
+        return self._shape([column[0] for column in self._cursor.description], row)
+
+    def fetchone(self) -> Any:
+        row = self._cursor.fetchone()
+        return None if row is None else self._shaped(row)
+
+    def fetchall(self) -> Any:
+        return [self._shaped(row) for row in self._cursor.fetchall()]
+
+
+def with_rows(made: Server, shape: Callable[[list[str], Any], Any]) -> PostgresStore:
+    return with_cursors(made, lambda cursor: ShapedCursor(cursor, shape), made.schemas[0])
+
+
+def as_mapping(columns: list[str], row: Any) -> dict[str, Any]:
+    """As ``dict_row`` of psycopg."""
+    return dict(zip(columns, row, strict=True))
+
+
+READING_ROWS: dict[str, Operation] = {
+    **{
+        name: OPERATIONS[name]
+        for name in ('ranking', 'catalog_version', 'read_catalog', 'create_catalog', 'replace_catalog')
+    },
+    'write': lambda store: store.write(OTHER_BUILD, SAMPLE),
+    'finish': lambda store: store.finish(OTHER_BUILD),
+    **BUILD_READS,
+}
+
+
+@pytest.mark.parametrize('operation', READING_ROWS)
+def test_rows_as_mappings_are_refused_as_what_they_are(made: Server, operation: str) -> None:
+    collection(new_collection(made)).create(OTHER_BUILD, layout())
+    handle = with_rows(made, as_mapping)
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = READING_ROWS[operation](handle)
+
+    assert 'sequence' in str(failed.value).lower(), str(failed.value)
+    assert 'replica' not in str(failed.value)
+    names_its_place_once(made, failed.value, handle)
+
+
+class OwnRow:
+    """A row class of a driver: read by position, and not registered as a ``Sequence``."""
+
+    def __init__(self, values: Any) -> None:
+        self._values = tuple(values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __getitem__(self, at: int) -> Any:
+        return self._values[at]
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._values)
+
+
+@pytest.mark.parametrize('shape', [tuple, OwnRow], ids=['tuple', 'own-class'])
+@pytest.mark.parametrize('name', ['read_catalog', *BUILD_READS])
+def test_rows_that_are_no_mappings_are_read_as_rows_as_lists_are(
+    made: Server, name: str, shape: Callable[[Any], Any]
+) -> None:
+    plain = new_collection(made)
+    handle = with_rows(made, lambda _, row: shape(row))
+    read = OPERATIONS[name]
+
+    found, expected = read(handle), read(plain)
+
+    if name == 'candidates':
+        assert repr(found) == repr(expected)
+    else:
+        assert found == expected

@@ -23,7 +23,7 @@ This page lists what an application must supply, what stays the same after versi
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md#search) gives measured
    times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
-   function `connect` can set `statement_timeout`, which ends the statement. For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
+   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `IndexStorageError` with the code `storage`, as for every other failure of the server. For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
    `embed_query`, do the same for a query.
@@ -45,55 +45,65 @@ places:
 
 ## What stays the same after 1.0.0
 
-Version numbers follow [semantic versioning](https://semver.org). From 1.0.0 on, only a new major version may break what is listed here.
+Version numbers follow [semantic versioning](https://semver.org). From 1.0.0 on, only a new major version may break what is listed here. Two things can break a promise in a minor version:
+the repair of a security fault, if there is no other way, and the repair of a wrong ranking, see below. The notes of the version say first what breaks and what to do. Even then nothing changes silently: what is no longer allowed is refused with an error.
 
 **Modules that you can import,** all below `terminology_semantic_index`. Public are the names in the `__all__` of each, or only the ones that the table names, and `__version__` of the package itself:
 
 | Module | For |
 | --- | --- |
-| `engine` | `SemanticIndex`, and `IndexReader`, the protocol of the read operations |
+| `engine` | `SemanticIndex`, and `IndexReader`, the protocol of the read operations. A minor version can add optional arguments to these; a new operation comes as a protocol of its own, so a client or a stub of yours stays complete |
 | `results` | What the operations return: `Page`, `Hit`, `Record`, `RecordSnapshot`, `Readiness`, `Activation`, `BuildStatus` |
 | `catalog` | Only `Manifest`, `Embedding`, `Counts`, `Shortened` and `Pin` |
-| `ingest`, `profile`, `sources` | Records, releases, text kinds, source files |
+| `ingest`, `sources` | Records, releases, source files |
+| `profile` | Only `Profile`, `TextKind` and `TextPolicy` |
 | `embeddings` | Only `EmbeddingProvider` and `HashingEmbeddingProvider` |
-| `fusion` | Only `Ranking` |
+| `fusion` | Only `Ranking` and `Mode`, the type of a search mode |
 | `evaluation_sets` | Evaluation sets and files of questions |
 | `comparison`, `exporting` | Only `difference` and `EmbeddedText` |
 | `sqlite_store`, `postgres_store`, `opensearch_store` | The stores |
-| `store` | Only `Store` and its optional abilities `Compacting` and `Narrowing` (with `Narrowed`), `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `Layout`, `Candidates`, `Nearest`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
+| `store` | Only `Store` and its optional abilities `Compacting` and `VectorSearch`, `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `Layout`, `Candidates`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
 | `errors` | All other errors. `IngestError` and `DuplicateKeyError` are in `ingest`; `OperatorFunctionError` appears only in the output of `tsi` |
 
-Everything else is internal and can change with each version, also without an underscore in its name.
+Everything else is internal and can change with each version, also without an underscore in its name. So are the attributes `layout`, `releases` and `pages` of a `Source`: get one from `read_source` or `load_source`, not from its constructor.
+What a [candidate](https://pypi.org/project/terminology-semantic-index/#history) such as 1.0.0rc1 wrote is not covered: build it again with 1.0.0.
 
 **What a reader can rely on.** These are the [promises to the caller](design.md#promises-to-the-caller): a build is complete or invisible, one read uses one build, a result names its
-releases, and a failure is an error and never another result.
+releases, and a failure that is noticed is an error and never another result. Two more things about the Python objects:
+
+- **One index can serve several threads at once.** It then calls your functions and your provider from several threads at once. How often and from which thread they are called can change.
+- **What the package returns can get more fields.** Read them by name, and do not unpack them. Only `RecordId` stays key and source.
 
 **What the package never does in 1.x:** it needs no other package to be installed, except NumPy for vectors: search by meaning, evaluation, comparison and export. The driver for PostgreSQL is yours to choose. It reads no credential and opens no network
-connection of its own. It runs no code out of records, stores, evaluation sets or source files. Only a deployment file of `tsi` names functions to run, which are yours.
+connection of its own. It runs no Python and no program out of records, stores, evaluation sets or source files; triggers and functions that somebody put into a database run there. Only a deployment file of `tsi` names functions to run, which are yours.
 
 - **Deprecation:** a public name that is to go is first marked in a minor version, with a `DeprecationWarning` that names the new way. It goes in the next major version
   and not before.
 - **JSON:** what `to_dict` gives, the reports of `evaluate` and `compare`, and the output and events of `tsi` only get more fields, and `from_dict` ignores fields that it does not
   know. A minor version can also add a value, such as a search mode, a state of a build or an event, so your code needs a case for one that it does not know.
-  `from_dict` of an older version refuses a value that it does not know, with the code `unreadable_answer`. **So upgrade the clients first, then the service that gives the answers.**
-- **Errors:** a cause keeps its `code`, the names in its `details` and its class. A class can get another parent, but keeps those that it has. Messages can change.
+  `from_dict` of an older version refuses a value that it does not know, with the code `unreadable_answer`. Only a search mode that it does not know is left out of a `Readiness`. `from_dict` of a later 1.x also reads what an earlier 1.x gave: a field that was added later then has a default. **So upgrade the clients first, then the service that gives the answers.**
+- **Errors:** a cause keeps its `code` and the names in its `details`, which can get more. A class can get another parent, but keeps those that it has. A new cause can have a new code. So can a part of `storage` that is told apart later, such as a full disk, with a subclass of
+  `IndexStorageError`. So your code needs a case for a code that it does not know. Messages can change.
+- **Events** that `on_event` gets keep their names and the names in their details. Both can get more.
 - **`tsi`:** steps, arguments and [exit codes](command.md#output-and-exit-codes) keep their meaning. A new error code can appear in a class of exit codes; an existing one does not move.
 - **Files** with `format = 1`, which are source files, deployment files, evaluation sets and files of questions, are read by every later 1.x. A later version can allow more keys. An older
-  one refuses a file with a key that it does not know.
-- **Exports** keep their three files and what they mean. `manifest.json` only gets more fields.
+  one refuses a file with a key that it does not know. An evaluation set stays valid: the digest of an unchanged profile and the identity of an unchanged ranking stay the same.
+- **Exports** keep their three files and what they mean. `manifest.json` and the lines of `texts.jsonl` only get more fields.
 - **Stored collections:** a later 1.x reads what an earlier one wrote. It can write new builds in a newer format. An older version that meets a newer format refuses it with the code
-  `unsupported_format` and never misreads it. **So upgrade the readers first, then what builds.** A new major version can refuse the format of the one before it. Nothing is ever converted silently:
+  `unsupported_format` and never misreads it. The format belongs to the whole collection: after the first build in a newer one, an older version refuses the old builds too. **So upgrade the readers first, then what builds.** A new major version can refuse the format of the one before it. Nothing is ever converted silently:
   builds are made again from the source, so keep the source.
 - **Ranking:** a ranking that you use keeps its rules in all of 1.x. A better rule comes as another ranking with an [identity](design.md#identity-of-a-ranking) of its own, which you choose. So an upgrade
-  does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The one exception is the repair of a wrong result, which the notes of the version announce.
-- **Scores:** the same build and query give the same scores and pages in one installation. With another version of NumPy, or another minor version of the database, the similarities and the scores by words are equal within rounding, so records
+  does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The exception is the repair of a wrong result, which the notes of the version announce. Such a repair
+  changes the identity: an upgraded application refuses its production builds until they are evaluated again, with a set for the new identity. So evaluate with the new version before you upgrade what serves.
+- **Scores:** the same build, query and vector of the query give the same scores and pages in one installation, that is with the same versions of everything on the same kind of processor. If your model does not give the same vector each time, records can repeat or be missing
+  between two pages. With another version of this package, of NumPy, SQLite or pgvector, or another minor version of PostgreSQL or OpenSearch, the similarities and the scores by words are equal within rounding, so records
   that are that close can change places. If all similarities of a search are close together, the scaling to 0 to 1 enlarges the rounding, and scores and order can change more. A new major version of PostgreSQL or OpenSearch needs a new evaluation. Another version of Python can know more letters, so words in scripts that are
   new in Unicode can be found differently.
 - **Your functions:** `connect`, `send`, `fetch`, `on_event` and the methods of your `EmbeddingProvider` are called with the same arguments in all of 1.x, and what they have to give back stays the
-  same. A method that is added to `EmbeddingProvider` has a default.
-- **Your own store:** you may implement `Store`. What a store must do is stated by the conformance suite, `tests/store_contract.py` in the repository at the tag of each version, which is
-  not part of the installed package. The interface grows only by optional abilities: a new field of a row has a default, and a new kind of search is a protocol of its own. Whoever writes a store supports it.
-- **Versions of others:** a minor version can drop a version of Python, PostgreSQL, pgvector or OpenSearch that its makers no longer support.
+  same. A method that is added to `EmbeddingProvider` has a default. Names without a leading underscore are reserved for it: begin the names of your own methods and attributes with one, because a later version can give any other name a meaning.
+- **Your own store:** you may [implement `Store`](#write-a-store). The interface grows only by optional abilities. A new kind of search is a protocol of its own. For a new condition of a filter, a new similarity or a new field of a row, the index asks the store whether it has that ability, and
+  refuses with `missing_capability` if not. An ability is recognised by the name of its method, so the names without a leading underscore are reserved here too. Whoever writes a store supports it.
+- **Versions of others:** a minor version can drop a version of Python, NumPy, PostgreSQL, pgvector or OpenSearch that its makers no longer support, and one of SQLite with a fault that can damage a store.
 
 ### Codes of errors
 
@@ -121,7 +131,7 @@ connection of its own. It runs no code out of records, stores, evaluation sets o
 | `invalid_record` | `IngestError` | A record of the source is refused as it is. Reading it again does not help |
 | `invalid_page` | `IngestError` | An answer of the source is not what the source file says |
 | `invalid_release` | `IngestError` | The release that was asked for is blank, or of another source |
-| `duplicate_key` | `DuplicateKeyError` | The release has two records with one key |
+| `duplicate_key` | `DuplicateKeyError` | The pages of a source have two records with one key. `build` says `invalid_build` for a record that it gets twice |
 | `incomplete_release` | `IngestError` | The pages do not add up to one release. Read it again |
 | `storage` | `IndexStorageError` | The store cannot be read or written |
 | `no_collection` | `IndexStorageError` | There is no collection at this place, such as before the first build |
@@ -132,6 +142,32 @@ connection of its own. It runs no code out of records, stores, evaluation sets o
 | `interrupted` | | `tsi`: an interrupt from the keyboard |
 | `unexpected` | | `tsi`: a failure that the package does not know, or a result that could not be written |
 | `index_failure` | `SemanticIndexError` | The class of all others; not raised by the package itself |
+
+## Write a store
+
+What a store must do is in the docstrings of the module `store`. The conformance suite proves most of it:
+[`tests/store_contract.py`](../tests/store_contract.py) in the repository, at the tag of the version that you installed. That one file is enough; it needs pytest and
+NumPy. It holds the checks and no tests, so run them like this:
+
+```python
+import pytest
+from store_contract import CHECKS, Subject
+
+from my_package import MyStore
+
+
+@pytest.mark.parametrize('check', CHECKS)
+def test_my_store_keeps_its_promise(tmp_path, check):
+    one, two = tmp_path / 'one', tmp_path / 'two'
+    CHECKS[check](Subject(open=lambda: MyStore(one), other=lambda: MyStore(two), tells_abandoned=True))
+```
+
+- **`open` and `other`** give a handle on one of two collections that are empty at the start of a check. **`tells_abandoned`** says whether `is_abandoned` can answer. The other arguments of `Subject` let a check lose a record, make a write fail or act in the middle of a read. Give them if you can: without them the
+  suite skips what it cannot see.
+- **The suite does not prove everything.** It does not check that a version of the catalog never comes back after an old copy was restored (so do not count versions: use a random id), that another process sees a lease, or what `compact` keeps. A later suite
+  can be stricter where it missed a promise.
+- **Do not inherit from `Store`.** A method that you forget would then exist and return `None`.
+- **`tsi` knows only the three stores** of the package. Build, evaluate and activate with a program of your own.
 
 ## What fits, and what does not
 
@@ -152,11 +188,11 @@ Check this list before you choose the package or a store. "Later" says what lift
 | Limit of 1.0.0 | Reason | Later |
 | --- | --- | --- |
 | No approximate vector search. Every vector that passes the filter is compared, so time and memory grow with the build. [Measured times](#size-and-time) are below | Results are exact and repeatable | Possible inside a store, as another ranking |
-| Similarity by `cosine` or `dot` only | Most text models use one of them | A new value that each store has to support |
+| Similarity by `cosine` or `dot` only | Most text models use one of them | An optional ability of a store |
 | One dense vector for each text; no sparse vectors and no several vectors for one text | The rows of a store have one place for a vector | An optional ability of a store and a new kind of ranking |
 | One rule to rank: words and vector, each with a weight that you choose, or one of them alone | A rule must be measured before it serves | Another rule after it won a [comparison](index.md#comparing-rankings) |
 | One way to split words, which does not split scripts without spaces, such as Chinese | All stores must find the same words | Another analyser with its own name in the identity |
-| A filter names values that a record must have one of, or must not have. It has no ranges | | A new condition that each store has to support |
+| A filter names values that a record must have one of, or must not have. It has no ranges | | An optional ability of a store |
 | An evaluation set is valid for one store and ranking. A new major version of PostgreSQL or OpenSearch needs a new one | Each gives other scores | |
 
 **Data**
@@ -209,8 +245,23 @@ same build in SQLite took between 1.6 and 3.2 minutes on three of them.
 - **The driver for PostgreSQL seems to matter more than parallel workers for a search by meaning.** pg8000 is written in Python. In two other runs of 100 searches, half of the searches by meaning took less than 1.1 s with the
   compiled driver of psycopg, against 1.5 s with pg8000. The two ran on different machines, so a part of the difference can be theirs. 4 workers in place of 2 saved less than 0.1 s. One hybrid search in twenty
   took 3.4 s or more with either driver, because very many texts hold one of its words.
+- **PostgreSQL takes longer for several clients at once, and for very common words.** OncoSpec, an application, [measured](https://github.com/hniedner/oncospec/blob/b2c4156ea7c6a969b2efdc9a5cb9e648a7d290ae/docs/evidence/s1-tsi-speed-26.11e.json) the same release on 24 December 2026, with the search code of 1.0.0, PostgreSQL 18.7 and pgvector 1.0.0
+  in a virtual machine with 8 processors and 24 GB of memory, and every table in memory. The settings: `shared_buffers` 8 GB, `effective_cache_size` 16 GB, `work_mem` 64 MB, 4 parallel workers for a query and no JIT. Every run made 12 searches 20 times each, three of them with a filter that few records pass,
+  without the time of the model. 95 of 100 took at most:
+
+    | | pg8000 | psycopg |
+    | --- | --- | --- |
+    | By meaning, one client | 0.66 s | 0.42 s |
+    | Hybrid, one client | 1.30 s | 1.08 s |
+    | By meaning, four clients at once | 2.25 s | 1.26 s |
+    | Hybrid, four clients at once | 3.22 s | 2.04 s |
+
+    With one client, the hybrid searches above 1 s were those for the single letter "a", which 142,113 of the texts hold ([their notes](https://github.com/hniedner/oncospec/blob/b2c4156ea7c6a969b2efdc9a5cb9e648a7d290ae/docs/DECISIONS.md)). Of each of the others, 95 of 100 took at most 0.67 s with pg8000. With the default settings of PostgreSQL, one client
+    needed 0.78 s by meaning and 1.46 s in hybrid search with pg8000. So measure with your own queries and with as many clients
+    as you expect.
+
 - **The model comes on top.** On such machines, without a graphics processor, SapBERT needed about 11 minutes for a twentieth of these texts, so nearly 4 hours for all.
 - **All three find the same records by meaning:** of the first ten in 800 searches, OpenSearch had 1 of 8,000 records that SQLite does not have, and PostgreSQL in 160 searches none of 1,600. By words PostgreSQL
-  gives the same too. OpenSearch has 2.1 % other records by words and 4.7 % in hybrid search with the default weights, because only its best 1,000 candidates compete, the scores are scaled over them alone, and it weighs words a little differently.
+  gives the same too. OpenSearch has 2.1 % other records by words and 4.7 % in hybrid search with the default weights, because only its best 1,000 candidates compete, the scores are scaled over them alone, and it weighs words a little differently. Records whose scores are equal up to rounding can stand in another order in another store.
 
 The repository is in a personal account. If it moves, the name on PyPI stays, and nothing changes for you.

@@ -21,14 +21,12 @@ from dataclasses import replace
 import itertools
 import math
 import threading
-from types import SimpleNamespace
 from typing import Any
 from typing import NamedTuple
 
 import numpy as np
 
 from store_contract import Subject
-from terminology_semantic_index import store as store_module
 from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
@@ -365,57 +363,6 @@ class MemoryStore:
 
     def _has_name(self, row: RecordRow, name: str | None) -> bool:
         return name is not None and any(self._is_named(one, name) for one in row.fields)
-
-
-class NarrowingStore(MemoryStore):
-    """A memory store that also has the ability ``Narrowing``: it sends every field with a word and the nearest others.
-
-    Its numbers run against the order of ``RecordId``, so that nobody can take one for the other.
-    """
-
-    @contextmanager
-    def narrow(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Iterator[Any]:
-        yield SimpleNamespace(
-            nearest=lambda fields: self.nearest_of(build_id, words, vector, condition, fields),
-            identify=lambda numbers: self.identify_in(build_id, numbers),
-        )
-
-    def nearest_of(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter, fields: int) -> Any:
-        numbers = {record: number for number, record in self._numbers(build_id).items()}
-        hits = self._hits(build_id, words, vector, condition)
-        hits.sort(key=lambda hit: (numbers[hit.record], hit.position))
-        similar = np.array([np.nan if hit.similarity is None else hit.similarity for hit in hits], dtype=np.float32)
-        worded = np.array([hit.lexical is not None for hit in hits], dtype=bool)
-        others = np.sort(similar[~worded & ~np.isnan(similar)])[::-1]
-        threshold = -math.inf if fields >= len(hits) or len(others) <= fields else float(others[fields - 1])
-        kept = np.flatnonzero(worded | (similar >= threshold) | (threshold == -math.inf)).tolist()
-        sent = [hits[at] for at in kept]
-        there = similar[~np.isnan(similar)]
-        return _nearest(
-            record=np.array([numbers[hit.record] for hit in sent], dtype=np.int32),
-            kind=np.array([hit.kind for hit in sent], dtype=np.int8),
-            lexical=np.array([np.nan if hit.lexical is None else hit.lexical for hit in sent], dtype=np.float64),
-            similarity=similar[kept],
-            threshold=threshold if len(sent) < len(hits) else -math.inf,
-            lowest=float(there.min()) if len(there) else math.nan,
-            highest=float(there.max()) if len(there) else math.nan,
-            total=len({hit.record for hit in hits}),
-        )
-
-    def identify_in(self, build_id: str, numbers: Sequence[int]) -> list[RecordId]:
-        held = self._numbers(build_id)
-        if not held.keys() >= set(numbers):
-            raise IndexStorageError(f'Build {build_id} has no record with one of these numbers')
-        return [held[number] for number in numbers]
-
-    def _numbers(self, build_id: str) -> dict[int, RecordId]:
-        rows = self._rows(build_id)
-        return {7 + 3 * at: row.id for at, row in enumerate(reversed(rows))}
-
-
-def _nearest(**values: Any) -> Any:
-    """The ``Nearest`` of the package, so that a wrong field is noticed, and a plain object while it has none."""
-    return getattr(store_module, 'Nearest', SimpleNamespace)(**values)
 
 
 def memory_subject(store: type[MemoryStore] = MemoryStore, *, window: int | None = None, tells: bool = True) -> Subject:

@@ -69,20 +69,22 @@ class Requests:
     def require_shards(self, answer: Json) -> None:
         """Refuse the answer of a part of the shards, which looks like a complete one."""
         if part(answer, '_shards', 'failed') != 0 or part(answer, '_shards', 'successful') == 0:
-            raise IndexStorageError(f'{self._location}: a copy of the shard failed')
+            raise IndexStorageError('A copy of the shard failed', location=self._location)
 
     def _answer(self, method: str, path: str, body: bytes | None) -> Json:
         try:
             status, content = self._send(method, path, body)
         except OSError as error:
             # Not the cause, whose text can hold the address with a password.
-            raise NoAnswerError(f'{self._location} gave no answer: {type(error).__name__}') from None
+            raise NoAnswerError(f'The server gave no answer: {type(error).__name__}', location=self._location) from None
         answer = _parsed(content)
         if status not in _DONE:
             # The path holds nothing but names of the store and of the operation.
-            raise RefusedRequestError(f'OpenSearch refused {method} {path.partition("?")[0]}', status, answer)
+            refused = RefusedRequestError(f'OpenSearch refused {method} {path.partition("?")[0]}', status, answer)
+            refused.location = self._location
+            raise refused
         if answer is None:
-            raise IndexStorageError(f'{self._location} gave an answer that is not JSON')
+            raise IndexStorageError('The server gave an answer that is not JSON', location=self._location)
         return answer
 
     def create_documents(self, alias: str, documents: Iterable[tuple[str, bytes]]) -> None:
@@ -102,7 +104,7 @@ class Requests:
             time.sleep(pause)
         if self._refused(path, chunk):
             raise IndexStorageError(
-                f'{self._location} is overloaded and refuses to store more', code='store_overloaded'
+                'The server is overloaded and refuses to store more', location=self._location, code='store_overloaded'
             )
 
     def _refused(self, path: str, chunk: list[bytes]) -> list[bytes]:
@@ -114,7 +116,9 @@ class Requests:
                 return chunk
             raise
         if len(items) != len(chunk):
-            raise IndexStorageError(f'{self._location} answered for {len(items)} of {len(chunk)} documents')
+            raise IndexStorageError(
+                f'The server answered for {len(items)} of {len(chunk)} documents', location=self._location
+            )
         return list(compress(chunk, map(self._is_refused_for_now, items)))
 
     def _is_refused_for_now(self, item: object) -> bool:

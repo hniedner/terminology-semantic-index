@@ -131,11 +131,41 @@ def test_a_document_that_is_no_page_is_refused_without_its_text(change: Callable
     assert refused.value.__cause__ is None and refused.value.__context__ is None
 
 
-def test_a_mode_that_this_version_does_not_have_is_refused() -> None:
+@pytest.mark.parametrize(
+    ('sent_modes', 'read'),
+    [
+        (['SENTINEL', 'lexical', 'vector'], ('lexical', 'vector')),
+        (['lexical', 'SENTINEL', 'hybrid'], ('lexical', 'hybrid')),
+        (['SENTINEL'], ()),
+    ],
+    ids=['at-the-start', 'in-the-middle', 'alone'],
+)
+def test_a_client_leaves_out_a_mode_that_a_later_service_has(sent_modes: list[str], read: tuple[str, ...]) -> None:
+    answer = small_index().verify_active()
+
+    received = Readiness.from_dict(answer.to_dict() | {'modes': sent_modes})
+
+    assert (received.modes, received.manifest) == (read, answer.manifest)
+
+
+UNREADABLE: dict[str, Callable[[dict[str, Any]], dict[str, object]]] = {
+    'a-number-as-a-mode': lambda _: {'modes': ['lexical', 1]},
+    'none-as-a-mode': lambda _: {'modes': [None]},
+    'a-list-as-a-mode': lambda _: {'modes': [['lexical']]},
+    'an-object-as-a-mode': lambda _: {'modes': [{}]},
+    'a-text-for-the-list': lambda _: {'modes': 'lexical'},
+    'unknown-kind-of-manifest': lambda sent: {'manifest': sent['manifest'] | {'kind': 'SENTINEL'}},
+}
+
+
+@pytest.mark.parametrize('change', UNREADABLE.values(), ids=UNREADABLE)
+def test_a_readiness_with_anything_else_unknown_or_wrong_is_refused(
+    change: Callable[[dict[str, Any]], dict[str, object]],
+) -> None:
     sent = small_index().verify_active().to_dict()
 
     with pytest.raises(IndexCompatibilityError, match='Readiness'):
-        _ = Readiness.from_dict(sent | {'modes': ['lexical', 'SENTINEL']})
+        _ = Readiness.from_dict(sent | change(sent))
 
 
 @pytest.mark.parametrize(

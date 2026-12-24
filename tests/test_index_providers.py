@@ -10,6 +10,7 @@ from contextlib import closing
 from dataclasses import replace
 import math
 import sqlite3
+import struct
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
@@ -45,6 +46,9 @@ if TYPE_CHECKING:
 
     from terminology_semantic_index.fusion import Mode
     from terminology_semantic_index.ingest import SourceRecord
+    from terminology_semantic_index.store import Candidates
+    from terminology_semantic_index.store import Filter
+    from terminology_semantic_index.store import RecordRow
 
 
 class Instructed(Model):
@@ -191,8 +195,9 @@ ASKED: dict[str, Callable[[SemanticIndex, str], object]] = {
         lambda: RuntimeError('the model failed'),
         lambda: sqlite3.OperationalError('no such table: vectors'),
         locked,
+        lambda: TypeError('the model was called wrongly'),
     ],
-    ids=['runtime', 'own-table', 'own-lock'],
+    ids=['runtime', 'own-table', 'own-lock', 'own-type-error'],
 )
 @pytest.mark.parametrize('operation', ASKED)
 def test_an_error_of_the_model_reaches_the_caller_unchanged(
@@ -546,3 +551,149 @@ def test_what_stops_the_question_about_shortened_texts_reaches_the_caller_and_le
 
     assert raised.value is model.error
     assert [status.manifest.build_id for status in index.list_builds()] == [before]
+
+
+class Misshapen(Model):
+    """A model whose answer is what ``answer`` makes of the number of texts, once that is set."""
+
+    answer: Callable[[int], Any] | None = None
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        given = list(texts)
+        return super().embed(given) if self.answer is None else self.answer(len(given))
+
+
+class MisshapenQuery(Model):
+    answer: Callable[[], Any] | None = None
+
+    @override
+    def embed_query(self, text: str) -> Sequence[float]:
+        return super().embed_query(text) if self.answer is None else self.answer()
+
+
+QUERY_ANSWERS: dict[str, Callable[[], Any]] = {
+    'a-list-of-one-vector': lambda: Model().embed(['alpha']),
+    'an-array-of-one-row': lambda: np.array(Model().embed(['alpha']), dtype=np.float32),
+    'a-list-of-two-vectors': lambda: Model().embed(['alpha', 'beta']),
+    'none': lambda: None,
+    'a-number': lambda: 1.0,
+    'a-text': lambda: 'alpha',
+    'texts-for-numbers': lambda: ['1.0'] * 128,
+    'an-array-of-texts': lambda: np.array(['alpha'] * 128),
+}
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+@pytest.mark.parametrize('answer', QUERY_ANSWERS.values(), ids=QUERY_ANSWERS)
+def test_a_query_answer_of_a_wrong_shape_is_incompatible(answer: Callable[[], Any], mode: Mode) -> None:
+    model = MisshapenQuery()
+    index = opened(MemoryStore(Database('m')), model)
+    _ = served(index)
+    model.answer = answer
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = index.search_page('alpha', mode=mode)
+
+    assert refused.value.code == 'incompatible'
+
+
+BUILD_ANSWERS: dict[str, Callable[[int], Any]] = {
+    'none': lambda _: None,
+    'a-number-for-the-list': lambda _: 1.0,
+    'a-number-for-each-vector': lambda count: [1.0] * count,
+    'none-for-each-vector': lambda count: [None] * count,
+    'a-text-for-each-vector': lambda count: ['alpha'] * count,
+    'rows-of-texts': lambda count: [['alpha', 'beta']] * count,
+    'a-list-of-vectors-for-each-text': lambda count: [[[1.0, 0.0]]] * count,
+    'an-array-of-numbers': np.ones,
+}
+
+
+@pytest.mark.parametrize('answer', BUILD_ANSWERS.values(), ids=BUILD_ANSWERS)
+def test_an_answer_of_a_wrong_shape_stops_a_build_as_incompatible(answer: Callable[[int], Any]) -> None:
+    model = Misshapen()
+    model.answer = answer
+    index = opened(MemoryStore(Database('m')), model)
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = built(index)
+
+    assert refused.value.code == 'incompatible'
+    assert index.list_builds() == ()
+
+
+NUMBERS = (0.1, -0.0, 3.5e37, 1 / 3)
+ACCEPTED: dict[str, Callable[[], Any]] = {
+    'list': lambda: list(NUMBERS),
+    'tuple': lambda: NUMBERS,
+    'array-of-float32': lambda: np.array(NUMBERS, dtype=np.float32),
+    'array-of-float64': lambda: np.array(NUMBERS, dtype=np.float64),
+    'list-of-numpy-numbers': lambda: list(np.array(NUMBERS)),
+}
+
+
+class Given(MemoryStore):
+    """Notes the bytes of the vectors that it is given."""
+
+    written: tuple[bytes | None, ...] = ()
+    asked: bytes = b''
+
+    @override
+    def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
+        self.written = tuple(field.vector for row in rows for field in row.fields)
+        super().write(build_id, rows)
+
+    @override
+    def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        self.asked = vector
+        return super().candidates(build_id, words, vector, condition)
+
+
+@pytest.mark.parametrize('vector', ACCEPTED.values(), ids=ACCEPTED)
+def test_an_accepted_vector_reaches_the_store_as_the_same_32_bit_numbers(vector: Callable[[], Any]) -> None:
+    store, model = Given(Database('m')), Misshapen()
+    model.answer = lambda count: [vector() for _ in range(count)]
+    index = opened(store, model)
+    _ = served(index, [record('C1', 'alpha')])
+
+    _ = index.search_page('alpha', mode='vector')
+
+    packed = struct.pack('<4f', *NUMBERS)
+    assert (store.written, store.asked) == ((packed,), packed)
+
+
+def test_a_type_error_late_out_of_a_generator_of_embed_query_reaches_the_caller_unchanged() -> None:
+    error = TypeError('the tokenizer got no text')
+
+    def numbers() -> Iterator[float]:
+        yield 1.0
+        raise error
+
+    model = MisshapenQuery()
+    index = opened(MemoryStore(Database('m')), model)
+    _ = served(index)
+    model.answer = numbers
+
+    with pytest.raises(TypeError) as raised:
+        _ = index.search_page('alpha')
+
+    assert raised.value is error
+
+
+@pytest.mark.parametrize('method', ['embed', 'shortened'])
+def test_a_type_error_while_the_answer_of_the_model_is_read_reaches_the_caller_unchanged(method: str) -> None:
+    """An answer can be computed only while it is read, so this error too is one of the model."""
+    error = TypeError('the tokenizer got no text')
+
+    def later(*_: object) -> Iterator[Any]:
+        yield from ()
+        raise error
+
+    model = Model()
+    setattr(model, method, later)
+
+    with pytest.raises(TypeError) as raised:
+        _ = built(opened(MemoryStore(Database('m')), model))
+
+    assert raised.value is error

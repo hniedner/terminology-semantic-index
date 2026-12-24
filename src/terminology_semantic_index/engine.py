@@ -18,6 +18,7 @@ from .building import require_known_similarity
 from .building import require_same_model
 from .building import without_repeated_keys
 from .building import write_build
+from .catalog import BUILD_KINDS
 from .catalog import Catalog
 from .catalog import Manifest
 from .catalog import Pin
@@ -66,6 +67,7 @@ from .store import BuildGoneError
 from .store import Compacting
 from .store import Filter
 from .store import RecordId
+from .store import VectorSearch
 from .words import is_storable
 
 if TYPE_CHECKING:
@@ -180,13 +182,15 @@ class SemanticIndex:
     def verify_active(self, *, pin: Pin = _ACTIVE) -> Readiness:
         build = self._serving(pin)
         self._require_served(build)
-        return Readiness(manifest=deepcopy(build.manifest), modes=self._modes())
+        return Readiness(manifest=deepcopy(build.manifest), modes=self._modes(build.manifest.build_id))
 
-    def _modes(self) -> tuple[Mode, ...]:
+    def _modes(self, build_id: str) -> tuple[Mode, ...]:
         if self.provider is None:
             return ('lexical',)
         try:
             _ = load_numpy()
+            if isinstance(self.store, VectorSearch):
+                self.store.require_vectors(build_id)
         except IndexCapabilityError:
             return ('lexical',)
         return MODES
@@ -558,6 +562,8 @@ def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
 
 
 def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: BuildKind) -> Manifest:
+    if kind not in BUILD_KINDS:
+        raise ValueError(f'The kind of a build is one of: {", ".join(BUILD_KINDS)}')
     for release in releases:
         require_release(release)
     return Manifest(

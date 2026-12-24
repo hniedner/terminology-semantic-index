@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Generator
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from contextlib import closing
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ from typing import override
 
 from .errors import IndexStorageError
 from .errors import StoreLockedError
+from .errors import located
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -69,6 +71,8 @@ def _element(value: object) -> str:
     return f'"{quoted}"'
 
 
+# No such type, no such function, and no right to use something.
+_UNKNOWN = frozenset({'42704', '42883', '42501'})
 # A lock that was not given in time, and a deadlock.
 _LOCKED = frozenset({'55P03', '40P01'})
 
@@ -88,7 +92,24 @@ class Statements:
 
     def row(self, statement: str, *values: object) -> tuple[object, ...] | None:
         found = self.run(statement, *values).fetchone()
+        _require_sequence(found)
         return None if found is None else tuple(found)
+
+    def rows(self, statement: str, *values: object) -> Sequence[Row]:
+        found = self.run(statement, *values).fetchall()
+        _require_sequence(next(iter(found), None))
+        return found
+
+
+def _require_sequence(row: object) -> None:
+    """Refuse the rows of a driver that is set to mappings, whose items would be the names of the columns."""
+    if isinstance(row, Mapping):
+        raise IndexStorageError('The connection gives rows as mappings, and the store needs them as sequences')
+
+
+def is_unknown_name(error: IndexStorageError) -> bool:
+    """Whether the database did not know a type or function of a statement, or refused the role something in it."""
+    return error.__context__ is not None and _state(error.__context__) in _UNKNOWN
 
 
 def is_from_driver(error: BaseException) -> bool:
@@ -149,7 +170,7 @@ class _StorageErrors(AbstractContextManager[None]):
             return
         reason = f' - {_reason(error)}' if self._quoted else ''
         kind = StoreLockedError if _is_lock(error) else IndexStorageError
-        # Not the cause, which would show the same in every traceback.
+        # Not the cause, which would show the same in every traceback. The context keeps it, for ``is_unknown_name``.
         raise kind(f'{self._what}: {type(error).__name__}{reason}') from None
 
 
@@ -157,12 +178,12 @@ class _StorageErrors(AbstractContextManager[None]):
 def transaction(connect: Connect, mode: str, names: dict[str, str], location: str) -> Generator[Statements]:
     """One transaction on a connection of its own, which is closed at the end. Closing without a commit undoes it."""
     # A driver can quote the whole address in its message, with the password.
-    connecting = _StorageErrors(f'No connection to {location}', quoted=False)
-    with connecting:
+    connecting = _StorageErrors('No connection', quoted=False)
+    with located(location), connecting:
         connection = connect()
-    failed = _StorageErrors(f'{location} failed', quoted=True)
+    failed = _StorageErrors('The database failed', quoted=True)
     # Once more inside, so that an error of closing does not show that of a statement as it was.
-    with failed, closing(connection), failed:
+    with located(location), failed, closing(connection), failed:
         with connecting:
             if getattr(connection, 'autocommit', False):
                 raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')

@@ -77,8 +77,12 @@ So a store needs no transaction over several documents, and the lifecycle rules 
 5. **What is active after a production build has passed an evaluation too.** An activation refuses a sample while a production
    build is active, and a rollback from a production build does not go to a sample. The sample that was active before the first
    production build is no longer kept from then on; the next activation removes it. Pages that were begun on it can be finished.
-6. **Pages are stable.** The same query on the same build with the same ranking gives the same pages. A pin with the
+6. **Pages are stable.** In one installation, the same query on the same build with the same ranking gives the same pages.
+   With other versions, scores can differ [by rounding](adopting.md#what-stays-the-same-after-100). A pin with the
    build id keeps the following pages on that build, or raises.
+7. **A result names its releases.** The manifest comes with every page and every record.
+8. **A failure that is noticed is an error,** never a shorter or another result. What is not noticed is under
+   [checks and errors](index.md#checks-and-errors).
 
 **Cost for each search:** two reads of the catalog's version, a few bytes. The parsed catalog is kept in
 memory for each version, so manifests and reports are read only after a change.
@@ -277,7 +281,7 @@ version is not included for the same reason, and neither is the version of pgvec
 only multiplies vectors.
 
 The ranking version is a number of the store, not the version of the package. It is raised only by a change
-that alters scores or their order. A test compares recorded scores under that number, so a change without a
+that alters scores or their order by more than rounding. A test compares recorded scores under that number, so a change without a
 new number fails. The engine has such a number for the fusion and one for the analyser. The caller sets the weights and
 parameters on the handle. Both weights are stored as given, because 1 - 0.55 is not 0.45 for a computer. An evaluation
 report stores the identity, and a production build is served only with a ranking that it was admitted with.

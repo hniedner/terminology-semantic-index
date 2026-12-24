@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
 
-from memory_store import NarrowingStore
 from memory_store import memory_subject
 from sqlite_subject import sqlite_subject
 from store_contract import CHECKS
@@ -22,7 +20,6 @@ if TYPE_CHECKING:
 SUBJECTS: dict[str, Callable[[Path], Subject]] = {
     'memory-exact': lambda _: memory_subject(),
     'memory-window': lambda _: memory_subject(window=SMALL, tells=False),
-    'memory-narrowing': lambda _: replace(memory_subject(NarrowingStore), narrows=True),
     'sqlite': sqlite_subject,
 }
 

@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 import json
+import re
 import sys
 import traceback
 from types import ModuleType
@@ -193,7 +194,7 @@ def test_counts_compares_the_rows_with_those_at_the_end_of_the_build() -> None:
     assert store_on(server()).counts(BUILD) == Counts(records=2, fields=3, vectors=2)
     totals = {'records': 2, 'fields': 3, 'vectors': 2, 'statistics': [2, 3]}
 
-    with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows since it was finished$'):
+    with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows since it was finished'):
         _ = store_on(server(**{'WITH held': [[(json.dumps(totals),)]]})).counts(BUILD)
 
 
@@ -302,7 +303,7 @@ def test_an_exhausted_pool_is_a_storage_error(driver: Any) -> None:
 
     text = error_text(store_on(pretended).read_catalog)
 
-    assert text.endswith("No connection to PostgreSQL schema terms: PoolError')"), text
+    assert re.search(r"No connection( to PostgreSQL schema terms)?: PoolError'\)$", text), text
 
 
 def test_an_error_of_another_module_with_the_same_name_is_passed_on() -> None:

@@ -26,8 +26,8 @@ from .errors import IndexStorageError
 from .errors import StoreLockedError
 from .postgres_connection import READ
 from .postgres_connection import WRITE
+from .postgres_connection import is_unknown_name
 from .postgres_connection import transaction
-from .postgres_scan import NarrowedScan
 from .postgres_scan import Part
 from .postgres_scan import scan
 from .store import BuildGoneError
@@ -199,13 +199,30 @@ class PostgresStore:
             names |= {name: self._table(f'{name}_{build}') for name in ('records', 'fields', 'vectors', 'words')}
         return transaction(self._connect, mode, names, self.location)
 
+    def require_vectors(self, build_id: str) -> None:
+        """The type ``vector`` belongs to the connection and not to a build: it has to be on its search path."""
+        require_build_id(build_id)
+        with self._transaction(READ) as run:
+            _ = _require_vector(run)
+
+    @contextmanager
+    def _comparing(self) -> Generator[None]:
+        """For what needs the type ``vector``. If that is missing, the error says so."""
+        try:
+            yield
+        except IndexStorageError as error:
+            if is_unknown_name(error):
+                with self._transaction(READ) as run:
+                    _ = _require_vector(run)
+            raise
+
     def _table(self, name: str) -> str:
         return f'"{self._schema}".{name}'
 
     def _has_catalog(self, run: Statements) -> bool:
         """Whether the collection exists. A replica can lag, and would give an old catalog without a sign."""
         if run.row('SELECT pg_is_in_recovery()') != (False,):
-            raise IndexStorageError(f'{self.location} is on a replica, and the store needs the primary server')
+            raise IndexStorageError('The server is a replica, and the store needs the primary one')
         return self._has(run, 'catalog')
 
     def _has(self, run: Statements, name: str) -> bool:
@@ -262,7 +279,7 @@ class PostgresStore:
         if stored is None:
             return None
         if not stored:
-            raise IndexStorageError(f'{self.location} has lost its catalog')
+            raise IndexStorageError('The collection has lost its catalog', location=self.location)
         if stored[0] != FORMAT:
             raise IndexCompatibilityError(
                 f'{self.location} has format {stored[0]}, and this version of the package reads {FORMAT}',
@@ -321,7 +338,7 @@ class PostgresStore:
 
     def create(self, build_id: str, layout: Layout) -> None:
         require_build_id(build_id)
-        with self._transaction(WRITE, build_id) as run:
+        with self._comparing(), self._transaction(WRITE, build_id) as run:
             added = run.run(
                 'INSERT INTO {builds} (build, dimensions, similarity) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING',
                 build_id,
@@ -336,7 +353,8 @@ class PostgresStore:
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
         try:
-            self._write(build_id, rows)
+            with self._comparing():
+                self._write(build_id, rows)
         except BaseException:
             # The database may know nothing of it, for example if there was no connection.
             self._failed.add(build_id)
@@ -383,7 +401,7 @@ class PostgresStore:
             (written,) = cast('tuple[str]', _entry(run, build_id, 'totals'))
             totals = _totals(run)
         if json.loads(written) != totals:
-            raise IndexStorageError(f'Build {build_id} has lost rows since it was finished')
+            raise IndexStorageError(f'Build {build_id} has lost rows since it was finished', location=self.location)
         return Counts(**{name: cast('int', totals[name]) for name in ('records', 'fields', 'vectors')})
 
     def remove(self, build_id: str) -> None:
@@ -396,12 +414,12 @@ class PostgresStore:
     def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
         asked = list(filter(_is_possible, records))
         with self._read(build_id) as run:
-            rows = run.run(
+            rows = run.rows(
                 'SELECT r.key, r.source, r.payload FROM unnest(%s::text[], %s::text[]) asked(key, source) '
                 'JOIN {records} r USING (key, source)',
                 [record.key for record in asked],
                 [record.source for record in asked],
-            ).fetchall()
+            )
         return {RecordId(key, source): payload for key, source, payload in cast('list[tuple[str, str, str]]', rows)}
 
     def scan(self, build_id: str) -> Generator[RecordRow]:
@@ -415,29 +433,29 @@ class PostgresStore:
             yield from map(_record, cast('Iterator[tuple[str, str, str, str, str | None]]', _fetched(run)))
 
     def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
-        with self._read(build_id) as run:
+        with self._comparing(), self._read(build_id) as run:
             # In pieces, because PostgreSQL would sort all the vectors with the records.
-            order = run.run('SELECT number FROM {records} ORDER BY key, source').fetchall()
+            order = run.rows('SELECT number FROM {records} ORDER BY key, source')
             for some in batched(cast('list[tuple[int]]', order), CHUNK):
-                rows = run.run(
+                rows = run.rows(
                     'SELECT r.key, r.source, f.kind, f.text, v.embedding::text FROM {records} r '
                     'JOIN {fields} f ON f.record = r.number JOIN {vectors} v USING (record, position) '
                     'WHERE r.number = ANY(%s::integer[]) AND v.embedding IS NOT NULL '
                     'ORDER BY r.key, r.source, f.position',
                     [number for (number,) in some],
-                ).fetchall()
+                )
                 for key, source, kind, text, vector in cast('list[tuple[str, str, int, str, str]]', rows):
                     yield RecordId(key, source), kind, text, _packed(vector)
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         passes = _condition(condition)
         with self._read(build_id) as run:
-            rows = run.run(
+            rows = run.rows(
                 'SELECT r.key, r.source, min(f.kind) FROM {fields} f JOIN {records} r ON r.number = f.record '  # noqa: S608
                 f'WHERE f.name = %s AND {passes.text} GROUP BY r.number',
                 _name(name),
                 *passes.values,
-            ).fetchall()
+            )
         return {RecordId(key, source): kind for key, source, kind in cast('list[tuple[str, str, int]]', rows)}
 
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
@@ -453,16 +471,12 @@ class PostgresStore:
 
     def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
         passes = _condition(condition)
-        with self._read(build_id) as run:
-            compared = _compared(run, build_id, vector)
-            return scan(run, passes, compared, _hits(run, build_id, words, 'f.record, f.position', passes))
-
-    @contextmanager
-    def narrow(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Generator[NarrowedScan]:
-        passes = _condition(condition)
-        with self._read(build_id) as run:
-            compared = _compared(run, build_id, vector)
-            yield NarrowedScan(run, passes, compared, _hits(run, build_id, words, 'f.record, f.position', passes))
+        with self._comparing(), self._read(build_id) as run:
+            similarity, dimensions = cast('tuple[str, int]', _entry(run, build_id, 'similarity, dimensions'))
+            if len(vector) != 4 * dimensions:
+                raise IndexCompatibilityError('Query embedding dimensions do not match the build')
+            hits = _hits(run, build_id, words, 'f.record, f.position', passes)
+            return scan(run, passes, Part(_COMPARED[similarity], (_vector(vector),)), hits)
 
     def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
         passes = _condition(condition)
@@ -486,18 +500,29 @@ def _server(run: Statements) -> tuple[int, int]:
 
 def _require_server(run: Statements) -> None:
     _require_version('PostgreSQL', _server(run), MINIMUM_SERVER)
-    encoding, extension = cast(
-        'tuple[str, str | None]',
-        run.row(
-            "SELECT current_setting('server_encoding'), (SELECT extversion FROM pg_extension WHERE extname = 'vector')"
-        ),
-    )
+    (encoding,) = cast('tuple[str]', run.row("SELECT current_setting('server_encoding')"))
     if encoding != 'UTF8':
         raise IndexCapabilityError(f'The index needs a database with the encoding UTF8; this one has {encoding}')
-    if extension is None:
-        raise IndexCapabilityError('The database lacks pgvector. An administrator runs: CREATE EXTENSION vector')
-    major, minor = map(int, extension.split('.')[:2])
+    major, minor = map(int, _require_vector(run).split('.')[:2])
     _require_version('pgvector', (major, minor), MINIMUM_VECTOR)
+
+
+def _require_vector(run: Statements) -> str:
+    """The version of pgvector, whose type this connection can use."""
+    version, found = cast(
+        'tuple[str | None, bool]',
+        run.row(
+            "SELECT (SELECT extversion FROM pg_extension WHERE extname = 'vector'), to_regtype('vector') IS NOT NULL"
+        ),
+    )
+    if version is None:
+        raise IndexCapabilityError('The database lacks pgvector. An administrator runs: CREATE EXTENSION vector')
+    if not found:
+        raise IndexCapabilityError(
+            'The connection does not find the type vector of pgvector. The schema of the extension has to be on the '
+            'search path of the connection, and the role needs USAGE on that schema'
+        )
+    return version
 
 
 def _require_version(what: str, found: tuple[int, int], minimum: tuple[int, int]) -> None:
@@ -531,7 +556,7 @@ def _totals(run: Statements) -> dict[str, object]:
 
 def _fetched(run: Statements) -> Iterator[Sequence[object]]:
     """The rows of the declared query, in pieces."""
-    while chunk := run.run(f'FETCH {_FETCHED} FROM answer').fetchall():
+    while chunk := run.rows(f'FETCH {_FETCHED} FROM answer'):
         yield from chunk
 
 
@@ -580,20 +605,12 @@ def _indexed(words: Sequence[str]) -> str:
     )
 
 
-def _compared(run: Statements, build: str, vector: bytes) -> Part:
-    """The similarity of a vector ``v`` to that of the query."""
-    similarity, dimensions = cast('tuple[str, int]', _entry(run, build, 'similarity, dimensions'))
-    if len(vector) != 4 * dimensions:
-        raise IndexCompatibilityError('Query embedding dimensions do not match the build')
-    return Part(_COMPARED[similarity], (_vector(vector),))
-
-
 def _hits(run: Statements, build: str, words: Sequence[str], columns: str, passes: Part) -> Part | None:
     """A query for the fields ``f`` of records ``r`` that hold one of the words, or None if no field does."""
     searched, length = cast('tuple[int, float]', _entry(run, build, 'searched, length'))
     rows = cast(
         'list[tuple[str, int]]',
-        run.run('SELECT word, holders FROM {words} WHERE word = ANY(%s::text[])', [*words]).fetchall(),
+        run.rows('SELECT word, holders FROM {words} WHERE word = ANY(%s::text[])', [*words]),
     )
     if not rows:
         return None
