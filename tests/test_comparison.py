@@ -44,7 +44,6 @@ from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexEvaluationError
-from terminology_semantic_index.errors import IndexModelRevisionError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.fusion import Ranking
 from terminology_semantic_index.ingest import SourceRecord
@@ -313,20 +312,29 @@ def resampled(groups: Sequence[Sequence[Fraction]]) -> tuple[float, float]:
     return means[499], means[19_499]
 
 
-def test_a_model_that_changes_for_one_question_ends_the_comparison() -> None:
-    class Flickering(Model):
-        asked: int = -1
+class Meanwhile(MemoryStore):
+    """After the first question another model is there, and after the second one the old one again."""
 
-        @override
-        def embed_query(self, text: str) -> Sequence[float]:
+    model: Model | None = None
+    asked: int = 0
+
+    @override
+    def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        found = super().candidates(build_id, words, vector, condition)
+        if self.model is not None:
             self.asked += 1
-            self.revision = 'another' if self.asked == 1 else 'v1'
-            return super().embed_query(text)
+            self.model.revision = 'another' if self.asked == 1 else 'v1'
+        return found
 
-    model = Flickering(revision='v1')
-    index, build = small(model)
 
-    with pytest.raises(IndexModelRevisionError):
+@pytest.mark.parametrize('stored', ['v1', None])
+def test_a_model_that_changes_for_one_question_ends_the_comparison(stored: str | None) -> None:
+    model, store = Model(revision=stored), Meanwhile(Database('comparison'))
+    index, build = small(model, store)
+    model.revision = 'v1'  # which a build of an unknown revision accepts
+    store.model = model
+
+    with pytest.raises(IndexCompatibilityError):
         _ = index.compare(build, questions_of([named(key) for key in SMALL]))
 
 

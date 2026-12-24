@@ -775,7 +775,7 @@ def test_a_model_that_changes_during_the_first_batch_leaves_no_build(changed: di
 
     index = opened(MemoryStore(Database('m')), Reloaded(revision='v1'))
 
-    with pytest.raises(IndexCompatibilityError, match='changed during the build'):
+    with pytest.raises(IndexCompatibilityError, match='The model changed'):
         _ = built(index)
 
     assert index.list_builds() == ()
@@ -821,6 +821,19 @@ def test_the_default_embed_query_keeps_the_error_of_the_provider_as_its_cause() 
         _ = index.search_page('alpha')
 
     assert refused.value.__cause__ is error
+
+
+def test_vectors_that_give_another_number_than_they_say_are_refused() -> None:
+    class Wrong(list[float]):
+        @override
+        def __len__(self) -> int:
+            return 2
+
+    model = Misshapen()
+    model.answer = lambda count: [Wrong([1.0] * (2 + number % 2)) for number in range(count)]
+
+    with pytest.raises(IndexCompatibilityError, match='inconsistent vector dimensions'):
+        _ = built(opened(MemoryStore(Database('m')), model))
 
 
 def test_vectors_that_only_have_positions_are_accepted() -> None:

@@ -562,7 +562,7 @@ def _read_totals(written: str | None) -> object:
     """What was written at the end of the build. Whatever is no JSON equals no totals."""
     try:
         return cast('object', json.loads(written or ''))
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
 
 

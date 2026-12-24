@@ -21,6 +21,7 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 from typing import override
 import uuid
 
@@ -30,6 +31,7 @@ import pytest
 from operator_site import PROVIDER
 from operator_site import Operator
 from operator_site import installed
+from terminology_semantic_index import command
 from terminology_semantic_index import evaluation_sets
 from terminology_semantic_index.command import main
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
@@ -1898,6 +1900,39 @@ def test_a_character_that_standard_error_cannot_write_does_not_silence_the_step(
     lines = written.getvalue().decode().splitlines()
     assert lines[0] == 'ascii'
     assert (code, json.loads(lines[-1])['code']) == (4, 'operator_function')
+
+
+class Unread(StringIO):
+    """Takes a text into its buffer, and finds out only later that nobody reads it."""
+
+    @override
+    def flush(self) -> None:
+        raise BrokenPipeError('Broken pipe')
+
+
+def test_a_rest_that_nobody_reads_any_more_does_not_change_the_exit_code(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = site.deployment(
+        provider=site.function(
+            'short', PROVIDER.replace('def make():', 'import sys\n\ndef make():\n    sys.stderr.write(".")')
+        )
+    )
+    unread = Unread()
+    monkeypatch.setattr(sys, 'stderr', unread)
+
+    assert main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1']) == 0
+
+    assert sys.stderr is not unread, 'Python would write the rest at its end, and fail'
+
+
+def test_what_nobody_reads_is_not_collected() -> None:
+    for stream in (None, Gone()):
+        heard = command._Heard(stream)  # pyright: ignore[reportPrivateUsage]
+        for _ in range(3):
+            _ = heard.write('x' * 1000)
+
+        assert heard.is_lost and cast('Any', heard).getvalue() == ''
 
 
 def test_a_function_that_closes_standard_error_does_not_fail_the_step(

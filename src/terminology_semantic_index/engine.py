@@ -16,6 +16,7 @@ from typing import cast
 from uuid import uuid4
 
 from .arrays import load_numpy
+from .building import embedding_of
 from .building import require_known_similarity
 from .building import require_same_model
 from .building import without_repeated_keys
@@ -498,10 +499,9 @@ class SemanticIndex:
         _ = load_numpy()
         build, ranking = find_complete(self._collection.read(), build_id), self._identity
         self._require_model_of(build.manifest)
-        measured = Measured(self.store, build.manifest, self.ranking, provider)
+        measured = Measured(self.store, build.manifest, self.ranking, provider, embedding_of(provider, 0))
         report = self._read(build, lambda: compare_rankings(measured, questions, final=final))
         self._require_same_ranking(ranking)
-        self._require_model_of(build.manifest)  # a provider can take another model while it answers
         return report
 
     def _answered(self, build_id: str, mode: Mode, query: str) -> list[RecordId]:

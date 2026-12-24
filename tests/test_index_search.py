@@ -332,10 +332,31 @@ def test_a_filter_narrows_the_page_and_the_total_in_every_mode() -> None:
         assert keys(index.search_build(build, 'alpha', mode=mode, condition=retired)) == ['C4']
 
 
+class Positions:
+    """What Python can iterate over only because it takes positions."""
+
+    def __init__(self, values: tuple[str, ...]) -> None:
+        self._values = values
+
+    def __getitem__(self, position: int) -> str:
+        return self._values[position]
+
+
+def test_a_long_name_of_an_attribute_is_shown_in_part() -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    for values in (None, ('x',)):
+        with pytest.raises(IndexQueryError) as refused:
+            _ = index.search_page('alpha', condition=Filter(any_of={'n' * 5_000: cast('Any', values)}))
+        assert len(str(refused.value)) < 400
+
+
 ONCE_OR_LATER: dict[str, Callable[[tuple[str, ...]], Any]] = {
     'generator': lambda values: (value for value in values),
     'set': set,
     'keys': dict.fromkeys,
+    'positions': Positions,
     'array': np.array,
 }
 

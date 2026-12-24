@@ -82,12 +82,11 @@ def _refused(record: SourceRecord, reason: str) -> IndexBuildError:
 
 
 def _record_id(record: SourceRecord, profile: Profile) -> RecordId:
-    _require_storable(record, 'key', record.key)
-    if not record.key.strip():
+    key = _storable(record, 'key', record.key)
+    if not key.strip():
         raise _refused(record, 'has no key')
     source = _only_source(record, profile) if record.source is None else record.source
-    _require_storable(record, 'source', source)
-    return RecordId(plain(record.key), plain(source))
+    return RecordId(key, _storable(record, 'source', source))
 
 
 def _require_short(record: SourceRecord, record_id: RecordId) -> None:
@@ -101,11 +100,14 @@ def _only_source(record: SourceRecord, profile: Profile) -> str:
     return next(iter(profile.policies))
 
 
-def _require_storable(record: SourceRecord, what: str, text: str) -> None:
+def _storable(record: SourceRecord, what: str, text: str) -> str:
+    """The content of a text, which its class could hide from a check."""
     if not isinstance(cast('object', text), str):
         raise _refused(record, f'has a {what} that is no text')
-    if not is_storable(text):
+    content = plain(text)
+    if not is_storable(content):
         raise _refused(record, f'has a {what} with a NUL character or a lone surrogate')
+    return content
 
 
 def _texts(record: SourceRecord, profile: Profile) -> tuple[tuple[int, str], ...]:
@@ -124,9 +126,9 @@ def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
     for name, text in record.fields:
         if name not in kinds:
             raise _refused(record, f'has a text of the unknown kind {shown(name)}')
-        _require_storable(record, 'text', text)
-        if text.strip():
-            texts[name].append(plain(text))
+        content = _storable(record, 'text', text)
+        if content.strip():
+            texts[name].append(content)
     return texts
 
 
@@ -157,10 +159,8 @@ def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, tup
         raise _refused(record, f'has the attribute {shown(name)}, which the profile does not have')
     values = own_texts(record.attributes[name])
     if values is None:
-        raise _refused(record, f'needs a tuple of texts for the attribute {name!r}')
-    for value in values:
-        _require_storable(record, 'value of an attribute', value)
-    return plain(name), values
+        raise _refused(record, f'needs a tuple of texts for the attribute {shown(name)}')
+    return plain(name), tuple(_storable(record, 'value of an attribute', value) for value in values)
 
 
 def embedded_texts(entry: Entry, profile: Profile) -> list[str]:

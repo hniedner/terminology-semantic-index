@@ -101,7 +101,14 @@ def own_texts(values: object) -> tuple[str, ...] | None:
 
     What a caller gave can be read only once, or change while it is used. So only the copy is checked and used.
     """
-    if isinstance(values, str) or not isinstance(values, Iterable):
+    if isinstance(values, str):
         return None
-    texts = list(values)
-    return tuple(map(plain, cast('list[str]', texts))) if all(isinstance(text, str) for text in texts) else None
+    try:
+        found = iter(cast('Iterable[object]', values))
+    except TypeError:
+        return None
+    return _all_texts(list(found))
+
+
+def _all_texts(values: list[object]) -> tuple[str, ...] | None:
+    return tuple(map(plain, cast('list[str]', values))) if all(isinstance(one, str) for one in values) else None

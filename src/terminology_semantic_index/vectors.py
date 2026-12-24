@@ -19,7 +19,7 @@ from .errors import IndexCompatibilityError
 if TYPE_CHECKING:
     from numpy import errstate
 
-__all__ = ['vector_bytes', 'width_of']
+__all__ = ['vector_bytes']
 
 
 @runtime_checkable
@@ -35,14 +35,6 @@ class _FiniteMask(Protocol):
 # The kinds of a NumPy array that would become numbers in silence: complex numbers, dates and spans of time.
 _NO_NUMBERS = ('c', 'M', 'm')
 _NO_ROW = 'An embedding is not a row of numbers, such as one that is a list of vectors'
-
-
-def width_of(vector: Sequence[float]) -> int:
-    """How many numbers a provider gave for one text."""
-    try:
-        return len(vector)
-    except TypeError:
-        raise IndexCompatibilityError(_NO_ROW) from None
 
 
 def vector_bytes(vector: Sequence[float]) -> bytes:

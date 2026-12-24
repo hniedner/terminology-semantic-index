@@ -40,7 +40,6 @@ from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexBuildError
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
-from terminology_semantic_index.errors import IndexModelRevisionError
 from terminology_semantic_index.errors import IndexQueryError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
@@ -535,6 +534,48 @@ class PlainOnly(MemoryStore):
         return super().read(build_id, asked)
 
 
+class Hiding(str):
+    """A text that says nothing of what it holds."""
+
+    __slots__ = ()
+
+    @override
+    def encode(self, encoding: str = '', errors: str = '') -> bytes:
+        return b'x'
+
+    @override
+    def __len__(self) -> int:
+        return 1
+
+    @override
+    def strip(self, *_: Any) -> str:
+        return 'x'
+
+
+@pytest.mark.parametrize('content', ['a\0b', 'a\ud800'])
+def test_a_text_cannot_hide_what_no_store_can_hold(content: str) -> None:
+    index, hidden = opened(MemoryStore(Database('m'))), Hiding(content)
+    good = record('C1', 'alpha')
+
+    for bad in (
+        replace(good, key=hidden),
+        replace(good, source=hidden),
+        replace(good, fields=(('name', hidden),)),
+        replace(good, attributes={'status': (hidden,)}),
+        replace(good, key=Hiding('')),
+    ):
+        with pytest.raises(IndexBuildError):
+            _ = built(index, [bad])
+    _ = served(index)
+    for asked, condition in (
+        (hidden, Filter()),
+        (Hiding('a' * 10_001), Filter()),
+        ('a', Filter(any_of={'status': (hidden,)})),
+    ):
+        with pytest.raises(IndexQueryError):
+            _ = index.search_page(asked, condition=condition)
+
+
 def test_every_text_of_a_caller_reaches_the_store_as_its_content() -> None:
     odd = Shouting
     store = PlainOnly(Database('m'))
@@ -559,7 +600,8 @@ def test_every_text_of_a_caller_reaches_the_store_as_its_content() -> None:
 
 
 @pytest.mark.parametrize('mode', ['vector', 'hybrid'])
-def test_a_model_that_changes_while_it_embeds_the_query_gives_no_answer(mode: Mode) -> None:
+@pytest.mark.parametrize('stored', ['v1', None])
+def test_a_model_that_changes_while_it_embeds_the_query_gives_no_answer(mode: Mode, stored: str | None) -> None:
     class Reloaded(Model):
         reloads: bool = False
 
@@ -569,13 +611,14 @@ def test_a_model_that_changes_while_it_embeds_the_query_gives_no_answer(mode: Mo
                 self.revision = 'another'
             return super().embed_query(text)
 
-    model = Reloaded()
+    model = Reloaded(revision=stored)
     index = opened(MemoryStore(Database('m')), model)
     index.activate(built(index).build_id)
+    model.revision = 'v1'  # which a build of an unknown revision accepts
     _ = index.search_page('alpha', mode=mode)
     model.reloads = True
 
-    with pytest.raises(IndexModelRevisionError):
+    with pytest.raises(IndexCompatibilityError):
         _ = index.search_page('alpha', mode=mode)
 
 
