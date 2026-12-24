@@ -17,6 +17,7 @@ from index_subject import PROFILE
 from index_subject import RELEASE
 from index_subject import SOURCE
 from index_subject import VERSION
+from index_subject import Compactable
 from index_subject import Events
 from index_subject import Hooked
 from index_subject import Model
@@ -48,6 +49,7 @@ from terminology_semantic_index.profile import Profile
 from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.sqlite_store import SqliteStore
+from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import Layout
 from terminology_semantic_index.store import RecordId
@@ -724,3 +726,104 @@ def test_a_collection_that_an_activation_has_seen_is_not_begun_anew_either() -> 
 
     with pytest.raises(IndexStorageError, match='has disappeared'):
         _ = built(index)
+
+
+# Giving back the space of a finished build.
+
+NOT_COMPACTED = 'index_build_not_compacted'
+MAKING = ['build', 'rebuild', 'upsert_records']
+
+
+def make(index: SemanticIndex, operation: str, sample: str) -> Manifest:
+    """One of the three ways to make a build, on a collection whose active sample is ``sample``."""
+    calls: dict[str, Callable[[], Manifest]] = {
+        'build': lambda: built(index),
+        'rebuild': lambda: index.rebuild(sample),
+        'upsert_records': lambda: upsert(index, [record('C9', 'nine')]),
+    }
+    return calls[operation]()
+
+
+def two_samples(index: SemanticIndex) -> tuple[str, str]:
+    """A sample that is kept for a rollback, which the next sample update supersedes, and the active one."""
+    return served(index).build_id, upsert(index, [record('C8', 'eight')]).build_id
+
+
+@pytest.mark.parametrize('operation', MAKING)
+def test_a_new_build_is_compacted_once_when_it_is_complete_and_what_it_superseded_is_gone(operation: str) -> None:
+    store = Compactable(Database('first'))
+    index = opened(store)
+    old, active = two_samples(index)
+    store.compacted.clear()
+
+    new = make(index, operation, active).build_id
+
+    remaining = {active, new} if operation == 'upsert_records' else {old, active, new}
+    assert store.compacted == [(new, 'complete', remaining)]
+
+
+@pytest.mark.parametrize('operation', MAKING)
+def test_a_store_that_cannot_give_back_space_makes_builds_as_before_and_says_nothing(operation: str) -> None:
+    events = Events()
+    index = opened(MemoryStore(Database('first')), on_event=events)
+    _, active = two_samples(index)
+
+    new = make(index, operation, active).build_id
+
+    assert listed(index)[new] == 'complete'
+    assert events.named(NOT_COMPACTED) == []
+
+
+@pytest.mark.parametrize('operation', MAKING)
+def test_a_build_whose_space_cannot_be_given_back_is_returned_complete_and_the_reason_is_told_once(
+    operation: str,
+) -> None:
+    store, events = Compactable(Database('first')), Events()
+    index = opened(store, on_event=events)
+    _, active = two_samples(index)
+    store.actions['compact'] = fail(IndexStorageError('the merge did not end'))
+    events.clear()
+
+    manifest = make(index, operation, active)
+
+    assert listed(index)[manifest.build_id] == 'complete'
+    assert index.search_build(manifest.build_id, 'alpha').total > 0
+    assert events.named(NOT_COMPACTED) == [{'build_id': manifest.build_id, 'reason': 'the merge did not end'}]
+
+
+@pytest.mark.parametrize('operation', MAKING)
+def test_a_build_that_another_process_removed_before_its_space_was_given_back_is_no_event_and_no_error(
+    operation: str,
+) -> None:
+    store, events = Compactable(Database('first')), Events()
+    index = opened(store, on_event=events)
+    _, active = two_samples(index)
+    store.actions['compact'] = fail(BuildGoneError('removed meanwhile'))
+    store.compacted.clear()
+    events.clear()
+
+    manifest = make(index, operation, active)
+
+    assert [build for build, _, _ in store.compacted] == [manifest.build_id]
+    assert events.named(NOT_COMPACTED) == []
+
+
+@pytest.mark.parametrize('operation', MAKING)
+def test_an_interrupt_while_space_is_given_back_is_raised_and_the_build_stays_complete_with_its_rows(
+    operation: str,
+) -> None:
+    database = Database('first')
+    store = Compactable(database)
+    index = opened(store)
+    _, active = two_samples(index)
+    interrupt = KeyboardInterrupt()
+    store.actions['compact'] = fail(interrupt)
+    store.compacted.clear()
+
+    with pytest.raises(KeyboardInterrupt) as raised:
+        _ = make(index, operation, active)
+
+    assert raised.value is interrupt
+    [(new, _, _)] = store.compacted
+    assert listed(index)[new] == 'complete' and database.builds[new].rows
+    assert index.search_build(new, 'alpha').total > 0

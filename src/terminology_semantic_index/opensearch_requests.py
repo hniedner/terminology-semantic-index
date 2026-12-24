@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from collections.abc import Mapping
 
-__all__ = ['Json', 'RefusedRequestError', 'Requests', 'Send', 'kind_of', 'part']
+__all__ = ['Json', 'NoAnswerError', 'RefusedRequestError', 'Requests', 'Send', 'kind_of', 'part']
 
 # Sends one request: the method, the path with its query, and the body or None. It returns the status and the body of
 # every answer, also of a refusal, and raises an `OSError` if there is none.
@@ -31,6 +31,10 @@ _DONE = range(200, 300)
 _CREATED, _MISSING, _EXISTS, _BUSY = 201, 404, 409, 429
 # A block of the whole index, for example because the disk is full. It does not go away while the store waits.
 BLOCKED = 'cluster_block_exception'
+
+
+class NoAnswerError(IndexStorageError):
+    """Nobody knows whether the server did what was asked."""
 
 
 class RefusedRequestError(IndexStorageError):
@@ -62,12 +66,17 @@ class Requests:
         """The JSON of a successful answer. ``RefusedRequestError`` for every other one."""
         return self._answer(method, path, None if body is None else json.dumps(body).encode())
 
+    def require_shards(self, answer: Json) -> None:
+        """Refuse the answer of a part of the shards, which looks like a complete one."""
+        if part(answer, '_shards', 'failed') != 0 or part(answer, '_shards', 'successful') == 0:
+            raise IndexStorageError(f'{self._location}: a copy of the shard failed')
+
     def _answer(self, method: str, path: str, body: bytes | None) -> Json:
         try:
             status, content = self._send(method, path, body)
         except OSError as error:
             # Not the cause, whose text can hold the address with a password.
-            raise IndexStorageError(f'{self._location} gave no answer: {type(error).__name__}') from None
+            raise NoAnswerError(f'{self._location} gave no answer: {type(error).__name__}') from None
         answer = _parsed(content)
         if status not in _DONE:
             # The path holds nothing but names of the store and of the operation.

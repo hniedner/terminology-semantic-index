@@ -34,6 +34,7 @@ import re
 from typing import TYPE_CHECKING
 from typing import NamedTuple
 from typing import Protocol
+from typing import runtime_checkable
 
 from .errors import IndexStateError
 
@@ -304,5 +305,17 @@ class Store(Protocol):
         """The number of records that pass the filter and, unless both are None, hold a word or the name.
 
         It is exact, also in a store with a window, and uses the words as ``words`` does.
+        """
+        ...
+
+
+@runtime_checkable
+class Compacting(Protocol):
+    """A store that can make a finished build smaller after the catalog has it as complete. Not every store does."""
+
+    def compact(self, build_id: str) -> None:
+        """Free the space that the build does not need. What it holds, and every score and order, stays the same.
+
+        ``IndexStorageError`` if that fails: the build still serves. ``BuildGoneError`` if it is not there.
         """
         ...
