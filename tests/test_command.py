@@ -1900,6 +1900,18 @@ def test_a_character_that_standard_error_cannot_write_does_not_silence_the_step(
     assert (code, json.loads(lines[-1])['code']) == (4, 'operator_function')
 
 
+def test_a_function_that_closes_standard_error_does_not_fail_the_step(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closing = PROVIDER.replace('def make():', 'import sys\n\ndef make():\n    sys.stderr.close()\n    print("late")')
+    file = site.deployment(provider=site.function('closing', closing))
+    monkeypatch.setattr(sys, 'stderr', StringIO())
+
+    code = main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1'])
+
+    assert (code, json.loads(capsys.readouterr().out)['counts']['records']) == (0, 3)
+
+
 def test_a_function_that_prints_does_not_fail_the_step_if_nobody_reads_it(
     site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

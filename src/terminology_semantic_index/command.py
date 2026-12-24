@@ -104,7 +104,9 @@ class _Heard:
     def _try(self, action: Callable[[], object]) -> None:
         try:
             _ = action()
-        except OSError:
+        except UnicodeError:  # a ValueError too, and the stream is whole
+            raise
+        except (OSError, ValueError):  # the second one of a stream that was closed
             self.is_lost, self._stream = True, StringIO()
 
     def __getattr__(self, name: str) -> object:
