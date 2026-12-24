@@ -224,10 +224,10 @@ Issue 42 measures search time and memory at NCIt size before and after the chang
    embedded has no similarity: it adds nothing to the vector part and does not compete in vector mode. Every
    record needs at least one embedded text.
 8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
-   these are all matching fields. Without a filter and with the same weights, today's scores do not change for ordinary text; rule 10 names the exceptions.
+   these are all matching fields. Without a filter and with the same weights, the scores of the original code do not change for ordinary text; rule 10 names the exceptions.
    One more is rounding: any similarity can differ from the original by up to 0.000001, and a scaled score by more if all similarities of a search are close together. Equal vectors now have equal similarities, so such records can
    change places, and if all vectors found are equal, their scaled scores are all 1 and no longer 0 to 1. With a filter, lexical scores
-   and possibly ranks change: today they are scaled over the whole build, although the vector scores are scaled after the filter.
+   and possibly ranks differ from the original code, which scaled them over the whole build, although it scaled the vector scores after the filter.
 9. The number of candidates does not depend on the page. A page that ends beyond the window is refused. Each page names
    the window beside the total, so that a caller can stop in time.
 10. **Words are made by the engine, not by the database.** Databases disagree about single characters: the word index of

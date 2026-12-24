@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import importlib
 import json
 from pathlib import Path
 import re
@@ -179,7 +180,7 @@ def errors_of(source: Path) -> set[tuple[str, str]]:
     return {(one.value, name) for one, name in stated if isinstance(one, ast.Constant) and isinstance(one.value, str)}
 
 
-def test_the_adoption_page_lists_every_code_with_its_class_and_only_modules_that_exist() -> None:
+def test_the_adoption_page_lists_every_code_with_its_class() -> None:
     page = (ROOT / 'docs' / 'adopting.md').read_text(encoding='utf-8')
     source = ROOT / 'src' / 'terminology_semantic_index'
     codes = page.split('\n### Codes of errors\n')[1].split('\n## ')[0]
@@ -188,6 +189,25 @@ def test_the_adoption_page_lists_every_code_with_its_class_and_only_modules_that
     # The table names no class for what only the command shows.
     assert sorted(listed) == sorted((code, '' if name.startswith('_') else name) for code, name in errors_of(source))
 
+
+def test_the_adoption_page_names_only_modules_and_names_that_exist_and_says_what_is_public_in_each() -> None:
+    page = (ROOT / 'docs' / 'adopting.md').read_text(encoding='utf-8')
     table = page.split('**Modules that you can import,**')[1].split('Everything else is internal')[0]
-    modules = [name for row in re.findall(r'^\| (`.*?) \|', table, re.MULTILINE) for name in re.findall('`(.*?)`', row)]
-    assert modules and all((source / f'{name}.py').is_file() for name in modules)
+    rows = [
+        [re.findall(r'`(\w+)`', cell) for cell in row]
+        for row in re.findall(r'^\| (`.*?) \| (.*?) \|$', table, re.MULTILINE)
+    ]
+    modules = {
+        name: importlib.import_module(f'terminology_semantic_index.{name}') for names, _ in rows for name in names
+    }
+    named = {name for _, names in rows for name in names} - modules.keys() - {'tsi', 'OperatorFunctionError'}
+    assert len(modules) > 10 and all(any(hasattr(module, name) for module in modules.values()) for name in named)
+
+    listed_alone = re.findall(r'^\| (`.*?) \| Only ', table, re.MULTILINE)
+    alone = {name for names in listed_alone for name in re.findall(r'`(\w+)`', names)}
+    assert [name for name, module in modules.items() if name not in alone and not hasattr(module, '__all__')] == []
+    # Whoever follows the table of codes finds the class of each.
+    codes = page.split('\n### Codes of errors\n')[1].split('\n## ')[0]
+    classes = set(re.findall(r'^\| `.*?` \| `(\w+)` ', codes, re.MULTILINE)) - {'OperatorFunctionError'}
+    public = {name for key, module in modules.items() if key not in alone for name in module.__all__} | named
+    assert classes and classes <= public

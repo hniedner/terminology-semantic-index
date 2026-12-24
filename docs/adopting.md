@@ -22,7 +22,8 @@ This page lists what an application must supply, what stays the same after versi
    the moment, it is a `StoreLockedError`, and the same call can succeed later. Its `location` names the file or schema. Its message can hold a path;
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md#search) gives measured
-   times. A search that runs cannot be cancelled, so a timeout does not stop its work.
+   times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
+   function `connect` can set `statement_timeout`, which ends the statement. For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
    `embed_query`, do the same for a query.
@@ -46,7 +47,7 @@ places:
 
 Version numbers follow [semantic versioning](https://semver.org). From 1.0.0 on, only a new major version may break what is listed here.
 
-**Modules that you can import,** all below `terminology_semantic_index`. Public are the names in the `__all__` of each, or the ones that the table names:
+**Modules that you can import,** all below `terminology_semantic_index`. Public are the names in the `__all__` of each, or only the ones that the table names, and `__version__` of the package itself:
 
 | Module | For |
 | --- | --- |
@@ -54,13 +55,13 @@ Version numbers follow [semantic versioning](https://semver.org). From 1.0.0 on,
 | `results` | What the operations return: `Page`, `Hit`, `Record`, `RecordSnapshot`, `Readiness`, `Activation`, `BuildStatus` |
 | `catalog` | Only `Manifest`, `Embedding`, `Counts`, `Shortened` and `Pin` |
 | `ingest`, `profile`, `sources` | Records, releases, text kinds, source files |
-| `embeddings` | `EmbeddingProvider` |
+| `embeddings` | Only `EmbeddingProvider` and `HashingEmbeddingProvider` |
 | `fusion` | Only `Ranking` |
 | `evaluation_sets` | Evaluation sets and files of questions |
 | `comparison`, `exporting` | Only `difference` and `EmbeddedText` |
 | `sqlite_store`, `postgres_store`, `opensearch_store` | The stores |
-| `store` | `Store`, its optional ability `Compacting`, `Filter`, and the rows that a store takes and gives |
-| `errors` | All errors |
+| `store` | Only `Store` and its optional ability `Compacting`, `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `Layout`, `Candidates`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
+| `errors` | All other errors. `IngestError` and `DuplicateKeyError` are in `ingest`; `OperatorFunctionError` appears only in the output of `tsi` |
 
 Everything else is internal and can change with each version, also without an underscore in its name.
 
@@ -85,6 +86,8 @@ of its own, and loads no data in a way that could run code.
   does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The one exception is the repair of a wrong result, which the notes of the version announce.
 - **Scores:** the same build and query give the same scores and pages in one installation. With another version of Python, NumPy or the database they are equal within rounding, and only
   results whose scores are that close can change places.
+- **Your functions:** `connect`, `send`, `fetch`, `on_event` and the methods of your `EmbeddingProvider` are called with the same arguments in all of 1.x, and what they have to give back stays the
+  same. A method that is added to `EmbeddingProvider` has a default.
 - **Your own store:** you may implement `Store`. What a store must do is stated by the conformance suite, `tests/store_contract.py` in the repository at the tag of each version, which is
   not part of the installed package. The interface grows only by optional abilities: a new field of a row has a default, and a new kind of search is a protocol of its own. Whoever writes a store supports it.
 - **Versions of others:** a minor version can drop a version of Python, PostgreSQL, pgvector or OpenSearch that its makers no longer support.
@@ -135,7 +138,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | --- | --- | --- |
 | It is a library with a command. It has no HTTP service, no sign-in and no access control of its own | Who may ask belongs to your application, who may write to the rights in the database | |
 | The interface is synchronous. An asynchronous application calls it in a thread, such as with `asyncio.to_thread` | One interface for every store | A second interface |
-| A search that runs cannot be cancelled. For PostgreSQL and OpenSearch your functions `connect` and `send` can set a time limit | | |
+| A search that runs cannot be cancelled by a call. In SQLite nothing stops it. For PostgreSQL and OpenSearch your functions `connect` and `send` can set a time limit | | |
 | A build is made whole, from complete releases. No record of it can be added, changed or removed. Only a sample can grow, and it is written anew for that | One read must never see half of a change | |
 | One collection has one set of sources. Other sources need another collection | A build is one release of each source | |
 
@@ -180,7 +183,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 ## Size and time
 
 Measured once on 23 December 2026 with a whole release of the NCI Thesaurus (26.11e): 213,992 records and 931,725 texts, each with a vector of 768 numbers; 879,553 of the texts are different. The
-application and the server ran on one Linux machine with 4 processors (Intel Xeon 6975P-C) and 16 GB of memory: first SQLite, then PostgreSQL 19 with pgvector 1.0 and 4 GB of `shared_buffers`, then OpenSearch 3.10.1 with a
+application and the server ran on one Linux machine with 4 processors (Intel Xeon 6975P-C) and 16 GB of memory: first SQLite, then PostgreSQL 19 with pgvector 1.0, 4 GB of `shared_buffers` and its default of 2 parallel workers for a query, then OpenSearch 3.10.1 with a
 heap of 4 GB. The server and the files of one store were removed before the next one began; the page cache was not emptied apart from that. Times are the median of 20 different
 phrases, in brackets the middle half of them. They grow with the number of texts, and searches that run at the same time share the processors. Another machine can need twice as long: the
 same build in SQLite took between 1.6 and 3.2 minutes on three of them.
@@ -200,6 +203,6 @@ same build in SQLite took between 1.6 and 3.2 minutes on three of them.
 
 - **The model comes on top.** On such machines, without a graphics processor, SapBERT needed about 11 minutes for a twentieth of these texts, so nearly 4 hours for all.
 - **All three find the same records by meaning:** of the first ten in 800 searches, OpenSearch had 1 of 8,000 records that SQLite does not have, and PostgreSQL in 160 searches none of 1,600. By words PostgreSQL
-  gives the same too. OpenSearch has 2.1 % other records by words and 4.7 % in hybrid search with the default weights, because only its best 1,000 candidates compete and it weighs words a little differently.
+  gives the same too. OpenSearch has 2.1 % other records by words and 4.7 % in hybrid search with the default weights, because only its best 1,000 candidates compete, the scores are scaled over them alone, and it weighs words a little differently.
 
 The repository is in a personal account today. If it moves, the name on PyPI stays, and nothing changes for you.
