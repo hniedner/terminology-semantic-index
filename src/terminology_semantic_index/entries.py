@@ -58,7 +58,10 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
     if record_id.source not in profile.policies:
         raise _refused(record, 'names a source that the build does not have')
     _require_short(record, record_id)
-    attributes = dict(_values(record, profile, name) for name in record.attributes)
+    values = [_values(record, profile, name) for name in record.attributes]
+    attributes = dict(values)
+    if len(attributes) != len(values):  # a class of texts can hold two apart that have the same content
+        raise _refused(record, 'names an attribute twice')
     return Entry(record_id, _payload(record), _texts(record, profile), attributes)
 
 

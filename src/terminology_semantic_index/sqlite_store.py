@@ -53,6 +53,8 @@ _DEVELOPMENT = 1000
 # Raised by every change that alters a score or the order of equal scores.
 _RANKING_VERSION = 1
 _CHUNK = 2048
+# No vector has as many numbers. SQLite could not take their bytes as a value of a statement.
+_NO_WIDTH = 2**31
 # How long a writer waits for another one. The longest transaction removes a build, which takes seconds.
 _PATIENCE = 60.0
 # Processes that create the same file at once can disturb each other, but one of them always comes through.
@@ -406,6 +408,8 @@ class SqliteStore:
     def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
         with self._read(build_id) as (conn, build):
             (dimensions,) = cast('tuple[int]', _row(conn, 'SELECT dimensions FROM builds WHERE id = ?', (build,)))
+            if not 0 < dimensions < _NO_WIDTH:
+                raise IndexStorageError('The stored width of the vectors is impossible')
             rows = cast(
                 'Iterable[tuple[str, str, int, str, bytes]]',
                 conn.execute(

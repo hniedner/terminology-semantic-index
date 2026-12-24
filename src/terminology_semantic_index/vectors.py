@@ -32,6 +32,9 @@ class _FiniteMask(Protocol):
     def all(self) -> bool: ...
 
 
+# Stores multiply in float32. Beyond these lengths a square or a product can become 0 or infinite there, and then the
+# order of the results is wrong without an error.
+_SHORTEST, _LONGEST = 1e-15, 1e15
 # The kinds of a NumPy array that would become numbers in silence: complex numbers, dates and spans of time.
 _NO_NUMBERS = ('c', 'M', 'm')
 _NO_ROW = 'An embedding is not a row of numbers, such as one that is a list of vectors'
@@ -39,6 +42,15 @@ _NO_ROW = 'An embedding is not a row of numbers, such as one that is a list of v
 
 def vector_bytes(vector: Sequence[float]) -> bytes:
     """Round all providers consistently to the stored little-endian float32 format."""
+    rounded = _rounded(vector)
+    numbers = cast('tuple[float, ...]', struct.unpack(f'<{len(rounded) // 4}f', rounded))
+    length = math.hypot(*numbers)
+    if length and not _SHORTEST <= length <= _LONGEST:
+        raise IndexCompatibilityError(f'The length of an embedding must be 0 or from {_SHORTEST:g} to {_LONGEST:g}')
+    return rounded
+
+
+def _rounded(vector: Sequence[float]) -> bytes:
     if _holds_no_numbers(vector):
         raise IndexCompatibilityError(_NO_ROW)
     if isinstance(vector, _ArrayRow):  # a NumPy row, not just a byte-exporting sequence

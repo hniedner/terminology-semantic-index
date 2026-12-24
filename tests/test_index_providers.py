@@ -683,7 +683,7 @@ def test_an_answer_of_a_wrong_shape_stops_a_build_as_incompatible(answer: Callab
     assert index.list_builds() == ()
 
 
-NUMBERS = (0.1, -0.0, 3.5e37, 1 / 3)
+NUMBERS = (0.1, -0.0, 3.5e13, 1 / 3)
 ACCEPTED: dict[str, Callable[[], Any]] = {
     'list': lambda: list(NUMBERS),
     'tuple': lambda: NUMBERS,

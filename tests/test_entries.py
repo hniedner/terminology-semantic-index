@@ -7,6 +7,7 @@ import json
 import traceback
 from typing import Any
 from typing import cast
+from typing import override
 
 import pytest
 
@@ -82,12 +83,31 @@ def test_a_payload_that_is_nested_too_deeply_is_refused_as_that() -> None:
         _ = prepare(replace(record(), payload={'a': nested}), PROFILE)
 
 
-def test_values_that_can_be_read_only_once_are_kept() -> None:
-    once = cast('Any', (value for value in ('live', 'old')))
+def test_values_that_can_be_read_only_once_are_refused() -> None:
+    """The next build of the same record would have none of them."""
+    lazy = replace(record(), attributes={'status': cast('Any', iter(('live', 'old')))})
 
-    assert dict(prepare(replace(record(), attributes={'status': once}), PROFILE).attributes) == {
-        'status': ('live', 'old')
-    }
+    for _ in range(2):
+        with pytest.raises(IndexBuildError, match="needs a tuple of texts for the attribute 'status'"):
+            _ = prepare(lazy, PROFILE)
+
+
+class Apart(str):
+    """A text that Python takes for another one than its content, but only as a key."""
+
+    __slots__: tuple[()] = ()
+
+    @override
+    def __hash__(self) -> int:
+        return 1
+
+
+def test_a_record_that_names_an_attribute_twice_is_refused() -> None:
+    twice = {Apart('status'): ('live',), 'status': ('old',)}
+    assert len(twice) == 2
+
+    with pytest.raises(IndexBuildError, match='names an attribute twice'):
+        _ = prepare(replace(record(), attributes=twice), PROFILE)
 
 
 def test_a_record_may_leave_out_the_only_source() -> None:

@@ -35,6 +35,8 @@ if TYPE_CHECKING:
 
 __all__ = ['Source', 'load_source', 'profile_of', 'read_source']
 
+# Far more records than a source gives in one answer.
+_LARGEST_PAGE = 1_000_000
 _FLAGS = tuple(field.name for field in fields(TextKind) if field.name != 'name')
 
 
@@ -206,8 +208,8 @@ def _pages(value: object) -> Pages | None:
         return None
     table = read_table(value, 'pages.', needed=('address', 'size', 'total', 'records'))
     size = table['size']
-    if type(size) is not int or size < 1:
-        raise ConfigurationError('pages.size must be a positive whole number')
+    if type(size) is not int or not 1 <= size <= _LARGEST_PAGE:
+        raise ConfigurationError(f'pages.size must be a whole number from 1 to {_LARGEST_PAGE}')
     return Pages(
         address=_address(table, 'pages.'),
         size=size,

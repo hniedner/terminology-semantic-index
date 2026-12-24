@@ -175,7 +175,7 @@ _WRONG: dict[str, tuple[tuple[str | int, ...], tuple[object, ...]]] = {
     'category': (('queries', 0, 'category'), ('', None, 3)),
     'expected': (('queries', 0, 'expected'), ([], 'C1', None, [''], [1], [None])),
     'twice': (('queries', 0, 'expected'), (['C1', 'C1'], ['C1', {'source': 'ncit', 'key': 'C1'}])),
-    'other-source': (('queries', 0, 'expected', 1, 'source'), ('mondo', '', None)),
+    'other-source': (('queries', 0, 'expected', 1, 'source'), ('mondo', '', None, ['ncit'], {'a': 1})),
     'key': (('queries', 0, 'expected', 1, 'key'), (' ', 7, None)),
     'same-query': (('queries', 1, 'query'), ('Neoplasm', '\tNeoplasm\n')),
 }
@@ -190,7 +190,7 @@ def test_a_wrong_value_is_refused_by_its_place(path: tuple[str | int, ...], valu
     with pytest.raises(EvaluationSetError) as refusal:
         _ = read_set(changed(path, value))
 
-    start = 'The set has the format ' if path == ('format',) else place(path)
+    start = f'The set has the format {value!r};' if path == ('format',) else place(path)
     message = str(refusal.value)
     assert message.startswith(start) or message == "queries holds the query 'Neoplasm' twice"
 

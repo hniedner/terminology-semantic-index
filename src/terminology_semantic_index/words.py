@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection
 import itertools
 import re
 from typing import cast
@@ -99,15 +99,12 @@ def plain(text: str) -> str:
 def own_texts(values: object) -> tuple[str, ...] | None:
     """A copy of several texts, or None if it is something else, such as one text.
 
-    What a caller gave can be read only once, or change while it is used. So only the copy is checked and used.
+    What a caller gave can change while it is used, so only the copy is checked and used. What can be read only once is
+    none: the caller could use it again, and then it would be empty.
     """
-    if isinstance(values, str):
+    if isinstance(values, str) or not isinstance(values, Collection):
         return None
-    try:
-        found = iter(cast('Iterable[object]', values))
-    except TypeError:
-        return None
-    return _all_texts(list(found))
+    return _all_texts(list(values))
 
 
 def _all_texts(values: list[object]) -> tuple[str, ...] | None:

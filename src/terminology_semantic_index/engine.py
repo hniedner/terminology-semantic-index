@@ -583,6 +583,8 @@ def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: Bui
 def _require_pin(pin: object) -> None:
     if not isinstance(pin, Pin) or not isinstance(cast('object', pin.releases), Mapping):
         raise IndexQueryError('A pin must be a Pin, and its releases a mapping of sources to versions')
+    if not isinstance(cast('object', pin.build_id), str | None):
+        raise IndexQueryError('The build id of a pin must be a text')
 
 
 def require_release(release: SourceRelease) -> None:

@@ -253,6 +253,9 @@ def test_a_payload_that_is_nested_too_deeply_for_the_temporary_file_is_refused()
         payload = {'inner': payload}
     page = SourcePage(RELEASE, (SourceRecord('C1', (), payload),), 1)
 
-    with pytest.raises(IngestError, match='C1') as refusal, reconcile_pages(RELEASE, lambda _cursor: page):
+    with (
+        pytest.raises(IngestError, match=r'C1.* nested too deeply') as refusal,
+        reconcile_pages(RELEASE, lambda _cursor: page),
+    ):
         pytest.fail('records were given')
     assert refusal.value.code == 'invalid_record'

@@ -422,7 +422,8 @@ The manifest then says for each embedded kind how many texts were shortened: `{"
 are a reason for another model; a few long definitions may not matter. `shortened` is `null` if the provider cannot tell, which does not mean 0. If a text was
 shortened, the index reports `index_texts_shortened` at the end of the build. Queries are not counted, although a model shortens a long one too.
 
-The index changes no vector. A model that needs vectors of the length 1 for `dot` has to give such vectors.
+The index changes no vector. A model that needs vectors of the length 1 for `dot` has to give such vectors. A vector whose length is
+neither 0 nor from 1e-15 to 1e+15 is refused, because the databases could not compare it correctly.
 
 A search with another name, model, similarity or revision than the build's is refused in every mode, and so is a
 query vector with another number of dimensions. A build that stores no revision is served, and the index reports

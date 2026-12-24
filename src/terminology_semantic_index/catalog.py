@@ -460,7 +460,7 @@ def _versions(catalog: Catalog) -> dict[str, str]:
 
 
 def _listed(catalog: Catalog, build_id: str) -> Build:
-    build = catalog.builds.get(build_id)
+    build = catalog.builds.get(build_id) if isinstance(cast('object', build_id), str) else None
     if build is None:
         raise IndexStateError(f'Unknown build {build_id}; list the available builds')
     return build

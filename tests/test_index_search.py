@@ -284,6 +284,11 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
         {'condition': Filter(any_of={f'a{n}': () for n in range(300)}, none_of={f'b{n}': () for n in range(201)})},
         '500 attributes',
     ),
+    'as many attributes as allowed': (
+        {'condition': Filter(any_of={f'a{n}': () for n in range(300)}, none_of={f'b{n}': () for n in range(200)})},
+        "'a0'",
+    ),
+    'number for an attribute': ({'condition': Filter(any_of=cast('Any', {5: ('x',)}))}, '5'),
     'NUL in the query': ({'query': 'al\0pha'}, 'NUL'),
     'surrogate in the query': ({'query': 'alpha \udc00'}, 'surrogate'),
     'query too long': ({'query': 'a' * 10_001}, '10000 characters'),
@@ -352,21 +357,19 @@ def test_a_long_name_of_an_attribute_is_shown_in_part() -> None:
         assert len(str(refused.value)) < 400
 
 
-ONCE_OR_LATER: dict[str, Callable[[tuple[str, ...]], Any]] = {
-    'generator': lambda values: (value for value in values),
+SEVERAL: dict[str, Callable[[tuple[str, ...]], Any]] = {
+    'list': list,
     'set': set,
     'keys': dict.fromkeys,
-    'positions': Positions,
     'array': np.array,
 }
 
 
 @pytest.mark.parametrize('mode', MODES)
-@pytest.mark.parametrize('given', ONCE_OR_LATER.values(), ids=ONCE_OR_LATER)
-def test_the_values_of_a_filter_can_be_anything_that_gives_texts_also_only_once(
+@pytest.mark.parametrize('given', SEVERAL.values(), ids=SEVERAL)
+def test_the_values_of_a_filter_can_be_any_collection_of_texts(
     tmp_path: Path, given: Callable[[tuple[str, ...]], Any], mode: Mode
 ) -> None:
-    """They are checked before the store sees them, and must not be gone then."""
     for store in (MemoryStore(Database('m')), SqliteStore(tmp_path / f'{mode}.sqlite3')):
         index = opened(store)
         _ = served(index)
@@ -374,6 +377,56 @@ def test_the_values_of_a_filter_can_be_anything_that_gives_texts_also_only_once(
             right = index.search_page('alpha', mode=mode, condition=Filter(**{kind: {'status': ('Active',)}}))
             page = index.search_page('alpha', mode=mode, condition=Filter(**{kind: {'status': given(('Active',))}}))
             assert page.to_dict() == right.to_dict() and page.total > 0
+
+
+@pytest.mark.parametrize('kind', ['any_of', 'none_of'])
+@pytest.mark.parametrize('given', [iter, partial(map, str), Positions], ids=['iterator', 'map', 'positions'])
+def test_values_that_could_be_gone_at_the_next_search_are_refused(
+    given: Callable[[tuple[str, ...]], Any], kind: str
+) -> None:
+    """The next page, or the same call again after an error, would exclude nothing."""
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+    condition = Filter(**{kind: {'status': given(('Active',))}})
+
+    for _ in range(2):
+        with pytest.raises(IndexQueryError, match="'status' must be a tuple of texts"):
+            _ = index.search_page('alpha', condition=condition)
+
+
+class Apart(str):
+    """A text that Python takes for another one than its content, but only as a key."""
+
+    __slots__: tuple[()] = ()
+
+    @override
+    def __hash__(self) -> int:
+        return 1
+
+
+@pytest.mark.parametrize('kind', ['any_of', 'none_of'])
+def test_a_filter_that_names_an_attribute_twice_is_refused(kind: str) -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    with pytest.raises(IndexQueryError, match='twice'):
+        _ = index.search_page(
+            'alpha', condition=Filter(**{kind: {Apart('status'): ('Active',), 'status': ('Retired',)}})
+        )
+
+
+@pytest.mark.parametrize('wrong', [None, 1, ['C1'], b'C1'], ids=str)
+def test_a_key_or_a_build_id_that_is_no_text_is_refused(wrong: Any) -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    with pytest.raises(IndexQueryError, match='key'):
+        _ = index.get_record_snapshot(wrong)
+    with pytest.raises(IndexStateError, match='Unknown build'):
+        _ = index.search_build(wrong, 'alpha')
+    if wrong is not None:
+        with pytest.raises(IndexQueryError, match='pin'):
+            _ = index.search_page('alpha', pin=Pin(build_id=wrong))
 
 
 @pytest.mark.parametrize('mode', MODES)

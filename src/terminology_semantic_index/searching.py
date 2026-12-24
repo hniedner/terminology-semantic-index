@@ -119,10 +119,14 @@ def _own(conditions: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]
     """A checked copy, because the caller can change theirs while a model embeds the query."""
     if not isinstance(cast('object', conditions), Mapping):
         raise IndexQueryError('A condition needs a mapping of attributes to their values')
-    return {
+    given = dict(conditions)
+    own = {
         plain(name) if isinstance(cast('object', name), str) else name: _own_values(name, values)
-        for name, values in dict(conditions).items()
+        for name, values in given.items()
     }
+    if len(own) != len(given):  # a class of texts can hold two apart that have the same content
+        raise IndexQueryError('A condition names an attribute twice')
+    return own
 
 
 def _own_values(name: str, values: object) -> tuple[str, ...]:
@@ -240,6 +244,8 @@ def _kind(store: Store, manifest: Manifest, number: int) -> str:
 
 def find_record(store: Store, manifest: Manifest, key: str, source: str | None) -> Record | None:
     """The record with this key, or None. ``IndexQueryError`` if the build has several sources and none is named."""
+    if not isinstance(cast('object', key), str):
+        raise IndexQueryError('The key of a record must be a text')
     record = RecordId(plain(key), plain(_source(manifest, source)))
     return _records(store, manifest, [record]).get(record) if is_storable(key) else None
 

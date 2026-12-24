@@ -55,12 +55,27 @@ def test_a_vector_of_any_kind_is_packed_as_little_endian_float32(vector: Sequenc
         (float('nan'), 'An embedding contains non-finite values'),
         (float('inf'), 'An embedding contains non-finite values'),
         (1e300, 'An embedding value cannot be stored as float32'),
+        (1.1e15, 'The length of an embedding must be 0 or from 1e-15 to 1e+15'),
+        (-1.1e15, 'The length of an embedding must be 0 or from 1e-15 to 1e+15'),
+        (0.9e-15, 'The length of an embedding must be 0 or from 1e-15 to 1e+15'),
     ],
-    ids=['nan', 'inf', 'too-large'],
+    ids=['nan', 'inf', 'too-large', 'too-long', 'too-long-below-0', 'too-short'],
 )
 @pytest.mark.parametrize('kind', [list, array_row], ids=['list', 'numpy'])
-def test_a_value_that_float32_cannot_hold_is_refused(kind: type[list[float]], value: float, message: str) -> None:
+def test_a_value_that_no_store_can_compare_is_refused(kind: type[list[float]], value: float, message: str) -> None:
     with pytest.raises(IndexCompatibilityError) as refused:
         _ = vector_bytes(kind([value]))
 
     assert str(refused.value) == message
+
+
+@pytest.mark.parametrize('value', [0.0, 1e-15, 1e15])
+@pytest.mark.parametrize('kind', [list, array_row], ids=['list', 'numpy'])
+def test_the_longest_and_the_shortest_vector_are_accepted(kind: type[list[float]], value: float) -> None:
+    assert vector_bytes(kind([0.0, value])) == struct.pack('<ff', 0.0, value)
+
+
+def test_the_length_counts_and_not_each_number() -> None:
+    with pytest.raises(IndexCompatibilityError, match='length of an embedding'):
+        _ = vector_bytes([9e14, 9e14])
+    assert vector_bytes([1.0, 1e-25]) == struct.pack('<ff', 1.0, 1e-25)
