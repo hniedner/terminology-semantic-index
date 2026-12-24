@@ -275,7 +275,9 @@ from terminology_semantic_index.store import Filter
 
 live = Filter(any_of={'status': ('active',)})
 first = index.search_page('colour of grass', limit=10, condition=live)
-second = index.search_page('colour of grass', limit=10, offset=10, condition=live, pin=Pin(build_id=first.manifest.build_id))
+second = index.search_page(
+    'colour of grass', limit=10, offset=10, condition=live, pin=Pin(build_id=first.manifest.build_id)
+)
 ```
 
 - **`search_page`** takes the query, a `limit`, an `offset`, a `mode` (`lexical`, `vector` or `hybrid`), a `condition` and a
