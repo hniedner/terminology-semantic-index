@@ -589,8 +589,9 @@ def require_release(release: SourceRelease) -> None:
 
 
 def _require_texts(release: SourceRelease) -> None:
-    said: tuple[object, ...] = (release.source, release.version, release.date, release.retrieved_at)
-    if None in said[:2] or not all(isinstance(text, str | None) for text in said):
+    needed: list[object] = [release.source, release.version]
+    optional: list[object] = [release.date, release.retrieved_at]
+    if not all(isinstance(text, str) for text in [*needed, *(text for text in optional if text is not None)]):
         raise IndexBuildError('What a release says must be texts')
 
 
