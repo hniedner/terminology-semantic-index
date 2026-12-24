@@ -723,8 +723,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 - **Space.** OpenSearch keeps a second copy of each document, vectors included, to bring other copies of the shard up to date. When the catalog
   has a build as complete, the engine calls `compact`, which frees it: a commit, a wait until no copy of the shard needs the documents again, a merge to
   one segment, and a refresh. For NCIt without replicas this takes 11.5 GB to 3.1 GB, and needs up to 13.3 GB meanwhile.
-    - The server renews its retention leases every 30 seconds, so a build takes up to about a minute longer, and at the size of NCIt up to another
-      minute for the merge. If the merge request gets no answer, or a copy does not show one segment after it, the engine watches for up to 10 minutes. The nodes that serve do this work.
+    - The server renews its retention leases every 30 seconds, and the merge takes its time: at the size of NCIt one to three minutes in all, part of it waiting. If the merge request gets no answer, or a copy does not show one segment after it, the engine watches for up to 10 minutes. The nodes that serve do this work.
     - The order matters. A merge that comes before the leases have moved leaves one segment that still has everything, and no later merge writes that segment again.
       A copy that has one segment already therefore stays as it is.
     - A copy whose node leaves in this time holds up the merge only by its lease. If the lease had not moved yet, it can stay for up to 12 hours: the wait

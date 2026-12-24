@@ -298,6 +298,8 @@ confirmed it. The rule for the choice was changed once, after the first results 
   "kinase inhibition" fell from the first place to the second with the new weights.
 - **SapBERT was trained on synonyms of UMLS,** which contains the names of both terminologies, so it has an advantage here. The other model was not, and gives the same
   order of 0.55 and 0.3.
+- **All of this was measured with SQLite.** PostgreSQL compares every record too. OpenSearch scales the scores over at most 1,000 records by words and 1,000 by vector, so the same
+  weights mix a little differently there: measure with `compare` on your own store.
 - **No person checked the pairs from caDSR.** Some name a wrong or a too general concept, which lowers every column alike.
 
 Your terminology, model and users can differ from all of this: measure with your own questions as described above.
