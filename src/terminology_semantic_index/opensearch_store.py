@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextlib import nullcontext
+from contextlib import suppress
 from functools import partial
 from itertools import batched
 import json
@@ -232,9 +233,11 @@ class OpenSearchStore:
     def require_vectors(self, build_id: str) -> None:
         """Whether a search may still bring a script, which an operator can switch off after the build."""
         with self._build(build_id):
-            dimensions, _ = self._layout(build_id)
-            # No document has this role, so nothing is computed.
-            self._require_scripts(self._name(build_id), compared([1.0] * dimensions, [_role('none')]))
+            name, (dimensions, _) = self._name(build_id), self._layout(build_id)
+            # No document has this role, so nothing is computed. First without a script: if the server refuses that too,
+            # such as for a closed index, scripts are not the reason.
+            _ = self._search(name, {'query': all_of([_role('none')])})
+            self._require_scripts(name, compared([1.0] * dimensions, [_role('none')]))
 
     @contextmanager
     def _comparing(self, build_id: str) -> Generator[None]:
@@ -243,7 +246,8 @@ class OpenSearchStore:
             yield
         except RefusedRequestError as error:
             if error.status == _NO_SCRIPT:
-                self.require_vectors(build_id)
+                with suppress(IndexStorageError):  # if nobody can ask now, the first refusal is what counts
+                    self.require_vectors(build_id)
             raise
 
     def _require_scripts(self, name: str, query: Json) -> None:
@@ -458,7 +462,9 @@ class OpenSearchStore:
         with self._build(build_id):
             written, totals = self._written_totals(name), self._totals(name)
         if written != totals:
-            raise IndexStorageError(f'Build {build_id} is not finished, or has lost rows or got others since then')
+            raise IndexStorageError(
+                f'Build {build_id} is not finished, or has lost rows or got others since then', location=self.location
+            )
         return Counts(records=totals['record'], fields=totals['field'], vectors=totals['field.vector'])
 
     def remove(self, build_id: str) -> None:

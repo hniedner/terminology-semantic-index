@@ -71,8 +71,8 @@ def _element(value: object) -> str:
     return f'"{quoted}"'
 
 
-# No such type, no such function, and no right to use something.
-_UNKNOWN = frozenset({'42704', '42883', '42501'})
+# No such type, and no such function. A schema without the right to use it counts as not there.
+_UNKNOWN = frozenset({'42704', '42883'})
 # A lock that was not given in time, and a deadlock.
 _LOCKED = frozenset({'55P03', '40P01'})
 
@@ -108,7 +108,7 @@ def _require_sequence(row: object) -> None:
 
 
 def is_unknown_name(error: IndexStorageError) -> bool:
-    """Whether the database did not know a type or function of a statement, or refused the role something in it."""
+    """Whether the database did not know a type or a function of a statement."""
     return error.__context__ is not None and _state(error.__context__) in _UNKNOWN
 
 

@@ -212,7 +212,8 @@ class PostgresStore:
             yield
         except IndexStorageError as error:
             if is_unknown_name(error):
-                with self._transaction(READ) as run:
+                # If nobody can ask now, the first failure is what counts.
+                with suppress(IndexStorageError), self._transaction(READ) as run:
                     _ = _require_vector(run)
             raise
 
@@ -433,7 +434,7 @@ class PostgresStore:
             yield from map(_record, cast('Iterator[tuple[str, str, str, str, str | None]]', _fetched(run)))
 
     def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
-        with self._comparing(), self._read(build_id) as run:
+        with self._read(build_id) as run:
             # In pieces, because PostgreSQL would sort all the vectors with the records.
             order = run.rows('SELECT number FROM {records} ORDER BY key, source')
             for some in batched(cast('list[tuple[int]]', order), CHUNK):

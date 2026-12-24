@@ -466,6 +466,37 @@ def test_a_passing_fault_of_a_search_by_vector_stays_a_storage_error(status: int
     assert failed.value.code == 'storage'
 
 
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+def test_a_server_that_refuses_a_search_without_a_script_too_does_not_lack_scripts(asking: str) -> None:
+    """A closed index, for example, has the same status as a script that is not allowed."""
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return failure(400, 'index_closed_exception') if '/_search' in path else pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError, match='400 index_closed_exception') as failed:
+        _ = ASKING_ABOUT_VECTORS[asking](OpenSearchStore(send, 'terms'))
+
+    assert failed.value.code == 'storage'
+
+
+def test_the_first_refusal_is_told_if_nobody_can_ask_for_its_reason() -> None:
+    pretended, refused = Pretended(), [False]
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if b'"script"' not in (body or b''):
+            return pretended.send(method, path, body)
+        if refused[0]:
+            raise ConnectionResetError
+        refused[0] = True
+        return failure(400, 'too_many_clauses')
+
+    with pytest.raises(IndexStorageError, match='400 too_many_clauses'):
+        _ = vector_search(OpenSearchStore(send, 'terms'))
+
+
 # A request without an answer, and errors of the caller's function.
 
 type Operation = Callable[[OpenSearchStore], object]
@@ -698,6 +729,12 @@ UNCONFIRMED: dict[str, tuple[Operation, str, Answer, str]] = {
         'DELETE',
         answer(200, {'acknowledged': False}),
         r'did not delete a build \(.*terms-\*\)',
+    ),
+    'counts': (
+        lambda store: store.counts(BUILD),
+        '_mget',
+        answer(200, {'docs': [{'_id': 'totals', 'found': False}]}),
+        r'is not finished, or has lost rows .*\(.*terms-\*\)',
     ),
     'replace_catalog': (
         lambda store: store.replace_catalog('new', store.catalog_version()),

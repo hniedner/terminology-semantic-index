@@ -572,7 +572,22 @@ class MisshapenQuery(Model):
         return super().embed_query(text) if self.answer is None else self.answer()
 
 
+class RowOfALibrary:
+    """What is no number, and says so with a ValueError, as a tensor with several does."""
+
+    def __float__(self) -> float:
+        raise ValueError('only one element can be converted')
+
+
+class RowsOfALibrary(list[Sequence[float]]):
+    """A list of vectors as a library gives it that is not NumPy."""
+
+    ndim = 2
+
+
 QUERY_ANSWERS: dict[str, Callable[[], Any]] = {
+    'an-array-of-another-library': lambda: RowsOfALibrary(Model().embed(['alpha'])),
+    'a-list-of-one-row-of-another-library': lambda: [RowOfALibrary()],
     'a-list-of-one-vector': lambda: Model().embed(['alpha']),
     'an-array-of-one-row': lambda: np.array(Model().embed(['alpha']), dtype=np.float32),
     'a-list-of-two-vectors': lambda: Model().embed(['alpha', 'beta']),
@@ -697,3 +712,18 @@ def test_a_type_error_while_the_answer_of_the_model_is_read_reaches_the_caller_u
         _ = built(opened(MemoryStore(Database('m')), model))
 
     assert raised.value is error
+
+
+class InAView(Model):
+    """Gives its vectors in a container that has a length and no places."""
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Any:
+        return dict(enumerate(super().embed(texts))).values()
+
+
+def test_vectors_in_a_container_without_places_serve_a_build_and_a_query() -> None:
+    index = opened(MemoryStore(Database('m')), InAView())
+    _ = served(index)
+
+    assert index.search_page('alpha', mode='vector').hits != ()

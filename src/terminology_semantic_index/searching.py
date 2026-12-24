@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from itertools import chain
 from typing import TYPE_CHECKING
 from typing import Literal
+from typing import SupportsIndex
 from typing import cast
 
 from .arrays import load_numpy
@@ -58,8 +59,7 @@ class Query:
     condition: Filter
 
     def __post_init__(self) -> None:
-        if self.limit < 1 or self.offset < 0:
-            raise IndexQueryError('A page needs a positive limit and an offset of at least 0')
+        _require_page(self.limit, self.offset)
         if self.mode not in MODES:
             raise IndexQueryError(f'The search mode must be one of: {", ".join(MODES)}')
         _require_text(self.text)
@@ -69,6 +69,16 @@ class Query:
     @property
     def span(self) -> Span:
         return Span(self.offset, self.limit)
+
+
+def _require_page(limit: int, offset: int) -> None:
+    if not (_is_whole(limit) and _is_whole(offset)) or limit < 1 or offset < 0:
+        raise IndexQueryError('A page needs a positive whole number as limit and one of at least 0 as offset')
+
+
+def _is_whole(number: object) -> bool:
+    """Also one of NumPy. ``True`` is none here, although Python counts with it."""
+    return isinstance(number, SupportsIndex) and not isinstance(number, bool)
 
 
 def _require_text(text: str) -> None:

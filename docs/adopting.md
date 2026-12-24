@@ -23,7 +23,7 @@ This page lists what an application must supply, what stays the same after versi
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md#search) gives measured
    times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
-   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `IndexStorageError` with the code `storage`, as for every other failure of the server. For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
+   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `IndexStorageError` with the code `storage`. Use a `connect` without this limit to build, because it ends long statements of a build too. For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
    `embed_query`, do the same for a query.
@@ -43,16 +43,18 @@ places:
 - **An implementation that is switched off**, chosen by a setting, which answers "not available" instead of failing to
   start.
 
+Who can send what to the package, and what must never happen, is on a [page of its own](trust.md).
+
 ## What stays the same after 1.0.0
 
 Version numbers follow [semantic versioning](https://semver.org). From 1.0.0 on, only a new major version may break what is listed here. Two things can break a promise in a minor version:
-the repair of a security fault, if there is no other way, and the repair of a wrong ranking, see below. The notes of the version say first what breaks and what to do. Even then nothing changes silently: what is no longer allowed is refused with an error.
+the repair of a security fault, if there is no other way, and the repair of a wrong ranking, see below. The notes of the version say first what breaks and what to do. Even then nothing changes silently: what is no longer allowed is refused with an error. One exception: what needs no evaluation, which is a sample, and `search_build` and `compare` for any build, uses the repaired rules at once and without an error.
 
 **Modules that you can import,** all below `terminology_semantic_index`. Public are the names in the `__all__` of each, or only the ones that the table names, and `__version__` of the package itself:
 
 | Module | For |
 | --- | --- |
-| `engine` | `SemanticIndex`, and `IndexReader`, the protocol of the read operations. A minor version can add optional arguments to these; a new operation comes as a protocol of its own, so a client or a stub of yours stays complete |
+| `engine` | `SemanticIndex`, and `IndexReader`, the protocol of the read operations. A minor version can add optional arguments to these. A client or a stub of yours then still works for calls without them, but a type checker can ask you to add them. A new operation comes as a protocol of its own |
 | `results` | What the operations return: `Page`, `Hit`, `Record`, `RecordSnapshot`, `Readiness`, `Activation`, `BuildStatus` |
 | `catalog` | Only `Manifest`, `Embedding`, `Counts`, `Shortened` and `Pin` |
 | `ingest`, `sources` | Records, releases, source files |
@@ -71,7 +73,7 @@ What a [candidate](https://pypi.org/project/terminology-semantic-index/#history)
 **What a reader can rely on.** These are the [promises to the caller](design.md#promises-to-the-caller): a build is complete or invisible, one read uses one build, a result names its
 releases, and a failure that is noticed is an error and never another result. Two more things about the Python objects:
 
-- **One index can serve several threads at once.** It then calls your functions and your provider from several threads at once. How often and from which thread they are called can change.
+- **One index can serve several threads at once.** It then calls your functions and your provider from several threads at once. How often and from which thread they are called can change. The exception is a build store in SQLite with a version that has the [WAL-reset bug](operations.md#sqlite-version): use that from one thread at a time.
 - **What the package returns can get more fields.** Read them by name, and do not unpack them. Only `RecordId` stays key and source.
 
 **What the package never does in 1.x:** it needs no other package to be installed, except NumPy for vectors: search by meaning, evaluation, comparison and export. The driver for PostgreSQL is yours to choose. It reads no credential and opens no network
@@ -93,7 +95,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
   `unsupported_format` and never misreads it. The format belongs to the whole collection: after the first build in a newer one, an older version refuses the old builds too. **So upgrade the readers first, then what builds.** A new major version can refuse the format of the one before it. Nothing is ever converted silently:
   builds are made again from the source, so keep the source.
 - **Ranking:** a ranking that you use keeps its rules in all of 1.x. A better rule comes as another ranking with an [identity](design.md#identity-of-a-ranking) of its own, which you choose. So an upgrade
-  does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The exception is the repair of a wrong result, which the notes of the version announce. Such a repair
+  does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The exception is the repair of a wrong result, which the notes of the version announce. A result is wrong only if it does not follow the [rules](design.md#rules-for-every-store) that the documentation of that version states. A rule that could be better is not wrong. Such a repair
   changes the identity: an upgraded application refuses its production builds until they are evaluated again, with a set for the new identity. So evaluate with the new version before you upgrade what serves.
 - **Scores:** the same build, query and vector of the query give the same scores and pages in one installation, that is with the same versions of everything on the same kind of processor. If your model does not give the same vector each time, records can repeat or be missing
   between two pages. With another version of this package, of NumPy, SQLite or pgvector, or another minor version of PostgreSQL or OpenSearch, the similarities and the scores by words are equal within rounding, so records
@@ -178,7 +180,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | Limit of 1.0.0 | Reason | Later |
 | --- | --- | --- |
 | It is a library with a command. It has no HTTP service, no sign-in and no access control of its own | Who may ask belongs to your application, who may write to the rights in the database | |
-| The interface is synchronous. An asynchronous application calls it in a thread, such as with `asyncio.to_thread` | One interface for every store | A second interface |
+| The interface is synchronous. An asynchronous application calls it in a thread, such as with `asyncio.to_thread`. With SQLite let one search at a time run in a process, for example behind a lock: several at once give the same answers, but take much longer than one after the other | One interface for every store | A second interface |
 | A search that runs cannot be cancelled by a call. In SQLite nothing stops it. For PostgreSQL and OpenSearch your functions `connect` and `send` can set a time limit | | |
 | A build is made whole, from complete releases. No record of it can be added, changed or removed. Only a sample can grow, and it is written anew for that | One read must never see half of a change | |
 | One collection has one set of sources. Other sources need another collection | A build is one release of each source | |
@@ -245,7 +247,7 @@ same build in SQLite took between 1.6 and 3.2 minutes on three of them.
 - **The driver for PostgreSQL seems to matter more than parallel workers for a search by meaning.** pg8000 is written in Python. In two other runs of 100 searches, half of the searches by meaning took less than 1.1 s with the
   compiled driver of psycopg, against 1.5 s with pg8000. The two ran on different machines, so a part of the difference can be theirs. 4 workers in place of 2 saved less than 0.1 s. One hybrid search in twenty
   took 3.4 s or more with either driver, because very many texts hold one of its words.
-- **PostgreSQL takes longer for several clients at once, and for very common words.** OncoSpec, an application, [measured](https://github.com/hniedner/oncospec/blob/b2c4156ea7c6a969b2efdc9a5cb9e648a7d290ae/docs/evidence/s1-tsi-speed-26.11e.json) the same release on 24 December 2026, with the search code of 1.0.0, PostgreSQL 18.7 and pgvector 1.0.0
+- **PostgreSQL takes longer for several clients at once, and for very common words.** OncoSpec, an application, [measured](https://github.com/hniedner/oncospec/blob/b2c4156ea7c6a969b2efdc9a5cb9e648a7d290ae/docs/evidence/s1-tsi-speed-26.11e.json) the same release on 24 December 2026, with the search code of 1.0.0rc1, PostgreSQL 18.7 and pgvector 1.0.0
   in a virtual machine with 8 processors and 24 GB of memory, and every table in memory. The settings: `shared_buffers` 8 GB, `effective_cache_size` 16 GB, `work_mem` 64 MB, 4 parallel workers for a query and no JIT. Every run made 12 searches 20 times each, three of them with a filter that few records pass,
   without the time of the model. 95 of 100 took at most:
 
