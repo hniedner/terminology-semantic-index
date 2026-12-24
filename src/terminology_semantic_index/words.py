@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import itertools
 import re
+from typing import cast
 import unicodedata
 
-__all__ = ['ANALYSER', 'LONGEST_WORD', 'find_words', 'is_storable', 'name_key', 'split_words']
+__all__ = ['ANALYSER', 'LONGEST_WORD', 'find_words', 'is_storable', 'name_key', 'own_texts', 'split_words']
 
 # Part of the identity of a ranking. Raise the number with every change of the words that a text gives.
 ANALYSER = 'words-1'
@@ -84,3 +86,14 @@ def is_storable(text: str) -> bool:
         return b'\0' not in text.encode()
     except UnicodeEncodeError:
         return False
+
+
+def own_texts(values: object) -> tuple[str, ...] | None:
+    """A copy of several texts, or None if it is something else, such as one text.
+
+    What a caller gave can be read only once, or change while it is used. So only the copy is checked and used.
+    """
+    if isinstance(values, str) or not isinstance(values, Iterable):
+        return None
+    texts = tuple(values)
+    return cast('tuple[str, ...]', texts) if all(isinstance(text, str) for text in texts) else None

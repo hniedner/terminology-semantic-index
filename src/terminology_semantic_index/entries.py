@@ -16,6 +16,7 @@ from .store import RecordRow
 from .words import find_words
 from .words import is_storable
 from .words import name_key
+from .words import own_texts
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -146,12 +147,12 @@ def _uses(kind: TextKind) -> set[str]:
 def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, ...]:
     if name not in profile.attributes:
         raise _refused(record, f'has the attribute {name!r}, which the profile does not have')
-    values = record.attributes[name]
-    if isinstance(values, str):  # which is a tuple of its characters, as far as the type goes
-        raise _refused(record, f'has a text for the attribute {name!r} instead of a tuple of texts')
+    values = own_texts(record.attributes[name])
+    if values is None:
+        raise _refused(record, f'needs a tuple of texts for the attribute {name!r}')
     for value in values:
         _require_storable(record, 'value of an attribute', value)
-    return tuple(values)
+    return values
 
 
 def embedded_texts(entry: Entry, profile: Profile) -> list[str]:

@@ -12,6 +12,7 @@ This can be anybody on the internet, through your service. Nothing here is trust
 | A record of another build is found | check `builds_do_not_see_each_others_rows` |
 | A record of another collection is found | check `two_collections_do_not_share_builds` |
 | A record that does not pass the filter is found, or counted in `total` | `test_index_search.py`: `test_a_filter_narrows_the_page_and_the_total_in_every_mode`; checks `a_filter_removes_records_before_the_window_is_cut`, `total_is_filtered_like_every_search` |
+| A filter that the caller changes during the search, or whose values can be read only once, is taken for another one | `test_index_search.py`: `test_a_filter_that_is_changed_during_a_search_does_not_change_the_answer`, `test_the_values_of_a_filter_can_be_anything_that_gives_texts_also_only_once` |
 | A filter that nothing passes gives everything | check `a_filter_that_no_record_passes_gives_nothing` |
 | A pin gives another build or release than it names | `test_catalog_properties.py`: `test_a_pin_is_served_by_a_build_that_holds_it_or_is_refused` |
 | A page has a part of a build that is removed at that moment | `test_index_details.py`: `test_a_build_that_is_superseded_and_removed_while_it_is_read_raises`; check `a_read_that_a_removal_interrupts_is_complete_or_raises` |

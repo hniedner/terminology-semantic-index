@@ -23,14 +23,15 @@ from .fusion import rank_candidates
 from .fusion import rank_matches
 from .results import Hit
 from .results import Record
+from .store import Filter
 from .store import RecordId
 from .vectors import vector_bytes
 from .words import is_storable
 from .words import name_key
+from .words import own_texts
 from .words import split_words
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
     from collections.abc import Mapping
 
     from .catalog import Manifest
@@ -39,7 +40,6 @@ if TYPE_CHECKING:
     from .fusion import Ranked
     from .fusion import Ranking
     from .store import Candidates
-    from .store import Filter
     from .store import Store
 
 __all__ = ['Query', 'Search', 'find_page', 'find_record', 'read_payload']
@@ -69,8 +69,8 @@ class Query:
         if self.mode not in MODES:
             raise IndexQueryError(f'The search mode must be one of: {", ".join(MODES)}')
         _require_text(self.text)
-        for value in _values(self.condition):
-            _require_storable(value)
+        condition = Filter(any_of=_own(self.condition.any_of), none_of=_own(self.condition.none_of))
+        object.__setattr__(self, 'condition', condition)
 
     @property
     def span(self) -> Span:
@@ -96,15 +96,17 @@ def _require_storable(text: str) -> None:
         raise IndexQueryError('A query cannot contain a NUL character or a lone surrogate')
 
 
-def _conditions(condition: Filter) -> Iterable[tuple[str, tuple[str, ...]]]:
-    return chain(condition.any_of.items(), condition.none_of.items())
-
-
-def _values(condition: Filter) -> Iterable[str]:
-    for name, values in _conditions(condition):
-        if isinstance(values, str):  # which is a tuple of its characters, as far as the type goes
+def _own(conditions: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+    """A checked copy, because the caller can change theirs while a model embeds the query."""
+    copied: dict[str, tuple[str, ...]] = {}
+    for name, values in dict(conditions).items():
+        texts = own_texts(values)
+        if texts is None:
             raise IndexQueryError(f'The values of the attribute {name!r} must be a tuple of texts')
-        yield from values
+        for text in texts:
+            _require_storable(text)
+        copied[name] = texts
+    return copied
 
 
 def find_page(
@@ -123,7 +125,7 @@ def find_page(
 
 
 def _require_answerable(store: Store, manifest: Manifest, query: Query) -> None:
-    for name, _ in _conditions(query.condition):
+    for name in chain(query.condition.any_of, query.condition.none_of):
         if name not in manifest.profile.attributes:
             raise IndexQueryError(f'The build has no attribute {name!r}', attributes=list(manifest.profile.attributes))
     if store.window is not None and query.offset + query.limit > store.window:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+from typing import Any
 from typing import cast
 
 import pytest
@@ -50,6 +51,14 @@ def test_a_record_becomes_an_entry_with_its_texts_in_the_order_of_the_kinds() ->
     assert entry.texts == ((NAME, 'alpha'), (SYNONYM, 'second'), (SYNONYM, 'first'), (NOTE, 'n'))
     assert json.loads(entry.payload) == given.payload
     assert dict(entry.attributes) == {'semantic_type': ('x', 'y')}
+
+
+def test_values_that_can_be_read_only_once_are_kept() -> None:
+    once = cast('Any', (value for value in ('live', 'old')))
+
+    assert dict(prepare(replace(record(), attributes={'status': once}), PROFILE).attributes) == {
+        'status': ('live', 'old')
+    }
 
 
 def test_a_record_may_leave_out_the_only_source() -> None:
@@ -142,8 +151,16 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
         'has a value of an attribute with a NUL character or a lone surrogate',
     ),
     'text-instead-of-values': (
-        replace(record(), attributes=cast('dict[str, tuple[str, ...]]', {'status': 'live'})),
-        "has a text for the attribute 'status' instead of a tuple of texts",
+        replace(record(), attributes=cast('Any', {'status': 'live'})),
+        "needs a tuple of texts for the attribute 'status'",
+    ),
+    'number-instead-of-a-value': (
+        replace(record(), attributes=cast('Any', {'status': (1,)})),
+        "needs a tuple of texts for the attribute 'status'",
+    ),
+    'nothing-instead-of-values': (
+        replace(record(), attributes=cast('Any', {'status': None})),
+        "needs a tuple of texts for the attribute 'status'",
     ),
     'payload-no-json-type': (replace(record(), payload={'a': {1, 2}}), 'has a payload that is not JSON'),
     'payload-key-no-text': (
