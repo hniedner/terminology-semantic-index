@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextlib import nullcontext
+from functools import partial
 from itertools import batched
 import json
 import re
@@ -392,13 +393,15 @@ class OpenSearchStore:
 
     def compact(self, build_id: str) -> None:
         """Give back about two thirds of the space, which can take minutes. A small build stays as it is."""
-        name = self._name(build_id)
         with self._build(build_id):
-            totals = self._written_totals(name)
-            if totals is None:
-                raise IndexStateError(f'Build {build_id} is not finished')
-            dimensions, _ = self._layout(build_id)
-            compact(self._requests, name, 4 * dimensions * totals['field.vector'])
+            compact(self._requests, self._name(build_id), partial(self._size_of_vectors, build_id))
+
+    def _size_of_vectors(self, build_id: str) -> int:
+        totals = self._written_totals(self._name(build_id))
+        if totals is None:
+            raise IndexStateError(f'Build {build_id} is not finished')
+        dimensions, _ = self._layout(build_id)
+        return 4 * dimensions * totals['field.vector']
 
     def _write_totals(self, name: str, build_id: str) -> None:
         self._refresh(name)

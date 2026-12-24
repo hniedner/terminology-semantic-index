@@ -41,15 +41,15 @@ _UNKNOWN = {502, 504}
 type _Check = Callable[[Sequence[object]], bool]
 
 
-def compact(requests: Requests, name: str, vectors: int) -> None:
-    """Merge the index of a finished build with so many bytes of vectors. An error says what to send later."""
-    if vectors < WORTH:
-        return
+def compact(requests: Requests, name: str, size: Callable[[], int]) -> None:
+    """Merge a finished build with ``size()`` bytes of vectors into one segment. An error says what to send later."""
     copies = partial(_copies, requests, name)
     later = (
         f'POST /{name}/_flush, when the retention leases have moved POST /{name}/{_MERGE}, then POST /{name}/_refresh'
     )
     with _explained('Nothing was merged', later):
+        if size() < WORTH:
+            return
         requests.require_shards(requests.ask('POST', f'/{name}/_flush'))
         if _are_merged(copies()):
             return
