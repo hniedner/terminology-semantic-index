@@ -14,7 +14,6 @@ from contextlib import redirect_stderr
 from contextlib import redirect_stdout
 from dataclasses import replace
 from io import StringIO
-from io import TextIOBase
 from itertools import chain
 import json
 from pathlib import Path
@@ -81,55 +80,43 @@ class _Result(NamedTuple):
     good: bool = True
 
 
-class _Heard(TextIOBase):
+class _Heard:
     """Standard error. If nobody reads it any more, the step goes on: its result and its exit code still tell the truth.
 
-    Also for the functions of the operator, whose output goes there.
+    Also for the functions of the operator, whose output goes there. All but writing is that of the stream itself.
     """
 
     def __init__(self, stream: TextIO | None) -> None:
-        super().__init__()
-        self._stream: TextIO | None = stream
+        self.is_lost: bool = stream is None  # it was closed
+        self._stream: TextIO = stream or StringIO()
 
-    @property
-    def is_heard(self) -> bool:
-        return self._stream is not None
-
-    @override
-    def write(self, text: str, /) -> int:
-        with self._or_not():
-            if self._stream is not None:
-                _ = self._stream.write(text)
+    def write(self, text: str) -> int:
+        self._try(lambda: self._stream.write(text))
         return len(text)
 
-    @override
-    def flush(self) -> None:
-        with self._or_not():
-            if self._stream is not None:
-                self._stream.flush()
+    def writelines(self, lines: Iterable[str]) -> None:
+        for line in lines:
+            _ = self.write(line)
 
-    @override
-    def fileno(self) -> int:
-        return super().fileno() if self._stream is None else self._stream.fileno()
+    def flush(self) -> None:
+        self._try(self._stream.flush)
+
+    def _try(self, action: Callable[[], object]) -> None:
+        try:
+            _ = action()
+        except OSError:
+            self.is_lost, self._stream = True, StringIO()
 
     def __getattr__(self, name: str) -> object:
-        """What a library asks beyond text, such as ``buffer``."""
         return cast('object', getattr(self._stream, name))
-
-    @contextmanager
-    def _or_not(self) -> Generator[None]:
-        try:
-            yield
-        except (OSError, ValueError):  # the second one of a file that was closed
-            self._stream = None
 
 
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run one step and return its exit code. ``arguments`` are those of the command line by default."""
     heard = _Heard(sys.stderr)
-    with redirect_stderr(heard):
+    with redirect_stderr(cast('TextIO', cast('object', heard))):
         code = _main(arguments)
-    if not heard.is_heard:
+    if heard.is_lost:
         sys.stderr = StringIO()  # else Python writes again at its end, and fails with another exit code
     return code
 

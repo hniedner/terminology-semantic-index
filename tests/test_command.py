@@ -9,7 +9,9 @@ from collections.abc import Callable
 from collections.abc import Iterator
 from importlib import import_module
 from importlib.metadata import entry_points
+from io import BytesIO
 from io import StringIO
+from io import TextIOWrapper
 import json
 import os
 from pathlib import Path
@@ -1881,11 +1883,29 @@ def test_a_step_that_was_done_is_a_success_also_if_nobody_reads_the_events(
     assert (code, json.loads(capsys.readouterr().out)['counts']['records']) == (0, 3)
 
 
+def test_a_character_that_standard_error_cannot_write_does_not_silence_the_step(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    talking = PROVIDER.replace(
+        'def make():', 'import sys\n\ndef make():\n    print(sys.stderr.encoding)\n    print("\\u00e9")'
+    )
+    file = site.deployment(provider=site.function('talking', talking))
+    written = BytesIO()
+    monkeypatch.setattr(sys, 'stderr', TextIOWrapper(written, encoding='ascii', errors='strict', write_through=True))
+
+    code = main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1'])
+
+    lines = written.getvalue().decode().splitlines()
+    assert lines[0] == 'ascii'
+    assert (code, json.loads(lines[-1])['code']) == (4, 'operator_function')
+
+
 def test_a_function_that_prints_does_not_fail_the_step_if_nobody_reads_it(
     site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     talking = PROVIDER.replace(
-        'def make():', 'import sys\n\ndef make():\n    print("a", flush=True)\n    print("b", file=sys.stderr)'
+        'def make():',
+        'import sys\n\ndef make():\n    print("a", flush=True)\n    print("b", file=sys.stderr)\n    sys.stderr.writelines(["c"])',
     )
     file = site.deployment(provider=site.function('talking', talking))
     monkeypatch.setattr(sys, 'stderr', Gone())

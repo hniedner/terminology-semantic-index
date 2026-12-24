@@ -32,8 +32,6 @@ if TYPE_CHECKING:
 
 __all__ = ['Entry', 'embedded_kinds', 'embedded_texts', 'prepare', 'store_row']
 
-# A key in a message: whole, or without its middle, because a wrong one can be a whole document.
-
 
 class Entry(NamedTuple):
     """A checked record. ``texts`` are the position of a kind in the profile and the text, in the order of the kinds."""
