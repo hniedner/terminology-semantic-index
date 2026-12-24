@@ -208,6 +208,7 @@ source_modules = [
     "terminology_semantic_index.exporting",
     "terminology_semantic_index.fusion",
     "terminology_semantic_index.ingest",
+    "terminology_semantic_index.opensearch_compact",
     "terminology_semantic_index.opensearch_requests",
     "terminology_semantic_index.opensearch_search",
     "terminology_semantic_index.opensearch_store",

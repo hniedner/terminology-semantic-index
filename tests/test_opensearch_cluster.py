@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from dataclasses import field
 import itertools
@@ -41,6 +42,8 @@ from store_contract import layout
 from store_contract import pack
 from store_contract import record
 from store_contract import table
+from terminology_semantic_index import opensearch_compact
+from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.opensearch_requests import RefusedRequestError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 
@@ -81,10 +84,12 @@ def documented_rights() -> dict[str, tuple[list[str], list[str]]]:
 def roles() -> None:
     rights = documented_rights()
     reader, more = rights['Reader'], rights['Builder, in addition']
+    builder = sorted({*reader[1], *more[1]})
     admin = cluster()
     for name, on_cluster, on_indexes in (
         ('tsi-reader', reader[0], reader[1]),
-        ('tsi-builder', reader[0] + more[0], reader[1] + more[1]),
+        ('tsi-builder', reader[0] + more[0], builder),
+        ('tsi-unmerging', reader[0] + more[0], [one for one in builder if 'forcemerge' not in one]),
     ):
         # Wider than the page says, which is `<prefix>-*`: each test has a prefix of its own.
         allowed = {'index_patterns': ['tsi-test-*'], 'allowed_actions': on_indexes}
@@ -172,6 +177,11 @@ class Copies:
         assert not health['timed_out'], health
         return self.made.ask('GET', f'/_cat/shards/{self.index}?format=json&h=prirep,id,state')
 
+    def segments(self) -> list[int]:
+        """The number of segments of each copy."""
+        found = self.made.ask('GET', f'/{self.index}/_stats/segments?level=shards')
+        return [copy['segments']['count'] for copy in found['indices'][self.index]['shards']['0']]
+
     def answers(self) -> dict[str, list[object]]:
         """What each copy gives for some searches, by the node that holds it: to the last bit, and in its own order."""
         found: dict[str, list[object]] = {}
@@ -223,9 +233,12 @@ def played(store: OpenSearchStore, words: list[str], vector: Sequence[float]) ->
     return (list(found.records), *(column.tobytes() for column in columns))
 
 
-def test_both_copies_of_a_build_give_the_same_records_scores_and_order(made: Cluster) -> None:
+def test_both_copies_of_a_build_give_the_same_records_scores_and_order(
+    made: Cluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A search must not depend on the copy that answers it, also after one was lost and made again.
 
+    It also must not change while the space of the build is given back, which merges the segments of both copies.
     More records than the window holds have the same words and the same vector, so ties are cut.
     """
     draw = random.Random(52)  # noqa: S311 - no secret
@@ -256,6 +269,49 @@ def test_both_copies_of_a_build_give_the_same_records_scores_and_order(made: Clu
 
     first, second = copies.answers().values()
     assert first == second
+    assert min(copies.segments()) > 1, 'there is nothing to merge'
+
+    monkeypatch.setattr(opensearch_compact, 'WORTH', 0)  # the build is small
+    builder = OpenSearchStore(made.send, copies.prefix)
+    with ThreadPoolExecutor(max_workers=1) as other:
+        compacting = other.submit(builder.compact, BUILD)
+        while True:
+            assert list(copies.answers().values()) == [first, first]
+            if compacting.done():
+                break
+        compacting.result()
+    assert copies.segments() == [1, 1]
+    assert list(copies.answers().values()) == [first, first]
 
     copies.make_the_second_again()
     assert list(copies.answers().values()) == [first, first]
+
+
+def test_a_builder_without_the_right_to_merge_is_told_of_the_refusal_without_waiting_for_a_merge(
+    made: Cluster, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(opensearch_compact, 'WORTH', 0)  # the build is small
+    prefix = made.prefix()
+    copies = Copies(made, prefix)
+    store = collection(OpenSearchStore(made.send, prefix))
+    store.create(BUILD, layout())
+    for row in SAMPLE:
+        store.write(BUILD, [row])
+        _ = made.ask('POST', f'/{copies.index}/_refresh')
+    store.finish(BUILD)
+    assert len(copies.settled()) == 2
+    assert min(copies.segments()) > 1, 'there is nothing to merge'
+    lacking = cluster('tsi-unmerging')
+    sent: list[str] = []
+
+    def watched(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_mapping' not in path:  # how the store asks, after a failure, whether the build is still there
+            sent.append(path)
+        return lacking.send(method, path, body)
+
+    with pytest.raises(IndexStorageError, match='403 security_exception') as failed:
+        OpenSearchStore(watched, prefix).compact(BUILD)
+
+    assert '_forcemerge' in sent[-1], 'it went on to watch a merge that was refused'
+    assert 'complete' in str(failed.value)
+    assert min(copies.segments()) > 1

@@ -157,6 +157,23 @@ class Hooked(MemoryStore):
         super().remove(build_id)
 
 
+class Compactable(Hooked):
+    """A hooked store that can give back space, and notes what it found each time it was asked to.
+
+    Each note holds the build, what the catalog called it, and the builds of which the store held rows. The action
+    ``compact`` runs after that.
+    """
+
+    def __init__(self, database: Database, **options: Any) -> None:
+        super().__init__(database, **options)
+        self.compacted: list[tuple[str, str | None, set[str]]] = []
+
+    def compact(self, build_id: str) -> None:
+        build = read(MemoryStore(self._db)).builds.get(build_id)
+        self.compacted.append((build_id, None if build is None else build.state, set(self._db.builds)))
+        self._run('compact')
+
+
 def fail(error: BaseException) -> Callable[[], None]:
     def action() -> None:
         raise error

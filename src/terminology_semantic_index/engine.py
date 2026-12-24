@@ -63,6 +63,7 @@ from .searching import find_record
 from .spool import spooled
 from .spool import stored_entries
 from .store import BuildGoneError
+from .store import Compacting
 from .store import Filter
 from .store import RecordId
 from .words import is_storable
@@ -333,7 +334,18 @@ class SemanticIndex:
         manifest = _new_manifest(releases, profile, kind)
         entries = _nonempty(prepare(record, manifest.profile) for record in records)
         _, after = self._build(manifest, entries, complete)
+        self._compact(manifest.build_id)
         return deepcopy(after.builds[manifest.build_id].manifest)
+
+    def _compact(self, build_id: str) -> None:
+        """Only after the build is complete, so that nothing that happens here can cost it."""
+        if isinstance(self.store, Compacting):
+            try:
+                self.store.compact(build_id)
+            except BuildGoneError:  # another process has activated a later build meanwhile
+                return
+            except IndexStorageError as error:
+                self._notify('index_build_not_compacted', {'build_id': build_id, 'reason': str(error)})
 
     def _build(
         self, manifest: Manifest, entries: Iterable[Entry], publish: Callable[[Catalog, Manifest], Catalog]
@@ -354,6 +366,7 @@ class SemanticIndex:
         with spooled(self._stored(old)) as entries:
             manifest = _new_manifest(old.manifest.releases, old.manifest.profile, old.manifest.kind)
             _, after = self._build(manifest, entries, complete)
+        self._compact(manifest.build_id)
         return deepcopy(after.builds[manifest.build_id].manifest)
 
     def _stored(self, build: Build) -> Generator[Entry]:
@@ -382,7 +395,9 @@ class SemanticIndex:
                 chain(kept, supplied.values()),
                 partial(_publish_sample, active=active, extended=old is not None),
             )
-        return self._announced(before, after).manifest
+        activated = self._announced(before, after).manifest
+        self._compact(manifest.build_id)
+        return activated
 
     def _kept(self, old: Build | None, supplied: Container[RecordId]) -> Generator[Entry]:
         """The records of the sample that nothing replaces."""
