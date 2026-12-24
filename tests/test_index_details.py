@@ -460,6 +460,17 @@ def test_a_complete_build_that_the_store_no_longer_has_is_damage(step: str) -> N
         _ = getattr(index, step)(build_id)
 
 
+def test_a_search_says_which_build_the_store_has_lost() -> None:
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    build_id = built(index).build_id
+    index.activate(build_id)
+    del database.builds[build_id]
+
+    with pytest.raises(IndexStorageError, match=f'The store has lost build {build_id}'):
+        _ = index.search_page('alpha')
+
+
 def test_a_sample_of_an_unknown_revision_is_not_embedded_for_an_update_with_a_known_one() -> None:
     database, model = Database('m'), Model()
     sample = opened(MemoryStore(database), Model(revision=None)).upsert_records(records(), [RELEASE], PROFILE)

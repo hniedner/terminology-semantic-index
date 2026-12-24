@@ -1102,6 +1102,26 @@ def test_a_collection_is_not_created_without_its_log(
     assert store.replace_catalog('{}', None) == store.catalog_version()
 
 
+def test_the_store_waits_a_minute_for_a_lock_and_names_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[int] = []
+    connect = sqlite3.connect
+
+    def asked(*args: Any, **options: Any) -> sqlite3.Connection:
+        connection = connect(*args, **options)
+        waits.extend(connection.execute('PRAGMA busy_timeout').fetchone())
+        return connection
+
+    monkeypatch.setattr(sqlite3, 'connect', asked)
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    _ = store.replace_catalog('{}', None)
+    _ = store.read_catalog()
+
+    assert set(waits) == {60_000}
+    assert store.location == str(tmp_path / 'index.sqlite3')
+
+
 def test_a_place_where_sqlite_keeps_no_log_is_told_as_that_and_not_as_a_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

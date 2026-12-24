@@ -116,6 +116,22 @@ def store_on(pretended: Pretended) -> PostgresStore:
     return PostgresStore(pretended.connect, 'terms')
 
 
+def test_a_driver_that_does_not_tell_its_autocommit_mode_is_accepted() -> None:
+    """The attribute is an optional part of the DB-API."""
+    pretended = server()
+
+    class Silent:
+        def __getattr__(self, name: str) -> Any:
+            if name == 'autocommit':
+                raise AttributeError(name)
+            return getattr(pretended, name)
+
+    store = PostgresStore(Silent, 'terms')
+    store.write(BUILD, SAMPLE)
+
+    assert pretended.statements('INSERT INTO')
+
+
 # A write that fails before the database knows of it.
 
 
