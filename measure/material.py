@@ -11,8 +11,9 @@ import numpy as np
 
 from terminology_semantic_index.embeddings import EmbeddingProvider
 
-WIDTH, PARTS = 768, 20
-# Another model is measured by setting both. Its vectors must have the same width.
+WIDTH, PARTS = int(os.environ.get('WIDTH') or 768), 20
+# Another model is measured by setting these, and LONGEST for the number of tokens that it takes.
+LONGEST = int(os.environ.get('LONGEST') or 512)
 MODEL = os.environ.get('MODEL') or 'cambridgeltl/SapBERT-from-PubMedBERT-fulltext'
 REVISION = os.environ.get('REVISION') or '090663c3ae57bf35ffe4d0d468a2a88d03051a4d'
 

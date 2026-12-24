@@ -1,7 +1,7 @@
 """Questions for `compare` out of caDSR, NCI-GLOSS and HPO. See issue 85 for the sources and the rules.
 
 python measure/questions.py FOLDER cadsr STATE OUT     value meanings and permissible values that carry one NCIt concept
-python measure/questions.py FOLDER gloss OUT           definitions and lay terms that only NCI-GLOSS gives
+python measure/questions.py FOLDER gloss OUT           definitions and lay terms that only NCI-GLOSS gives, two files
 
 FOLDER is what collect.py made, STATE holds value_meanings.jsonl, permissible_values.jsonl and concept_usage.jsonl of
 the caDSR export. **The files with questions out of caDSR must not be published** before NCI has said that they may be.
@@ -115,26 +115,36 @@ def chosen(pairs: list[tuple[str, str, str]], names: dict[str, set[str]], active
     return kept
 
 
-folder, kind = Path(sys.argv[1]), sys.argv[2]
-names: dict[str, set[str]] = defaultdict(set)
-active: set[str] = set()
-records = list(concepts(without='NCI-GLOSS' if kind == 'gloss' else ''))
-for one in records:
-    active.add(one.key)
-    for _, text in one.fields:
-        names[name_key(text)].add(one.key)
-if kind == 'gloss':
-    whole = list(concepts())
-    # Definitions and lay terms apart, because one concept often has both.
-    pairs = gloss(whole)
-    kept = [
-        pair
-        for wanted in ('definition', 'lay term')
-        for pair in chosen([pair for pair in pairs if pair[2] == wanted], names, active)
-    ]
-else:
-    kept = chosen(cadsr(Path(sys.argv[3])), names, active)[:MOST]
-out = Path(sys.argv[-1])
-queries = [{'query': text, 'category': category, 'expected': [code]} for text, code, category in kept]
-out.write_text(json.dumps({'format': 1, 'version': f'{kind}-ncit-26.11e', 'sources': ['ncit'], 'queries': queries}))
-say(step='questions', kind=kind, asked=len(queries), digest=hashlib.sha256(out.read_bytes()).hexdigest())
+def write(out: Path, version: str, source: str, kept: list[tuple[str, str, str]]) -> None:
+    queries = [{'query': text, 'category': category, 'expected': [code]} for text, code, category in kept]
+    out.write_text(json.dumps({'format': 1, 'version': version, 'sources': [source], 'queries': queries}))
+    say(step='questions', kind=version, asked=len(queries), digest=hashlib.sha256(out.read_bytes()).hexdigest())
+
+
+if __name__ == '__main__':
+    folder, kind = Path(sys.argv[1]), sys.argv[2]
+    names: dict[str, set[str]] = defaultdict(set)
+    active: set[str] = set()
+    records = list(concepts(without='NCI-GLOSS' if kind == 'gloss' else ''))
+    for one in records:
+        active.add(one.key)
+        for _, text in one.fields:
+            names[name_key(text)].add(one.key)
+    if kind == 'gloss':
+        whole = list(concepts())
+        # Definitions and lay terms apart, because one concept often has both.
+        pairs = gloss(whole)
+        kept = [
+            pair
+            for wanted in ('definition', 'lay term')
+            for pair in chosen([pair for pair in pairs if pair[2] == wanted], names, active)
+        ]
+    else:
+        kept = chosen(cadsr(Path(sys.argv[3])), names, active)[:MOST]
+    out = Path(sys.argv[-1])
+    if kind == 'gloss':  # two files, because they are two results
+        for name, category in (('definition', 'definition'), ('lay', 'lay term')):
+            write(out.with_name(f'{out.stem}-{name}.json'), f'gloss-{name}-ncit-26.11e', 'ncit',
+                  [one for one in kept if one[2] == category])
+    else:
+        write(out, f'{kind}-ncit-26.11e', 'ncit', kept)
