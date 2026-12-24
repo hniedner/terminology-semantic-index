@@ -59,7 +59,7 @@ Version numbers follow [semantic versioning](https://semver.org). From 1.0.0 on,
 | `evaluation_sets` | Evaluation sets and files of questions |
 | `comparison`, `exporting` | Only `difference` and `EmbeddedText` |
 | `sqlite_store`, `postgres_store`, `opensearch_store` | The stores |
-| `store` | `Store`, `Filter`, and the rows that a store takes and gives |
+| `store` | `Store`, its optional ability `Compacting`, `Filter`, and the rows that a store takes and gives |
 | `errors` | All errors |
 
 Everything else is internal and can change with each version, also without an underscore in its name.

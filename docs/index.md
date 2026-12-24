@@ -185,7 +185,7 @@ passes if vector and hybrid search both reach their floors and every expected re
   },
   "profile": "4bd3...",
   "ranking": {
-    "fusion": 1, "lexical_weight": 0.55, "store": "sqlite/1 search=exact", "vector_weight": 0.45, "words": "words-1"
+    "fusion": 1, "lexical_weight": 0.3, "store": "sqlite/1 search=exact", "vector_weight": 0.7, "words": "words-1"
   },
   "floors": {
     "vector": {"hit_at_5": 0.8, "mrr_at_10": 0.7},
@@ -233,7 +233,8 @@ and the records that answer them:
 
 **What is compared,** all on one build: words alone (`lexical`), the vector alone (`vector`), weights of the words from 0.1 to 0.9
 (`weighted-0.1` and so on), the ranking of the index (`index`), and [reciprocal rank
-fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciprocal-rank`). The last one exists only here.
+fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciprocal-rank`). The last one exists only here. With the default weights, `index` and
+`weighted-0.3` are the same ranking, so their numbers are equal and `chosen` names `index`.
 
 **Two halves.** One half of the questions chooses the ranking with the highest `mrr_at_10`, and gives numbers for every ranking. The other
 half is set aside, and nothing is ranked or embedded for it. With `final=True` it scores the ranking of the index, the chosen one and the
@@ -267,6 +268,40 @@ nothing until its end, so try it with a few questions first.
 
 The figures are not those of an evaluation, also with the same questions: questions that equal a name are left out, and each number is for one half of the rest.
 
+### Default weights
+
+`Ranking()` gives 0.3 to the words and 0.7 to the vector. Name both weights, `Ranking(lexical_weight=0.55, vector_weight=0.45)`, to
+use others: for example those with which your evaluation set was measured.
+
+The default was chosen in December 2026: 984 questions with two models proposed 0.3, and 4,285 others, set aside until then, were ranked once and
+confirmed it. The rule for the choice was changed once, after the first results on the 984, and was fixed before the others were ranked. The table shows
+`mrr_at_10` for those 4,285. The terms and definitions of NCI-GLOSS and the lay phrases were left out of the builds that they were asked on. The
+[whole measurement](https://github.com/hniedner/terminology-semantic-index/issues/85) has the intervals.
+
+| Questions about | Model | Words alone | 0.55 and 0.45 | **0.3 and 0.7** | Vector alone |
+| --- | --- | --- | --- | --- | --- |
+| NCIt, 1,013 values of forms in caDSR | SapBERT | 0.586 | 0.671 | **0.706** | 0.701 |
+| | all-MiniLM-L6-v2 | 0.586 | 0.642 | **0.654** | 0.617 |
+| NCIt, 345 lay terms of NCI-GLOSS | SapBERT | 0.493 | 0.628 | **0.686** | 0.739 |
+| | all-MiniLM-L6-v2 | 0.493 | 0.554 | **0.578** | 0.577 |
+| NCIt, 1,175 definitions of NCI-GLOSS | SapBERT | 0.168 | 0.242 | **0.310** | 0.352 |
+| | all-MiniLM-L6-v2 | 0.168 | 0.224 | **0.274** | 0.292 |
+| Human Phenotype Ontology, 1,752 lay phrases | SapBERT | 0.326 | 0.513 | **0.620** | 0.749 |
+| | all-MiniLM-L6-v2 | 0.326 | 0.412 | **0.460** | 0.483 |
+
+- **0.3 is better than 0.55 in every row.** The vector alone is better still in five of the eight, most of all where laypeople describe
+  something in other words. So if your model was trained on the names of your terminology and your users ask in other words, try the mode `vector` or a lower
+  weight of the words first.
+- **What was not measured:** every question is another wording of a name, or a definition. None is a query that somebody typed, with a code, an abbreviation or a part of
+  a word, where a search by words is strong. The 0.3 for the words is the precaution for those. There are only small signs of it: of the twelve questions of the
+  [NCIt example](https://github.com/hniedner/terminology-semantic-index/tree/main/examples/ncit#the-measured-sets), the words alone find all in the first five and the vector alone eleven, and
+  "kinase inhibition" fell from the first place to the second with the new weights.
+- **SapBERT was trained on synonyms of UMLS,** which contains the names of both terminologies, so it has an advantage here. The other model was not, and gives the same
+  order of 0.55 and 0.3.
+- **No person checked the pairs from caDSR.** Some name a wrong or a too general concept, which lowers every column alike.
+
+Your terminology, model and users can differ from all of this: measure with your own questions as described above.
+
 ## Search
 
 ```python
@@ -292,7 +327,7 @@ second = index.search_page(
   a readiness probe, and names the modes that can be served.
 - **Score:** a number from 0 to 1 that orders the hits of one query. It is not a probability, and not comparable between two queries: the
   scores by words and by meaning, `lexical` and `vector`, are scaled in each search, so that the best text that was found has 1 and the weakest one 0; if all are
-  equally good, all have 1. Hybrid search adds the two with their weights. An exact match has 1. So do not cut a list at a fixed score.
+  equally good, all have 1. Hybrid search adds the two with their [weights](#default-weights). An exact match has 1. So do not cut a list at a fixed score.
 - **Order:** exact matches come first, then the score, then key and source. The same query on the same build gives the same
   pages.
 - **As JSON:** a page, a hit, a record, a snapshot, a readiness and a manifest have `to_dict`, and `from_dict` on their class reads it back, so

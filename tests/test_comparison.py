@@ -27,6 +27,7 @@ from typing import override
 
 import pytest
 
+from index_subject import ORIGINAL
 from index_subject import PROFILE
 from index_subject import SOURCE
 from index_subject import VERSION
@@ -265,7 +266,7 @@ def choice(ranks: dict[str, list[int | None]], weight: float) -> str:
 
 
 CASES: dict[str, tuple[int | None, Ranking]] = {
-    'every-record': (None, Ranking()),
+    'every-record': (None, ORIGINAL),
     'window-and-other-weights': (15, Ranking(lexical_weight=0.25, vector_weight=0.75)),
 }
 
@@ -313,7 +314,7 @@ def resampled(groups: Sequence[Sequence[Fraction]]) -> tuple[float, float]:
 
 def test_the_part_set_aside_is_scored_with_the_difference_to_the_index_and_its_interval() -> None:
     records, queries = scattered()
-    index = memory(Model(8))
+    index = memory(Model(8), ranking=ORIGINAL)
     build_id = built(index, records).build_id
     asks = rankings_of(index, build_id)
     kept = measured(queries, records)
@@ -466,15 +467,15 @@ def made(
             table[query] = (number, 1.0)
             queries.append(asked(query, expected))
     store = Counted(Database('made'))
-    index = memory(Directed(table, len(blocks)), store, ranking=ranking or Ranking())
+    index = memory(Directed(table, len(blocks)), store, ranking=ranking or ORIGINAL)
     return index, built(index, records).build_id, questions_of(queries)
 
 
 HALF = Ranking(lexical_weight=0.5, vector_weight=0.5)
 # The rankings with the best MRR on the first part, and the one of them that is chosen.
 TIES: dict[str, tuple[Block, Ranking, set[str], str]] = {
-    'all': ((((101, 1.0),), ((2, 0.01),)), Ranking(), set(NAMES), 'index'),
-    'as-far-below-as-above': (GAIN, Ranking(), {'lexical', 'vector', *WEIGHTED}, 'weighted-0.5'),
+    'all': ((((101, 1.0),), ((2, 0.01),)), ORIGINAL, set(NAMES), 'index'),
+    'as-far-below-as-above': (GAIN, ORIGINAL, {'lexical', 'vector', *WEIGHTED}, 'weighted-0.5'),
     # Here the second field of the expected record has no word score beyond the least, so 0.5 is where it is lowest.
     'as-far-from-other-weights': (
         (((101, 0.0), (1, 1.0)), ((53, 0.52),)),
@@ -482,7 +483,7 @@ TIES: dict[str, tuple[Block, Ranking, set[str], str]] = {
         {'lexical', 'vector', *WEIGHTED} - {'weighted-0.5'},
         'weighted-0.4',
     ),
-    'no-weighted': ((GAIN[0], ((96, 0.95),)), Ranking(), {'lexical', 'vector'}, 'lexical'),
+    'no-weighted': ((GAIN[0], ((96, 0.95),)), ORIGINAL, {'lexical', 'vector'}, 'lexical'),
 }
 
 
@@ -1067,7 +1068,7 @@ def test_the_records_of_a_build_are_read_through_only_once() -> None:
 
 def test_the_same_ranks_have_one_interval_in_every_order_and_in_both_ways() -> None:
     records, queries = scattered()
-    index = memory(Model(8))
+    index = memory(Model(8), ranking=ORIGINAL)
     build_id = built(index, records).build_id
 
     report, turned = (index.compare(build_id, questions_of(asks), final=True) for asks in (queries, queries[::-1]))

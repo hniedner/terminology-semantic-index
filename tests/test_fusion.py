@@ -27,6 +27,8 @@ type Vectored = Literal['vector', 'hybrid']
 
 A, B, C, D, E = (RecordId(key, 's') for key in 'abcde')
 ALL = Span(0, 100)
+# The weights under which the scores below were recorded.
+ORIGINAL = Ranking(lexical_weight=0.55, vector_weight=0.45)
 EVEN = Ranking(lexical_weight=0.5, vector_weight=0.5)
 
 
@@ -90,15 +92,15 @@ def test_the_identity_is_canonical_json_of_the_store_the_weights_and_the_two_ver
 def test_equal_settings_give_the_same_identity_and_every_difference_another() -> None:
     base = Ranking().identity('store/1')
 
-    assert Ranking(lexical_weight=0.55, vector_weight=0.45).identity('store/1') == base
+    assert Ranking(lexical_weight=0.3, vector_weight=0.7).identity('store/1') == base
     assert Ranking(lexical_weight=1, vector_weight=0).identity('s') == Ranking(
         lexical_weight=1.0, vector_weight=0.0
     ).identity('s')
     others = [
         Ranking().identity('store/2'),
-        Ranking(lexical_weight=0.55 + 1e-12, vector_weight=0.45).identity('store/1'),
-        Ranking(lexical_weight=0.55, vector_weight=0.45 + 1e-12).identity('store/1'),
-        Ranking(lexical_weight=0.45, vector_weight=0.55).identity('store/1'),
+        Ranking(lexical_weight=0.3 + 1e-12, vector_weight=0.7).identity('store/1'),
+        Ranking(lexical_weight=0.3, vector_weight=0.7 + 1e-12).identity('store/1'),
+        Ranking(lexical_weight=0.7, vector_weight=0.3).identity('store/1'),
     ]
     assert len({base, *others}) == 5
 
@@ -308,7 +310,7 @@ TODAY: dict[str, list[tuple[str, str, str, str, int]]] = {
 
 @pytest.mark.parametrize('mode', ['vector', 'hybrid'])
 def test_vector_and_hybrid_scores_are_those_of_today_to_the_last_bit(mode: Vectored) -> None:
-    assert bits(rank_candidates(candidates(generated()), {}, Ranking(), mode, ALL)) == TODAY[mode]
+    assert bits(rank_candidates(candidates(generated()), {}, ORIGINAL, mode, ALL)) == TODAY[mode]
 
 
 def test_word_scores_are_those_of_today_to_the_last_bit() -> None:
@@ -327,7 +329,7 @@ def test_a_record_without_any_similarity_is_not_on_a_page_in_vector_mode() -> No
 def test_the_identity_of_the_default_ranking_does_not_change_unnoticed() -> None:
     """Every stored admission hangs on this text. Another one needs a new evaluation of every production build."""
     assert Ranking().identity('store') == (
-        '{"fusion":1,"lexical_weight":0.55,"store":"store","vector_weight":0.45,"words":"words-1"}'
+        '{"fusion":1,"lexical_weight":0.3,"store":"store","vector_weight":0.7,"words":"words-1"}'
     )
 
 
