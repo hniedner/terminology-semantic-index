@@ -170,7 +170,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | SQLite: a local disk, no network file system | Its write-ahead log needs shared memory | |
 | PostgreSQL: the primary server, no replica | A replica can lag behind | |
 | OpenSearch: tested with the security plugin and two nodes, not on Amazon OpenSearch Service. Ties between two copies follow the rule of the query; this was not tested with copies that number their documents differently | | A test there |
-| OpenSearch: only the first 1,000 records of a search by words and by vector compete, and only the first 1,000 results can be read. [Measured](#size-and-time): searches by meaning lose nothing by it, the others 2 to 4 of 100 records | Bounds the work of a request | A larger window, as another ranking |
+| OpenSearch: only the first 1,000 records of a search by words and by vector compete, and only the first 1,000 results can be read. [Measured](#size-and-time): searches by meaning lose nothing by it, the others 2 to 5 of 100 records | Bounds the work of a request | A larger window, as another ranking |
 | OpenSearch: one primary shard for each build | The weight of a word is counted for each shard | Counting over all shards inside the store |
 | OpenSearch: no instances with segment replication (OR1, OR2, OM2, OI2) | A copy can lag behind | Wait until every copy has caught up |
 | OpenSearch: no compatibility mode | The server then does not say that it is OpenSearch | |
@@ -179,23 +179,27 @@ Check this list before you choose the package or a store. "Later" says what lift
 
 ## Size and time
 
-Measured on 23 December 2026 with a whole release of the NCI Thesaurus (26.11e): 213,992 records and 931,725 texts, each with a vector of 768 numbers; 879,553 of the texts are different. The application and the server ran on one
-Linux machine with 4 processors and 16 GB of memory; PostgreSQL 19 with pgvector 1.0 and 4 GB of `shared_buffers`, OpenSearch 3.10.1 with a heap of 4 GB. Times are the median of 20 different
-phrases, in brackets the middle half of them. They grow with the number of texts, and searches that run at the same time share the processors.
+Measured once on 23 December 2026 with a whole release of the NCI Thesaurus (26.11e): 213,992 records and 931,725 texts, each with a vector of 768 numbers; 879,553 of the texts are different. The
+application and the server ran on one Linux machine with 4 processors (Intel Xeon 6975P-C) and 16 GB of memory: first SQLite, then PostgreSQL 19 with pgvector 1.0 and 4 GB of `shared_buffers`, then OpenSearch 3.10.1 with a
+heap of 4 GB. The server and the files of one store were removed before the next one began; the page cache was not emptied apart from that. Times are the median of 20 different
+phrases, in brackets the middle half of them. They grow with the number of texts, and searches that run at the same time share the processors. Another machine can need twice as long: the
+same build in SQLite took between 1.6 and 3.2 minutes on three of them.
 
 | | SQLite | PostgreSQL | OpenSearch |
 | --- | --- | --- | --- |
-| Build, without the time of the model | 5 minutes | 8 minutes | 7 minutes |
-| Size of one build | 3.9 GB | 4.5 GB | 7.0 GB |
-| Search by words | 0.4 s (0.02 to 0.5) | 1.7 s (0.2 to 2.2) | 0.2 s (0.2 to 0.3) |
-| Search by meaning | 1.7 s (1.7 to 1.8) | 1.5 s (1.5 to 1.5) | 1.6 s (1.6 to 1.6) |
-| Hybrid search | 2.0 s (1.9 to 2.2) | 2.6 s (1.6 to 3.0) | 1.7 s (1.7 to 1.8) |
-| Hybrid search with a filter that keeps 55 % of the records | 1.7 s (1.5 to 1.8) | 1.8 s (1.2 to 2.0) | 1.2 s (1.1 to 1.3) |
-| Hybrid search with a filter that keeps 11 % | 0.5 s (0.4 to 0.5) | 0.9 s (0.7 to 0.9) | 0.5 s (0.4 to 0.5) |
-| Memory of the application at most, before and after a hybrid search | 59 and 147 MB | 63 and 207 MB | 58 and 67 MB |
+| Build, without the time of the model | 3 minutes | 8 minutes | 10 minutes, 3 of them to free space |
+| Size of one build | 3.9 GB | 4.5 GB | 3.1 GB |
+| Space on the disk at most during the build | 4.3 GB | 6.0 GB | 13 GB, on another machine 14 GB |
+| Search by words | 0.4 s (0.03 to 0.5) | 2.1 s (0.2 to 2.6) | 0.1 s (0.1 to 0.1) |
+| Search by meaning | 2.3 s (2.3 to 2.3) | 1.4 s (1.4 to 1.5) | 1.3 s (1.3 to 1.3) |
+| Hybrid search | 2.6 s (2.3 to 2.6) | 2.9 s (1.5 to 3.3) | 1.4 s (1.4 to 1.4) |
+| Hybrid search with a filter that keeps 55 % of the records | 2.0 s (1.9 to 2.1) | 1.8 s (1.1 to 2.0) | 0.9 s (0.9 to 0.9) |
+| Hybrid search with a filter that keeps 11 % | 0.5 s (0.5 to 0.6) | 0.8 s (0.6 to 0.8) | 0.3 s (0.2 to 0.3) |
+| Export of all vectors | 16 s | 2 minutes | 3 minutes |
+| Memory of the application at most, before and after a hybrid search | 59 and 148 MB | 63 and 207 MB | 59 and 68 MB |
 
 - **The model comes on top.** On such machines, without a graphics processor, SapBERT needed about 11 minutes for a twentieth of these texts, so nearly 4 hours for all.
 - **All three find the same records by meaning:** of the first ten in 800 searches, OpenSearch had 1 of 8,000 records that SQLite does not have, and PostgreSQL in 160 searches none of 1,600. By words PostgreSQL
-  gives the same too. OpenSearch has 2.1 % other records by words and 3.8 % in hybrid search, because only its best 1,000 candidates compete and it weighs words a little differently.
+  gives the same too. OpenSearch has 2.1 % other records by words and 4.7 % in hybrid search with the default weights, because only its best 1,000 candidates compete and it weighs words a little differently.
 
 The repository is in a personal account today. If it moves, the name on PyPI stays, and nothing changes for you.
