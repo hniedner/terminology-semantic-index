@@ -327,8 +327,9 @@ class SemanticIndex:
         """Embed and store the records as a new complete build, which is not active yet.
 
         A build for production needs an evaluation before it can be activated; ``kind='sample'`` needs none.
-        A build that fails or is interrupted is discarded. After an interrupt in the very last moment the list can hold
-        it as complete; the next activation removes it, like every other build that is not activated.
+        A build that fails or is interrupted is discarded. After an interrupt at the very end, also in the minutes in
+        which a store makes the build smaller, the list can hold it as complete; the next activation removes it, like
+        every other build that is not activated.
         """
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, kind)

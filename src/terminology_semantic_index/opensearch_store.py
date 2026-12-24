@@ -23,7 +23,6 @@ from .opensearch_requests import RefusedRequestError
 from .opensearch_requests import Requests
 from .opensearch_requests import kind_of
 from .opensearch_requests import part
-from .opensearch_requests import require_shards
 from .opensearch_search import SCORED
 from .opensearch_search import all_of
 from .opensearch_search import any_of
@@ -414,7 +413,7 @@ class OpenSearchStore:
 
     def _refresh(self, name: str) -> None:
         """Make every row visible in every copy of the shard. One that is missing is later made from the others."""
-        require_shards(self._requests.ask('POST', f'/{name}/_refresh'))
+        self._requests.require_shards(self._requests.ask('POST', f'/{name}/_refresh'))
 
     def _totals(self, name: str) -> dict[str, int]:
         found = part(self._search(name, {'size': 0, 'aggs': _TOTALS}), 'aggregations')
@@ -484,7 +483,7 @@ class OpenSearchStore:
         found = self._requests.ask('POST', path, {'track_total_hits': False, '_source': False, **body})
         if part(found, 'timed_out'):
             raise IndexStorageError(f'{self.location} stopped a search before its end')
-        require_shards(found)
+        self._requests.require_shards(found)
         return found
 
     def _hits(self, name: str, body: Json, size: int) -> Iterator[Json]:

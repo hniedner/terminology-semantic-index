@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
     from collections.abc import Mapping
 
-__all__ = ['Json', 'NoAnswerError', 'RefusedRequestError', 'Requests', 'Send', 'kind_of', 'part', 'require_shards']
+__all__ = ['Json', 'NoAnswerError', 'RefusedRequestError', 'Requests', 'Send', 'kind_of', 'part']
 
 # Sends one request: the method, the path with its query, and the body or None. It returns the status and the body of
 # every answer, also of a refusal, and raises an `OSError` if there is none.
@@ -65,6 +65,11 @@ class Requests:
     def ask(self, method: str, path: str, body: object = None) -> Json:
         """The JSON of a successful answer. ``RefusedRequestError`` for every other one."""
         return self._answer(method, path, None if body is None else json.dumps(body).encode())
+
+    def require_shards(self, answer: Json) -> None:
+        """Refuse the answer of a part of the shards, which looks like a complete one."""
+        if part(answer, '_shards', 'failed') != 0 or part(answer, '_shards', 'successful') == 0:
+            raise IndexStorageError(f'{self._location}: a copy of the shard failed')
 
     def _answer(self, method: str, path: str, body: bytes | None) -> Json:
         try:
@@ -148,12 +153,6 @@ def part(answer: object, *way: str | int) -> object:
     if found is None:
         raise IndexStorageError(f'An answer of OpenSearch lacks {".".join(map(str, way))}')
     return found
-
-
-def require_shards(answer: Json) -> None:
-    """Refuse the answer of a part of the shards, which looks like a complete one."""
-    if part(answer, '_shards', 'failed') != 0 or part(answer, '_shards', 'successful') == 0:
-        raise IndexStorageError('A copy of a shard in OpenSearch failed')
 
 
 def kind_of(answer: Json | None) -> str:

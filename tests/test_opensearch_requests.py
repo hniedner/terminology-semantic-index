@@ -937,7 +937,8 @@ class Merging:
     ``before`` are the answers until a merge is asked for and ``after`` the ones from then on; the last of each repeats.
     A request whose name is ``refused`` is not allowed, from the merge on if ``late``. ``merge`` is what the merge
     request meets instead of the answer of a merge that is done: an answer, or an error of ``send``.
-    The build has ``vectors`` vectors of 256 numbers, by default just enough to be worth a merge.
+    A copy that is None in an answer of the statistics failed to give any, and the answer of ``half_done`` says that a
+    copy failed. The build has ``vectors`` vectors of 256 numbers, by default just enough to be worth a merge.
     """
 
     before: list[list[Any]]
@@ -950,6 +951,7 @@ class Merging:
     queries: dict[str, dict[str, list[str]]] = field(default_factory=dict[str, dict[str, list[str]]])
     merging: bool = False
     vectors: int = 32 * 1024
+    half_done: str | None = None
 
     def send(self, method: str, path: str, _body: bytes | None) -> Answer:
         parts = urlsplit(path)
@@ -967,7 +969,9 @@ class Merging:
             return failure(self.status, 'security_exception')
         if name == '_stats':
             return self._statistics()
-        return self._merge() if name == '_forcemerge' else answer(200, {'_shards': SHARDS})
+        lost = {'_shards': {'total': 2, 'successful': 1, 'failed': 1}}
+        done = answer(200, lost if name == self.half_done else {'_shards': SHARDS})
+        return self._merge() if name == '_forcemerge' else done
 
     def _merge(self) -> Answer:
         self.merging = True
@@ -978,7 +982,9 @@ class Merging:
     def _statistics(self) -> Answer:
         answers = self.after if self.merging else self.before
         copies = answers.pop(0) if len(answers) > 1 else answers[0]
-        shards = {'total': 2, 'successful': len(copies), 'failed': 0}
+        failed = copies.count(None)
+        copies = [one for one in copies if one is not None]
+        shards = {'total': 2, 'successful': len(copies), 'failed': failed}
         return answer(200, {'_shards': shards, 'indices': {INDEX: {'shards': {'0': copies}}}})
 
     def compact(self) -> None:
@@ -1057,6 +1063,38 @@ NOT_READY: dict[str, Any] = {
 }
 
 
+def test_a_copy_that_failed_to_give_its_statistics_is_waited_for_before_and_after_the_merge(
+    clock: list[float],
+) -> None:
+    one = copy(segments=1)
+    server = Merging(before=[[copy(), None], [copy(), copy()]], after=[[one, None], [one, one]])
+
+    server.compact()
+
+    assert server.asked[:4] == ['POST _flush', 'GET _stats', 'GET _stats', 'POST _forcemerge']
+    assert server.asked[4:] == ['POST _refresh', 'GET _stats'] * 2
+
+
+def test_statistics_without_any_copy_are_no_sign_that_the_build_is_ready_or_merged(clock: list[float]) -> None:
+    server = Merging(before=[[], [copy()]], after=[[], [copy(segments=1)]])
+
+    server.compact()
+
+    assert server.asked.count('GET _stats') == 4
+
+
+@pytest.mark.parametrize(('request_name', 'merged'), [('_flush', False), ('_refresh', True)])
+def test_a_flush_or_a_refresh_that_failed_on_a_copy_is_a_failure(
+    clock: list[float], request_name: str, merged: bool
+) -> None:
+    server = Merging(before=[[copy()]], half_done=request_name)
+
+    with pytest.raises(IndexStorageError, match='a copy of the shard failed'):
+        server.compact()
+
+    assert server.merging is merged
+
+
 def requires_the_requests(error: IndexStorageError) -> None:
     """The text says that the build is complete and how to do the whole work later."""
     text = str(error)
@@ -1104,11 +1142,15 @@ def test_a_refused_merge_fails_at_once_with_the_status_and_kind_of_the_server(cl
     assert f'{status} security_exception' in str(failed.value)
 
 
-def requires_the_refresh_alone(error: IndexStorageError) -> None:
-    """The text says that the build is complete and asks for no second merge."""
+def requires_a_look_and_perhaps_the_merge(error: IndexStorageError) -> None:
+    """The text claims neither that the merge ran nor that it did not, and what it asks for is right in both cases."""
     text = str(error)
-    assert 'complete' in text and '_refresh' in text, text
-    assert '_flush' not in text and '_forcemerge?' not in text, text
+    assert 'complete' in text and 'not known whether the merge ended' in text, text
+    assert '_flush' not in text, text
+    refresh, look, merge = (
+        text.index(one, text.index('send:')) for one in ('/_refresh', '/_stats/segments', '/_forcemerge?')
+    )
+    assert refresh < look < merge < text.rindex('/_refresh'), text
 
 
 @pytest.mark.parametrize('met', NO_ANSWER)
@@ -1121,11 +1163,11 @@ def test_a_merge_that_is_not_seen_to_end_is_given_up_after_10_minutes(clock: lis
     assert server.asked.count('POST _forcemerge') == 1
     assert set(clock) == {2} and 598 <= sum(clock) <= 600, sum(clock)
     assert server.asked.count('POST _refresh') >= 299
-    requires_the_refresh_alone(failed.value)
+    requires_a_look_and_perhaps_the_merge(failed.value)
 
 
 @pytest.mark.parametrize('refused', ['_refresh', '_stats'])
-def test_a_merge_after_which_the_server_refuses_to_show_the_result_asks_for_a_refresh_alone(
+def test_a_merge_after_which_the_server_refuses_to_show_the_result_asks_for_a_look_first(
     clock: list[float], refused: str
 ) -> None:
     server = Merging(before=[[copy()]], refused=refused, late=True)
@@ -1133,7 +1175,19 @@ def test_a_merge_after_which_the_server_refuses_to_show_the_result_asks_for_a_re
     with pytest.raises(IndexStorageError) as failed:
         server.compact()
 
-    requires_the_refresh_alone(failed.value)
+    requires_a_look_and_perhaps_the_merge(failed.value)
+
+
+def test_the_time_that_the_requests_take_counts_too(clock: list[float], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each look at the clock is 30 seconds after the one before, as if the server were slow."""
+    now = itertools.count(step=30)
+    monkeypatch.setattr(time, 'monotonic', lambda: float(next(now)))
+    server = Merging(before=[[copy(committed=-1)]])
+
+    with pytest.raises(IndexStorageError):
+        server.compact()
+
+    assert 2 <= server.asked.count('GET _stats') <= 7
 
 
 def test_a_merge_that_failed_on_a_shard_is_a_failure(clock: list[float]) -> None:

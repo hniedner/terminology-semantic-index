@@ -295,11 +295,11 @@ def test_a_builder_without_the_right_to_merge_is_told_of_the_refusal_without_wai
     copies = Copies(made, prefix)
     store = collection(OpenSearchStore(made.send, prefix))
     store.create(BUILD, layout())
+    assert len(copies.settled()) == 2  # or else the second copy gets everything as one segment
     for row in SAMPLE:
         store.write(BUILD, [row])
         _ = made.ask('POST', f'/{copies.index}/_refresh')
     store.finish(BUILD)
-    assert len(copies.settled()) == 2
     assert min(copies.segments()) > 1, 'there is nothing to merge'
     lacking = cluster('tsi-unmerging')
     sent: list[str] = []

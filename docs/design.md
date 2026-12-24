@@ -724,9 +724,11 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   has a build as complete, the engine calls `compact`, which frees it: a commit, a wait until no copy of the shard needs the documents again, a merge to
   one segment, and a refresh. For NCIt without replicas this takes 11.5 GB to 3.1 GB, and needs up to 13.3 GB meanwhile.
     - The server renews its retention leases every 30 seconds, so a build takes up to about a minute longer, and at the size of NCIt up to another
-      minute for the merge. The nodes that serve do this work.
+      minute for the merge. If the merge request gets no answer, the engine watches for up to 10 minutes. The nodes that serve do this work.
     - The order matters. A merge that comes before the leases have moved leaves one segment that still has everything, and no later merge writes that segment again.
-      A build that has one segment already is therefore left as it is.
+      A copy that has one segment already therefore stays as it is.
+    - A copy that is not there at that time, because its node restarts, is not waited for: the server does not tell it from one that never
+      was. If it comes back with files of its own, it keeps the space until the build is replaced.
     - A build with less than 32 MiB of vectors (their number × dimensions × 4 bytes) is left as it is too, so that a sample or a small update does not
       wait. This limit is a judgement, not a measurement: about 100 MB stay in use at most, if the texts are not much larger than the vectors.
     - If it fails, the build is not lost: it is complete, can serve, and only takes more space. The event `index_build_not_compacted` says what
