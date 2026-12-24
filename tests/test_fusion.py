@@ -60,10 +60,19 @@ def test_a_ranking_keeps_weights_whose_sum_is_one_as_they_are_given(lexical: flo
 
 @pytest.mark.parametrize(
     ('lexical', 'vector'),
-    [(1.1, -0.1), (-0.1, 1.1), (0.5, 0.4), (0.6, 0.6), (0.5, 0.501), (float('nan'), 1.0), (0.0, 0.0)],
+    [
+        (1.1, -0.1),
+        (-0.1, 1.1),
+        (1 + 1e-10, 0.0),
+        (0.5, 0.4),
+        (0.6, 0.6),
+        (0.5, 0.501),
+        (float('nan'), 1.0),
+        (0.0, 0.0),
+    ],
 )
 def test_a_ranking_refuses_weights_outside_0_to_1_or_with_another_sum(lexical: float, vector: float) -> None:
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match='weights of a ranking'):
         _ = Ranking(lexical_weight=lexical, vector_weight=vector)
 
 
@@ -359,6 +368,24 @@ def test_a_weight_of_minus_zero_is_the_same_setting_as_zero() -> None:
     assert Ranking(lexical_weight=-0.0, vector_weight=1).identity('s') == (
         Ranking(lexical_weight=0.0, vector_weight=1.0).identity('s')
     )
+    assert Ranking(lexical_weight=1, vector_weight=-0.0).identity('s') == (
+        Ranking(lexical_weight=1.0, vector_weight=0.0).identity('s')
+    )
+
+
+@pytest.mark.parametrize('limit', [1, 2, 3, 10])
+def test_by_places_a_record_that_is_in_neither_list_is_left_out(limit: int) -> None:
+    both, similar, worded, neither = (RecordId(key, 's') for key in 'abcd')
+    fields = candidates(
+        {
+            both: [(0, 2.0, 0.5)],
+            similar: [(0, None, 0.9)],
+            worded: [(0, 1.0, None)],
+            neither: [(0, None, None)],
+        }
+    )
+
+    assert rank_by_places(fields, 60, limit) == [both, similar, worded][:limit]
 
 
 @pytest.mark.parametrize('swapped', [False, True])

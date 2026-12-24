@@ -239,9 +239,9 @@ def test_without_a_model_checking_and_word_search_work_and_vectors_are_refused()
     assert keys(index.search_page('gamma', mode='lexical')) == ['C4']
     assert keys(index.search_build(build, 'gamma', mode='lexical')) == ['C4']
     for mode in ('vector', 'hybrid'):
-        with pytest.raises(IndexCapabilityError):
+        with pytest.raises(IndexCapabilityError, match='embedding provider'):
             _ = index.search_page('gamma', mode=mode)
-        with pytest.raises(IndexCapabilityError):
+        with pytest.raises(IndexCapabilityError, match='embedding provider'):
             _ = index.search_build(build, 'gamma', mode=mode)
 
 
@@ -256,18 +256,19 @@ def test_checking_the_active_build_names_every_mode_and_embeds_nothing() -> None
     assert model.calls == 0
 
 
-REFUSED: dict[str, dict[str, Any]] = {
-    'undeclared any_of': {'condition': Filter(any_of={'colour': ('red',)})},
-    'undeclared none_of': {'condition': Filter(none_of={'colour': ('red',)})},
-    'text for a tuple': {'condition': Filter(any_of={'status': cast('Any', 'Active')})},
-    'NUL in a value': {'condition': Filter(none_of={'status': ('a\0b',)})},
-    'surrogate in a value': {'condition': Filter(any_of={'status': ('\ud800',)})},
-    'NUL in the query': {'query': 'al\0pha'},
-    'surrogate in the query': {'query': 'alpha \udc00'},
-    'query too long': {'query': 'a' * 10_001},
-    'limit 0': {'limit': 0},
-    'negative offset': {'offset': -1},
-    'unknown mode': {'mode': 'bm25'},
+# What is asked, and what the refusal has to tell about it.
+REFUSED: dict[str, tuple[dict[str, Any], str]] = {
+    'undeclared any_of': ({'condition': Filter(any_of={'colour': ('red',)})}, "'colour'"),
+    'undeclared none_of': ({'condition': Filter(none_of={'colour': ('red',)})}, "'colour'"),
+    'text for a tuple': ({'condition': Filter(any_of={'status': cast('Any', 'Active')})}, "'status'"),
+    'NUL in a value': ({'condition': Filter(none_of={'status': ('a\0b',)})}, 'NUL'),
+    'surrogate in a value': ({'condition': Filter(any_of={'status': ('\ud800',)})}, 'surrogate'),
+    'NUL in the query': ({'query': 'al\0pha'}, 'NUL'),
+    'surrogate in the query': ({'query': 'alpha \udc00'}, 'surrogate'),
+    'query too long': ({'query': 'a' * 10_001}, '10000 characters'),
+    'limit 0': ({'limit': 0}, 'limit'),
+    'negative offset': ({'offset': -1}, 'offset'),
+    'unknown mode': ({'mode': 'bm25'}, 'search mode'),
 }
 
 
@@ -275,13 +276,14 @@ REFUSED: dict[str, dict[str, Any]] = {
 def test_a_search_that_cannot_be_answered_as_asked_is_refused(case: str) -> None:
     index = opened(MemoryStore(Database('first')))
     build = served(index).build_id
-    asked: dict[str, Any] = {'query': 'alpha'} | REFUSED[case]
+    refused, told = REFUSED[case]
+    asked: dict[str, Any] = {'query': 'alpha'} | refused
     query = asked.pop('query')
 
-    with pytest.raises(IndexQueryError):
+    with pytest.raises(IndexQueryError, match=told):
         _ = index.search_page(query, **asked)
     if 'offset' not in asked:
-        with pytest.raises(IndexQueryError):
+        with pytest.raises(IndexQueryError, match=told):
             _ = index.search_build(build, query, **asked)
 
 
@@ -462,7 +464,7 @@ def test_a_hit_whose_record_is_gone_is_damage_also_after_the_count() -> None:
     # The store still finds the record, as an index that lags behind its documents, but has no payload for it.
     store.lost = RecordId('C1', SOURCE)
 
-    with pytest.raises(IndexStorageError):
+    with pytest.raises(IndexStorageError, match=r'^Build \w+ has lost a record \(memory://first\)$'):
         _ = index.search_page('alpha')
 
 

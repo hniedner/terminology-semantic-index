@@ -388,6 +388,9 @@ def test_a_set_for_another_model_profile_or_ranking_names_every_difference(other
         _ = index.evaluate(build_id, judged(content))
 
     assert (refusal.value.code, refusal.value.details['differences']) == ('calibration_mismatch', differences)
+    told = str(refusal.value)
+    assert told.startswith(f'Evaluation set {judged(content).version} was not measured for build {build_id}; ')
+    assert all(name in told for name in differences)
     assert model.calls == calls and reports(index, build_id) == {}
 
 
