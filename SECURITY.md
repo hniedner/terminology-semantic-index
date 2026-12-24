@@ -24,8 +24,9 @@ the agreed disclosure date.
 
 ## Cryptography
 
-The package uses no cryptography for security. SHA-256 only spreads words over the dimensions of
-the hashing provider, which is for tests and development. Build ids are random UUIDs (`uuid4`) and
+The package uses no cryptography for security. SHA-256 gives the digests that identify profiles, files
+and records, and spreads words over the dimensions of the hashing provider, which is for tests and
+development. None of them protects against an attacker. Build ids are random UUIDs (`uuid4`) and
 are not secrets. Not tested: a host in FIPS mode.
 
 ## Release files

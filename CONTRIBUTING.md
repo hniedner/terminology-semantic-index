@@ -40,15 +40,14 @@ podman stop tsi-test-os
 - **Release tags:** The creation ruleset allows only repository admins to bypass the `v*` tag
   creation restriction. The separate immutability ruleset has no bypass for updates, force
   pushes, or deletion of `v*` tags. The Actions workflow receives no permission to create tags.
-- **Release steps:** Set git-cliff's next version and add a dated [CHANGELOG](CHANGELOG.md)
+- **Release steps:** Set git-cliff's next version, also in the links of the [README](README.md), and add a dated [CHANGELOG](CHANGELOG.md)
   entry in the release PR. After green CI on `main`, the read-only [Tag](.github/workflows/tag.yml)
   job checks the candidate and reports the exact SHA and `v<version>` tag, or says no release
   is due. The owner creates and pushes the tag on that SHA, not whichever commit is latest.
   The [release workflow](.github/workflows/release.yml) verifies tag and version agreement and
   `main` ancestry again before publication.
 - **Rehearsal:** A manual `release.yml` run on `main` checks the planned release without
-  publishing. The unpublished setup version `0.1.0` is not a release candidate and cannot pass
-  rehearsal without the release version and a dated changelog entry.
+  publishing.
 - **PyPI:** Require a reviewer for the `pypi` environment and allow deployment from `v*` tags
   only. In the [trusted publisher form](https://docs.pypi.org/trusted-publishers/adding-a-publisher/),
   enter project `terminology-semantic-index`, owner `hniedner`, repository

@@ -13,16 +13,13 @@ records by words, by meaning, or by both, and every answer names the release tha
 
 Search by words needs no other package. Search by meaning needs NumPy, which the extra `index` installs.
 
-> **Not finished:** this is the state on the way to version 1.0.0. The [design](design.md) says what 1.0.0 will be.
-
 ## Installation
 
 ```bash
 pip install 'terminology-semantic-index[index]'
 ```
 
-Leave out `[index]` if you only search by words. Python 3.12 or later is needed. Until 1.0.0 is on PyPI, install from the repository:
-`pip install 'terminology-semantic-index[index] @ git+https://github.com/hniedner/terminology-semantic-index'`. A driver for PostgreSQL, an HTTP
+Leave out `[index]` if you only search by words. Python 3.12 or later is needed. A driver for PostgreSQL, an HTTP
 client and the library that runs your model are yours to choose and to install.
 
 ## Example
