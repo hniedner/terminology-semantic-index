@@ -215,6 +215,9 @@ def say(**facts): print(json.dumps(facts), flush=True)
 
 def build():
     import postgres_client
+    if not SMALL:
+        from material import check
+        check(Path(folder), vectors)
     store = index('psycopg', 2)
     start = time.perf_counter()
     if SMALL:
@@ -230,9 +233,8 @@ def build():
     else:
         import build as example
         from collect_release import RELEASE
-        from material import check, page
+        from material import page
         from terminology_semantic_index.sources import load_source, profile_of
-        check(Path(folder), vectors)
         source = load_source(example.SOURCE)
         with source.read_pages(RELEASE, lambda address: page(Path(folder), address, '')) as records:
             made = store.build(records, [RELEASE], profile_of([source]), kind='sample')
