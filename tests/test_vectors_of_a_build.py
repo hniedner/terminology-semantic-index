@@ -507,7 +507,7 @@ def test_files_that_somebody_puts_into_the_folder_during_an_export_stay(
     with pytest.raises(OSError) as refused:
         _ = SemanticIndex(MemoryStore(database)).export_vectors(build_id, out)
 
-    assert refused.value.errno == errno.ENOTEMPTY
+    assert refused.value.errno in {errno.ENOTEMPTY, errno.EEXIST}  # by the file system
     assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob('*')) == ['out', 'out/theirs']
 
 

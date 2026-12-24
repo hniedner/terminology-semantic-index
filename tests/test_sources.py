@@ -381,20 +381,23 @@ def test_the_profile_of_several_sources_has_the_shared_kinds_and_the_policy_of_e
     assert first.policy != second.policy
 
 
+DIFFER = "'vocab' and 'second'"
+
+
 @pytest.mark.parametrize(
-    'other',
+    ('other', 'told'),
     [
-        CONFIG,
-        changed('kind = "alias"', 'kind = "synonym"', SECOND),
-        changed('exact = true', 'exact = false', SECOND),
-        changed(ALIAS + NOTE, NOTE + ALIAS, SECOND),
-        changed(TAG, '', SECOND),
-        changed('state = "meta.state"', 'status = "meta.state"', SECOND),
+        (CONFIG, 'same source'),
+        (changed('kind = "alias"', 'kind = "synonym"', SECOND), DIFFER),
+        (changed('exact = true', 'exact = false', SECOND), DIFFER),
+        (changed(ALIAS + NOTE, NOTE + ALIAS, SECOND), DIFFER),
+        (changed(TAG, '', SECOND), DIFFER),
+        (changed('state = "meta.state"', 'status = "meta.state"', SECOND), DIFFER),
     ],
     ids=['same-source-twice', 'kind', 'flag', 'order', 'one-kind-less', 'attribute-name'],
 )
-def test_sources_that_do_not_fit_one_collection_are_refused(other: str) -> None:
-    with pytest.raises(ConfigurationError, match=r"same source|'vocab' and "):
+def test_sources_that_do_not_fit_one_collection_are_refused(other: str, told: str) -> None:
+    with pytest.raises(ConfigurationError, match=told):
         _ = profile_of([source_of(), source_of(other)])
 
 
