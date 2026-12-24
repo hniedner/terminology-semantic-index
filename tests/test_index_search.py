@@ -6,11 +6,13 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
 import json
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
 
+import numpy as np
 import pytest
 
 from index_subject import KINDS
@@ -270,6 +272,13 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
     'query too long': ({'query': 'a' * 10_001}, '10000 characters'),
     'limit 0': ({'limit': 0}, 'limit'),
     'negative offset': ({'offset': -1}, 'offset'),
+    'limit true': ({'limit': True}, 'limit'),
+    'limit none': ({'limit': None}, 'limit'),
+    'limit with a fraction': ({'limit': 2.0}, 'limit'),
+    'limit as text': ({'limit': '5'}, 'limit'),
+    'limit infinite': ({'limit': math.inf}, 'limit'),
+    'offset true': ({'offset': True}, 'offset'),
+    'offset none': ({'offset': None}, 'offset'),
     'unknown mode': ({'mode': 'bm25'}, 'search mode'),
 }
 
@@ -299,6 +308,13 @@ def test_a_filter_narrows_the_page_and_the_total_in_every_mode() -> None:
         page = index.search_page('alpha', mode=mode, condition=active)
         assert (page.total, keys(page)) == (3, ['C1', 'C2', 'C3'])
         assert keys(index.search_build(build, 'alpha', mode=mode, condition=retired)) == ['C4']
+
+
+def test_a_limit_can_be_a_whole_number_of_numpy() -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    assert len(index.search_page('alpha', limit=cast('Any', np.int64(1)), offset=cast('Any', np.int32(1))).hits) == 1
 
 
 def test_a_query_of_the_longest_length_is_answered() -> None:

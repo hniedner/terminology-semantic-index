@@ -16,7 +16,7 @@ This can be anybody on the internet, through your service. Nothing here is trust
 | A pin gives another build or release than it names | `test_catalog_properties.py`: `test_a_pin_is_served_by_a_build_that_holds_it_or_is_refused` |
 | A page has a part of a build that is removed at that moment | `test_index_details.py`: `test_a_build_that_is_superseded_and_removed_while_it_is_read_raises`; check `a_read_that_a_removal_interrupts_is_complete_or_raises` |
 | A character of a query or a filter value has a meaning for the database | checks `a_filter_value_is_compared_as_text`, `a_filter_value_is_compared_character_by_character`; `test_postgres_store.py`: `test_a_word_with_a_quote_or_a_backslash_is_stored_and_found_as_it_is`, `test_a_percent_sign_in_a_statement_only_marks_a_parameter`; `test_opensearch_requests.py`: `test_words_and_values_that_look_like_query_syntax_stay_values` |
-| A condition that the build cannot answer is ignored, such as an attribute that it does not have | `test_index_search.py`: `test_a_search_that_cannot_be_answered_as_asked_is_refused` |
+| A condition that the build cannot answer is ignored, such as an attribute that it does not have, or a limit that is no whole number is taken for one | `test_index_search.py`: `test_a_search_that_cannot_be_answered_as_asked_is_refused` |
 | A long query makes more work than the longest one that is allowed: 10,000 characters, of which 64 words are searched | `test_index_search.py`: `test_a_query_of_the_longest_length_is_answered`, `test_only_the_first_64_words_of_a_query_are_searched` |
 
 **Not limited here:** how many records a page has, how far one can page, how many values a filter has and how long they are, and how many searches run at once. A search compares every vector that passes the filter, so each one is work for the server. Your service sets these limits, and a
@@ -26,7 +26,7 @@ This can be anybody on the internet, through your service. Nothing here is trust
 in a collection of their own.
 
 **A pin reaches older builds.** Whoever may choose the pin can read every build that is still kept and was active once, also one that a rollback withdrew. So what a newer release took out can be found until that build is removed. If that must not be, your service does not pass a pin
-on, or you discard the build.
+on. `discard_build` removes a withdrawn build, but not the one that is kept for a rollback: that one goes only when another build is activated after it.
 
 ## Who supplies records and source files
 

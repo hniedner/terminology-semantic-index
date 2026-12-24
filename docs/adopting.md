@@ -180,7 +180,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | Limit of 1.0.0 | Reason | Later |
 | --- | --- | --- |
 | It is a library with a command. It has no HTTP service, no sign-in and no access control of its own | Who may ask belongs to your application, who may write to the rights in the database | |
-| The interface is synchronous. An asynchronous application calls it in a thread, such as with `asyncio.to_thread` | One interface for every store | A second interface |
+| The interface is synchronous. An asynchronous application calls it in a thread, such as with `asyncio.to_thread`. With SQLite let one search at a time run in a process, for example behind a lock: several at once give the same answers, but take much longer than one after the other | One interface for every store | A second interface |
 | A search that runs cannot be cancelled by a call. In SQLite nothing stops it. For PostgreSQL and OpenSearch your functions `connect` and `send` can set a time limit | | |
 | A build is made whole, from complete releases. No record of it can be added, changed or removed. Only a sample can grow, and it is written anew for that | One read must never see half of a change | |
 | One collection has one set of sources. Other sources need another collection | A build is one release of each source | |
