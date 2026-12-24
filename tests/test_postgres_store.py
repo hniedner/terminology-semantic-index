@@ -1299,10 +1299,29 @@ def test_rows_as_mappings_are_refused_as_what_they_are(made: Server, operation: 
     names_its_place_once(made, failed.value, handle)
 
 
+class OwnRow:
+    """A row class of a driver: read by position, and not registered as a ``Sequence``."""
+
+    def __init__(self, values: Any) -> None:
+        self._values = tuple(values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __getitem__(self, at: int) -> Any:
+        return self._values[at]
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._values)
+
+
+@pytest.mark.parametrize('shape', [tuple, OwnRow], ids=['tuple', 'own-class'])
 @pytest.mark.parametrize('name', ['read_catalog', *BUILD_READS])
-def test_rows_as_tuples_are_read_as_rows_as_lists_are(made: Server, name: str) -> None:
+def test_rows_that_are_no_mappings_are_read_as_rows_as_lists_are(
+    made: Server, name: str, shape: Callable[[Any], Any]
+) -> None:
     plain = new_collection(made)
-    handle = with_rows(made, lambda _, row: tuple(row))
+    handle = with_rows(made, lambda _, row: shape(row))
     read = OPERATIONS[name]
 
     found, expected = read(handle), read(plain)

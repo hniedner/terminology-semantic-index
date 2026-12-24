@@ -20,6 +20,7 @@ import re
 import time
 import traceback
 from typing import Any
+from typing import cast
 from urllib.parse import parse_qs
 from urllib.parse import unquote
 from urllib.parse import urlsplit
@@ -404,6 +405,65 @@ def test_a_server_with_a_passing_fault_is_not_called_unfit(status: int) -> None:
 
     with pytest.raises(IndexStorageError, match=f'{status} some_exception'):
         begin(OpenSearchStore(send, 'terms'))
+
+
+# What an operator switches off after a build.
+
+SWITCHED_OFF: dict[str, Answer] = {
+    'inline-scripts': forbidden_script(),
+    # As 2.19.0 and 3.10.1 answer with ``search.allow_expensive_queries: false``.
+    'expensive-queries': failure(400, 'exception'),
+}
+
+
+def scripts_answered_by(result: Answer) -> tuple[OpenSearchStore, list[bool]]:
+    """A build that was made where scripts work, and a switch after which a search with one gets ``result``."""
+    pretended, switched = Pretended(), [False]
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if switched[0] and b'"script"' in (body or b''):
+            return result
+        return pretended.send(method, path, body)
+
+    return OpenSearchStore(send, 'terms'), switched
+
+
+def vector_search(store: OpenSearchStore) -> object:
+    return store.candidates(BUILD, [], pack([1.0, 0.0, 0.0]), Filter())
+
+
+ASKING_ABOUT_VECTORS: dict[str, Operation] = {
+    'require_vectors': lambda store: cast('Any', store).require_vectors(BUILD),
+    'candidates': vector_search,
+}
+
+
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+@pytest.mark.parametrize('setting', SWITCHED_OFF)
+def test_a_search_by_vector_that_the_server_no_longer_allows_is_a_missing_capability(setting: str, asking: str) -> None:
+    store, switched = scripts_answered_by(SWITCHED_OFF[setting])
+    assert hasattr(store, 'require_vectors'), 'the store cannot be asked whether it can compare vectors'
+    _ = ASKING_ABOUT_VECTORS[asking](store)
+    switched[0] = True
+
+    with pytest.raises(IndexCapabilityError) as refused:
+        _ = ASKING_ABOUT_VECTORS[asking](store)
+
+    assert refused.value.code == 'missing_capability'
+
+
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+@pytest.mark.parametrize('status', [429, 500, 503])
+def test_a_passing_fault_of_a_search_by_vector_stays_a_storage_error(status: int, asking: str) -> None:
+    store, switched = scripts_answered_by(failure(status, 'some_exception'))
+    assert hasattr(store, 'require_vectors'), 'the store cannot be asked whether it can compare vectors'
+    switched[0] = True
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = ASKING_ABOUT_VECTORS[asking](store)
+
+    assert failed.value.code == 'storage'
 
 
 # A request without an answer, and errors of the caller's function.

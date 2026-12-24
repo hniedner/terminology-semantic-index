@@ -167,7 +167,7 @@ class Elsewhere:
     def settings(self, cause: str = '') -> dict[str, str]:
         """Of a connection that has everything, or lacks the type by ``cause``: ``search-path`` or ``usage``."""
         if cause == 'usage':
-            _ = self._execute(f'REVOKE USAGE ON SCHEMA vec FROM {self.role}')
+            _ = self.execute(f'REVOKE USAGE ON SCHEMA vec FROM {self.role}')
         path = {} if cause == 'search-path' else {'search_path': 'vec'}
         return {'role': self.role} | path
 
@@ -178,7 +178,7 @@ class Elsewhere:
     def index(self, cause: str = '') -> SemanticIndex:
         return opened(self.store(cause))
 
-    def _execute(self, statement: str) -> None:
+    def execute(self, statement: str) -> None:
         with closing(connect(self.server.address, self.database)) as connection:
             connection.autocommit = True
             connection.cursor().execute(statement)
@@ -190,7 +190,7 @@ class Elsewhere:
             f'CREATE SCHEMA terms AUTHORIZATION {self.role}',
             f'GRANT USAGE ON SCHEMA vec TO {self.role}',
         ):
-            self._execute(statement)
+            self.execute(statement)
 
 
 @pytest.fixture
@@ -301,22 +301,69 @@ def test_what_needs_vectors_says_that_the_connection_lacks_the_capability(
     assert not (tmp_path / 'vectors').exists()
 
 
+LIMITS = {'statement_timeout': 'storage', 'lock_timeout': 'store_locked'}
+
+
+@pytest.mark.parametrize('limit', LIMITS)
+@pytest.mark.parametrize('cause', CAUSES)
+def test_a_time_limit_and_a_lock_keep_their_codes_on_a_connection_without_the_type(
+    elsewhere: Elsewhere, cause: str, limit: str
+) -> None:
+    build_id = served(elsewhere.index()).build_id
+    settings = elsewhere.settings(cause) | {limit: '200'}
+
+    def handle() -> SemanticIndex:
+        return opened(PostgresStore(lambda: connect(elsewhere.server.address, elsewhere.database, **settings), 'terms'))
+
+    def held(table: str, lock: str, operation: Callable[[], object]) -> str:
+        """The code of the error while another program holds the table."""
+        with closing(connect(elsewhere.server.address, elsewhere.database)) as other:
+            other.cursor().execute(f'LOCK TABLE terms.{table} IN {lock} MODE')
+            return outcome(operation)[0]
+
+    codes = {
+        mode: held(
+            f'records_{build_id}', 'ACCESS EXCLUSIVE', lambda mode=mode: handle().search_page('alpha', mode=mode)
+        )
+        for mode in MODES
+    }
+    codes['build'] = held('builds', 'EXCLUSIVE', lambda: built(handle()))
+
+    assert codes == dict.fromkeys(codes, LIMITS[limit])
+
+
+def test_a_missing_right_on_a_table_stays_a_storage_error(elsewhere: Elsewhere) -> None:
+    """Without the type, a search by words; with it, a search by vector, whose own statement is refused."""
+    build_id = served(elsewhere.index()).build_id
+    without_type, able = elsewhere.index('search-path'), elsewhere.index()
+    for index in (without_type, able):
+        _ = index.search_page('alpha', mode='lexical')  # which counts the rows of the build, once for each handle
+    elsewhere.execute(f'REVOKE SELECT ON terms.vectors_{build_id} FROM {elsewhere.role}')  # noqa: S608
+
+    vector = outcome(lambda: able.search_page('alpha', mode='vector'))
+    elsewhere.execute(f'REVOKE SELECT ON terms.fields_{build_id} FROM {elsewhere.role}')  # noqa: S608
+    words = outcome(lambda: without_type.search_page('alpha', mode='lexical'))
+
+    assert (words[0], vector[0]) == ('storage', 'storage'), (words, vector)
+
+
 @pytest.mark.parametrize('cause', CAUSES)
 def test_a_postgresql_store_says_whether_it_can_compare_vectors(elsewhere: Elsewhere, cause: str) -> None:
     ability = getattr(store_interface, 'VectorSearch', None)
     assert ability is not None, 'the store interface has no ability VectorSearch'
+    build_id = served(elsewhere.index()).build_id
     able: Any = elsewhere.store()
     assert isinstance(able, ability)
-    able.require_vectors()
+    able.require_vectors(build_id)
 
     with pytest.raises(IndexCapabilityError):
-        cast('Any', elsewhere.store(cause)).require_vectors()
+        cast('Any', elsewhere.store(cause)).require_vectors(build_id)
 
     def refuse() -> Any:
         raise pg8000.dbapi.InterfaceError('the server went away')
 
     with pytest.raises(IndexStorageError):
-        cast('Any', PostgresStore(refuse, 'terms')).require_vectors()
+        cast('Any', PostgresStore(refuse, 'terms')).require_vectors(build_id)
 
 
 def test_another_failure_of_the_database_in_a_search_by_vector_stays_a_storage_error(

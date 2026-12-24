@@ -590,8 +590,10 @@ class OwnStore(MemoryStore):
     """A store of somebody else that says whether it can compare vectors: it raises ``refusal``, if it has one."""
 
     refusal: Exception | None = None
+    asked: str | None = None
 
-    def require_vectors(self) -> None:
+    def require_vectors(self, build_id: str) -> None:
+        self.asked = build_id
         if self.refusal is not None:
             raise self.refusal
 
@@ -609,12 +611,15 @@ def test_a_probe_names_the_modes_by_vector_only_if_the_store_can_compare_vectors
     store: type[MemoryStore], refusal: Exception | None, modes: tuple[str, ...]
 ) -> None:
     database = Database('m')
-    _ = served(opened(MemoryStore(database)))
+    active = served(opened(MemoryStore(database))).build_id
+    _ = built(opened(MemoryStore(database)))  # complete, and not the one that serves
     handle = store(database)
     if isinstance(handle, OwnStore):
         handle.refusal = refusal
 
     assert opened(handle).verify_active().modes == modes
+    if isinstance(handle, OwnStore):
+        assert handle.asked == active
 
 
 def test_a_store_that_fails_while_it_is_asked_about_vectors_fails_the_probe() -> None:

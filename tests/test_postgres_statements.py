@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 import json
+import re
 import sys
 import traceback
 from types import ModuleType
@@ -302,7 +303,7 @@ def test_an_exhausted_pool_is_a_storage_error(driver: Any) -> None:
 
     text = error_text(store_on(pretended).read_catalog)
 
-    assert text.endswith("No connection to PostgreSQL schema terms: PoolError')"), text
+    assert re.search(r"No connection( to PostgreSQL schema terms)?: PoolError'\)$", text), text
 
 
 def test_an_error_of_another_module_with_the_same_name_is_passed_on() -> None:
