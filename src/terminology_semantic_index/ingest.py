@@ -110,19 +110,9 @@ def _append(records: tuple[SourceRecord, ...], seen: set[str], spool: TextIO) ->
 
 def _line(record: SourceRecord) -> str:
     try:
-        if not has_text_keys(record.payload):
-            raise IngestError(f'The payload of record {record.key!r} has a key that is no text')
         return json.dumps(_record_fields(record))
     except RecursionError:
         raise IngestError(f'The payload of record {record.key!r} is nested too deeply') from None
-
-
-def has_text_keys(value: object) -> bool:
-    """``json`` writes the key 1 as ``'1'``, so the payload would not come back as it was."""
-    if isinstance(value, dict):
-        members = cast('dict[object, object]', value)
-        return all(isinstance(key, str) for key in members) and all(map(has_text_keys, members.values()))
-    return not isinstance(value, list | tuple) or all(map(has_text_keys, cast('Sequence[object]', value)))
 
 
 def _require_tuples(record: SourceRecord) -> None:

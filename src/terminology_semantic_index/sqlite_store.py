@@ -20,7 +20,6 @@ from .catalog import Counts
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
-from .errors import StoreLockedError
 from .sqlite_errors import require_sqlite
 from .sqlite_errors import storage_errors
 from .sqlite_scan import NO_SLOT
@@ -46,7 +45,7 @@ if TYPE_CHECKING:
 __all__ = ['SqliteStore']
 
 # Above 1000 while 1.0.0 is developed, so that no released version reads such a file. The released schema is 7.
-SCHEMA_VERSION = 1009
+SCHEMA_VERSION = 1008
 # Raised by every change that alters a score or the order of equal scores.
 _RANKING_VERSION = 1
 _CHUNK = 2048
@@ -168,12 +167,12 @@ class SqliteStore:
         for _ in range(_ATTEMPTS):
             if self._created(version, document):
                 return version
-        raise StoreLockedError('Another program uses the new file; try again', location=str(self.path))
+        raise IndexStorageError('Another program uses the new file; try again', location=str(self.path))
 
     def _created(self, version: str, document: str) -> bool:
         """Whether the file was free to become this collection."""
         with self._connect(create=True) as conn:
-            has_log = _is_empty(conn) and self._prepare_file(conn)
+            has_log = _is_empty(conn) and _prepare_file(conn)
             _ = conn.execute('BEGIN IMMEDIATE')
             # Another process may have created the collection while this one waited for the lock.
             if not _is_empty(conn):
@@ -184,21 +183,6 @@ class SqliteStore:
                 _ = conn.execute(statement)
             _ = conn.execute('INSERT INTO catalog VALUES (1, ?, ?)', (version, document))
             _ = conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
-        return True
-
-    def _prepare_file(self, conn: sqlite3.Connection) -> bool:
-        """Whether the new file now has a write-ahead log, which lets others read while one writes."""
-        # Larger pages avoid overflow pages for the vectors of a record.
-        _ = conn.execute('PRAGMA page_size = 65536')
-        try:
-            is_logged = conn.execute('PRAGMA journal_mode = WAL').fetchall() == [('wal',)]
-        except sqlite3.OperationalError as error:
-            # Another process creates the collection at this moment. Whoever waits for its lock finds it there.
-            if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
-                raise
-            return False
-        if not is_logged:
-            raise IndexStorageError('SQLite can keep no write-ahead log here', location=str(self.path))
         return True
 
     def _make_directory(self) -> None:
@@ -504,6 +488,19 @@ def _totals(conn: sqlite3.Connection, build_id: str, build: int) -> str:
 def _is_empty(conn: sqlite3.Connection) -> bool:
     """Whether the file holds no table, as after a creation that was interrupted."""
     return _row(conn, 'SELECT 1 FROM sqlite_master LIMIT 1') is None
+
+
+def _prepare_file(conn: sqlite3.Connection) -> bool:
+    """Whether the new file now has a write-ahead log, which lets others read while one writes."""
+    # Larger pages avoid overflow pages for the vectors of a record.
+    _ = conn.execute('PRAGMA page_size = 65536')
+    try:
+        return conn.execute('PRAGMA journal_mode = WAL').fetchall() == [('wal',)]
+    except sqlite3.OperationalError as error:
+        # Another process creates the collection at this moment. Whoever waits for its lock finds it there.
+        if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
+            raise
+        return False
 
 
 def _delete(lease: Path) -> None:

@@ -76,46 +76,6 @@ def leave_a_build(database: Database) -> None:
     MemoryStore(database).create(LEFT, Layout(attributes=('status',), dimensions=128, similarity='cosine'))
 
 
-def test_a_build_is_for_production_unless_it_is_called_a_sample() -> None:
-    index = opened(MemoryStore(Database('m')))
-
-    assert index.build(records(), [RELEASE], PROFILE).kind == 'production'
-
-
-CODE = TextKind(name='code', embedded=False, words=False, exact=True)
-
-
-@pytest.mark.parametrize('step', ['build', 'rebuild', 'upsert_records'])
-def test_a_build_counts_the_texts_of_each_kind_and_names_the_kinds_of_which_no_record_has_one(step: str) -> None:
-    database, events = Database('m'), Events()
-    coded = replace(PROFILE, kinds=(*KINDS, CODE))
-    first = replace(record('C1', 'alpha'), fields=(('name', 'alpha'), ('synonym', 'a'), ('synonym', 'aa')))
-    index = opened(MemoryStore(database), on_event=events)
-
-    made = served(index, [first, record('C2', 'beta')], profile=coded)
-    if step == 'rebuild':
-        made = index.rebuild(made.build_id)
-    elif step == 'upsert_records':
-        made = index.upsert_records([record('C2', 'gamma')], [RELEASE], coded)
-
-    assert made.texts == {'name': 2, 'synonym': 2, 'definition': 0, 'code': 0}
-    (stored,) = [one.manifest for one in index.list_builds() if one.manifest.build_id == made.build_id]
-    assert stored == made
-    assert events.named('index_kinds_without_texts')[-1] == {
-        'build_id': made.build_id,
-        'kinds': ['definition', 'code'],
-    }
-
-
-def test_a_build_with_a_text_of_every_kind_reports_no_kind_without_texts() -> None:
-    events = Events()
-
-    manifest = built(opened(MemoryStore(Database('m')), on_event=events))
-
-    assert manifest.texts == {'name': 4, 'synonym': 4, 'definition': 4}
-    assert events.named('index_kinds_without_texts') == []
-
-
 def test_a_build_is_complete_searchable_by_its_id_and_not_active() -> None:
     index = opened(MemoryStore(Database('first')))
 
@@ -319,7 +279,6 @@ def test_a_build_that_is_completed_at_the_moment_it_looks_dead_is_not_touched() 
                         provider='hashing', model='hashing-128', revision=None, dimensions=128, similarity='cosine'
                     ),
                     words_left_out=0,
-                    texts=dict.fromkeys(('name', 'synonym', 'definition'), 0),
                 )
                 edit(database, lambda held: catalog.complete(held, done))
             return True
@@ -681,20 +640,6 @@ def test_a_collection_that_disappeared_is_not_silently_begun_anew(tmp_path: Path
         _ = getattr(index, operation)(records(), [RELEASE], PROFILE)
 
     assert not path.exists()
-
-
-@pytest.mark.parametrize('read', ['search_page', 'verify_active', 'list_builds', 'get_active_manifest'])
-def test_a_collection_that_disappeared_is_damage_for_who_has_read_it_and_not_a_missing_one(read: str) -> None:
-    """Otherwise a service would say "not built yet" when its index was deleted."""
-    database = Database('m')
-    index = opened(MemoryStore(database))
-    _ = served(index)
-    database.catalog = None
-
-    with pytest.raises(IndexStorageError, match='has disappeared') as refused:
-        _ = getattr(index, read)(*(['alpha'] if read == 'search_page' else []))
-
-    assert refused.value.code == 'storage'
 
 
 def test_a_collection_that_disappears_at_the_start_of_a_build_is_not_begun_anew() -> None:
