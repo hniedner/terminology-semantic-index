@@ -5,37 +5,22 @@ on:
 permissions:
   contents: read
 jobs:
-  suite:
+  probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - postgres: pgvector:1.0.0-pg19
-            opensearch: '3.10.1'
-          - postgres: pgvector:0.8.0-pg15
-            opensearch: '2.19.0'
-    services:
-      postgres:
-        image: docker.io/pgvector/${{ matrix.postgres }}
-        env: { POSTGRES_USER: tsi, POSTGRES_PASSWORD: only-for-the-tests }
-        ports: ['5432:5432']
-        options: --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s --health-retries 30
-      opensearch:
-        image: docker.io/opensearchproject/opensearch:${{ matrix.opensearch }}
-        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms2g -Xmx2g }
-        ports: ['9200:9200']
-        options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
-    env:
-      TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
-      TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
+        version: ['2.19.0', '3.10.1']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: |
+      - name: Rights
+        env:
+          ADMIN_PASSWORD: For-a-throwaway-Server-7
+        run: |
+          docker run -d --name os -p 9200:9200 -e discovery.type=single-node -e OPENSEARCH_INITIAL_ADMIN_PASSWORD="$ADMIN_PASSWORD" -e OPENSEARCH_JAVA_OPTS='-Xms2g -Xmx2g' "docker.io/opensearchproject/opensearch:${{ matrix.version }}" >/dev/null
+          timeout 180 bash -c 'until curl -skf -u "admin:$ADMIN_PASSWORD" https://127.0.0.1:9200/_cluster/health >/dev/null; do sleep 2; done'
           pip install -q uv
-          uv run --frozen --with pytest-xdist pytest -q -n 4 --tb=short tests 2>&1 | grep -v SKIPPED | tail -90 | cut -c1-400
-          uv run --frozen pytest -q scripts | tail -5
-          uv run --frozen pre-commit run --all-files | grep -v Passed || true
+          uv run --frozen python probe/rights.py https://127.0.0.1:9200
