@@ -4,104 +4,39 @@ on:
     branches: [probe/opensearch]
 permissions:
   contents: read
+  actions: read
+env:
+  PYTHONPATH: probe
+  VECTORS_RUN: '51432893487'
+  TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
+  TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
 jobs:
-  plain:
+  store:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Mutants
-        env: { PART: '${{ matrix.part }}' }
+        with: { persist-credentials: false }
+      - name: Machine and vectors
+        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
         run: |
-          set +e
-          pip install -q uv
-          true
-          cat probe/plain.toml >> pyproject.toml
-          export CI=
-          M="uv run --frozen --with mutmut==3.10.0 mutmut"
-          date
-          timeout 9000 $M run --max-children 4 $(python3 probe/names.py plain "$PART" 14) > run.txt 2>&1; echo "exit $?"; date
-          tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
-          $M results --all true > results.txt 2>&1
-          for name in $(python3 probe/names.py plain "$PART" 14); do grep -F "${name%%\**}" results.txt; done > mine.txt
-          sed 's/.*: //' mine.txt | sort | uniq -c
-          grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
-          true
-  opensearch:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-    services:
-      opensearch:
-        image: docker.io/opensearchproject/opensearch:3.10.1
-        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms3g -Xmx3g }
-        ports: ['9200:9200']
-        options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
-    env:
-      TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Mutants
-        env: { PART: '${{ matrix.part }}' }
+          lscpu | grep -E 'Model name|^CPU\(s\)'; free -g; df -h /
+          gh run download "$VECTORS_RUN" -n material -D material
+          gh run download "$VECTORS_RUN" -p 'vectors-*' -D parts; mkdir vectors; mv parts/*/* vectors/
+          pip install -q uv; uv sync --locked -q
+          docker pull -q docker.io/opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
+      - name: The questions, made again from the public file
         run: |
-          set +e
-          pip install -q uv
-          curl -s -X PUT localhost:9200/_cluster/settings -H 'Content-Type: application/json' -d '{"persistent":{"cluster.max_shards_per_node":20000}}'; echo
-          cat probe/opensearch.toml >> pyproject.toml
-          export CI=
-          M="uv run --frozen --with mutmut==3.10.0 mutmut"
-          date
-          timeout 9000 $M run --max-children 1 $(python3 probe/names.py opensearch "$PART" 12) > run.txt 2>&1; echo "exit $?"; date
-          tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
-          $M results --all true > results.txt 2>&1
-          for name in $(python3 probe/names.py opensearch "$PART" 12); do grep -F "${name%%\**}" results.txt; done > mine.txt
-          sed 's/.*: //' mine.txt | sort | uniq -c
-          grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
-          true
-  postgres:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
-    services:
-      postgres:
-        image: docker.io/pgvector/pgvector:1.0.0-pg19
-        env: { POSTGRES_USER: tsi, POSTGRES_PASSWORD: only-for-the-tests }
-        ports: ['5432:5432']
-        options: --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s --health-retries 30
-    env:
-      TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Mutants
-        env: { PART: '${{ matrix.part }}' }
+          curl -sS --fail --retry 3 -o cadsr.zip https://cadsr.nci.nih.gov/ftp/caDSR_Downloads/CDE/XML/releasedCDEsXML-OD.zip
+          echo '68a99b43cd763b063394b545e1ff02f38051927bf8a50c8d7cb1c388e2d39748  cadsr.zip' | sha256sum -c
+          git clone -q https://github.com/hniedner/oncospec ../oncospec; git -C ../oncospec checkout -q 91705d7b29e36fa6acfd686cd9eb0bc3ced9307e
+          (cd ../oncospec && uv run --frozen --no-dev oncospec build cadsr "$OLDPWD/cadsr.zip" state) | tail -5
+          uv run --frozen python probe/questions.py material cadsr ../oncospec/state questions.json
+          sha256sum questions.json; echo 'expected 839c5c982d2ea4ddbcedb50e51a6af5f5c9c16c46ba58552162a74c7b1b84bbc'
+          uv run --frozen --with sentence-transformers==6.3.0 --with torch --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match python probe/rank_questions.py embed questions.json asked.npz
+      - name: Compare on OpenSearch
         run: |
-          set +e
-          pip install -q uv
-          true
-          cat probe/postgres.toml >> pyproject.toml
-          export CI=
-          M="uv run --frozen --with mutmut==3.10.0 mutmut"
-          date
-          timeout 9000 $M run --max-children 1 $(python3 probe/names.py postgres "$PART" 8) > run.txt 2>&1; echo "exit $?"; date
-          tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
-          $M results --all true > results.txt 2>&1
-          for name in $(python3 probe/names.py postgres "$PART" 8); do grep -F "${name%%\**}" results.txt; done > mine.txt
-          sed 's/.*: //' mine.txt | sort | uniq -c
-          grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
-          true
+          sudo sysctl -w vm.max_map_count=262144
+          docker run -d --name server -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms4g -Xmx4g' docker.io/opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
+          timeout 120 bash -c 'until curl -sf localhost:9200/_cluster/health; do sleep 2; done'
+          uv run --frozen python probe/windowed.py material vectors questions.json asked.npz
