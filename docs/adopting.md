@@ -62,7 +62,7 @@ the repair of a security fault, if there is no other way, and the repair of a wr
 | `evaluation_sets` | Evaluation sets and files of questions |
 | `comparison`, `exporting` | Only `difference` and `EmbeddedText` |
 | `sqlite_store`, `postgres_store`, `opensearch_store` | The stores |
-| `store` | Only `Store` and its optional ability `Compacting`, `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `Layout`, `Candidates`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
+| `store` | Only `Store` and its optional abilities `Compacting` and `VectorSearch`, `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `Layout`, `Candidates`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
 | `errors` | All other errors. `IngestError` and `DuplicateKeyError` are in `ingest`; `OperatorFunctionError` appears only in the output of `tsi` |
 
 Everything else is internal and can change with each version, also without an underscore in its name. So are the attributes `layout`, `releases` and `pages` of a `Source`: get one from `read_source` or `load_source`, not from its constructor.

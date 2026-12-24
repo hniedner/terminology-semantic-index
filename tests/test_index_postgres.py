@@ -254,7 +254,7 @@ def questions() -> evaluation_sets.Questions:
     return evaluation_sets.read_questions(json.dumps(document).encode())
 
 
-def needing_vectors(index: SemanticIndex, build_id: str, folder: Path) -> dict[str, Callable[[], object]]:
+def needing_vectors(index: SemanticIndex, build_id: str) -> dict[str, Callable[[], object]]:
     judged, asked = evaluation_of(index, build_id), questions()
     return {
         'build': lambda: built(index),
@@ -265,8 +265,6 @@ def needing_vectors(index: SemanticIndex, build_id: str, folder: Path) -> dict[s
         'search_build': lambda: index.search_build(build_id, 'alpha', mode='vector'),
         'compare': lambda: index.compare(build_id, asked),
         'evaluate': lambda: index.evaluate(build_id, judged),
-        'read_vectors': lambda: list(index.read_vectors(build_id)),
-        'export_vectors': lambda: index.export_vectors(build_id, folder),
     }
 
 
@@ -280,13 +278,10 @@ def outcome(operation: Callable[[], object]) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize('cause', CAUSES)
-def test_what_needs_vectors_says_that_the_connection_lacks_the_capability(
-    elsewhere: Elsewhere, tmp_path: Path, cause: str
-) -> None:
+def test_what_needs_vectors_says_that_the_connection_lacks_the_capability(elsewhere: Elsewhere, cause: str) -> None:
     able, first, second = two_builds(elsewhere)
-    assert len(list(able.read_vectors(first))) > 0
     index = elsewhere.index(cause)
-    operations = needing_vectors(index, first, tmp_path / 'vectors')
+    operations = needing_vectors(index, first)
 
     outcomes = {name: outcome(operation) for name, operation in operations.items()}
 
@@ -298,7 +293,12 @@ def test_what_needs_vectors_says_that_the_connection_lacks_the_capability(
         assert 'search path' in said or 'search_path' in said, (name, message)
         assert password not in message, name
     assert {status.manifest.build_id for status in able.list_builds()} == {first, second}
-    assert not (tmp_path / 'vectors').exists()
+    # Stored vectors are read as text, for which the server needs nothing from the connection.
+    stored, read = (
+        [(one.key, one.kind, one.text, one.vector.tobytes()) for one in each.read_vectors(first)]
+        for each in (able, index)
+    )
+    assert read == stored != []
 
 
 LIMITS = {'statement_timeout': 'storage', 'lock_timeout': 'store_locked'}

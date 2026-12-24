@@ -332,7 +332,8 @@ second = index.search_page(
   not break off. An application that accepts only the active build searches without a pin and compares the `manifest` of the page with
   the build that it expects. If the build is gone, the search raises instead of answering from another one.
 - **`get_record_snapshot`** gives one record. **`verify_active`** checks the build that serves without computing a vector, for
-  a readiness probe, and names the modes that can be served.
+  a readiness probe, and names the modes that can be served. `vector` and `hybrid` are missing there without a provider or NumPy, and if the store cannot compare vectors: with PostgreSQL if the connection does not
+  find the type `vector`, and with OpenSearch if the server refuses scripts. The search then raises `IndexCapabilityError`, whose message says what to do.
 - **Score:** a number from 0 to 1 that orders the hits of one query. It is not a probability, and not comparable between two queries: the
   scores by words and by meaning, `lexical` and `vector`, are scaled in each search, so that the best text that was found has 1 and the weakest one 0; if all are
   equally good, all have 1. Hybrid search adds the two with their [weights](#default-weights). An exact match has 1. So do not cut a list at a fixed score.
@@ -502,7 +503,7 @@ data:
 | Error | Meaning |
 | --- | --- |
 | `IndexQueryError` | The search cannot be answered as it is asked. Also a `ValueError` |
-| `IndexCapabilityError` | Something is missing here: the provider, NumPy, or a newer SQLite |
+| `IndexCapabilityError` | Something is missing here: the provider, NumPy, a newer SQLite, or what the server needs to compare vectors |
 | `NoActiveIndexError` | No build is active. If there is no collection at this place, such as before the first build, it is an `IndexStorageError` with the code `no_collection`. If this index has read the collection before and it is gone now, the code is `storage` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |

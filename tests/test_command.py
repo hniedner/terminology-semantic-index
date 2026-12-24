@@ -1779,7 +1779,11 @@ def test_an_interrupted_build_ends_with_130_and_leaves_no_complete_build(site: S
 def test_an_unexpected_exception_ends_with_1(site: Site, tsi: Tsi) -> None:
     method = """
     def embed(self, texts):
-        return [['no number'] for _ in texts]
+        class Odd:
+            def __float__(self):
+                raise RuntimeError('not a number after all')
+
+        return [[Odd()] for _ in texts]
 """
     file = site.deployment(provider=site.function('odd', provider_with(method)))
 

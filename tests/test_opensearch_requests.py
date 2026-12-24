@@ -557,7 +557,7 @@ def test_an_answer_that_cannot_be_used_is_a_storage_error(operation: str, unusab
 
 @pytest.mark.parametrize('unusable', ['page-of-a-proxy', 'empty', 'a-list'])
 def test_a_success_without_an_object_names_the_indexes_and_what_is_wrong(unusable: str) -> None:
-    with pytest.raises(IndexStorageError, match=r'terms-.* gave an answer that is not JSON'):
+    with pytest.raises(IndexStorageError, match=r'gave an answer that is not JSON \(.*terms-\*\)'):
         _ = answering(UNUSABLE[unusable]).read_catalog()
 
 
@@ -685,19 +685,19 @@ UNCONFIRMED: dict[str, tuple[Operation, str, Answer, str]] = {
         lambda store: store.create(OTHER_BUILD, layout()),
         f'PUT /terms-{OTHER_BUILD}',
         answer(200, {'acknowledged': True, 'shards_acknowledged': False}),
-        r'terms-\*: the shard of a new index did not start',
+        r'shard of a new index did not start in time \(.*terms-\*\)',
     ),
     'finish': (
         lambda store: store.finish(BUILD),
         '_block/write',
         answer(200, {'acknowledged': False}),
-        r'terms-\* did not block writes',
+        r'did not block writes to a finished build \(.*terms-\*\)',
     ),
     'remove': (
         lambda store: store.remove(BUILD),
         'DELETE',
         answer(200, {'acknowledged': False}),
-        r'terms-\* did not delete a build',
+        r'did not delete a build \(.*terms-\*\)',
     ),
     'replace_catalog': (
         lambda store: store.replace_catalog('new', store.catalog_version()),
@@ -709,7 +709,7 @@ UNCONFIRMED: dict[str, tuple[Operation, str, Answer, str]] = {
         lambda store: store.write(BUILD, SAMPLE),
         '_bulk',
         answer(200, {'items': []}),
-        r'terms-\* answered for 0 of 1 documents',
+        r'answered for 0 of 1 documents \(.*terms-\*\)',
     ),
 }
 
@@ -768,7 +768,7 @@ def test_a_queue_that_stays_full_ends_in_an_error_after_a_limited_number_of_trie
         store.write(BUILD, SAMPLE)
 
     assert failed.value.code == 'store_overloaded'
-    assert re.search(r'terms-.* is overloaded', str(failed.value))
+    assert re.search(r'is overloaded .*\(.*terms-\*\)', str(failed.value))
     names_its_place_once(failed.value)
     assert 1 < len(pretended.bulks()) <= 100
     assert naps and all(nap > 0 for nap in naps)
@@ -1197,7 +1197,7 @@ def test_a_flush_or_a_refresh_that_failed_on_a_copy_or_reached_none_is_a_failure
     server = Merging(before=[[copy()]], half_done=request_name)
     server.lost = {'total': 2, 'successful': successful, 'failed': successful}
 
-    with pytest.raises(IndexStorageError, match='a copy of the shard failed') as failed:
+    with pytest.raises(IndexStorageError, match='A copy of the shard failed') as failed:
         server.compact()
 
     assert server.merging is merged

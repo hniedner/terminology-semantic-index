@@ -45,19 +45,22 @@ def width_of(vector: Sequence[float]) -> int:
 
 def vector_bytes(vector: Sequence[float]) -> bytes:
     """Round all providers consistently to the stored little-endian float32 format."""
-    _ = width_of(vector)
+    if isinstance(vector, _ArrayRow):  # a NumPy row, not just a byte-exporting sequence
+        return _array_bytes(vector)
     try:
-        # A NumPy row, not just a byte-exporting sequence.
-        return _array_bytes(vector) if isinstance(vector, _ArrayRow) else _list_bytes(vector)
+        values = iter(vector)
     except TypeError:
         raise IndexCompatibilityError(_NO_ROW) from None
+    return _list_bytes(list(values))  # apart, because an error of the provider in here is not ours
 
 
 def _list_bytes(vector: Sequence[float]) -> bytes:
-    if not all(math.isfinite(value) for value in vector):
-        raise IndexCompatibilityError('An embedding contains non-finite values')
     try:
+        if not all(math.isfinite(value) for value in vector):
+            raise IndexCompatibilityError('An embedding contains non-finite values')
         return struct.pack(f'<{len(vector)}f', *vector)
+    except TypeError:
+        raise IndexCompatibilityError(_NO_ROW) from None
     except (OverflowError, struct.error):
         raise IndexCompatibilityError('An embedding value cannot be stored as float32') from None
 
@@ -68,7 +71,11 @@ def _array_bytes(vector: _ArrayRow) -> bytes:
         raise IndexCompatibilityError(_NO_ROW)
     isfinite: Callable[[_ArrayRow], _FiniteMask] = cast('Callable[[_ArrayRow], _FiniteMask]', np.isfinite)
     suppress_overflow = cast('type[errstate]', np.errstate)
-    if not isfinite(vector).all():
+    try:
+        finite = isfinite(vector).all()
+    except TypeError:  # an array of texts or objects
+        raise IndexCompatibilityError(_NO_ROW) from None
+    if not finite:
         raise IndexCompatibilityError('An embedding contains non-finite values')
     with suppress_overflow(over='ignore'):
         rounded = vector.astype('<f4')

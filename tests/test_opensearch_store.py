@@ -491,8 +491,8 @@ def test_a_search_with_a_partial_answer_raises(made: Server, store: OpenSearchSt
     built(store, SAMPLE)
     spoiled = spoiling(made, how)
 
-    said = {'timed_out': 'stopped a search before its end', 'failed_shard': 'a copy of the shard failed'}
-    with pytest.raises(IndexStorageError, match=rf'tsi-test-.*{said[how]}'):
+    said = {'timed_out': 'stopped a search before its end', 'failed_shard': 'A copy of the shard failed'}
+    with pytest.raises(IndexStorageError, match=rf'{said[how]} \(.*tsi-test-'):
         _ = READS[name][0](store, BUILD)
 
     assert spoiled
@@ -530,7 +530,7 @@ def test_a_refresh_with_a_failed_copy_does_not_finish_the_build(made: Server, st
     store.write(BUILD, SAMPLE)
     spoiled = spoiling(made, 'failed_shard', only='_refresh')
 
-    with pytest.raises(IndexStorageError, match=r'tsi-test-.*: a copy of the shard failed'):
+    with pytest.raises(IndexStorageError, match=r'A copy of the shard failed \(.*tsi-test-'):
         store.finish(BUILD)
 
     assert spoiled
