@@ -530,6 +530,11 @@ REFUSED = {
 }
 
 
+def test_a_key_that_the_pattern_refuses_names_the_entry_of_the_source_file() -> None:
+    with pytest.raises(IngestError, match=r'\bkey_pattern\b'):
+        _ = list(source_of().read_lines(lines_of(raw('C2x')), RELEASE))
+
+
 @pytest.mark.parametrize(('more', 'path', 'record'), REFUSED.values(), ids=REFUSED.keys())
 def test_a_refused_record_is_named_with_its_path_and_without_its_content(
     more: dict[str, object], path: str, record: object
