@@ -4,32 +4,22 @@ on:
     branches: [probe/opensearch]
 permissions:
   contents: read
-  actions: read
 env:
-  PYTHONPATH: measure
-  VECTORS_RUN: '51432893487'
+  TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
 jobs:
-  floors:
+  merge:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { release: 26.11e, date: '2026-11-30' }
-          - { release: 26.09d, date: '2026-09-28' }
+        version: ['2.19.0', '3.10.1']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - name: Vectors
-        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
-        run: |
-          gh run download "$VECTORS_RUN" -n material -D material &
-          gh run download "$VECTORS_RUN" -p 'vectors-*' -D parts & wait %1; wait %2
-          mkdir vectors; mv parts/*/* vectors/; pip install -q uv
-      - name: Measure
-        run: >
-          uv run --frozen --with sentence-transformers==6.3.0 --with torch --index https://download.pytorch.org/whl/cpu
-          --index-strategy unsafe-best-match python measure/example_floors.py ${{ matrix.release }} ${{ matrix.date }} material vectors
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: 'floors-${{ matrix.release }}', path: facts.jsonl, retention-days: 14, if-no-files-found: error }
+      - run: |
+          sudo sysctl -w vm.max_map_count=262144
+          docker run -d --name server -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms3g -Xmx3g' docker.io/opensearchproject/opensearch:${{ matrix.version }}
+          pip install -q uv; uv sync --locked -q
+          timeout 120 bash -c 'until curl -sf localhost:9200/_cluster/health; do sleep 2; done'
+      - run: uv run --frozen python probe/merge_probe.py
