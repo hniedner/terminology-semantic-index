@@ -54,6 +54,7 @@ from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.sqlite_errors import storage_errors
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
@@ -526,6 +527,74 @@ def test_damage_in_a_finished_build_is_a_storage_error(tmp_path: Path, damage: D
         _ = SEARCHES[operation](store)
 
     assert refused.value.location == str(store.path)
+
+
+def test_a_file_of_a_format_that_sqlite_does_not_know_is_a_storage_error(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+    content = store.path.read_bytes()
+    store.path.write_bytes(content[:44] + (5).to_bytes(4, 'big') + content[48:])  # the format of the schema
+
+    with pytest.raises(IndexStorageError, match=r'^unsupported file format') as refused:
+        _ = store.read_catalog()
+
+    assert refused.value.location == str(store.path)
+
+
+# One changed byte or two in the statements that SQLite keeps in the file. A statement of the store then meets a name
+# that is not there, or the table of the words cannot be opened.
+@pytest.mark.parametrize(
+    ('stored', 'damaged', 'said'),
+    [
+        (b'tablefieldsfields', b'table\xfb\xc0eldsfields', 'not valid UTF-8'),
+        (b'payload TEXT', b'paylobd TEXT', 'no such column'),
+        (b'fts5(words', b'fts6(words', 'no such module'),
+        (b"= 'ascii'", b"= 'arcii'", 'no such tokenizer'),
+        (b"tokenize = 'ascii'", b"tokenjze = 'ascii'", 'unrecognized option'),
+        (b"tokenize = 'ascii'", b"token\xf9ze = 'ascii'", 'not valid UTF-8'),
+        (b"tokenize = 'ascii'", b"tokenize < 'ascii'", 'parse error in'),
+        (b'fts5(words', b'fts4(words', 'unknown tokenizer'),
+        (b'fts5(words', b'fts5(wo ds', 'unrecognized column option'),
+    ],
+)
+def test_a_damaged_statement_of_the_schema_is_a_storage_error(
+    tmp_path: Path, stored: bytes, damaged: bytes, said: str
+) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+    content = store.path.read_bytes()
+    assert content.count(stored) == 1
+    store.path.write_bytes(content.replace(stored, damaged))
+
+    with pytest.raises(IndexStorageError, match=said) as refused:
+        _ = [SEARCHES[operation](store) for operation in ('scan', 'words')]
+
+    assert refused.value.location == str(store.path)
+    assert (refused.value.__cause__ is None) == (said == 'not valid UTF-8')  # the cause would quote the name
+
+
+def test_a_table_that_lost_a_column_takes_no_record(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+    execute(store.path, 'ALTER TABLE builds RENAME COLUMN dimensions TO dimensiont')
+
+    with pytest.raises(IndexStorageError, match='has no column named dimensions'):
+        store.create('ab' * 16, layout())
+
+
+def test_an_error_of_the_text_that_a_caller_decodes_is_no_damage(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+
+    with pytest.raises(UnicodeDecodeError):
+        _ = store.read(BUILD, (RecordId(key.decode(), 's') for key in (b'K1', b'\xff')))
+
+
+@pytest.mark.parametrize('missing', ['no such module: fts5', 'no such function: json_object'])
+def test_a_sqlite_that_lacks_an_ability_is_no_damage(tmp_path: Path, missing: str) -> None:
+    """Somebody who is told that the store is damaged would replace a good one."""
+    with pytest.raises(sqlite3.OperationalError, match=missing), storage_errors(tmp_path):
+        raise sqlite3.OperationalError(missing)
 
 
 @pytest.mark.parametrize('operation', SCORED)

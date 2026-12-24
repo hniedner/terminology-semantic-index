@@ -17,15 +17,12 @@ words, by meaning, or by both, and every answer names the release that it comes 
 
 Start with the [overview and example](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/index.md).
 
-```mermaid
-flowchart TD
-  S["Your records of one release per source"] --> B["Build · your model computes the vectors"]
-  B --> E{"Evaluation passed?"}
-  E -->|Yes, or a sample| A["Activate"]
-  E -->|No| X["Not served"]
-  A --> Q["Search by words, vectors or both"]
-  A -->|Something is wrong| R["Roll back to the build before"]
-```
+How a release of your data gets to its users:
+
+1. **Build** an index of your records of one release per source. Your model computes the vectors.
+2. **Evaluate** it. A production build that does not pass is not served.
+3. **Activate** it, and search by words, by vectors or both.
+4. **Roll back** to the build before if something is wrong.
 
 ## Install
 

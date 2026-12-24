@@ -277,7 +277,7 @@ version is not included for the same reason, and neither is the version of pgvec
 only multiplies vectors.
 
 The ranking version is a number of the store, not the version of the package. It is raised only by a change
-that alters scores or their order. A test compares recorded scores under that number, so a change without a
+that alters scores or their order by more than rounding. A test compares recorded scores under that number, so a change without a
 new number fails. The engine has such a number for the fusion and one for the analyser. The caller sets the weights and
 parameters on the handle. Both weights are stored as given, because 1 - 0.55 is not 0.45 for a computer. An evaluation
 report stores the identity, and a production build is served only with a ranking that it was admitted with.
@@ -756,9 +756,3 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 - **Reuse of vectors** between builds.
 - **Text units longer than the model's input.** The provider decides how it shortens a text.
 - **The conformance suite as a public module,** so that others can write a store for any vector database and prove it. A candidate for a minor version.
-
-## Decisions left to later pull requests
-
-| Question | Recommendation | Where |
-| --- | --- | --- |
-| Lowest versions | PostgreSQL 15, pgvector 0.8, OpenSearch 2.19 | Issues of those stores |

@@ -8,6 +8,7 @@ from dataclasses import Field
 from dataclasses import asdict
 import json
 import math
+import re
 from typing import ClassVar
 from typing import cast
 
@@ -111,6 +112,13 @@ def read_list(value: object) -> list[object]:
 def read_text(value: object) -> str:
     if not isinstance(value, str):
         raise TypeError
+    return value
+
+
+def read_build_id(value: str) -> str:
+    """The 32 lowercase hexadecimal characters that the engine gives a build."""
+    if not re.fullmatch('[0-9a-f]{32}', value):
+        raise ValueError('A build id has 32 lowercase hexadecimal characters')
     return value
 
 

@@ -47,7 +47,8 @@ podman stop tsi-test-os
   The [release workflow](.github/workflows/release.yml) verifies tag and version agreement and
   `main` ancestry again before publication.
 - **Rehearsal:** A manual `release.yml` run on `main` checks the planned release without
-  publishing.
+  publishing. Let it finish before the tag is pushed, and start none while a tag run is going: both runs of one
+  commit share the group of CI, and the later one cancels the CI of the earlier one.
 - **PyPI:** Require a reviewer for the `pypi` environment and allow deployment from `v*` tags
   only. In the [trusted publisher form](https://docs.pypi.org/trusted-publishers/adding-a-publisher/),
   enter project `terminology-semantic-index`, owner `hniedner`, repository

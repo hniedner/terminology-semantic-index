@@ -336,7 +336,7 @@ second = index.search_page(
   `IndexCompatibilityError` with the code `unreadable_answer`. An activation and a build status have only `to_dict`.
 - **Limits:** a query has at most 10,000 characters, and its first 64 words are searched. The time grows with the store and
   with how common the words are. With 214,000 records and 932,000 texts, a hybrid search takes 1.4 to 2.9 seconds, depending on the store ([size and time](adopting.md#size-and-time)). In SQLite on a laptop, a search with
-  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` does, and in OpenSearch a
+  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` ends each statement that takes longer, but not the ranking after it, and in OpenSearch a
   time limit in `send` ends only the wait ([what the application supplies](adopting.md#what-the-application-supplies)), so a service should
   set a lower limit on the length of a query.
 
@@ -512,5 +512,10 @@ as a profile without kinds, is a plain `ValueError`, and a missing temporary dir
 
 `on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
 `index_build_unfinished`, `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
+
+**Give a user of a service only the `code`** and, for an `IndexStorageError`, the `public_message`. Every other message, the `details` and the data of an event are for the operator: they can hold a path, the
+name of a schema, the text of another error, or the name and revision of the model as your provider states them.
+
+**At the start of a service** call `verify_active()`. `SemanticIndex(...)` alone reads nothing, so a store that cannot be used would show only at the first search.
 
 A damaged store is not repaired. Restore it from a copy, or build again from the source.

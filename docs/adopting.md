@@ -23,7 +23,7 @@ This page lists what an application must supply, what stays the same after versi
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md#search) gives measured
    times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
-   function `connect` can set `statement_timeout`, which ends the statement. For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
+   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
    `embed_query`, do the same for a query.
@@ -82,11 +82,11 @@ connection of its own. It runs no code out of records, stores, evaluation sets o
   one refuses a file with a key that it does not know.
 - **Exports** keep their three files and what they mean. `manifest.json` only gets more fields.
 - **Stored collections:** a later 1.x reads what an earlier one wrote. It can write new builds in a newer format. An older version that meets a newer format refuses it with the code
-  `unsupported_format` and never misreads it. **So upgrade the readers first, then what builds.** A new major version can refuse the format of the one before it. Nothing is ever converted silently:
+  `unsupported_format` and never misreads it. The format belongs to the whole collection: after the first build in a newer one, an older version refuses the old builds too. **So upgrade the readers first, then what builds.** A new major version can refuse the format of the one before it. Nothing is ever converted silently:
   builds are made again from the source, so keep the source.
 - **Ranking:** a ranking that you use keeps its rules in all of 1.x. A better rule comes as another ranking with an [identity](design.md#identity-of-a-ranking) of its own, which you choose. So an upgrade
   does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The one exception is the repair of a wrong result, which the notes of the version announce.
-- **Scores:** the same build and query give the same scores and pages in one installation. With another version of NumPy, or another minor version of the database, the similarities and the scores by words are equal within rounding, so records
+- **Scores:** the same build and query give the same scores and pages in one installation. With another version of this package or of NumPy, or another minor version of the database, the similarities and the scores by words are equal within rounding, so records
   that are that close can change places. If all similarities of a search are close together, the scaling to 0 to 1 enlarges the rounding, and scores and order can change more. A new major version of PostgreSQL or OpenSearch needs a new evaluation. Another version of Python can know more letters, so words in scripts that are
   new in Unicode can be found differently.
 - **Your functions:** `connect`, `send`, `fetch`, `on_event` and the methods of your `EmbeddingProvider` are called with the same arguments in all of 1.x, and what they have to give back stays the
@@ -209,6 +209,20 @@ same build in SQLite took between 1.6 and 3.2 minutes on three of them.
 - **The driver for PostgreSQL seems to matter more than parallel workers for a search by meaning.** pg8000 is written in Python. In two other runs of 100 searches, half of the searches by meaning took less than 1.1 s with the
   compiled driver of psycopg, against 1.5 s with pg8000. The two ran on different machines, so a part of the difference can be theirs. 4 workers in place of 2 saved less than 0.1 s. One hybrid search in twenty
   took 3.4 s or more with either driver, because very many texts hold one of its words.
+- **PostgreSQL takes longer for several clients at once, and for very common words.** OncoSpec, an application, [measured](https://github.com/hniedner/oncospec/blob/b2c4156ea7c6a969b2efdc9a5cb9e648a7d290ae/docs/evidence/s1-tsi-speed-26.11e.json) the same release on 24 December 2026, with the search code of 1.0.0, PostgreSQL 18.7 and pgvector 1.0.0
+  in a virtual machine with 8 processors and 24 GB of memory, and every table in memory. The settings: `shared_buffers` 8 GB, 4 parallel workers for a query and no JIT. Every run made 12 searches 20 times each, without the
+  time of the model. 95 of 100 took at most:
+
+    | | pg8000 | psycopg |
+    | --- | --- | --- |
+    | By meaning, one client | 0.66 s | 0.42 s |
+    | Hybrid, one client | 1.30 s | 1.08 s |
+    | By meaning, four clients at once | 2.25 s | 1.26 s |
+    | Hybrid, four clients at once | 3.22 s | 2.04 s |
+
+    With one client, the hybrid searches above 1 s were those for the single letter "a", which 142,113 of the texts hold. Of each of the others, 95 of 100 took at most 0.67 s with pg8000. With the default settings of PostgreSQL, one client
+    needed 0.78 s by meaning and 1.46 s in hybrid search with pg8000. So measure with your own queries and with as many clients
+    as you expect.
 - **The model comes on top.** On such machines, without a graphics processor, SapBERT needed about 11 minutes for a twentieth of these texts, so nearly 4 hours for all.
 - **All three find the same records by meaning:** of the first ten in 800 searches, OpenSearch had 1 of 8,000 records that SQLite does not have, and PostgreSQL in 160 searches none of 1,600. By words PostgreSQL
   gives the same too. OpenSearch has 2.1 % other records by words and 4.7 % in hybrid search with the default weights, because only its best 1,000 candidates compete, the scores are scaled over them alone, and it weighs words a little differently.
