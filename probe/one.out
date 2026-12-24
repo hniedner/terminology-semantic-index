@@ -1,0 +1,4 @@
+@@ command.x__ended__mutmut_29
+@@ -7,5 +7,5 @@
+-            traceback.print_exception(error)
++            traceback.print_exception(None)

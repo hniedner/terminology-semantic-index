@@ -24,13 +24,14 @@ def changed(name, body):
     found = []
     for path, node in places(*function(name)):
         lines = path.read_text().split('\n'); part = lines[node.lineno - 1:node.end_lineno]; ok = True
-        for hunk in re.split(r'^@@.*\n', body, flags=re.M):
+        for start, hunk in re.findall(r'^@@ -(\d+).*\n((?:[-+].*\n?)*)', body, re.M):
             old = [l[1:] for l in hunk.splitlines() if l.startswith('-')]; new = [l[1:] for l in hunk.splitlines() if l.startswith('+')]
             if not old: continue
             pad = lambda ls: [l.rstrip() for l in ls]
             at = [i for i in range(len(part)) if [x.strip() for x in part[i:i+len(old)]] == [x.strip() for x in old]]
-            if len(at) != 1: ok = False; break
-            i = at[0]; shift = (len(part[i]) - len(part[i].lstrip())) - (len(old[0]) - len(old[0].lstrip()))
+            if not at: ok = False; break
+            # The diff begins with up to 3 lines of context, which the lists leave out.
+            i = min(at, key=lambda one: abs(one - (int(start) - 1 + 3))); shift = (len(part[i]) - len(part[i].lstrip())) - (len(old[0]) - len(old[0].lstrip()))
             part[i:i+len(old)] = [' ' * max(shift, 0) + l for l in new]
         if ok: found.append((path, '\n'.join(lines[:node.lineno - 1] + part + lines[node.end_lineno:])))
     return found[0] if len(found) == 1 else None
