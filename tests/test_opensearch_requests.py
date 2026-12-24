@@ -1067,20 +1067,21 @@ def test_a_copy_that_failed_to_give_its_statistics_is_waited_for_before_and_afte
     clock: list[float],
 ) -> None:
     one = copy(segments=1)
-    server = Merging(before=[[copy(), None], [copy(), copy()]], after=[[one, None], [one, one]])
+    # Twice before the merge: the first look only asks whether there is anything to merge.
+    server = Merging(before=[[copy(), None], [copy(), None], [copy(), copy()]], after=[[one, None], [one, one]])
 
     server.compact()
 
-    assert server.asked[:4] == ['POST _flush', 'GET _stats', 'GET _stats', 'POST _forcemerge']
-    assert server.asked[4:] == ['POST _refresh', 'GET _stats'] * 2
+    assert server.asked[:5] == ['POST _flush', *['GET _stats'] * 3, 'POST _forcemerge']
+    assert server.asked[5:] == ['POST _refresh', 'GET _stats'] * 2
 
 
 def test_statistics_without_any_copy_are_no_sign_that_the_build_is_ready_or_merged(clock: list[float]) -> None:
-    server = Merging(before=[[], [copy()]], after=[[], [copy(segments=1)]])
+    server = Merging(before=[[], [], [copy()]], after=[[], [copy(segments=1)]])
 
     server.compact()
 
-    assert server.asked.count('GET _stats') == 4
+    assert server.asked.count('GET _stats') == 5
 
 
 @pytest.mark.parametrize(('request_name', 'merged'), [('_flush', False), ('_refresh', True)])

@@ -54,7 +54,7 @@ def compact(requests: Requests, name: str, vectors: int) -> None:
         if _are_merged(copies()):
             return
         if not _becomes(_are_ready, copies, READY):
-            raise IndexStorageError(f'The commit or the retention leases of a copy were not up to date in {READY} s')
+            raise IndexStorageError(f'The server did not show within {READY} s that every copy is ready for a merge')
     with _explained('The merge did not succeed on every copy', later):
         _merge(requests, name)
     look = (
@@ -63,7 +63,7 @@ def compact(requests: Requests, name: str, vectors: int) -> None:
     )
     with _explained('It is not known whether the merge ended', look):
         if not _becomes(_are_merged, partial(_refreshed, requests, name), MERGED):
-            raise IndexStorageError(f'A copy still had several segments after {MERGED} s')
+            raise IndexStorageError(f'The server did not show within {MERGED} s that every copy has one segment')
 
 
 @contextmanager
@@ -94,7 +94,7 @@ def _refreshed(requests: Requests, name: str) -> Sequence[object]:
 
 
 def _copies(requests: Requests, name: str) -> Sequence[object]:
-    """What the server says about each assigned copy of the shard, or nothing if one of them did not answer."""
+    """What the server says about each started copy of the shard, or nothing if one of them failed to answer."""
     answer: Json = requests.ask('GET', f'/{name}/_stats/segments?level=shards')
     if part(answer, '_shards', 'failed') != 0:
         return []
