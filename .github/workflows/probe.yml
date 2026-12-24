@@ -4,39 +4,34 @@ on:
     branches: [probe/opensearch]
 permissions:
   contents: read
-  actions: read
-env:
-  PYTHONPATH: probe
-  VECTORS_RUN: '51432893487'
-  TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
-  TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
 jobs:
-  store:
+  suite:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - postgres: pgvector:1.0.0-pg19
+            opensearch: '3.10.1'
+          - postgres: pgvector:0.8.0-pg15
+            opensearch: '2.19.0'
+    services:
+      postgres:
+        image: docker.io/pgvector/${{ matrix.postgres }}
+        env: { POSTGRES_USER: tsi, POSTGRES_PASSWORD: only-for-the-tests }
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready --host 127.0.0.1 --username tsi" --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: Machine and vectors
-        env: { GH_TOKEN: '${{ github.token }}', GH_REPO: '${{ github.repository }}' }
-        run: |
-          lscpu | grep -E 'Model name|^CPU\(s\)'; free -g; df -h /
-          gh run download "$VECTORS_RUN" -n material -D material
-          gh run download "$VECTORS_RUN" -p 'vectors-*' -D parts; mkdir vectors; mv parts/*/* vectors/
-          pip install -q uv; uv sync --locked -q
-          docker pull -q docker.io/opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
-      - name: The questions, made again from the public file
-        run: |
-          curl -sS --fail --retry 3 -o cadsr.zip https://cadsr.nci.nih.gov/ftp/caDSR_Downloads/CDE/XML/releasedCDEsXML-OD.zip
-          echo '68a99b43cd763b063394b545e1ff02f38051927bf8a50c8d7cb1c388e2d39748  cadsr.zip' | sha256sum -c
-          git clone -q https://github.com/hniedner/oncospec ../oncospec; git -C ../oncospec checkout -q 91705d7b29e36fa6acfd686cd9eb0bc3ced9307e
-          (cd ../oncospec && uv run --frozen --no-dev oncospec build cadsr "$OLDPWD/cadsr.zip" state) | tail -5
-          uv run --frozen python probe/questions.py material cadsr ../oncospec/state questions.json
-          sha256sum questions.json; echo 'expected 839c5c982d2ea4ddbcedb50e51a6af5f5c9c16c46ba58552162a74c7b1b84bbc'
-          uv run --frozen --with sentence-transformers==6.3.0 --with torch --index https://download.pytorch.org/whl/cpu --index-strategy unsafe-best-match python probe/rank_questions.py embed questions.json asked.npz
-      - name: Compare on OpenSearch
-        run: |
-          sudo sysctl -w vm.max_map_count=262144
-          docker run -d --name server -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms4g -Xmx4g' docker.io/opensearchproject/opensearch:3.10.1@sha256:e4376b22e50c281676aba06a35eefcb28c6481d956ac751c71f2a4551eb4a108
-          timeout 120 bash -c 'until curl -sf localhost:9200/_cluster/health; do sleep 2; done'
-          uv run --frozen python probe/windowed.py material vectors questions.json asked.npz
+        with:
+          persist-credentials: false
+      - run: |
+          # pgvector in a schema of its own, which alone is on the search path.
+          PGPASSWORD=only-for-the-tests psql -h 127.0.0.1 -U tsi -d tsi -v ON_ERROR_STOP=1 -c 'CREATE SCHEMA extensions' -c 'CREATE EXTENSION vector SCHEMA extensions' -c 'ALTER ROLE tsi SET search_path = extensions' -c 'REVOKE ALL ON SCHEMA public FROM PUBLIC'
+          PGPASSWORD=only-for-the-tests psql -h 127.0.0.1 -U tsi -d tsi -c 'SHOW search_path' -c '\dx'
+          pip install -q uv
+          export CI=
+          uv run --frozen --with pytest-xdist pytest -q -n 4 --tb=short tests/test_postgres_store.py tests/test_postgres_statements.py tests/test_index_postgres.py tests/test_end_to_end.py 2>&1 | grep -v SKIPPED | tail -40 | cut -c1-400
