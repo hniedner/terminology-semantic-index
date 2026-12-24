@@ -5,48 +5,25 @@ on:
 permissions:
   contents: read
 jobs:
-  decorated:
-    name: ${{ matrix.group }} ${{ matrix.part }} of ${{ matrix.parts }}
+  trial:
+    name: ${{ matrix.version }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { group: plain, part: 1, parts: 9 }
-          - { group: plain, part: 2, parts: 9 }
-          - { group: plain, part: 3, parts: 9 }
-          - { group: plain, part: 4, parts: 9 }
-          - { group: plain, part: 5, parts: 9 }
-          - { group: plain, part: 6, parts: 9 }
-          - { group: plain, part: 7, parts: 9 }
-          - { group: plain, part: 8, parts: 9 }
-          - { group: plain, part: 9, parts: 9 }
-          - { group: postgres, part: 1, parts: 6 }
-          - { group: postgres, part: 2, parts: 6 }
-          - { group: postgres, part: 3, parts: 6 }
-          - { group: postgres, part: 4, parts: 6 }
-          - { group: postgres, part: 5, parts: 6 }
-          - { group: postgres, part: 6, parts: 6 }
-          - { group: opensearch, part: 1, parts: 2 }
-          - { group: opensearch, part: 2, parts: 2 }
+        version: [3.10.1, 2.19.0]
+    env:
+      TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - name: Servers
-        env: { GROUP: '${{ matrix.group }}' }
+      - name: Trial
+        env: { VERSION: '${{ matrix.version }}' }
         run: |
-          if [ "$GROUP" = opensearch ]; then
-            docker run -d --name os -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms3g -Xmx3g' docker.io/opensearchproject/opensearch:3.10.1
-            timeout 180 bash -c 'until curl -sf http://127.0.0.1:9200/_cluster/health; do sleep 3; done'
-            echo TSI_TEST_OPENSEARCH=http://tsi:only-for-the-tests@127.0.0.1:9200 >> "$GITHUB_ENV"
-          else
-            docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=tsi -e POSTGRES_PASSWORD=only-for-the-tests docker.io/pgvector/pgvector:1.0.0-pg19
-            timeout 90 bash -c 'until docker exec pg pg_isready -h 127.0.0.1 -U tsi; do sleep 2; done'
-            echo TSI_TEST_POSTGRES=postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi >> "$GITHUB_ENV"
-          fi
-      - name: Mutants
-        env: { GROUP: '${{ matrix.group }}', PART: '${{ matrix.part }}', PARTS: '${{ matrix.parts }}' }
-        run: |
-          pip install -q uv; export CI=
-          uv run --frozen --with mutmut==3.10.0 python probe/decorated.py run "$GROUP" "$PART" "$PARTS"
+          pip install -q uv; uv sync --locked -q; docker volume create data
+          up() { docker run -d --name os -p 9200:9200 -v data:/usr/share/opensearch/data -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms2g -Xmx2g' "$@" "docker.io/opensearchproject/opensearch:$VERSION"
+            timeout 180 bash -c 'until curl -sf "http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow" > /dev/null; do sleep 3; done'; }
+          up; uv run --frozen python probe/trial.py build
+          docker rm -f os; up -e script.allowed_types=none; uv run --frozen python probe/trial.py ask 'restarted without scripts'
+          docker rm -f os; up; uv run --frozen python probe/trial.py ask 'restarted with scripts'
