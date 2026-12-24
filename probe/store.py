@@ -90,13 +90,16 @@ conditions = {
     for key, one in asked['filters'].items()
 }
 provider = Prepared(vectors)
-used = store()
+used, waited = store(), 0.0
 if hasattr(used, 'compact'):
     plain = used.compact
 
     def timed(build_id):
+        global waited
+        begun = time.perf_counter()
         time.sleep(12)  # the server keeps the size of an index for 10 seconds
         say(step='before compact', bytes=size())
+        waited = time.perf_counter() - begun
         begun = time.perf_counter()
         try:
             plain(build_id)
@@ -112,7 +115,7 @@ if step == 'build':
     with source.read_pages(RELEASE, lambda address: page(folder, address, os.environ.get('WITHOUT', ''))) as records:
         start = time.perf_counter()
         manifest = index.build(records, [RELEASE], profile_of([source]), kind='sample')
-    built = time.perf_counter() - start
+    built = time.perf_counter() - start - waited
     index.activate(manifest.build_id)
     say(step='build', store=name, records=manifest.counts.records, fields=manifest.counts.fields, seconds=round(built),
         bytes=size(), peak_mb=peak(), peak_mb_before=before, ranking=index.store.ranking,

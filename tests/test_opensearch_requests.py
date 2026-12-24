@@ -959,7 +959,7 @@ class Merging:
         assert index == INDEX, path
         if name == '_mapping':  # how the store asks, after a failure, whether the build is still there
             return answer(200, {INDEX: {'mappings': {'_meta': {'dimensions': 256, 'similarity': 'cosine'}}}})
-        if name == '_mget':  # what `finish` counted
+        if name == '_mget' != self.refused:  # what `finish` counted
             stored = {'role': 'totals', 'stored': {'field.vector': self.vectors}}
             return answer(200, {'docs': [{'_id': 'totals', 'found': True, '_source': stored}]})
         self.asked.append(f'{method} {name}')
@@ -1117,8 +1117,10 @@ def test_nothing_is_merged_while_one_copy_is_not_ready_also_not_when_the_time_ru
     requires_the_requests(failed.value)
 
 
-@pytest.mark.parametrize('refused', ['_flush', '_stats'])
-def test_a_refused_flush_or_statistics_fails_at_once_with_nothing_merged(clock: list[float], refused: str) -> None:
+@pytest.mark.parametrize('refused', ['_mget', '_flush', '_stats'])
+def test_a_refused_count_flush_or_statistics_fails_at_once_with_nothing_merged(
+    clock: list[float], refused: str
+) -> None:
     server = Merging(before=[[copy()]], refused=refused)
 
     with pytest.raises(IndexStorageError) as failed:

@@ -53,7 +53,6 @@ from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
-from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
@@ -183,15 +182,17 @@ def older_store(directory: Path) -> Path:
     return path
 
 
-def newer_store(directory: Path) -> Path:
+def store_of_schema(number: int, directory: Path) -> Path:
     path = stored_store(directory).path
-    execute(path, f'PRAGMA user_version = {SCHEMA_VERSION + 1}')
+    execute(path, f'PRAGMA user_version = {number}')
     return path
 
 
+# The numbers and not the constant: a released schema never changes its number, and 1009 is the last one before 1.0.0.
 OTHER_SCHEMAS = {
-    'older': (older_store, rf'schema 6\b.* reads {SCHEMA_VERSION}\. Build the index again from the source$'),
-    'newer': (newer_store, rf'schema {SCHEMA_VERSION + 1}\b.*\. Install a newer version$'),
+    'older': (older_store, r'schema 6\b.* reads 7\. Build the index again from the source$'),
+    'newer': (partial(store_of_schema, 8), r'schema 8\b.* reads 7\. Install a newer version$'),
+    'development': (partial(store_of_schema, 1009), r'schema 1009\b.* reads 7\.'),
 }
 
 

@@ -613,8 +613,8 @@ that the operations page asks for shows them, and SQLite's `integrity_check`, fo
 **Refused files.** A file of something else or of another schema is not written. If another program was killed in the
 middle of a transaction, SQLite first undoes that transaction, as for every reader.
 
-**During development** a store carries a schema number above 1000. Version 1.0.0 supports 7 and refuses higher
-numbers, as every version does today, so no development store is ever read as schema 7.
+**During the development of 1.0.0** a store carried a schema number above 1000. The released schema is 7, and higher numbers are
+refused, so a store of that time has to be built again.
 
 A store with schema 6 or lower is not migrated. It is refused with its schema number and the advice to build
 again from the source, and it is never opened for writing. The recorded scores of the original code stay as
