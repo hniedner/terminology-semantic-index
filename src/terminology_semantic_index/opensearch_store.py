@@ -5,11 +5,13 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextlib import nullcontext
 from functools import partial
+from functools import wraps
 from itertools import batched
 import json
 import re
 import struct
 from typing import TYPE_CHECKING
+from typing import Concatenate
 from typing import cast
 import uuid
 
@@ -18,6 +20,7 @@ from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .errors import located
 from .opensearch_compact import compact
 from .opensearch_requests import BLOCKED
 from .opensearch_requests import RefusedRequestError
@@ -46,6 +49,7 @@ from .store import gone
 from .store import require_build_id
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from collections.abc import Generator
     from collections.abc import Iterable
     from collections.abc import Iterator
@@ -164,6 +168,19 @@ _WAYS = {
 }
 
 
+def _naming_the_store[**Given, Got](
+    method: Callable[Concatenate[OpenSearchStore, Given], Got],
+) -> Callable[Concatenate[OpenSearchStore, Given], Got]:
+    """For the operations that are not on a build, whose errors ``_build`` completes."""
+
+    @wraps(method)
+    def named(self: OpenSearchStore, *given: Given.args, **others: Given.kwargs) -> Got:
+        with located(self.location):
+            return method(self, *given, **others)
+
+    return named
+
+
 class OpenSearchStore:
     """A collection in the indexes whose names begin with ``prefix``, which the first catalog and each build create.
 
@@ -189,6 +206,7 @@ class OpenSearchStore:
         return f'OpenSearch indexes {self._prefix}-*'
 
     @property
+    @_naming_the_store
     def ranking(self) -> str:
         """Asks the server for its version each time, because it can be upgraded while this handle is open."""
         major, *_ = self._server()
@@ -225,8 +243,28 @@ class OpenSearchStore:
                 'The server copies indexes by segment replication, for example on OR1 instances of Amazon, and a copy '
                 'can lag behind. The index needs document replication'
             )
+        self._require_scripts(name, compared([1.0], []))
+
+    def require_vectors(self, build_id: str) -> None:
+        """Whether a search may still bring a script, which an operator can switch off after the build."""
+        with self._build(build_id):
+            dimensions, _ = self._layout(build_id)
+            # No document has this role, so nothing is computed.
+            self._require_scripts(self._name(build_id), compared([1.0] * dimensions, [_role('none')]))
+
+    @contextmanager
+    def _comparing(self, build_id: str) -> Generator[None]:
+        """For what needs a script. If the server refused something, the error says whether scripts are forbidden."""
         try:
-            _ = self._search(name, {'query': compared([1.0], [])})
+            yield
+        except RefusedRequestError as error:
+            if error.status == _NO_SCRIPT:
+                self.require_vectors(build_id)
+            raise
+
+    def _require_scripts(self, name: str, query: Json) -> None:
+        try:
+            _ = self._search(name, {'query': query})
         except RefusedRequestError as error:
             if error.status != _NO_SCRIPT:
                 raise
@@ -237,10 +275,12 @@ class OpenSearchStore:
 
     # The catalog
 
+    @_naming_the_store
     def catalog_version(self) -> str | None:
         stored = self._catalog('&_source_includes=version,format')
         return None if stored is None else cast('str', part(stored, '_source', 'version'))
 
+    @_naming_the_store
     def read_catalog(self) -> StoredCatalog | None:
         stored = self._catalog()
         if stored is None:
@@ -262,6 +302,7 @@ class OpenSearchStore:
         _require_format(self.location, part(stored, '_source', 'format'))
         return stored
 
+    @_naming_the_store
     def replace_catalog(self, document: str, expected: str | None) -> str:
         # Not the number that OpenSearch counts up: that would come back after an old copy was restored.
         version = str(uuid.uuid4())
@@ -314,7 +355,7 @@ class OpenSearchStore:
                 return
             raise
         if not part(made, 'shards_acknowledged'):
-            raise IndexStorageError(f'{self.location}: the shard of a new index did not start in time')
+            raise IndexStorageError('The shard of a new index did not start in time', location=self.location)
 
     # Building
 
@@ -328,6 +369,7 @@ class OpenSearchStore:
         require_build_id(build_id)
         return None
 
+    @_naming_the_store
     def create(self, build_id: str, layout: Layout) -> None:
         name = self._name(build_id)
         # Tells a request that was repeated after a lost answer from a second creation.
@@ -388,7 +430,7 @@ class OpenSearchStore:
                 self._write_totals(name, build_id)
             # A second call repeats this, because the first one can have been interrupted before it.
             if part(self._requests.ask('PUT', f'/{name}/_block/write'), 'acknowledged') is not True:
-                raise IndexStorageError(f'{self.location} did not block writes to a finished build')
+                raise IndexStorageError('The server did not block writes to a finished build')
             self._refresh(name)
 
     def compact(self, build_id: str) -> None:
@@ -435,6 +477,7 @@ class OpenSearchStore:
             raise IndexStorageError(f'Build {build_id} is not finished, or has lost rows or got others since then')
         return Counts(records=totals['record'], fields=totals['field'], vectors=totals['field.vector'])
 
+    @_naming_the_store
     def remove(self, build_id: str) -> None:
         try:
             deleted = self._requests.ask('DELETE', f'/{self._name(build_id)}')
@@ -443,7 +486,7 @@ class OpenSearchStore:
                 return
             raise
         if part(deleted, 'acknowledged') is not True:
-            raise IndexStorageError(f'{self.location} did not delete a build')
+            raise IndexStorageError('The server did not delete a build', location=self.location)
 
     # Reading
 
@@ -455,7 +498,8 @@ class OpenSearchStore:
     def _build(self, build_id: str) -> Generator[None]:
         """If a request fails and the index of the build is not there, the error says so."""
         try:
-            yield
+            with located(self.location):
+                yield
         except IndexStorageError:
             if self._exists(self._name(build_id)):
                 raise
@@ -485,7 +529,7 @@ class OpenSearchStore:
         path = f'/{name}/_search?preference={name}&allow_partial_search_results=false'
         found = self._requests.ask('POST', path, {'track_total_hits': False, '_source': False, **body})
         if part(found, 'timed_out'):
-            raise IndexStorageError(f'{self.location} stopped a search before its end')
+            raise IndexStorageError('The server stopped a search before its end', location=self.location)
         self._requests.require_shards(found)
         return found
 
@@ -524,7 +568,7 @@ class OpenSearchStore:
     def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
         name = self._name(build_id)
         scan: Json = {'query': all_of([_role('record')]), 'sort': ['record'], '_source': ['stored']}
-        with self._build(build_id):
+        with self._comparing(build_id), self._build(build_id):
             for hits in batched(self._hits(name, scan, _EMBEDDED), _EMBEDDED):
                 rows = {row.id: row for row in map(_record, hits)}
                 clauses = [one_of('record', map(record_text, rows)), {'exists': {'field': 'vector'}}]
@@ -573,7 +617,7 @@ class OpenSearchStore:
             yield _place(hit), cast('float', hit['_score'])
 
     def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
-        with self._build(build_id):
+        with self._comparing(build_id), self._build(build_id):
             dimensions, similarity = self._layout(build_id)
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')

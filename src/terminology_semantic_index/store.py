@@ -304,6 +304,15 @@ class Store(Protocol):
 
 
 @runtime_checkable
+class VectorSearch(Protocol):
+    """A store that can lose the search by vector while the search by words still works. Not every store can."""
+
+    def require_vectors(self, build_id: str) -> None:
+        """``IndexCapabilityError``, with the reason, if this handle cannot compare vectors. It compares none."""
+        ...
+
+
+@runtime_checkable
 class Compacting(Protocol):
     """A store that can make a finished build smaller after the catalog has it as complete. Not every store does."""
 

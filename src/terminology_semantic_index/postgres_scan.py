@@ -89,11 +89,11 @@ def _records(run: Statements, condition: Part) -> tuple[list[RecordId], list[int
     """The records in order, with the number of each and the number of its fields."""
     rows = cast(
         'list[tuple[int, int, str, str]]',
-        run.run(
+        run.rows(
             f'SELECT r.number, r.fields, r.key, r.source FROM {{records}} r '  # noqa: S608
             f'WHERE {condition.text} ORDER BY r.key, r.source',
             *condition.values,
-        ).fetchall(),
+        ),
     )
     # One text for each source, not one for each record: a large build has very many records.
     records = [RecordId(key, sys.intern(source)) for _, _, key, source in rows]

@@ -6,9 +6,11 @@ from abc import ABC
 from abc import abstractmethod
 from collections.abc import Iterable
 from collections.abc import Sequence
+from collections.abc import Sized
 import hashlib
 import math
 from typing import Literal
+from typing import cast
 from typing import override
 
 from .errors import IndexCompatibilityError
@@ -42,7 +44,7 @@ class EmbeddingProvider(ABC):
     def embed_query(self, text: str) -> Sequence[float]:
         """Return the vector of one search query. Override it for a model that treats queries unlike records."""
         vectors = self.embed([text])
-        if len(vectors) != 1:
+        if not isinstance(cast('object', vectors), Sized) or len(vectors) != 1:  # a provider can break its type
             raise IndexCompatibilityError('Embedding provider returned an unexpected query vector count')
         return vectors[0]
 

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from typing import TYPE_CHECKING
 from typing import override
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 __all__ = [
     'ConfigurationError',
@@ -105,7 +110,7 @@ class NoActiveIndexError(SemanticIndexError):
 
 
 class IndexStorageError(SemanticIndexError):
-    """The database file cannot be opened, read or written."""
+    """The store cannot be opened, read or written, or it is damaged."""
 
     code: str = 'storage'
 
@@ -120,6 +125,16 @@ class IndexStorageError(SemanticIndexError):
     def __str__(self) -> str:
         message = super().__str__()
         return message if self.location is None else f'{message} ({self.location})'
+
+
+@contextmanager
+def located(location: str) -> Generator[None]:
+    """Names the store in every storage error from inside that names none yet."""
+    try:
+        yield
+    except IndexStorageError as error:
+        error.location = error.location or location
+        raise
 
 
 class StoreLockedError(IndexStorageError):

@@ -51,7 +51,7 @@ type BuildKind = Literal['sample', 'production']
 type Report = Mapping[str, object]
 
 _STATES: tuple[BuildState, ...] = ('building', 'complete', 'superseded', 'discarded')
-_KINDS: tuple[BuildKind, ...] = ('sample', 'production')
+BUILD_KINDS: tuple[BuildKind, ...] = ('sample', 'production')
 # The keys of a manifest and of the objects in it.
 KNOWN_OF_MANIFEST: Mapping[str, object] = {
     'build_id': None,
@@ -592,7 +592,7 @@ def read_manifest(value: object) -> Manifest:
     read = read_profile(profile)
     return Manifest(
         build_id=read_text(build_id),
-        kind=read_choice(kind, _KINDS),
+        kind=read_choice(kind, BUILD_KINDS),
         releases=tuple(_release(release) for release in read_list(releases)),
         started_at=read_text(started_at),
         profile=read,

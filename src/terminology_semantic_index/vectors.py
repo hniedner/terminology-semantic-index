@@ -17,11 +17,13 @@ from .errors import IndexCompatibilityError
 if TYPE_CHECKING:
     from numpy import errstate
 
-__all__ = ['vector_bytes']
+__all__ = ['vector_bytes', 'width_of']
 
 
 @runtime_checkable
 class _ArrayRow(Protocol):
+    @property
+    def ndim(self) -> int: ...
     def astype(self, _dtype: str, /) -> _ArrayRow: ...
     def tobytes(self) -> bytes: ...
 
@@ -30,10 +32,28 @@ class _FiniteMask(Protocol):
     def all(self) -> bool: ...
 
 
+_NO_ROW = 'An embedding is not a row of numbers, such as one that is a list of vectors'
+
+
+def width_of(vector: Sequence[float]) -> int:
+    """How many numbers a provider gave for one text."""
+    try:
+        return len(vector)
+    except TypeError:
+        raise IndexCompatibilityError(_NO_ROW) from None
+
+
 def vector_bytes(vector: Sequence[float]) -> bytes:
     """Round all providers consistently to the stored little-endian float32 format."""
-    if isinstance(vector, _ArrayRow):  # NumPy row, not just a byte-exporting sequence
-        return _array_bytes(vector)
+    _ = width_of(vector)
+    try:
+        # A NumPy row, not just a byte-exporting sequence.
+        return _array_bytes(vector) if isinstance(vector, _ArrayRow) else _list_bytes(vector)
+    except TypeError:
+        raise IndexCompatibilityError(_NO_ROW) from None
+
+
+def _list_bytes(vector: Sequence[float]) -> bytes:
     if not all(math.isfinite(value) for value in vector):
         raise IndexCompatibilityError('An embedding contains non-finite values')
     try:
@@ -44,6 +64,8 @@ def vector_bytes(vector: Sequence[float]) -> bytes:
 
 def _array_bytes(vector: _ArrayRow) -> bytes:
     np = import_module('numpy')  # an array exists only where NumPy is installed
+    if vector.ndim != 1:
+        raise IndexCompatibilityError(_NO_ROW)
     isfinite: Callable[[_ArrayRow], _FiniteMask] = cast('Callable[[_ArrayRow], _FiniteMask]', np.isfinite)
     suppress_overflow = cast('type[errstate]', np.errstate)
     if not isfinite(vector).all():
