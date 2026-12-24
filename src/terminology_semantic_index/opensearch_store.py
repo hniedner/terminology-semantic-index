@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextlib import nullcontext
+from functools import partial
 from itertools import batched
 import json
 import re
@@ -17,6 +18,7 @@ from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .opensearch_compact import compact
 from .opensearch_requests import BLOCKED
 from .opensearch_requests import RefusedRequestError
 from .opensearch_requests import Requests
@@ -389,6 +391,18 @@ class OpenSearchStore:
                 raise IndexStorageError(f'{self.location} did not block writes to a finished build')
             self._refresh(name)
 
+    def compact(self, build_id: str) -> None:
+        """Give back about two thirds of the space, which can take minutes. A small build stays as it is."""
+        with self._build(build_id):
+            compact(self._requests, self._name(build_id), partial(self._size_of_vectors, build_id))
+
+    def _size_of_vectors(self, build_id: str) -> int:
+        totals = self._written_totals(self._name(build_id))
+        if totals is None:
+            raise IndexStateError(f'Build {build_id} is not finished')
+        dimensions, _ = self._layout(build_id)
+        return 4 * dimensions * totals['field.vector']
+
     def _write_totals(self, name: str, build_id: str) -> None:
         self._refresh(name)
         totals = self._totals(name)
@@ -402,7 +416,7 @@ class OpenSearchStore:
 
     def _refresh(self, name: str) -> None:
         """Make every row visible in every copy of the shard. One that is missing is later made from the others."""
-        _require_shards(self.location, self._requests.ask('POST', f'/{name}/_refresh'))
+        self._requests.require_shards(self._requests.ask('POST', f'/{name}/_refresh'))
 
     def _totals(self, name: str) -> dict[str, int]:
         found = part(self._search(name, {'size': 0, 'aggs': _TOTALS}), 'aggregations')
@@ -472,7 +486,7 @@ class OpenSearchStore:
         found = self._requests.ask('POST', path, {'track_total_hits': False, '_source': False, **body})
         if part(found, 'timed_out'):
             raise IndexStorageError(f'{self.location} stopped a search before its end')
-        _require_shards(self.location, found)
+        self._requests.require_shards(found)
         return found
 
     def _hits(self, name: str, body: Json, size: int) -> Iterator[Json]:
@@ -594,12 +608,6 @@ def _require_format(location: str, found: object) -> None:
         raise IndexCompatibilityError(
             f'{location} has format {found}, and this version of the package reads {FORMAT}', code='unsupported_format'
         )
-
-
-def _require_shards(location: str, answer: Json) -> None:
-    """Refuse the answer of a part of the shards, which looks like a complete one."""
-    if part(answer, '_shards', 'failed') != 0 or part(answer, '_shards', 'successful') == 0:
-        raise IndexStorageError(f'{location}: a copy of the shard failed')
 
 
 def _hits(found: Json) -> list[Json]:

@@ -508,6 +508,6 @@ Other errors are not of this class: those of your provider and of your records a
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
 `on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
-`index_build_unfinished`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
+`index_build_unfinished`, `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
 
 A damaged store is not repaired. Restore it from a copy, or build again from the source.
