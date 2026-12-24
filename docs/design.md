@@ -702,7 +702,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   | Role | On the cluster | On `<prefix>-*` |
   | --- | --- | --- |
   | Reader | `cluster:monitor/main`, `indices:data/read/mget` | `indices:data/read/search`, `indices:data/read/get`, `indices:data/read/mget*`, `indices:admin/mappings/get` |
-  | Builder, in addition | `indices:data/write/bulk` | `indices:admin/create`, `indices:admin/aliases`, `indices:admin/delete`, `indices:admin/refresh*`, `indices:admin/block/add*`, `indices:monitor/settings/get`, `indices:data/write/index`, `indices:data/write/bulk*` |
+  | Builder, in addition | `indices:data/write/bulk` | `indices:admin/create`, `indices:admin/aliases`, `indices:admin/delete`, `indices:admin/refresh*`, `indices:admin/block/add*`, `indices:admin/flush*`, `indices:admin/forcemerge*`, `indices:monitor/stats*`, `indices:monitor/settings/get`, `indices:data/write/index`, `indices:data/write/bulk*` |
 - **Refused** when the collection is created: a server that does not call itself OpenSearch, as in its compatibility
   mode; an older version; and one without the k-NN plugin. Refused at the start of each build, before a record is stored: a server without
   inline scripts in Painless or without expensive queries (`search.allow_expensive_queries`), and one that copies indexes by segment
@@ -720,6 +720,19 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 - **A write** first stores how many records and fields follow. `finish` compares these numbers with the documents that a search finds,
   stores the totals and blocks further writes. If a write fails before its numbers are stored, the server does not know of it. The
   handle remembers it and does not finish the build, but another handle cannot know.
+- **Space.** OpenSearch keeps a second copy of each document, vectors included, to bring other copies of the shard up to date. When the catalog
+  has a build as complete, the engine calls `compact`, which frees it: a commit, a wait until no copy of the shard needs the documents again, a merge to
+  one segment, and a refresh. For NCIt without replicas this takes 11.5 GB to 3.1 GB, and needs up to 13.3 GB meanwhile.
+    - The server renews its retention leases every 30 seconds, so a build takes up to about a minute longer, and at the size of NCIt up to another
+      minute for the merge. The nodes that serve do this work.
+    - The order matters. A merge that comes before the leases have moved leaves one segment that still has everything, and no later merge writes that segment again.
+      A build that has one segment already is therefore left as it is.
+    - A build with less than 32 MiB of vectors (their number × dimensions × 4 bytes) is left as it is too, so that a sample or a small update does not
+      wait. This limit is a judgement, not a measurement: about 100 MB stay in use at most, if the texts are not much larger than the vectors.
+    - If it fails, the build is not lost: it is complete, can serve, and only takes more space. The event `index_build_not_compacted` says what
+      happened and which requests finish the work. The leases have moved when `GET /<index>/_stats?level=shards` shows for every copy
+      each `retaining_seq_no` above `max_seq_no`, and `commit.user_data.local_checkpoint` not below it. If a node has just left the cluster, the lease of its copy can stay for up to 12 hours, and
+      the wait of two minutes then runs out.
 - **Damage.** `counts` finds lost records, fields, vectors, words and names by their numbers, and `candidates` a record that lost
   some of its fields. A search that misses a shard, or that the server stopped, raises.
 - **Search** compares every vector that passes the filter, in a script of the store with 64-bit numbers. The function of the

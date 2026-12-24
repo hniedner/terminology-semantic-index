@@ -12,6 +12,7 @@ from contextlib import suppress
 import itertools
 import json
 from pathlib import Path
+import random
 import subprocess
 import sys
 import time
@@ -21,6 +22,7 @@ from urllib.parse import quote
 import numpy as np
 import pytest
 
+import opensearch_client
 from opensearch_subject import Answer
 from opensearch_subject import Server
 from opensearch_subject import opensearch_subject
@@ -41,6 +43,7 @@ from store_contract import pack
 from store_contract import record
 from store_contract import rid
 from store_contract import table
+from terminology_semantic_index import opensearch_compact
 from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
@@ -611,3 +614,106 @@ assert 'numpy' not in sys.modules
     )
 
     assert done.returncode == 0, done.stderr
+
+
+# Space.
+
+DIMENSIONS = 256
+
+
+def size_and_segments(made: Server, index: str) -> tuple[int, int]:
+    """Of the primary copy: the bytes of its files and the number of its segments."""
+    found = made.ask('GET', f'/{index}/_stats/store,segments')['_all']['primaries']
+    return found['store']['size_in_bytes'], found['segments']['count']
+
+
+def built_in_segments(made: Server, prefix: str, store: OpenSearchStore) -> Callable[[], tuple[object, ...]]:
+    """A finished build of several segments, and what gives its answers to the same searches."""
+    draw = random.Random(7)  # noqa: S311 - no secret
+    collection(store).create(BUILD, layout(dimensions=DIMENSIONS))
+    for batch in itertools.batched(range(1000), 250):
+        rows = [
+            record(f'K{n}', cell(f'alpha w{n % 9}', vector=[draw.uniform(-1, 1) for _ in range(DIMENSIONS)]))
+            for n in batch
+        ]
+        store.write(BUILD, rows)
+        _ = made.ask('POST', f'/{prefix}-{BUILD}/_refresh')  # so that each batch is a segment of its own
+    store.finish(BUILD)
+    query = [draw.uniform(-1, 1) for _ in range(DIMENSIONS)]
+
+    def answers() -> tuple[object, ...]:
+        words = ['alpha', 'w3']
+        return store.counts(BUILD), list(store.words(BUILD, words, ALL)), table(store, words, query)
+
+    assert size_and_segments(made, f'{prefix}-{BUILD}')[1] > 1, 'there is nothing to merge'
+    return answers
+
+
+@pytest.fixture
+def merge_small_builds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """So that a test needs no build of 32 MiB."""
+    monkeypatch.setattr(opensearch_compact, 'WORTH', 0)
+
+
+def test_a_small_build_is_not_compacted_although_it_has_several_segments(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    _ = built_in_segments(made, prefix, store)
+    _, segments = size_and_segments(made, f'{prefix}-{BUILD}')
+
+    store.compact(BUILD)
+
+    assert size_and_segments(made, f'{prefix}-{BUILD}')[1] == segments
+
+
+@pytest.mark.usefixtures('merge_small_builds')
+def test_compacting_a_build_of_several_segments_takes_less_than_half_the_space_and_changes_no_answer(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    answers = built_in_segments(made, prefix, store)
+    before = answers()
+    size, _ = size_and_segments(made, f'{prefix}-{BUILD}')
+
+    store.compact(BUILD)
+
+    # The server keeps the size of an index for 10 seconds.
+    smaller, segments = size_and_segments(made, f'{prefix}-{BUILD}')
+    for _ in range(15):
+        if smaller < size / 2:
+            break
+        time.sleep(1)
+        smaller, segments = size_and_segments(made, f'{prefix}-{BUILD}')
+    assert segments == 1
+    assert smaller < size / 2, (size, smaller)
+    assert answers() == before
+
+
+@pytest.mark.usefixtures('merge_small_builds')
+@pytest.mark.parametrize('trouble', ['short-time-limit', 'repeated-request'])
+def test_a_merge_whose_answer_does_not_come_in_time_or_that_is_asked_twice_still_ends_well(
+    trouble: str, made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    answers = built_in_segments(made, prefix, store)
+    before = answers()
+    met: list[str] = []
+
+    def troubled(method: str, path: str, body: bytes | None, on: Sent) -> Answer:
+        if '_forcemerge' not in path:
+            return on(body)
+        if trouble == 'repeated-request':
+            met.append(path)
+            _ = on(body)
+            return on(body)
+        try:
+            return opensearch_client.send(made.address, method, path, body, answer_within=0.001)
+        except TimeoutError:
+            met.append(path)
+            raise
+
+    made.instead = troubled
+    store.compact(BUILD)
+    made.instead = None
+
+    assert met, 'the merge was answered in time, or was not asked for'
+    assert size_and_segments(made, f'{prefix}-{BUILD}')[1] == 1
+    assert answers() == before

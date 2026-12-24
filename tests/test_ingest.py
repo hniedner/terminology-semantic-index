@@ -98,10 +98,11 @@ def test_unpinned_read_never_requests_a_page(release: SourceRelease) -> None:
         pytest.fail('an unpinned request must not read any pages')
 
     with (
-        pytest.raises(IngestError, match='source and release version must be pinned'),
+        pytest.raises(IngestError, match='source and release version must be pinned') as refusal,
         reconcile_pages(release, unexpected),
     ):
         pytest.fail('an unpinned request must not expose records')
+    assert refusal.value.code == 'invalid_release'
 
 
 def test_a_release_of_one_record_is_complete() -> None:
@@ -115,81 +116,93 @@ def test_invalid_total_is_not_a_complete_release(total: int) -> None:
     pages = input_pages()
     pages[CURSOR] = replace(pages[CURSOR], total=total)
     with (
-        pytest.raises(IngestError, match=r'^index search page has no positive integer total$'),
+        pytest.raises(IngestError, match=r'^index search page has no positive integer total$') as refusal,
         reconcile_pages(RELEASE, pages.__getitem__),
     ):
         pytest.fail('an invalid total must not expose records')
+    assert refusal.value.code == 'incomplete_release'
 
 
 @pytest.mark.parametrize(
-    ('mutate', 'error', 'message'),
+    ('mutate', 'error', 'code', 'message'),
     [
         (
             lambda page: replace(page, release=replace(RELEASE, source='other')),
             IngestError,
+            'incomplete_release',
             '^index page source or version did not match the selected release$',
         ),
         (
             lambda page: replace(page, release=replace(RELEASE, version='bundle/26+rev:2')),
             IngestError,
+            'incomplete_release',
             '^index page source or version did not match the selected release$',
         ),
         (
             lambda page: replace(page, records=(replace(SECOND, key=''),)),
             IngestError,
+            'invalid_record',
             '^index page contains a missing record key$',
         ),
         (
             lambda page: replace(page, records=(FIRST,)),
             DuplicateKeyError,
+            'duplicate_key',
             '^index pages contain a duplicate record key$',
         ),
         (
             lambda page: replace(page, continuation=CURSOR),
             IngestError,
+            'incomplete_release',
             '^index page continuation stalled before completion$',
         ),
         (
             lambda page: replace(page, continuation='', records=(SECOND,)),
             IngestError,
+            'incomplete_release',
             '^index page continuation stalled before completion$',
         ),
         (
             lambda page: replace(page, continuation='next', records=(), expected_count=None),
             IngestError,
+            'incomplete_release',
             '^index page continuation stalled before completion$',
         ),
         (
             lambda page: replace(page, total=3),
             IngestError,
+            'incomplete_release',
             '^index page total changed during the build; retry the build$',
         ),
-        (lambda page: replace(page, continuation='extra'), IngestError, INCOMPLETE),
-        (lambda page: replace(page, records=()), IngestError, INCOMPLETE),
-        (lambda page: replace(page, records=(), expected_count=None), IngestError, INCOMPLETE),
+        (lambda page: replace(page, continuation='extra'), IngestError, 'incomplete_release', INCOMPLETE),
+        (lambda page: replace(page, records=()), IngestError, 'incomplete_release', INCOMPLETE),
+        (lambda page: replace(page, records=(), expected_count=None), IngestError, 'incomplete_release', INCOMPLETE),
         (
             lambda page: replace(page, records=(SECOND, replace(SECOND, key='third')), expected_count=None),
             IngestError,
+            'incomplete_release',
             INCOMPLETE,
         ),
     ],
 )
 def test_a_failed_final_page_exposes_no_partial_records(
-    mutate: Callable[[SourcePage], SourcePage], error: type[IngestError], message: str
+    mutate: Callable[[SourcePage], SourcePage], error: type[IngestError], code: str, message: str
 ) -> None:
     pages = input_pages()
     pages[CURSOR] = mutate(pages[CURSOR])
     with pytest.raises(error, match=message) as rejected, reconcile_pages(RELEASE, pages.__getitem__):
         pytest.fail('a failed release must not expose partial records')
     assert type(rejected.value) is error
+    assert rejected.value.code == code
 
 
 def test_a_text_in_place_of_the_values_of_an_attribute_is_refused_and_not_split() -> None:
     attributes = cast('dict[str, tuple[str, ...]]', {'status': 'live'})
     page = SourcePage(RELEASE, (replace(FIRST, attributes=attributes),), 1)
 
-    with pytest.raises(IngestError, match='status'), reconcile_pages(RELEASE, lambda _: page):
+    with pytest.raises(IngestError, match='status') as refusal, reconcile_pages(RELEASE, lambda _: page):
         pytest.fail('the page was accepted')
+    assert refusal.value.code == 'invalid_record'
 
 
 def test_a_mapping_that_cannot_be_changed_is_taken_for_the_attributes() -> None:
@@ -202,8 +215,12 @@ def test_a_mapping_that_cannot_be_changed_is_taken_for_the_attributes() -> None:
 def test_a_payload_with_a_key_that_is_no_text_is_refused_before_the_temporary_file_changes_it() -> None:
     page = SourcePage(RELEASE, (SourceRecord('C1', (('name', 'alpha'),), payload={'a': [{1: 'x', '1': 'y'}]}),), 1)
 
-    with pytest.raises(IngestError, match=r'C1.* key that is no text'), reconcile_pages(RELEASE, lambda _cursor: page):
+    with (
+        pytest.raises(IngestError, match=r'C1.* key that is no text') as refusal,
+        reconcile_pages(RELEASE, lambda _cursor: page),
+    ):
         pass
+    assert refusal.value.code == 'invalid_record'
 
 
 def test_a_payload_that_is_nested_too_deeply_for_the_temporary_file_is_refused() -> None:
@@ -212,5 +229,6 @@ def test_a_payload_that_is_nested_too_deeply_for_the_temporary_file_is_refused()
         payload = {'inner': payload}
     page = SourcePage(RELEASE, (SourceRecord('C1', (), payload),), 1)
 
-    with pytest.raises(IngestError, match='C1'), reconcile_pages(RELEASE, lambda _cursor: page):
+    with pytest.raises(IngestError, match='C1') as refusal, reconcile_pages(RELEASE, lambda _cursor: page):
         pytest.fail('records were given')
+    assert refusal.value.code == 'invalid_record'
