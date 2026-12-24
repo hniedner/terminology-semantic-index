@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        store: [sqlite, postgres, opensearch]
+        store: [opensearch]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -43,13 +43,13 @@ jobs:
         run: |
           measure() { uv run --frozen python measure/store.py material vectors "$STORE" "$@"; }
           measure check; measure build; df -h / | tail -1; free -g | sed -n 2p
-          if [ "$STORE" = opensearch ]; then measure segments; fi
-          measure export; rm -rf exported
-          if [ "$STORE" = opensearch ]; then measure merge; measure time hybrid 20; fi
+          measure segments; measure rest; measure time hybrid 20
+          measure merge; measure segments; measure time hybrid 20; df -h / | tail -1
+          sleep 900; measure segments; measure merge; measure time hybrid 20; measure export; rm -rf exported
           mkdir -p ranked
           mv facts.jsonl ranked/$STORE.jsonl
       - if: always()
         run: docker logs server 2>&1 | tail -20 || true
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: 'export-${{ matrix.store }}', path: ranked, retention-days: 14 }
+        with: { name: 'merge-${{ matrix.store }}', path: ranked, retention-days: 14 }

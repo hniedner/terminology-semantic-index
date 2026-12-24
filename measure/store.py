@@ -1,6 +1,6 @@
 """Step 3: build and search in one store.
 
-python measure/store.py FOLDER VECTORS STORE check|build|time|rank|memory|evaluate|export|segments|merge [MODE] [QUERIES]
+python measure/store.py FOLDER VECTORS STORE check|build|time|rank|memory|evaluate|export|segments|rest|merge [MODE] [QUERIES]
 
 STORE is sqlite, postgres or opensearch. Each step is a process of its own.
 """
@@ -136,7 +136,7 @@ elif step == 'export':
     took = time.perf_counter() - start
     say(step='export', store=name, seconds=round(took), peak_mb=peak(), peak_mb_before=before,
         bytes={one.name: one.stat().st_size for one in target.iterdir()})
-elif step in {'segments', 'merge'}:
+elif step in {'segments', 'rest', 'merge'}:
     # What takes the space in OpenSearch: the files of all segments by their kind, before and after a merge into one.
     import opensearch_client
 
@@ -146,9 +146,15 @@ elif step in {'segments', 'merge'}:
 
     start = time.perf_counter()
     if step == 'merge':
-        ask('POST', '/measured*/_forcemerge?max_num_segments=1&wait_for_completion=false')
-        while ask('GET', '/_tasks?actions=*forcemerge*&group_by=none')['tasks']:
-            time.sleep(5)
+        said = ask('POST', '/measured*/_forcemerge?max_num_segments=1&wait_for_completion=false')
+        say(step='asked', answer=said)
+    if step in {'merge', 'rest'}:
+        # Until nothing has been merged for a minute.
+        quiet = 0
+        while quiet < 6:
+            time.sleep(10)
+            now = ask('GET', '/_stats/merge')['_all']['total']['merges']['current']
+            quiet = 0 if now else quiet + 1
     stats = ask('GET', '/_stats/store,segments,docs?include_segment_file_sizes=true')['_all']['total']
     files = {kind: one['size_in_bytes'] for kind, one in stats['segments']['file_sizes'].items()}
     say(step=step, store=name, seconds=round(time.perf_counter() - start), bytes=stats['store']['size_in_bytes'],
