@@ -53,7 +53,7 @@ def breaks(old: str, new: str) -> list[str]:
     found = [*griffe.find_breaking_changes(before, after)]
     for was, now in moved(before, after):
         found += compared(was, now)
-    public = public_paths(before, listed_modules(old))
+    public = public_paths(before, after, listed_modules(old))
     lines = (CONTROL.sub('?', ESCAPE.sub('', b.explain())) for b in found if is_public(b.obj.path, public))
     return list(dict.fromkeys(lines))
 
@@ -73,20 +73,32 @@ def listed_modules(ref: str) -> dict[str, list[str]] | None:
     return listed or None
 
 
-def public_paths(package: _Loaded, listed: dict[str, list[str]] | None) -> set[str]:
-    """The paths below which a change can break a user. An object that a listed module takes from an internal one
-    counts under both paths."""
+def public_paths(before: _Loaded, after: _Loaded, listed: dict[str, list[str]] | None) -> set[str]:
+    """The paths below which a change can break a user. What a listed name stands for counts under its own path too,
+    in both commits, because Griffe files a break under either, and so does each class of the package that it derives
+    from."""
     if listed is None:
         return {PACKAGE}
     paths = {f'{PACKAGE}.__version__'}
     for name, only in listed.items():
-        module = package.modules.get(name)
-        if module is None:
-            continue
         paths |= {f'{PACKAGE}.{name}.{member}' for member in only} or {f'{PACKAGE}.{name}'}
-        members = [member for member in module.members.values() if member.name in (only or module.members)]
-        paths |= {target.path for member in members if member.is_public and (target := resolved(member)) is not None}
+        for path in offered(before, name, only):
+            paths |= standing_for(before, path) | standing_for(after, path)
     return paths
+
+
+def offered(package: _Loaded, name: str, only: list[str]) -> list[str]:
+    """The paths of the public names of a module, or of those that the page names alone."""
+    members = package.modules[name].members.values() if name in package.modules else ()
+    return [one.path for one in members if one.is_public and one.name in (only or [one.name])]
+
+
+def standing_for(package: _Loaded, path: str) -> set[str]:
+    """The path of the object that ``path`` names in ``package``, and those of the classes that it derives from."""
+    target = previous(package, path)
+    if target is None:
+        return set()
+    return {target.path, *(base.path for base in (target.mro() if isinstance(target, griffe.Class) else []))}
 
 
 def is_public(path: str, public: set[str]) -> bool:

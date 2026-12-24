@@ -1,7 +1,6 @@
 # Design for 1.0.0
 
-This page fixes the design of version 1.0.0. The engine and the stores for SQLite and PostgreSQL exist; the issues of
-the milestone [Production grade](https://github.com/hniedner/terminology-semantic-index/milestone/1) track the rest.
+This page is the design of version 1.0.0.
 "Today" and "as today" mean the first engine, which `nci-sip-mcp` uses at its pinned commit and which this package no
 longer contains.
 
@@ -72,7 +71,7 @@ So a store needs no transaction over several documents, and the lifecycle rules 
 3. **One read uses one build, and a removed build raises.** Rows are deleted only after the catalog says
    `superseded` or `discarded`. A read takes its build from the catalog, reads the rows, and then checks the catalog again: if
    the build is no longer `complete`, the read raises instead of returning a part. This replaces the single
-   read transaction that SQLite has today. A search of the active build is safe from one activation, because the
+   read transaction of the first engine. A search of the active build is safe from one activation, because the
    predecessor stays.
 4. **Only one of two competing changes wins.** The other one is checked again or raises.
 5. **What is active after a production build has passed an evaluation too.** An activation refuses a sample while a production
@@ -196,7 +195,7 @@ The reason: OpenSearch's own hybrid search takes minimum and maximum
 so its scores depend on how many hits a request asks for. PostgreSQL has no hybrid search.
 Three implementations of the same rules would drift apart. The cost is that candidates travel to the
 application: all fields for an exact scan, as today with SQLite, and a fixed number for a remote store.
-Issue 42 measures search time and memory at NCIt size before and after the change.
+The times at the size of NCIt are on the page [Adopt the package](adopting.md#size-and-time).
 
 ### Rules for every store
 

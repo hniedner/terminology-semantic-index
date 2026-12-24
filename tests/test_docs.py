@@ -177,6 +177,9 @@ def errors_of(source: Path) -> set[tuple[str, str]]:
         if isinstance(one, ast.AnnAssign) and ast.unparse(one.target) == 'code'
     ]
     stated += [(one.value, name) for one, name in calls if one.arg == 'code']
+    # The command gives the codes of its own as the second argument.
+    ends = [node for node in nodes if isinstance(node, ast.Call) and ast.unparse(node.func) == '_fail']
+    stated += [(node.args[1], '_fail') for node in ends]
     return {(one.value, name) for one, name in stated if isinstance(one, ast.Constant) and isinstance(one.value, str)}
 
 
@@ -200,8 +203,12 @@ def test_the_adoption_page_names_only_modules_and_names_that_exist_and_says_what
     modules = {
         name: importlib.import_module(f'terminology_semantic_index.{name}') for names, _ in rows for name in names
     }
-    named = {name for _, names in rows for name in names} - modules.keys() - {'tsi', 'OperatorFunctionError'}
-    assert len(modules) > 10 and all(any(hasattr(module, name) for module in modules.values()) for name in named)
+    assert len(rows) == len(re.findall(r'^\| `', table, re.MULTILINE)), 'a row has another form, and nothing checks it'
+    elsewhere = modules.keys() | {'tsi', 'OperatorFunctionError', 'IngestError', 'DuplicateKeyError'}
+    named = {name for _, names in rows for name in names} - elsewhere
+    for names, listed in rows:
+        for name in set(listed) - elsewhere:
+            assert any(hasattr(modules[module], name) for module in names), (names, name)
 
     listed_alone = re.findall(r'^\| (`.*?) \| Only ', table, re.MULTILINE)
     alone = {name for names in listed_alone for name in re.findall(r'`(\w+)`', names)}

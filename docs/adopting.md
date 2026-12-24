@@ -68,24 +68,27 @@ Everything else is internal and can change with each version, also without an un
 **What a reader can rely on.** These are the [promises to the caller](design.md#promises-to-the-caller): a build is complete or invisible, one read uses one build, a result names its
 releases, and a failure is an error and never another result.
 
-**What the package never does in 1.x:** it needs no other package to be installed, except NumPy for search by meaning. It reads no credential, opens no network connection
-of its own, and loads no data in a way that could run code.
+**What the package never does in 1.x:** it needs no other package to be installed, except NumPy for vectors: search by meaning, evaluation, comparison and export. It reads no credential and opens no network
+connection of its own. It runs no code out of records, stores, evaluation sets or source files. Only a deployment file of `tsi` names functions to run, which are yours.
 
 - **Deprecation:** a public name that is to go is first marked in a minor version, with a `DeprecationWarning` that names the new way. It goes in the next major version
   and not before.
 - **JSON:** what `to_dict` gives, the reports of `evaluate` and `compare`, and the output and events of `tsi` only get more fields, and `from_dict` ignores fields that it does not
   know. A minor version can also add a value, such as a search mode, a state of a build or an event, so your code needs a case for one that it does not know.
+  `from_dict` of an older version refuses a value that it does not know, with the code `unreadable_answer`. **So upgrade the clients first, then the service that gives the answers.**
 - **Errors:** a cause keeps its `code`, the names in its `details` and its class. A class can get another parent, but keeps those that it has. Messages can change.
 - **`tsi`:** steps, arguments and [exit codes](command.md#output-and-exit-codes) keep their meaning. A new error code can appear in a class of exit codes; an existing one does not move.
-- **Files** with `format = 1`, which are source files, deployment files, evaluation sets, files of questions and exports, are read by every later 1.x. A later version can allow more keys. An older
+- **Files** with `format = 1`, which are source files, deployment files, evaluation sets and files of questions, are read by every later 1.x. A later version can allow more keys. An older
   one refuses a file with a key that it does not know.
+- **Exports** keep their three files and what they mean. `manifest.json` only gets more fields.
 - **Stored collections:** a later 1.x reads what an earlier one wrote. It can write new builds in a newer format. An older version that meets a newer format refuses it with the code
   `unsupported_format` and never misreads it. **So upgrade the readers first, then what builds.** A new major version can refuse the format of the one before it. Nothing is ever converted silently:
   builds are made again from the source, so keep the source.
 - **Ranking:** a ranking that you use keeps its rules in all of 1.x. A better rule comes as another ranking with an [identity](design.md#identity-of-a-ranking) of its own, which you choose. So an upgrade
   does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The one exception is the repair of a wrong result, which the notes of the version announce.
-- **Scores:** the same build and query give the same scores and pages in one installation. With another version of Python, NumPy or the database they are equal within rounding, and only
-  results whose scores are that close can change places.
+- **Scores:** the same build and query give the same scores and pages in one installation. With another version of NumPy, or another minor version of the database, they are equal within rounding, and only
+  results whose scores are that close can change places. A new major version of PostgreSQL or OpenSearch needs a new evaluation. Another version of Python can know more letters, so words in scripts that are
+  new in Unicode can be found differently.
 - **Your functions:** `connect`, `send`, `fetch`, `on_event` and the methods of your `EmbeddingProvider` are called with the same arguments in all of 1.x, and what they have to give back stays the
   same. A method that is added to `EmbeddingProvider` has a default.
 - **Your own store:** you may implement `Store`. What a store must do is stated by the conformance suite, `tests/store_contract.py` in the repository at the tag of each version, which is
@@ -97,11 +100,11 @@ of its own, and loads no data in a way that could run code.
 | Code | Class | Cause |
 | --- | --- | --- |
 | `invalid_query` | `IndexQueryError` | The search cannot be answered as it is asked |
-| `missing_capability` | `IndexCapabilityError` | No provider, no NumPy, or a database that is too old |
+| `missing_capability` | `IndexCapabilityError` | No provider, no NumPy, or a database that is too old or lacks something that the store needs |
 | `no_active_build` | `NoActiveIndexError` | No build is active |
 | `other_release` | `IndexReleaseError` | The pinned release is not kept |
 | `build_replaced` | `IndexCursorError` | The pinned build is not kept |
-| `incompatible` | `IndexCompatibilityError` | Another model than that of the build, or a provider whose answers do not fit |
+| `incompatible` | `IndexCompatibilityError` | Another model than that of the build, another profile for a sample that is to grow, or a provider whose answers do not fit |
 | `unreadable_answer` | `IndexCompatibilityError` | `from_dict` cannot read the document |
 | `unsupported_format` | `IndexCompatibilityError` | The collection has another format |
 | `unknown_similarity` | `IndexCompatibilityError` | The similarity of the provider is neither `cosine` nor `dot` |
@@ -113,8 +116,8 @@ of its own, and loads no data in a way that could run code.
 | `evaluation_required` | `IndexEvaluationError` | The build is not admitted, or a sample would replace a production build |
 | `calibration_mismatch` | `IndexEvaluationError` | The evaluation set was measured for something else |
 | `too_few_questions`, `not_scored`, `reports_differ` | `IndexEvaluationError` | A comparison without enough questions, or two reports that do not fit together |
-| `invalid_evaluation_set` | `EvaluationSetError` | The file of a set or of questions is wrong |
-| `invalid_configuration` | `ConfigurationError` | A source file or deployment file is wrong or lacks something |
+| `invalid_evaluation_set` | `EvaluationSetError` | The file of a set or of questions is wrong. `tsi` says `invalid_configuration` instead |
+| `invalid_configuration` | `ConfigurationError` | A source file or deployment file is wrong or lacks something; in `tsi` also an evaluation set or a file of questions |
 | `invalid_record` | `IngestError` | A record of the source is refused as it is. Reading it again does not help |
 | `invalid_page` | `IngestError` | An answer of the source is not what the source file says |
 | `invalid_release` | `IngestError` | The release that was asked for is blank, or of another source |
@@ -125,7 +128,9 @@ of its own, and loads no data in a way that could run code.
 | `store_locked` | `StoreLockedError` | Another connection locks the store. The same call can succeed when the lock is gone |
 | `store_overloaded` | `IndexStorageError` | OpenSearch had too much to do, also after a pause |
 | `operator_function` | `OperatorFunctionError` | `tsi`: a function of yours failed |
-| `invalid_call` | | `tsi`: wrong arguments |
+| `invalid_call` | | `tsi`: wrong arguments, or a folder for an export that cannot be written |
+| `interrupted` | | `tsi`: an interrupt from the keyboard |
+| `unexpected` | | `tsi`: a failure that the package does not know, or a result that could not be written |
 | `index_failure` | `SemanticIndexError` | The class of all others; not raised by the package itself |
 
 ## What fits, and what does not
@@ -205,4 +210,4 @@ same build in SQLite took between 1.6 and 3.2 minutes on three of them.
 - **All three find the same records by meaning:** of the first ten in 800 searches, OpenSearch had 1 of 8,000 records that SQLite does not have, and PostgreSQL in 160 searches none of 1,600. By words PostgreSQL
   gives the same too. OpenSearch has 2.1 % other records by words and 4.7 % in hybrid search with the default weights, because only its best 1,000 candidates compete, the scores are scaled over them alone, and it weighs words a little differently.
 
-The repository is in a personal account today. If it moves, the name on PyPI stays, and nothing changes for you.
+The repository is in a personal account. If it moves, the name on PyPI stays, and nothing changes for you.

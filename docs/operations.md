@@ -98,7 +98,7 @@ not encrypt the store.
 
 | Need | What to plan |
 | --- | --- |
-| Disk of the build store | More than four times the size of one build. The file grows to three builds (active, previous, new), plus one for each completed build that was not activated, and one for each further build that `activate` is asked to keep. It does not shrink. While a build is removed, the `-wal` file can take the size of one more, and it keeps growing while a search or another reader stays open. Leave room, watch its size, and serve searches from the copy. One build of 214,000 records with 909,000 vectors of 768 numbers takes 3.4 GB. |
+| Disk of the build store | More than four times the size of one build. The file grows to three builds (active, previous, new), plus one for each completed build that was not activated, and one for each further build that `activate` is asked to keep. It does not shrink. While a build is removed, the `-wal` file can take the size of one more, and it keeps growing while a search or another reader stays open. Leave room, watch its size, and serve searches from the copy. One build of 214,000 records with 932,000 vectors of 768 numbers takes [3.9 GB](adopting.md#size-and-time). |
 | Disk for the copy | The size of all builds in the store, usually two. |
 | Temporary space to serve | SQLite may write temporary files for a search whose words match very many texts. Plan some 10 MB for each search that runs at the same time. |
 | Temporary space to build and copy | Builds and the copy command need a temporary directory. `rebuild`, `upsert_records` and `reconcile_pages` write all their records with their texts to a temporary file. |
