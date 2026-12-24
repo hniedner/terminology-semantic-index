@@ -109,7 +109,7 @@ RECORDS = {raw(records)!r}
 def make(address):
     asked.append(address)
 {before_answer}
-    if address.endswith('/releases'):
+    if urlsplit(address).path.endswith('/releases'):
         return json.dumps([{{'version': '{version}', 'date': '2026-02-01'}}]).encode()
     query = parse_qs(urlsplit(address).query)
     begin, size = int(query['from'][0]), int(query['size'][0])
@@ -480,9 +480,11 @@ def test_check_imports_the_provider_that_the_file_names(site: Site, tsi: Tsi) ->
     _ = site.built(activate=True)
     provider, mark = broken_model(site)
 
-    message = tsi('check', site.deployment(provider=provider)).failed(4, 'operator_function')
+    run = tsi('check', site.deployment(provider=provider))
 
-    assert provider in message and 'the model cannot be loaded' in message
+    message = run.failed(4, 'operator_function')
+    assert provider in message and 'RuntimeError' in message
+    assert 'the model cannot be loaded' not in run.out + run.err
     assert mark.exists()
 
 
@@ -953,8 +955,8 @@ def _damaged(site: Site) -> None:
 
 
 UNUSABLE: dict[str, tuple[Callable[[Site], None], str, str]] = {
-    'missing-list': (_missing, 'list', 'storage'),
-    'missing-check': (_missing, 'check', 'storage'),
+    'missing-list': (_missing, 'list', 'no_collection'),
+    'missing-check': (_missing, 'check', 'no_collection'),
     'damaged': (_damaged, 'list', 'storage'),
     'older-schema': (schema(SCHEMA_VERSION - 1), 'list', 'unsupported_format'),
     'newer-schema': (schema(SCHEMA_VERSION + 1), 'list', 'unsupported_format'),
@@ -976,29 +978,31 @@ def test_a_store_that_cannot_be_used_ends_with_3_and_is_not_changed(
 # Failures of the functions of the operator
 
 MANY = {f'K{number:03}': f'name {number}' for number in range(70)}
-RAISES = 'def make():\n    raise RuntimeError("the service is gone")\n'
-EMBED_RAISES = """
+TEXT = f'password={SENTINEL}'
+SECRET = f'raise RuntimeError("{TEXT}")'
+RAISES = f'def make():\n    {SECRET}\n'
+EMBED_RAISES = f"""
     def embed(self, texts):
-        raise RuntimeError('the service is gone')
+        {SECRET}
 """
-EMBED_LATER = """
+EMBED_LATER = f"""
     def embed(self, texts):
-        raise RuntimeError('the service is gone')
+        {SECRET}
         yield
 """
-SHORTENED_RAISES = """
+SHORTENED_RAISES = f"""
     def shortened(self, texts):
-        raise RuntimeError('the service is gone')
+        {SECRET}
 """
-SHORTENED_LATER = """
+SHORTENED_LATER = f"""
     def shortened(self, texts):
-        raise RuntimeError('the service is gone')
+        {SECRET}
         yield
 """
-REVISION_RAISES = """
+REVISION_RAISES = f"""
     @property
     def revision(self):
-        raise RuntimeError('the service is gone')
+        {SECRET}
 """
 NO_IDENTITY = """
 from terminology_semantic_index.embeddings import EmbeddingProvider
@@ -1010,39 +1014,63 @@ class Provider(EmbeddingProvider):
 def make():
     return Provider()
 """
-FETCH_RAISES = """
+FETCH_RAISES = f"""
 def make(address):
-    raise RuntimeError('the service is gone')
+    {SECRET}
 """
 FAILING_FUNCTIONS = {
     'provider-no-module': ('provider', None, 'ModuleNotFoundError'),
     'provider-no-function': ('provider', 'other = 1\n', 'AttributeError'),
-    'provider-raises': ('provider', RAISES, 'the service is gone'),
-    'provider-is-none-of-its-kind': ('provider', 'def make():\n    return object()\n', 'returns an EmbeddingProvider'),
-    'embed-raises': ('provider', provider_with(EMBED_RAISES), 'the service is gone'),
-    'embed-raises-later': ('provider', provider_with(EMBED_LATER), 'the service is gone'),
+    'provider-import-raises': ('provider', SECRET, 'RuntimeError'),
+    'provider-raises': ('provider', RAISES, 'RuntimeError'),
+    'provider-is-none-of-its-kind': ('provider', 'def make():\n    return object()\n', None),
+    'embed-raises': ('provider', provider_with(EMBED_RAISES), 'RuntimeError'),
+    'embed-raises-later': ('provider', provider_with(EMBED_LATER), 'RuntimeError'),
     'embed-ends-the-process': (
         'provider',
         provider_with(EMBED_RAISES.replace('RuntimeError', 'SystemExit')),
         'SystemExit',
     ),
-    'revision-raises': ('provider', provider_with(REVISION_RAISES), 'the service is gone'),
-    'shortened-raises': ('provider', provider_with(SHORTENED_RAISES), 'the service is gone'),
-    'shortened-raises-later': ('provider', provider_with(SHORTENED_LATER), 'the service is gone'),
+    'revision-raises': ('provider', provider_with(REVISION_RAISES), 'RuntimeError'),
+    'shortened-raises': ('provider', provider_with(SHORTENED_RAISES), 'RuntimeError'),
+    'shortened-raises-later': ('provider', provider_with(SHORTENED_LATER), 'RuntimeError'),
     'provider-without-identity': ('provider', NO_IDENTITY, 'AttributeError'),
-    'fetch-is-no-function': ('fetch', 'make = 1\n', 'takes an address and returns bytes'),
-    'fetch-gives-text': ('fetch', 'def make(address):\n    return "{}"\n', 'takes an address and returns bytes'),
+    'fetch-is-no-function': ('fetch', 'make = 1\n', None),
+    'fetch-gives-text': ('fetch', 'def make(address):\n    return "{}"\n', None),
     'fetch-no-module': ('fetch', None, 'ModuleNotFoundError'),
     'fetch-no-function': ('fetch', 'other = 1\n', 'AttributeError'),
-    'fetch-without-argument': ('fetch', RAISES, 'takes an address and returns bytes'),
-    'provider-is-no-function': ('provider', 'make = 1\n', 'without arguments that returns an EmbeddingProvider'),
-    'fetch-call-raises': ('fetch', FETCH_RAISES, 'the service is gone'),
+    'fetch-import-raises': ('fetch', SECRET, 'RuntimeError'),
+    'fetch-without-argument': ('fetch', RAISES, None),
+    'provider-is-no-function': ('provider', 'make = 1\n', None),
+    'fetch-call-raises': ('fetch', FETCH_RAISES, 'RuntimeError'),
+    'fetch-is-cancelled': (
+        'fetch',
+        FETCH_RAISES.replace('raise ', 'import asyncio; raise asyncio.').replace('RuntimeError', 'CancelledError'),
+        'CancelledError',
+    ),
+    'embed-is-cancelled': (
+        'provider',
+        provider_with(
+            EMBED_RAISES.replace('raise ', 'import asyncio; raise asyncio.').replace('RuntimeError', 'CancelledError')
+        ),
+        'CancelledError',
+    ),
+    'fetch-raises-an-error-of-the-package': (
+        'fetch',
+        'from terminology_semantic_index.ingest import IngestError\n'
+        + FETCH_RAISES.replace('RuntimeError', 'IngestError'),
+        'IngestError',
+    ),
+}
+CALLED = {
+    'provider': 'without arguments that returns an EmbeddingProvider',
+    'fetch': 'takes an address and returns bytes',
 }
 
 
-@pytest.mark.parametrize(('key', 'body', 'said'), FAILING_FUNCTIONS.values(), ids=FAILING_FUNCTIONS)
-def test_a_failing_function_of_the_operator_ends_with_4_and_is_named(
-    site: Site, tsi: Tsi, key: str, body: str | None, said: str
+@pytest.mark.parametrize(('key', 'body', 'kind'), FAILING_FUNCTIONS.values(), ids=FAILING_FUNCTIONS)
+def test_a_failing_function_of_the_operator_ends_with_4_and_is_told_without_its_text(
+    site: Site, tsi: Tsi, key: str, body: str | None, kind: str | None
 ) -> None:
     kept = site.built()
     name = f'{site.package}.absent:make' if body is None else site.function('failing', body)
@@ -1050,12 +1078,72 @@ def test_a_failing_function_of_the_operator_ends_with_4_and_is_named(
     arguments = ['--release', '1'] if key == 'fetch' else FILE
     _ = site.records(COLOURS)
 
-    message = tsi('build', site.deployment(**keys), '--sample', *arguments).failed(4, 'operator_function')
+    run = tsi('build', site.deployment(**keys), '--sample', *arguments)
 
-    assert name in message and said in message
-    if said == 'the service is gone' and 'SystemExit' not in str(body):
-        assert 'RuntimeError' in message
+    _ = run.failed(4, 'operator_function')
+    line = run.events[-1]
+    assert name in line['message'] and (kind or '') in line['message']
+    assert CALLED[key] in line['details']['expected']
+    assert SENTINEL not in run.out + run.err
     assert site.complete() == {kept}
+
+
+# The request that failed: the sources, the arguments, when the function raises, and what is told about it.
+KEY = 'KEY-do-not-repeat'
+FAILED_REQUESTS = {
+    'newest-release': (ONE_SOURCE, [], "'/releases' in address", 'colours', 'https://colours.test/releases', 1),
+    'second-page': (ONE_SOURCE, [], "'from=2' in address", 'colours', 'https://colours.test/2/items', 3),
+    'named-release': (
+        ONE_SOURCE,
+        ['--release', '1'],
+        "'from=2' in address",
+        'colours',
+        'https://colours.test/1/items',
+        2,
+    ),
+    'second-source': (
+        TWO_SOURCES,
+        [],
+        "'shapes.test' in address and 'from=2' in address",
+        'shapes',
+        'https://shapes.test/2/items',
+        3,
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ('sources', 'arguments', 'when', 'source', 'address', 'request_number'),
+    FAILED_REQUESTS.values(),
+    ids=FAILED_REQUESTS,
+)
+def test_a_request_that_the_function_cannot_fetch_is_named_without_its_query(  # noqa: PLR0913, PLR0917
+    site: Site,
+    tsi: Tsi,
+    sources: list[str],
+    arguments: list[str],
+    when: str,
+    source: str,
+    address: str,
+    request_number: int,
+) -> None:
+    for name in ('colours', 'shapes'):
+        path = site.etc / f'{name}.toml'
+        keyed = path.read_text().replace('items?', f'items?key={KEY}&').replace('/releases"', f'/releases?key={KEY}"')
+        _ = path.write_text(keyed)
+    raising = f'    if {when}:\n        raise OSError(f"{TEXT} at {{address}}")'
+    fetch = site.function('http', pages(COLOURS, before_answer=raising))
+
+    run = tsi('build', site.deployment(sources=sources, fetch=fetch), '--sample', *arguments)
+
+    _ = run.failed(4, 'operator_function')
+    assert KEY not in run.out + run.err and SENTINEL not in run.out + run.err
+    line = run.events[-1]
+    assert fetch in line['message'] and 'OSError' in line['message']
+    assert address in line['message'] and source in line['message'].replace(address, '')
+    told = {key: line['details'].get(key) for key in ('source', 'address', 'request')}
+    assert told == {'source': source, 'address': address, 'request': request_number}
+    assert CALLED['fetch'] in line['details']['expected']
 
 
 @pytest.mark.parametrize(
@@ -1073,14 +1161,18 @@ def test_an_error_of_the_package_keeps_its_code_also_out_of_a_function(
     method = f"""
     def embed(self, texts):
         from terminology_semantic_index import {module}
-        raise {module}.{name}('the reason')
+        error = {module}.{name}('the reason')
+        error.details['cause'] = object()
+        raise error
 """
     _ = site.records(COLOURS)
-    provider = site.function('failing', provider_with(method))
+    call = ['build', site.deployment(provider=site.function('failing', provider_with(method))), *FILE]
 
-    message = tsi('build', site.deployment(provider=provider), *FILE).failed(exit_code, code)
+    plain, shown = tsi(*call), tsi(*call, '--show-errors')
 
-    assert 'the reason' in message
+    assert 'the reason' in plain.failed(exit_code, code)
+    assert plain.events[-1]['details']['cause'] == 'object'
+    assert f'{name}: the reason' in shown.err.partition('{')[0]
 
 
 def test_a_model_that_changes_during_a_build_is_noticed(site: Site, tsi: Tsi) -> None:
@@ -1114,17 +1206,17 @@ def test_a_model_that_changes_during_an_evaluation_is_noticed(site: Site, tsi: T
 def test_a_query_that_the_provider_cannot_embed_ends_an_evaluation_with_4(site: Site, tsi: Tsi) -> None:
     build_id = site.built()
     _ = site.judged(build_id)
-    method = """
+    method = f"""
     def embed_query(self, text):
-        raise RuntimeError('the service is gone')
+        {SECRET}
 """
     provider = site.function('failing', provider_with(method))
 
-    message = tsi('evaluate', site.deployment(provider=provider, evaluation='set.json'), build_id).failed(
-        4, 'operator_function'
-    )
+    run = tsi('evaluate', site.deployment(provider=provider, evaluation='set.json'), build_id)
 
-    assert provider in message and 'RuntimeError' in message and 'the service is gone' in message
+    message = run.failed(4, 'operator_function')
+    assert provider in message and 'RuntimeError' in message
+    assert SENTINEL not in run.out + run.err
 
 
 def connecting(connect: str = 'pass', module: str = '') -> str:
@@ -1143,7 +1235,6 @@ def make():
 """
 
 
-SECRET = f'raise RuntimeError("password={SENTINEL}")'
 CONNECTIONS = {
     'no-module': (None, 4, 'operator_function', 'ModuleNotFoundError'),
     'no-function': ('other = 1\n', 4, 'operator_function', 'AttributeError'),
@@ -1271,6 +1362,92 @@ def make():
     module = import_module(name.partition(':')[0])
     assert 'PostgreSQL schema terms' in message
     assert module.closed == module.opened != []
+
+
+# The errors of the functions, on request
+
+POSTGRES_OF = 'kind = "postgresql"\nschema = "terms"\nconnect = "{}"'
+OPENSEARCH_OF = 'kind = "opensearch"\nprefix = "terms"\nsend = "{}"'
+# The key of the file that names the function, its module, and how the call ends.
+SHOWN = {
+    'provider-import': ('provider', SECRET, 4, 'operator_function', 'RuntimeError'),
+    'provider': ('provider', RAISES, 4, 'operator_function', 'RuntimeError'),
+    'embed': ('provider', provider_with(EMBED_RAISES), 4, 'operator_function', 'RuntimeError'),
+    'fetch': ('fetch', FETCH_RAISES, 4, 'operator_function', 'RuntimeError'),
+    'connect': ('connect', connecting(connect=SECRET), 4, 'operator_function', 'RuntimeError'),
+    'connect-driver': (
+        'connect',
+        connecting(connect=SECRET.replace('RuntimeError', 'OperationalError')),
+        3,
+        'storage',
+        'OperationalError',
+    ),
+    'send': ('send', sending(SECRET), 4, 'operator_function', 'RuntimeError'),
+    'send-no-answer': ('send', sending(UNLUCKY), 3, 'storage', 'ConnectionResetError'),
+}
+
+
+@pytest.mark.parametrize(('key', 'body', 'exit_code', 'code', 'kind'), SHOWN.values(), ids=SHOWN)
+def test_show_errors_prints_the_error_of_the_function_before_the_same_last_line(  # noqa: PLR0913, PLR0917
+    site: Site, tsi: Tsi, key: str, body: str, exit_code: int, code: str, kind: str
+) -> None:
+    name = site.function('failing', body)
+    if key in {'connect', 'send'}:
+        store = (POSTGRES_OF if key == 'connect' else OPENSEARCH_OF).format(name)
+        call = ['list', site.deployment(store=store, provider=None)]
+    else:
+        keys: dict[str, Any] = {key: name}
+        arguments = ['--release', '1'] if key == 'fetch' else ['--records', site.records(COLOURS), '--release', '1']
+        call = ['build', site.deployment(**keys), '--sample', *arguments]
+
+    plain = tsi(*call)
+    shown = tsi(*call, '--show-errors')
+
+    _ = plain.failed(exit_code, code)
+    assert (shown.code, shown.out) == (exit_code, ''), shown.err
+    *before, last = shown.err.splitlines()
+    assert last == plain.err.splitlines()[-1]
+    assert 'Traceback (most recent call last):' in before
+    assert any(line.endswith(f'{kind}: {TEXT}') for line in before), shown.err
+    assert any('failing.py", line ' in line for line in before), shown.err
+    assert SENTINEL not in plain.out + plain.err
+
+
+# The arguments after the file, where ``active`` and ``next`` stand for builds.
+EVERY_STEP = {
+    'list': [],
+    'check': [],
+    'build': ['--sample', '--release', '2'],
+    'binding': ['active'],
+    'evaluate': ['active'],
+    'compare': ['active', '--questions', 'questions.json'],
+    'activate': ['next'],
+    'rollback': ['active'],
+    'discard': ['next'],
+    'export': ['active', '--to', 'out'],
+    'rebuild': ['active'],
+    'sample': ['--release', '2'],
+}
+
+
+@pytest.mark.parametrize(('step', 'arguments'), EVERY_STEP.items(), ids=EVERY_STEP)
+def test_every_step_accepts_show_errors_and_prints_no_more_if_no_function_fails(
+    site: Site, tsi: Tsi, step: str, arguments: list[str]
+) -> None:
+    records = MANY if step == 'compare' else COLOURS
+    _ = site.built(records, activate=True)
+    builds = {'active': site.built(records, activate=True), 'next': site.built(records)}
+    _ = site.judged(builds['active'], expected=next(iter(records)))
+    _ = question_file(site)
+    file = site.deployment(fetch=site.function('http', pages(records)), evaluation='set.json')
+    call = [step, file, *[builds.get(one, one) for one in arguments]]
+
+    run = tsi(*call, '--show-errors')
+
+    _ = run.succeeded()
+    _ = run.events  # every line of standard error is an event
+    if step in {'list', 'check', 'binding', 'compare'}:
+        assert run == tsi(*call)
 
 
 # An interrupt, and what nobody expected

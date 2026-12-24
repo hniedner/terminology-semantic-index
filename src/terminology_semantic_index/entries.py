@@ -6,6 +6,7 @@ import json
 from reprlib import Repr
 from typing import TYPE_CHECKING
 from typing import NamedTuple
+from typing import cast
 
 from .errors import IndexBuildError
 from .store import LONGEST_ID
@@ -63,9 +64,21 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
 
 def _payload(record: SourceRecord) -> str:
     try:
-        return json.dumps(record.payload, allow_nan=False)
+        text = json.dumps(record.payload, allow_nan=False)
+        is_kept = _has_text_keys(record.payload)
     except (TypeError, ValueError, RecursionError) as error:
         raise _refused(record, 'has a payload that is not JSON') from error
+    if not is_kept:
+        raise _refused(record, 'has a payload with a key that is no text')
+    return text
+
+
+def _has_text_keys(value: object) -> bool:
+    """``json`` writes the key 1 as ``'1'``, so the payload would not come back as it was."""
+    if isinstance(value, dict):
+        members = cast('dict[object, object]', value)
+        return all(isinstance(key, str) for key in members) and all(map(_has_text_keys, members.values()))
+    return not isinstance(value, list | tuple) or all(map(_has_text_keys, cast('Sequence[object]', value)))
 
 
 def _refused(record: SourceRecord, reason: str) -> IndexBuildError:

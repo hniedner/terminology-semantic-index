@@ -498,6 +498,21 @@ def test_a_limit_that_is_no_text_is_refused_by_name_before_anything_is_embedded(
     assert model.calls == 0
 
 
+def test_a_limit_that_is_no_text_is_refused_by_name_also_if_the_model_says_it_only_when_asked() -> None:
+    class Late(Model):
+        @override
+        def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+            self.longest_input = cast('Any', 512)
+            return super().shortened(texts)
+
+    index = opened(MemoryStore(Database('m')), Late())
+
+    with pytest.raises(IndexCompatibilityError, match='longest_input'):
+        _ = built(index)
+
+    assert index.list_builds() == ()
+
+
 @pytest.mark.parametrize('error', [RuntimeError, KeyboardInterrupt])
 @pytest.mark.parametrize('operation', ['build', 'rebuild', 'upsert_records'])
 def test_what_stops_the_question_about_shortened_texts_reaches_the_caller_and_leaves_no_build(

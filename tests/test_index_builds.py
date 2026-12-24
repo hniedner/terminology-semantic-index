@@ -76,6 +76,12 @@ def leave_a_build(database: Database) -> None:
     MemoryStore(database).create(LEFT, Layout(attributes=('status',), dimensions=128, similarity='cosine'))
 
 
+def test_a_build_is_for_production_unless_it_is_called_a_sample() -> None:
+    index = opened(MemoryStore(Database('m')))
+
+    assert index.build(records(), [RELEASE], PROFILE).kind == 'production'
+
+
 CODE = TextKind(name='code', embedded=False, words=False, exact=True)
 
 
@@ -675,6 +681,20 @@ def test_a_collection_that_disappeared_is_not_silently_begun_anew(tmp_path: Path
         _ = getattr(index, operation)(records(), [RELEASE], PROFILE)
 
     assert not path.exists()
+
+
+@pytest.mark.parametrize('read', ['search_page', 'verify_active', 'list_builds', 'get_active_manifest'])
+def test_a_collection_that_disappeared_is_damage_for_who_has_read_it_and_not_a_missing_one(read: str) -> None:
+    """Otherwise a service would say "not built yet" when its index was deleted."""
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    _ = served(index)
+    database.catalog = None
+
+    with pytest.raises(IndexStorageError, match='has disappeared') as refused:
+        _ = getattr(index, read)(*(['alpha'] if read == 'search_page' else []))
+
+    assert refused.value.code == 'storage'
 
 
 def test_a_collection_that_disappears_at_the_start_of_a_build_is_not_begun_anew() -> None:

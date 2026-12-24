@@ -575,8 +575,8 @@ vector_weight = 0.45
   standard error. A process that it starts must not write to standard output.
 - **A result that is not good enough:** an evaluation that did not pass, and a check whose mode cannot be served, print their
   result and no error, and end with 5. So a script can tell them from an evaluation or a check that was not possible.
-- **A failure in a function of the operator** names the function, and the type and message of its exception. For the
-  connection only the type, because a driver can put the password in its message. The details say how the function is called.
+- **A failure in a function of the operator** names the function and the type of its exception, not its text, which can hold a password
+  or a key. The details say how the function is called. `--show-errors` prints the exception as it is on standard error.
 - **A copy for serving:** a step changes the store that the file names. If the application serves a copy of it, as in
   [Run a store safely](operations.md), publish the copy again, also after a rollback.
 

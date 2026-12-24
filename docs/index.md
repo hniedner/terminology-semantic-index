@@ -15,6 +15,16 @@ Search by words needs no other package. Search by meaning needs NumPy, which the
 
 > **Not finished:** this is the state on the way to version 1.0.0. The [design](design.md) says what 1.0.0 will be.
 
+## Installation
+
+```bash
+pip install 'terminology-semantic-index[index]'
+```
+
+Leave out `[index]` if you only search by words. Python 3.12 or later is needed. Until 1.0.0 is on PyPI, install from the repository:
+`pip install 'terminology-semantic-index[index] @ git+https://github.com/hniedner/terminology-semantic-index'`. A driver for PostgreSQL, an HTTP
+client and the library that runs your model are yours to choose and to install.
+
 ## Example
 
 ```python
@@ -37,7 +47,7 @@ records = [
 ]
 
 index = SemanticIndex(SqliteStore(Path('colours.sqlite3')), HashingEmbeddingProvider())
-build = index.build(records, [SourceRelease('colours', '2026-01')], profile)
+build = index.build(records, [SourceRelease('colours', '2026-01')], profile, kind='sample')
 index.activate(build.build_id)
 
 page = index.search_page('colour of grass', limit=1, mode='lexical')
@@ -63,13 +73,13 @@ A **profile** says what a build indexes:
 A build stores its profile, so searches need none, and a changed profile affects only new builds.
 
 A **record** is a `SourceRecord` with a key, its texts as pairs of kind and text, attributes with one or more values each,
-and a payload that comes back unchanged with every hit.
+and a payload that comes back with every hit. It is stored as JSON: a tuple comes back as a list, and everything else unchanged.
 
 - With several sources in one build, each record names its `source`. The same key in two sources is two records.
 - Blank texts are dropped. A text that a record repeats is stored once, under the first of its kinds; a later kind keeps
   a copy only if it has a use that no stored copy has.
 - Refused with `IndexBuildError`: a record twice, an unknown kind, attribute or source, a missing required text, a second
-  text of a single kind, no text that is embedded, a payload that is not JSON, a NUL character or half a surrogate
+  text of a single kind, no text that is embedded, a payload that is not JSON or has a key that is no text, a NUL character or half a surrogate
   pair in a key, a text or a value, and a key that has more than 2,048 bytes in UTF-8 together with its source.
 
 `reconcile_pages` turns pages of a source into records and gives them only after all pages fit to one release.
@@ -100,10 +110,12 @@ status = "state"
 ```
 
 ```python
+from terminology_semantic_index.sources import load_source, profile_of
+
 source = load_source(Path('colours.toml'))
 release = SourceRelease('colours', '2026-01')
 with Path('colours.jsonl').open('rb') as lines:
-    build = index.build(source.read_lines(lines, release), [release], profile_of([source]))
+    build = index.build(source.read_lines(lines, release), [release], profile_of([source]), kind='sample')
 ```
 
 - **Paths** are keys joined by dots. One of them can be followed by `[]` for every entry of a list, or by `[key=text]` for the
@@ -114,6 +126,8 @@ with Path('colours.jsonl').open('rb') as lines:
   Nothing joins two fields or fills a template. If a text needs that, make the records in Python, or prepare a file of records before.
 - **Optional keys:** `key_pattern` is a regular expression for the whole key. `[must_equal]` has the paths `source` and
   `release`, whose values must be those of the build.
+- **Records in memory** take the same way, so that the paths and the digest of the profile stay those of the file:
+  `source.read_lines((json.dumps(one).encode() for one in concepts), release)`.
 - **Pages over HTTPS** need `[pages]` with `address`, `size`, `total` and `records`, and to ask for the newest release `[release]`
   with `address`, `version` and `date`. `{release}`, `{offset}` and `{size}` are filled in. An address has no user name, password or fragment.
   `{release}` in the address or `release` in `[must_equal]` is needed, because only one of them shows a release that
@@ -142,9 +156,10 @@ An operator can do all of this with the command [`tsi`](command.md).
 | `list_builds` | Every build with its state and evaluations, and whether this index may serve it |
 
 **An activation deletes every complete build that it does not keep**, also one that was never activated and one that waits for its
-evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one.
+evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one. To activate the
+build that is already active changes nothing, so a smaller `keep` works only from the next activation of another build on.
 
-A build is a `sample` or for `production`. A production build needs an [evaluation](#evaluation) that it passed with the ranking
+A build is for `production`, unless you call it a `sample` with `kind='sample'`. A production build needs an [evaluation](#evaluation) that it passed with the ranking
 in use. A sample needs none, so it never takes the place of a production build: `activate` and `upsert_records` refuse it, and
 a rollback from a production build does not go to a sample. Keep samples in a collection of their own.
 
@@ -240,7 +255,7 @@ with one file and confirm with another.
 - **`answers`** holds the rank of each question. A question has only the answers that your file names, so the numbers are too low if other
   records are right too.
 
-**Two models or stores:** make a build with each, compare both with the same file, and give the two reports to
+**Two models or stores:** a file of questions is bound to no model, so it also measures a sample or a model that has no evaluation set yet. Make a build with each, compare both with the same file, and give the two reports to
 `difference` from `terminology_semantic_index.comparison`. It returns the difference with its interval. Choosing between them on the half that was set
 aside is a look at it too: `part='chosen_on'` keeps it for later. `left_out` counts the questions that only one report measured. For two profiles
 this number can be large, and then the difference says little: a question that equals a name under one of them is `exact` there, and drops out.
@@ -250,16 +265,34 @@ that share a record are one group. With fewer than 10 groups `better` is always 
 unequal halves. A run searches the store for each question and keeps
 nothing until its end, so try it with a few questions first.
 
+The figures are not those of an evaluation, also with the same questions: questions that equal a name are left out, and each number is for one half of the rest.
+
 ## Search
+
+```python
+from terminology_semantic_index.catalog import Pin
+from terminology_semantic_index.store import Filter
+
+live = Filter(any_of={'status': ('active',)})
+first = index.search_page('colour of grass', limit=10, condition=live)
+second = index.search_page(
+    'colour of grass', limit=10, offset=10, condition=live, pin=Pin(build_id=first.manifest.build_id)
+)
+```
 
 - **`search_page`** takes the query, a `limit`, an `offset`, a `mode` (`lexical`, `vector` or `hybrid`), a `condition` and a
   `pin`. The page holds the hits, the exact number of all matches, and the manifest of the build that answered.
 - **Condition:** a `Filter` with values of which a record needs one (`any_of`) and values that it must not have (`none_of`), for
   each attribute.
 - **Pin:** `Pin(build_id=...)` keeps the next pages on the build of the first one. `Pin(releases={'source': 'version'})` asks for
-  a release that is still kept. If the build is gone, the search raises instead of answering from another one.
+  a release that is still kept. An earlier build that is kept for a rollback answers both, so that pages which a user has begun do
+  not break off. An application that accepts only the active build searches without a pin and compares the `manifest` of the page with
+  the build that it expects. If the build is gone, the search raises instead of answering from another one.
 - **`get_record_snapshot`** gives one record. **`verify_active`** checks the build that serves without computing a vector, for
   a readiness probe, and names the modes that can be served.
+- **Score:** a number from 0 to 1 that orders the hits of one query. It is not a probability, and not comparable between two queries: the
+  scores by words and by meaning, `lexical` and `vector`, are scaled in each search, so that the best text that was found has 1 and the weakest one 0; if all are
+  equally good, all have 1. Hybrid search adds the two with their weights. An exact match has 1. So do not cut a list at a fixed score.
 - **Order:** exact matches come first, then the score, then key and source. The same query on the same build gives the same
   pages.
 - **As JSON:** a page, a hit, a record, a snapshot, a readiness and a manifest have `to_dict`, and `from_dict` on their class reads it back, so
@@ -304,6 +337,27 @@ provider's identity with every build and compares it:
   instruction for queries. A change of it is a change of `revision`, so it needs a new build and
   a new calibration.
 
+**A provider** is a class with `EmbeddingProvider` as its base, which gives `similarity`, `embed_query` and the rest their defaults:
+
+```python
+from sentence_transformers import SentenceTransformer
+
+from terminology_semantic_index.embeddings import EmbeddingProvider
+
+
+class Encoder(EmbeddingProvider):
+    name = 'sentence-transformers'
+    model = 'example/medical-names'
+    revision = '4f2c81d with mean pooling, 512 tokens'
+
+    def __init__(self):
+        self.loaded = SentenceTransformer(self.model, revision='4f2c81d')
+        self.loaded.max_seq_length = 512
+
+    def embed(self, texts):
+        return self.loaded.encode(list(texts)).tolist()
+```
+
 **Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
 found by meaning. The package neither cuts nor refuses such a text. A provider that can tell overrides two things:
 
@@ -312,11 +366,11 @@ found by meaning. The package neither cuts nor refuses such a text. A provider t
 - **`longest_input`** names the limit in your words, such as `512 tokens`.
 
 ```python
-class Encoder(EmbeddingProvider):
+class Encoder(EmbeddingProvider):  # and what is above
     longest_input = '512 tokens'
 
     def shortened(self, texts):
-        return [len(self.tokenizer.encode(text)) > 512 for text in texts]
+        return [len(self.loaded.tokenizer.encode(text)) > 512 for text in texts]
 ```
 
 The manifest then says for each embedded kind how many texts were shortened: `{"limit": "512 tokens", "kinds": {"name": 0, "definition": 41}}`. Many shortened names
@@ -405,7 +459,7 @@ data:
 | --- | --- |
 | `IndexQueryError` | The search cannot be answered as it is asked. Also a `ValueError` |
 | `IndexCapabilityError` | Something is missing here: the provider, NumPy, or a newer SQLite |
-| `NoActiveIndexError` | No build is active. Before the first build there is no collection, which is an `IndexStorageError` |
+| `NoActiveIndexError` | No build is active. If there is no collection at this place, such as before the first build, it is an `IndexStorageError` with the code `no_collection`. If this index has read the collection before and it is gone now, the code is `storage` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |
 | `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build. From a comparison: too few questions, or two reports that do not fit together |
@@ -413,7 +467,8 @@ data:
 | `ConfigurationError` | A source file is wrong, or lacks what a step needs. Also a `ValueError` |
 | `IngestError` | A record or a page of a source does not fit. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
-| `IndexStorageError` | The store cannot be used, is locked or is damaged. `location` names it; `public_message` has no path |
+| `StoreLockedError` | Another connection locks the store. An `IndexStorageError`; the same call can succeed when the lock is gone |
+| `IndexStorageError` | The store cannot be used or is damaged. `location` names it; `public_message` has no path |
 
 Other errors are not of this class: those of your provider and of your records arrive unchanged, a wrong value in your code, such
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
