@@ -227,6 +227,7 @@ def test_a_model_with_an_unknown_similarity_is_refused(operation: str) -> None:
         _ = index.search_page('alpha') if operation == 'search' else built(index)
 
     assert refused.value.code == 'unknown_similarity'
+    assert 'cosine, dot' in str(refused.value)
     assert database.catalog == before and model.calls == 0
 
 
@@ -383,7 +384,7 @@ def test_a_production_build_is_served_only_with_an_admitted_ranking() -> None:
     assert other.get_active_manifest() == index.get_active_manifest()
     assert other.search_build(build, 'alpha').total == 4
     for read in (other.verify_active, lambda: other.search_page('alpha')):
-        with pytest.raises(IndexEvaluationError):
+        with pytest.raises(IndexEvaluationError, match=build):
             _ = read()
 
 

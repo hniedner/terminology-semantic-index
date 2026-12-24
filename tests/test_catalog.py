@@ -756,7 +756,7 @@ def over_a_sample(keep: int = 1) -> Catalog:
     ids=['another-sample', 'the-earlier-sample', 'rollback', 'rollback-after-keeping-more'],
 )
 def test_a_sample_does_not_replace_a_production_build(step: Callable[[], Catalog]) -> None:
-    with pytest.raises(IndexEvaluationError) as refusal:
+    with pytest.raises(IndexEvaluationError, match='sample') as refusal:
         _ = step()
 
     assert refusal.value.code == 'evaluation_required'
@@ -1260,6 +1260,14 @@ def test_a_document_that_contradicts_itself_is_refused(path: Place, value: objec
     assert_refused_without_quoting(changed(path, put(value)), UNKNOWN, 'SENTINEL-kind')
 
 
+def test_a_document_that_holds_builds_of_different_sources_is_refused() -> None:
+    document = json.loads(encode(completed(Catalog(), A, releases={'ncit': '1'})))
+    other = json.loads(encode(completed(Catalog(), B, releases={'other': '1'})))
+    document['builds'] |= other['builds']
+
+    assert_refused_without_quoting(json.dumps(document))
+
+
 NEW_DAMAGE: dict[str, tuple[Place, object]] = {
     'no-kind': (('profile', 'kinds'), []),
     'blank-kind': (('profile', 'kinds', 0, 'name'), ' '),
@@ -1348,6 +1356,7 @@ def test_a_document_of_another_format_names_both_formats(version: int) -> None:
         _ = decode(json.dumps({'format': version, 'something': 'new'}))
 
     assert str(refusal.value) == f'The catalog has format {version}; this version of the package reads 1'
+    assert refusal.value.code == 'unsupported_format'
 
 
 @pytest.mark.parametrize('version', [-1, '1', True, None])

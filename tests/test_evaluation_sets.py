@@ -225,6 +225,7 @@ def test_a_repeated_key_and_a_number_that_is_none_are_named() -> None:
     for wrong, named in (
         (_TEXT.replace('"fusion": 1', '"fusion": 1, "fusion": 1'), 'fusion'),
         (_TEXT.replace('"fusion": 1', '"fusion": NaN'), 'NaN'),
+        (_TEXT.replace('"fusion": 1', '"fusion": 1e999'), '1e999'),
     ):
         with pytest.raises(EvaluationSetError, match=named):
             _ = read_set(wrong.encode())

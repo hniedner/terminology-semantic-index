@@ -242,6 +242,13 @@ def test_without_numpy_the_vectors_are_refused_as_a_missing_capability(
     assert list(tmp_path.iterdir()) == []
 
 
+def test_without_numpy_reading_says_that_first_also_for_an_unknown_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, 'numpy', None)
+
+    with pytest.raises(IndexCapabilityError):
+        _ = next(SemanticIndex(MemoryStore(Database('m'))).read_vectors('0' * 32))
+
+
 @pytest.mark.parametrize('searched_before', [False, True], ids=['new-handle', 'handle-that-has-searched'])
 def test_a_build_that_has_lost_a_record_gives_no_vector(tmp_path: Path, searched_before: bool) -> None:
     database = Database('m')

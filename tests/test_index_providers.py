@@ -483,7 +483,7 @@ def test_another_number_of_answers_than_texts_is_refused_and_leaves_no_build(ope
     before = served(index).build_id
     model.extra = extra
 
-    with pytest.raises(IndexCompatibilityError):
+    with pytest.raises(IndexCompatibilityError, match='number of texts'):
         _ = ASKED[operation](index, before)
 
     assert [(status.manifest.build_id, status.active) for status in index.list_builds()] == [(before, True)]
