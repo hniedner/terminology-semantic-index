@@ -202,7 +202,7 @@ def test_a_mapping_that_cannot_be_changed_is_taken_for_the_attributes() -> None:
 def test_a_payload_with_a_key_that_is_no_text_is_refused_before_the_temporary_file_changes_it() -> None:
     page = SourcePage(RELEASE, (SourceRecord('C1', (('name', 'alpha'),), payload={'a': [{1: 'x', '1': 'y'}]}),), 1)
 
-    with pytest.raises(IngestError, match='C1.* key that is no text'), reconcile_pages(RELEASE, lambda _cursor: page):
+    with pytest.raises(IngestError, match=r'C1.* key that is no text'), reconcile_pages(RELEASE, lambda _cursor: page):
         pass
 
 

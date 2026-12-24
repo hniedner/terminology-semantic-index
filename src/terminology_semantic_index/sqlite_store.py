@@ -191,13 +191,13 @@ class SqliteStore:
         # Larger pages avoid overflow pages for the vectors of a record.
         _ = conn.execute('PRAGMA page_size = 65536')
         try:
-            [(mode,)] = conn.execute('PRAGMA journal_mode = WAL').fetchall()
+            is_logged = conn.execute('PRAGMA journal_mode = WAL').fetchall() == [('wal',)]
         except sqlite3.OperationalError as error:
             # Another process creates the collection at this moment. Whoever waits for its lock finds it there.
             if error.sqlite_errorcode & 0xFF != sqlite3.SQLITE_BUSY:
                 raise
             return False
-        if mode != 'wal':
+        if not is_logged:
             raise IndexStorageError('SQLite can keep no write-ahead log here', location=str(self.path))
         return True
 
