@@ -1,0 +1,22 @@
+{"step": "embed", "part": 0, "texts": 43978, "seconds": 20, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 1, "texts": 43978, "seconds": 21, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 2, "texts": 43978, "seconds": 20, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 3, "texts": 43978, "seconds": 21, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 4, "texts": 43978, "seconds": 21, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 5, "texts": 43978, "seconds": 21, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 6, "texts": 43978, "seconds": 23, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 7, "texts": 43978, "seconds": 23, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 8, "texts": 43978, "seconds": 26, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 9, "texts": 43978, "seconds": 24, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 10, "texts": 43978, "seconds": 28, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 11, "texts": 43978, "seconds": 27, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 12, "texts": 43978, "seconds": 28, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 13, "texts": 43977, "seconds": 30, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 14, "texts": 43977, "seconds": 27, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 15, "texts": 43977, "seconds": 27, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 16, "texts": 43977, "seconds": 30, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 17, "texts": 43977, "seconds": 30, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 18, "texts": 43977, "seconds": 28, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "embed", "part": 19, "texts": 43977, "seconds": 25, "pooling": "Pooling({'embedding_dimension': 384, 'pooling_mode': 'mean', 'include_prompt': True})"}
+{"step": "check", "vectors": "cbb1eea2c42d910d8fa767ceb2aa647a0a467a9a976f3e67e2d3d03ed64d7a41"}
+{"step": "embed", "part": 0, "texts": 2799, "seconds": 17, "pooling": "Pooling({'embedding_dimension': 768, 'pooling_mode': 'mean', 'include_prompt': True})"}
