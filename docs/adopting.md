@@ -82,7 +82,7 @@ of its own, and loads no data in a way that could run code.
   `unsupported_format` and never misreads it. **So upgrade the readers first, then what builds.** A new major version can refuse the format of the one before it. Nothing is ever converted silently:
   builds are made again from the source, so keep the source.
 - **Ranking:** a ranking that you use keeps its rules in all of 1.x. A better rule comes as another ranking with an [identity](design.md#identity-of-a-ranking) of its own, which you choose. So an upgrade
-  does not make an admitted build need a new evaluation. The one exception is the repair of a wrong result, which the notes of the version announce.
+  does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The one exception is the repair of a wrong result, which the notes of the version announce.
 - **Scores:** the same build and query give the same scores and pages in one installation. With another version of Python, NumPy or the database they are equal within rounding, and only
   results whose scores are that close can change places.
 - **Your own store:** you may implement `Store`. What a store must do is stated by the conformance suite, `tests/store_contract.py` in the repository at the tag of each version, which is
@@ -98,19 +98,25 @@ of its own, and loads no data in a way that could run code.
 | `no_active_build` | `NoActiveIndexError` | No build is active |
 | `other_release` | `IndexReleaseError` | The pinned release is not kept |
 | `build_replaced` | `IndexCursorError` | The pinned build is not kept |
-| `incompatible` | `IndexCompatibilityError` | Another model, or a document that `from_dict` cannot read |
+| `incompatible` | `IndexCompatibilityError` | Another model than that of the build, or a provider whose answers do not fit |
+| `unreadable_answer` | `IndexCompatibilityError` | `from_dict` cannot read the document |
 | `unsupported_format` | `IndexCompatibilityError` | The collection has another format |
 | `unknown_similarity` | `IndexCompatibilityError` | The similarity of the provider is neither `cosine` nor `dot` |
 | `model_revision_mismatch` | `IndexModelRevisionError` | Another revision of the same model |
 | `invalid_build` | `IndexBuildError` | A record or a release that cannot be built |
-| `build_state`, `build_gone` | `IndexStateError` | The build does not allow the step, or was removed meanwhile |
+| `build_state` | `IndexStateError` | The build does not allow the step |
+| `build_gone` | `BuildGoneError` | The build was removed meanwhile |
 | `catalog_conflict` | `CatalogConflictError` | Others kept changing the collection meanwhile |
 | `evaluation_required` | `IndexEvaluationError` | The build is not admitted, or a sample would replace a production build |
 | `calibration_mismatch` | `IndexEvaluationError` | The evaluation set was measured for something else |
 | `too_few_questions`, `not_scored`, `reports_differ` | `IndexEvaluationError` | A comparison without enough questions, or two reports that do not fit together |
 | `invalid_evaluation_set` | `EvaluationSetError` | The file of a set or of questions is wrong |
 | `invalid_configuration` | `ConfigurationError` | A source file or deployment file is wrong or lacks something |
-| `invalid_record`, `invalid_page`, `unreadable_answer`, `duplicate_key`, `incomplete_release` | `IngestError` | What came from the source is not one complete release |
+| `invalid_record` | `IngestError` | A record of the source is refused as it is. Reading it again does not help |
+| `invalid_page` | `IngestError` | An answer of the source is not what the source file says |
+| `invalid_release` | `IngestError` | The release that was asked for is blank, or of another source |
+| `duplicate_key` | `DuplicateKeyError` | The release has two records with one key |
+| `incomplete_release` | `IngestError` | The pages do not add up to one release. Read it again |
 | `storage` | `IndexStorageError` | The store cannot be read or written |
 | `no_collection` | `IndexStorageError` | There is no collection at this place, such as before the first build |
 | `store_locked` | `StoreLockedError` | Another connection locks the store. The same call can succeed when the lock is gone |

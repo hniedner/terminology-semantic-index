@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 import re
@@ -164,17 +165,28 @@ def test_the_source_file_of_the_overview_reads_records_as_it_says(
     assert ([hit.record.payload for hit in crimson.hits], code.total) == ([raw], 0)
 
 
-def test_the_adoption_page_lists_every_code_of_an_error_and_only_modules_that_exist() -> None:
+def errors_of(source: Path) -> set[tuple[str, str]]:
+    """Every code in the package with the class that has it, or that is raised with it."""
+    nodes = [node for path in source.glob('*.py') for node in ast.walk(ast.parse(path.read_text(encoding='utf-8')))]
+    fields = [(one, node.name) for node in nodes if isinstance(node, ast.ClassDef) for one in node.body]
+    calls = [(one, ast.unparse(node.func)) for node in nodes if isinstance(node, ast.Call) for one in node.keywords]
+    stated = [
+        (one.value, name)
+        for one, name in fields
+        if isinstance(one, ast.AnnAssign) and ast.unparse(one.target) == 'code'
+    ]
+    stated += [(one.value, name) for one, name in calls if one.arg == 'code']
+    return {(one.value, name) for one, name in stated if isinstance(one, ast.Constant) and isinstance(one.value, str)}
+
+
+def test_the_adoption_page_lists_every_code_with_its_class_and_only_modules_that_exist() -> None:
     page = (ROOT / 'docs' / 'adopting.md').read_text(encoding='utf-8')
     source = ROOT / 'src' / 'terminology_semantic_index'
-    raised = {
-        code
-        for path in source.glob('*.py')
-        for code in re.findall(r"code(?:: str)? ?= ?'([a-z_]+)'", path.read_text(encoding='utf-8'))
-    }
     codes = page.split('\n### Codes of errors\n')[1].split('\n## ')[0]
-    listed = {code for row in re.findall(r'^\| (`.*?) \|', codes, re.MULTILINE) for code in re.findall('`(.*?)`', row)}
-    assert listed == raised
+    rows = re.findall(r'^\| (`.*?) \| (?:`(\w+)`)? ?\|', codes, re.MULTILINE)
+    listed = [(code, name) for given, name in rows for code in re.findall('`(.*?)`', given)]
+    # The table names no class for what only the command shows.
+    assert sorted(listed) == sorted((code, '' if name.startswith('_') else name) for code, name in errors_of(source))
 
     table = page.split('**Modules that you can import,**')[1].split('Everything else is internal')[0]
     modules = [name for row in re.findall(r'^\| (`.*?) \|', table, re.MULTILINE) for name in re.findall('`(.*?)`', row)]
