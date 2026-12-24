@@ -330,17 +330,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
       # By the ID `dist` reported, as release.yml downloads it: an artifact uploaded later under the same name (with
       # `overwrite`) has another ID, and the download checks the files against the digest the upload recorded.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.dist.outputs.artifact-id }}
           path: dist
-      # With the Python of the runner and not with uv, which has built the files and could hide what it did to them.
+      # Before uv is there, with the Python of the runner: uv has built the files and could hide what it did to them.
       - run: python3 scripts/check_dist.py dist dist
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
       # check_dist.py has tied the wheel's file name to the version in the source; here the installed metadata and
       # `__version__` must both be the version in that name.
       - name: The wheel installs into an empty environment and imports from there
