@@ -19,7 +19,6 @@ from .errors import IndexStorageError
 from .opensearch_requests import NoAnswerError
 from .opensearch_requests import RefusedRequestError
 from .opensearch_requests import part
-from .opensearch_requests import require_shards
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -51,14 +50,18 @@ def compact(requests: Requests, name: str, vectors: int) -> None:
         f'POST /{name}/_flush, when the retention leases have moved POST /{name}/{_MERGE}, then POST /{name}/_refresh'
     )
     with _explained('Nothing was merged', later):
-        require_shards(requests.ask('POST', f'/{name}/_flush'))
+        requests.require_shards(requests.ask('POST', f'/{name}/_flush'))
         if _are_merged(copies()):
             return
         if not _becomes(_are_ready, copies, READY):
             raise IndexStorageError(f'The commit or the retention leases of a copy were not up to date in {READY} s')
     with _explained('The merge did not succeed on every copy', later):
         _merge(requests, name)
-    with _explained('The merge began, and its end was not seen', f'POST /{name}/_refresh'):
+    look = (
+        f'POST /{name}/_refresh, and if GET /{name}/_stats/segments?level=shards shows several segments for a copy, '
+        f'POST /{name}/{_MERGE}, then POST /{name}/_refresh'
+    )
+    with _explained('It is not known whether the merge ended', look):
         if not _becomes(_are_merged, partial(_refreshed, requests, name), MERGED):
             raise IndexStorageError(f'A copy still had several segments after {MERGED} s')
 
@@ -76,7 +79,7 @@ def _explained(state: str, later: str) -> Generator[None]:
 def _merge(requests: Requests, name: str) -> None:
     """Nobody knows whether a merge without an answer runs, so that is no error yet."""
     try:
-        require_shards(requests.ask('POST', f'/{name}/{_MERGE}'))
+        requests.require_shards(requests.ask('POST', f'/{name}/{_MERGE}'))
     except NoAnswerError:
         return
     except RefusedRequestError as error:
@@ -86,23 +89,26 @@ def _merge(requests: Requests, name: str) -> None:
 
 def _refreshed(requests: Requests, name: str) -> Sequence[object]:
     """Nothing else refreshes a finished build, and until then the server keeps the files from before the merge."""
-    require_shards(requests.ask('POST', f'/{name}/_refresh'))
+    requests.require_shards(requests.ask('POST', f'/{name}/_refresh'))
     return _copies(requests, name)
 
 
 def _copies(requests: Requests, name: str) -> Sequence[object]:
-    """What the server says about each assigned copy of the shard."""
+    """What the server says about each assigned copy of the shard, or nothing if one of them did not answer."""
     answer: Json = requests.ask('GET', f'/{name}/_stats/segments?level=shards')
+    if part(answer, '_shards', 'failed') != 0:
+        return []
     shards = cast('Mapping[str, Sequence[object]]', part(answer, 'indices', name, 'shards'))
     return list(chain.from_iterable(shards.values()))
 
 
 def _becomes(check: _Check, copies: Callable[[], Sequence[object]], seconds: int) -> bool:
-    for _ in range(seconds // PAUSE):
-        if check(copies()):
-            return True
+    end = time.monotonic() + seconds
+    while not check(copies()):
+        if time.monotonic() >= end:
+            return False
         time.sleep(PAUSE)
-    return check(copies())
+    return True
 
 
 def _are_merged(copies: Sequence[object]) -> bool:
