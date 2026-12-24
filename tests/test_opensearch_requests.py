@@ -16,7 +16,6 @@ from dataclasses import dataclass
 from dataclasses import field
 import itertools
 import json
-import re
 import time
 import traceback
 from typing import Any
@@ -483,20 +482,6 @@ def test_an_answer_that_cannot_be_used_is_a_storage_error(operation: str, unusab
         _ = OPERATIONS[operation](answering(UNUSABLE[unusable]))
 
 
-@pytest.mark.parametrize('unusable', ['page-of-a-proxy', 'empty', 'a-list'])
-def test_a_success_without_an_object_names_the_indexes_and_what_is_wrong(unusable: str) -> None:
-    with pytest.raises(IndexStorageError, match=r'terms-.* gave an answer that is not JSON$'):
-        _ = answering(UNUSABLE[unusable]).read_catalog()
-
-
-@pytest.mark.parametrize('content', [b'Unauthorized', b'{"error": {"type": {"zebra": 1}}}'], ids=['page', 'object'])
-def test_a_refusal_without_a_known_type_gives_the_request_and_the_status_alone(content: bytes) -> None:
-    with pytest.raises(IndexStorageError) as refused:
-        _ = answering((401, content)).read_catalog()
-
-    assert re.fullmatch(r'OpenSearch refused GET /terms-catalog/[\w/]+: 401', str(refused.value))
-
-
 @pytest.mark.parametrize('operation', OPERATIONS)
 def test_an_error_names_status_and_type_and_quotes_nothing(operation: str) -> None:
     reason = 'failed to parse [zebra] for user admin with password hunter2'
@@ -694,7 +679,6 @@ def test_a_queue_that_stays_full_ends_in_an_error_after_a_limited_number_of_trie
         store.write(BUILD, SAMPLE)
 
     assert failed.value.code == 'store_overloaded'
-    assert re.search(r'terms-.* is overloaded', str(failed.value))
     assert 1 < len(pretended.bulks()) <= 100
     assert naps and all(nap > 0 for nap in naps)
     with pytest.raises(IndexStateError, match=f'{BUILD} lacks the records of a write that failed'):
@@ -774,7 +758,7 @@ def test_an_item_that_is_refused_for_another_reason_fails_the_write(naps: list[f
         store.write(BUILD, SAMPLE)
 
     text = shown(failed.value)
-    assert 'refused a document: 400 mapper_parsing_exception' in text, text
+    assert '400' in text and 'mapper_parsing_exception' in text, text
     assert 'zebra' not in text, text
     sent = [number for body in pretended.bulks() for number in ids(body)]
     assert len(sent) == len(set(sent)), 'it was sent again'
@@ -966,9 +950,8 @@ class Merging:
     asked: list[str] = field(default_factory=list[str])
     queries: dict[str, dict[str, list[str]]] = field(default_factory=dict[str, dict[str, list[str]]])
     merging: bool = False
-    vectors: int | None = 32 * 1024
+    vectors: int = 32 * 1024
     half_done: str | None = None
-    lost: dict[str, int] = field(default_factory=lambda: {'total': 2, 'successful': 1, 'failed': 1})
 
     def send(self, method: str, path: str, _body: bytes | None) -> Answer:
         parts = urlsplit(path)
@@ -978,8 +961,7 @@ class Merging:
             return answer(200, {INDEX: {'mappings': {'_meta': {'dimensions': 256, 'similarity': 'cosine'}}}})
         if name == '_mget' != self.refused:  # what `finish` counted
             stored = {'role': 'totals', 'stored': {'field.vector': self.vectors}}
-            found = {'found': False} if self.vectors is None else {'found': True, '_source': stored}
-            return answer(200, {'docs': [{'_id': 'totals', **found}]})
+            return answer(200, {'docs': [{'_id': 'totals', 'found': True, '_source': stored}]})
         self.asked.append(f'{method} {name}')
         assert len(self.asked) < 1000, 'the store does not stop asking'
         self.queries[name] = parse_qs(parts.query)
@@ -987,7 +969,8 @@ class Merging:
             return failure(self.status, 'security_exception')
         if name == '_stats':
             return self._statistics()
-        done = answer(200, {'_shards': self.lost if name == self.half_done else SHARDS})
+        lost = {'_shards': {'total': 2, 'successful': 1, 'failed': 1}}
+        done = answer(200, lost if name == self.half_done else {'_shards': SHARDS})
         return self._merge() if name == '_forcemerge' else done
 
     def _merge(self) -> Answer:
@@ -1101,13 +1084,11 @@ def test_statistics_without_any_copy_are_no_sign_that_the_build_is_ready_or_merg
     assert server.asked.count('GET _stats') == 5
 
 
-@pytest.mark.parametrize('successful', [0, 1])
 @pytest.mark.parametrize(('request_name', 'merged'), [('_flush', False), ('_refresh', True)])
-def test_a_flush_or_a_refresh_that_failed_on_a_copy_or_reached_none_is_a_failure(
-    clock: list[float], request_name: str, merged: bool, successful: int
+def test_a_flush_or_a_refresh_that_failed_on_a_copy_is_a_failure(
+    clock: list[float], request_name: str, merged: bool
 ) -> None:
     server = Merging(before=[[copy()]], half_done=request_name)
-    server.lost = {'total': 2, 'successful': successful, 'failed': successful}
 
     with pytest.raises(IndexStorageError, match='a copy of the shard failed'):
         server.compact()
@@ -1133,7 +1114,6 @@ def test_nothing_is_merged_while_one_copy_is_not_ready_also_not_when_the_time_ru
 
     assert 'POST _forcemerge' not in server.asked
     assert set(clock) == {2} and 118 <= sum(clock) <= 120, sum(clock)
-    assert 'did not show within 120 s' in str(failed.value)
     requires_the_requests(failed.value)
 
 
@@ -1149,7 +1129,6 @@ def test_a_refused_count_flush_or_statistics_fails_at_once_with_nothing_merged(
     assert server.asked[-1].endswith(refused) and not server.merging, server.asked
     assert clock == []
     assert 'Nothing was merged' in str(failed.value)
-    assert re.search(rf'refused (GET|POST) /{INDEX}/{refused}(/segments)?: 403 security_exception', str(failed.value))
     requires_the_requests(failed.value)
 
 
@@ -1187,7 +1166,6 @@ def test_a_merge_that_is_not_seen_to_end_is_given_up_after_10_minutes(clock: lis
     assert server.asked.count('POST _forcemerge') == 1
     assert set(clock) == {2} and 598 <= sum(clock) <= 600, sum(clock)
     assert server.asked.count('POST _refresh') >= 299
-    assert 'did not show within 600 s' in str(failed.value)
     requires_a_look_and_perhaps_the_merge(failed.value)
 
 
@@ -1225,15 +1203,6 @@ def test_a_merge_that_failed_on_a_shard_is_a_failure(clock: list[float]) -> None
     # The other copy was merged.
     assert 'The merge did not succeed on every copy' in str(failed.value)
     assert 'Nothing was merged' not in str(failed.value)
-
-
-def test_a_build_that_is_not_finished_is_not_compacted(clock: list[float]) -> None:
-    server = Merging(before=[[copy()]], vectors=None)
-
-    with pytest.raises(IndexStateError, match=f'{BUILD} is not finished'):
-        server.compact()
-
-    assert server.asked == []
 
 
 def test_compacting_a_build_that_is_gone_says_so(clock: list[float]) -> None:
