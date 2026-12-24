@@ -781,6 +781,17 @@ def test_a_model_that_changes_during_the_first_batch_leaves_no_build(changed: di
     assert index.list_builds() == ()
 
 
+def test_a_similarity_that_is_changed_to_an_unknown_one_is_refused_before_anything_is_embedded() -> None:
+    model = Model()
+    index = opened(MemoryStore(Database('m')), model)
+    model.similarity = cast('Any', 'euclid')
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = built(index)
+
+    assert (refused.value.code, model.calls) == ('unknown_similarity', 0)
+
+
 def test_a_model_can_learn_its_revision_while_it_embeds_the_first_texts() -> None:
     class Late(Model):
         @override

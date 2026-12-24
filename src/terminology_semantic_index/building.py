@@ -58,6 +58,7 @@ def require_known_similarity(provider: EmbeddingProvider) -> None:
 
 def _require_identity(provider: EmbeddingProvider) -> None:
     """Before anything is embedded, because the catalog would refuse another type only at the end of the build."""
+    require_known_similarity(provider)
     _require_text('name', provider.name)
     _require_text('model', provider.model)
     for name, value in {'revision': provider.revision, 'longest_input': provider.longest_input}.items():
