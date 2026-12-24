@@ -203,7 +203,7 @@ def _linked(expected: Iterable[Sequence[RecordId]]) -> dict[RecordId, RecordId]:
 
     def smallest(record: RecordId) -> RecordId:
         while (next_ := above.setdefault(record, record)) != record:
-            record = next_
+            above[record] = record = above[next_]  # a shorter way for the next question
         return record
 
     for records in expected:

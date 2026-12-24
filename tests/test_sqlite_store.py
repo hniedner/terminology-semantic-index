@@ -37,6 +37,7 @@ from index_subject import built as indexed
 from index_subject import opened
 from index_subject import records
 from index_subject import served
+from store_contract import ALIGNED
 from store_contract import ALL
 from store_contract import BUILD
 from store_contract import OTHER_BUILD
@@ -52,12 +53,14 @@ from store_contract import table
 from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
+from terminology_semantic_index.errors import IndexQueryError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.sqlite_errors import storage_errors
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
+from terminology_semantic_index.store import Layout
 from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import RecordRow
 
@@ -1506,3 +1509,23 @@ def test_a_similarity_differs_from_that_of_the_original_code_by_rounding_only(
 
     original = matrix @ (query / np.linalg.norm(query)) / np.linalg.norm(matrix, axis=1)
     assert found == pytest.approx(original.tolist(), rel=0, abs=1e-6)
+
+
+def test_a_filter_with_more_attributes_than_sqlite_can_take_is_refused(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    names = [f'a{number}' for number in range(1_200)]
+    _ = store.replace_catalog('{}', None)
+    store.create(BUILD, Layout(attributes=tuple(names), dimensions=3, similarity='cosine'))
+    store.write(BUILD, SAMPLE)
+    store.finish(BUILD)
+    most, more = (Filter(none_of=dict.fromkeys(names[:count], ('x',))) for count in (500, 501))
+
+    for ask in (
+        lambda condition: store.total(BUILD, ['alpha'], 'alpha', condition),
+        lambda condition: store.exact(BUILD, 'alpha', condition),
+        lambda condition: list(store.words(BUILD, ['alpha'], condition)),
+        lambda condition: store.candidates(BUILD, ['alpha'], pack(ALIGNED), condition),
+    ):
+        _ = ask(most)
+        with pytest.raises(IndexQueryError, match='500 attributes'):
+            _ = ask(more)

@@ -15,6 +15,8 @@ ANALYSER = 'words-1'
 LONGEST_WORD = 255
 
 _WORD = re.compile(r'[^\W_]+')
+# Every accent and other mark is among these signs, which are no letters, digits or blanks.
+_MANY_SIGNS = re.compile(r'[^\w\s\x00-\u02ff]{32,}')
 
 
 def _form(letter: str) -> str:
@@ -39,6 +41,19 @@ _ACCENTS = itertools.chain(
 _PLAIN = str.maketrans({letter: _plain(letter) for letter in _LETTERS}) | dict.fromkeys(_ACCENTS)
 
 
+def _composed(text: str) -> str:
+    """The text in composed form. Many marks come in order first, for which some versions of Python need very long."""
+    return unicodedata.normalize('NFC', _MANY_SIGNS.sub(_in_order, text))
+
+
+def _in_order(signs: re.Match[str]) -> str:
+    """The same signs, with the marks behind each in the order that Unicode defines."""
+    parts = (part for sign in signs[0] for part in unicodedata.normalize('NFD', sign))
+    runs = itertools.groupby(parts, key=lambda part: unicodedata.combining(part) > 0)
+    ordered = (sorted(run, key=unicodedata.combining) if marks else run for marks, run in runs)
+    return ''.join(itertools.chain.from_iterable(ordered))
+
+
 def split_words(text: str) -> tuple[str, ...]:
     """The words of a text or of a query, in their order and with repetitions.
 
@@ -51,7 +66,7 @@ def split_words(text: str) -> tuple[str, ...]:
 
 def find_words(text: str) -> tuple[tuple[str, ...], int]:
     """The words as ``split_words`` gives them, and the number of those that were left out."""
-    composed = unicodedata.normalize('NFC', text.lower().translate(_FORMS))
+    composed = _composed(text.lower().translate(_FORMS))
     # A dropped accent can have kept two parts of a letter apart.
     words: list[str] = _WORD.findall(unicodedata.normalize('NFC', composed.translate(_PLAIN)))
     kept = tuple(word for word in words if len(word) <= LONGEST_WORD)
@@ -60,7 +75,7 @@ def find_words(text: str) -> tuple[tuple[str, ...], int]:
 
 def name_key(text: str) -> str:
     """The form in which two names are compared: composed characters, without case and with single spaces."""
-    return ' '.join(unicodedata.normalize('NFC', text).casefold().split())
+    return ' '.join(_composed(text).casefold().split())
 
 
 def is_storable(text: str) -> bool:

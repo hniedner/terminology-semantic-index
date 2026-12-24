@@ -217,6 +217,13 @@ def test_counts_compares_the_rows_with_those_at_the_end_of_the_build() -> None:
         _ = store_on(server(**{'WITH held': [[(json.dumps(totals),)]]})).counts(BUILD)
 
 
+def test_more_fields_with_a_word_than_fields_is_damage() -> None:
+    damaged = server(**{'SELECT searched': [[(0, 1.0)]], 'SELECT word, holders': [[('alpha', 2)]]})
+
+    with pytest.raises(IndexStorageError, match='The tables of the build do not match each other'):
+        _ = list(store_on(damaged).words(BUILD, ['alpha'], ALL))
+
+
 KNOWS: dict[str, Callable[[PostgresStore], object]] = {
     'counts': lambda store: store.counts(BUILD),
     'words': lambda store: list(store.words(BUILD, ['alpha'], ALL)),

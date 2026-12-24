@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 import traceback
+import tracemalloc
 from typing import Any
 from urllib.parse import unquote
 from urllib.parse import urlsplit
@@ -750,6 +751,24 @@ def test_candidates_of_a_damaged_build_raise(
         _ = store.candidates(BUILD, words, pack(ALIGNED), ALL)
     with pytest.raises(IndexStorageError, match='has lost rows'):
         _ = store.counts(BUILD)
+
+
+def test_a_high_number_of_a_record_takes_no_memory(made: Server, store: PostgresStore) -> None:
+    """Whoever can change a number could otherwise make each search take as much memory as they want."""
+    built(store, SAMPLE)
+    answer = table(store, ['alpha'])
+    for name, column in {'records': 'number', 'fields': 'record', 'vectors': 'record'}.items():
+        _ = sql(made, f'UPDATE {{schema}}.{name}_{{build}} SET {column} = 200000000 WHERE {column} = 1')  # noqa: S608 - names of this test
+
+    tracemalloc.start()
+    try:
+        found = table(store, ['alpha'])
+        _, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert found == answer
+    assert most < 10_000_000
 
 
 def test_a_build_that_loses_its_row_during_a_write_is_named(made: Server, store: PostgresStore) -> None:

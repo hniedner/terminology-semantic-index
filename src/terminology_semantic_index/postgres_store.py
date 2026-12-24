@@ -29,6 +29,7 @@ from .postgres_connection import WRITE
 from .postgres_connection import is_unknown_name
 from .postgres_connection import transaction
 from .postgres_scan import Part
+from .postgres_scan import mismatch
 from .postgres_scan import scan
 from .store import BuildGoneError
 from .store import CatalogConflictError
@@ -628,6 +629,8 @@ def _hits(run: Statements, build: str, words: Sequence[str], columns: str, passe
 
 def _rarity(fields: int, holders: int) -> float:
     """The weight of a word. One that more than half of the fields hold keeps a small weight, as in SQLite."""
+    if holders > fields:
+        raise mismatch()
     weight = math.log((fields - holders + 0.5) / (holders + 0.5))
     return weight if weight > 0 else 1e-6
 

@@ -538,6 +538,13 @@ def test_a_key_that_the_pattern_refuses_names_the_entry_of_the_source_file() -> 
         _ = list(source_of().read_lines(lines_of(raw('C2x')), RELEASE))
 
 
+def test_a_very_long_key_that_the_pattern_refuses_is_shown_in_part() -> None:
+    with pytest.raises(IngestError, match=r'\bkey_pattern\b') as refused:
+        _ = list(source_of().read_lines(lines_of(raw('x' * 5_000)), RELEASE))
+
+    assert len(str(refused.value)) < 500 and len(str(refused.value.details)) < 500
+
+
 @pytest.mark.parametrize(('more', 'path', 'record'), REFUSED.values(), ids=REFUSED.keys())
 def test_a_refused_record_is_named_with_its_path_and_without_its_content(
     more: dict[str, object], path: str, record: object

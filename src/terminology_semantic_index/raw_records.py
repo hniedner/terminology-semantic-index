@@ -83,6 +83,7 @@ def _texts(raw: object, record: str | int, path: Path) -> list[str]:
 
 
 def _refused(record: str | int, path: Path, reason: str) -> IngestError:
+    record = record[:200] if isinstance(record, str) else record  # a wrong key can be a whole document
     return IngestError(
         f'Record {record!r} {reason} at the path {path.text}', code='invalid_record', record=record, path=path.text
     )

@@ -510,8 +510,11 @@ class OpenSearchStore:
     def _layout(self, build_id: str) -> tuple[int, str]:
         """The dimensions and the similarity of a build, which never change."""
         if build_id not in self._layouts:
-            meta = part(self._mappings(self._name(build_id)), '_meta')
-            self._layouts[build_id] = cast('int', part(meta, 'dimensions')), cast('str', part(meta, 'similarity'))
+            mappings = self._mappings(self._name(build_id))
+            dimensions = part(mappings, '_meta', 'dimensions')
+            if dimensions != part(mappings, 'properties', 'vector', 'dimension'):  # which the server keeps
+                raise IndexStorageError(f'Build {build_id} is damaged: it states another width of its vectors')
+            self._layouts[build_id] = cast('int', dimensions), cast('str', part(mappings, '_meta', 'similarity'))
         return self._layouts[build_id]
 
     def _search(self, name: str, body: Json) -> Json:
@@ -531,7 +534,8 @@ class OpenSearchStore:
             yield from hits
             if len(hits) < size:
                 return
-            after = {'search_after': hits[-1]['sort']}
+            if after == (after := {'search_after': hits[-1]['sort']}):
+                raise IndexStorageError('The server gave the same part of an answer twice', location=self.location)
 
     def _stored_under(self, name: str, ids: Sequence[str]) -> Iterator[tuple[str, Json]]:
         """Each id that a document has, with what it stores."""

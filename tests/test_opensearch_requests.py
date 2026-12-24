@@ -481,6 +481,43 @@ def test_a_server_that_refuses_a_search_without_a_script_too_does_not_lack_scrip
     assert failed.value.code == 'storage'
 
 
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+@pytest.mark.parametrize('dimensions', [500_000, 4, 0, -1, '3'])
+def test_another_width_than_that_of_the_field_is_damage_and_makes_no_long_request(
+    dimensions: object, asking: str
+) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    [mappings] = [one['mappings'] for one in pretended.indexes.values() if 'dimensions' in str(one)]
+    mappings['_meta']['dimensions'] = dimensions
+
+    with pytest.raises(IndexStorageError, match='width of its vectors') as damaged:
+        _ = ASKING_ABOUT_VECTORS[asking](store_on(pretended))
+
+    assert damaged.value.location is not None
+    assert all(len(body or b'') < 10_000 for _, _, body in pretended.sent)
+
+
+def test_a_server_that_gives_the_same_page_again_is_an_error_and_no_endless_scan() -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    stored = {'key': 'K1', 'source': 's', 'payload': '{}', 'attributes': {}, 'fields': []}
+    hit = {'_id': 'x', '_source': {'stored': stored}, 'sort': ['K1']}
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search' not in path:
+            return pretended.send(method, path, body)
+        pretended.sent.append((method, path, body))
+        size = json.loads(body or b'{}')['size']
+        return answer(200, NOTHING_FOUND | {'hits': {'hits': [hit] * size}})
+
+    with pytest.raises(IndexStorageError, match='same part of an answer'):
+        for _ in itertools.islice(OpenSearchStore(send, 'terms').scan(BUILD), 100_000):
+            pass
+
+    assert len(pretended.sent) < 10
+
+
 def test_the_first_refusal_is_told_if_nobody_can_ask_for_its_reason() -> None:
     pretended, refused = Pretended(), [False]
     _ = prepared(pretended)
@@ -1100,7 +1137,8 @@ class Merging:
         index, name = parts.path.split('/')[1:3]
         assert index == INDEX, path
         if name == '_mapping':  # how the store asks, after a failure, whether the build is still there
-            return answer(200, {INDEX: {'mappings': {'_meta': {'dimensions': 256, 'similarity': 'cosine'}}}})
+            width = {'properties': {'vector': {'dimension': 256}}}
+            return answer(200, {INDEX: {'mappings': {'_meta': {'dimensions': 256, 'similarity': 'cosine'}, **width}}})
         if name == '_mget' != self.refused:  # what `finish` counted
             stored = {'role': 'totals', 'stored': {'field.vector': self.vectors}}
             found = {'found': False} if self.vectors is None else {'found': True, '_source': stored}
