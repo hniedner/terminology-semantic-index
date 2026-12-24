@@ -344,7 +344,7 @@ second = index.search_page(
   `IndexCompatibilityError` with the code `unreadable_answer`. An activation and a build status have only `to_dict`.
 - **Limits:** a query has at most 10,000 characters, and its first 64 words are searched. The time grows with the store and
   with how common the words are. With 214,000 records and 932,000 texts, a hybrid search takes 1.4 to 2.9 seconds, depending on the store ([size and time](adopting.md#size-and-time)). In SQLite on a laptop, a search with
-  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` ends each statement that takes longer, but not the ranking after it, and in OpenSearch a
+  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` that your `connect` sets and commits ends each statement that takes longer, but not the ranking after it, and in OpenSearch a
   time limit in `send` ends only the wait ([what the application supplies](adopting.md#what-the-application-supplies)), so a service should
   set a lower limit on the length of a query.
 

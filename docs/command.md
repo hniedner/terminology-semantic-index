@@ -85,7 +85,7 @@ when it was retrieved. `SOURCE=` can be left out if there is only one source and
 ## Output and exit codes
 
 The result is one JSON document on standard output. What your functions print goes to standard error, but a process that they
-start must not write to standard output. Standard error gets one line of JSON for each event, such as the progress of a
+start, and a library that writes past Python, must not write to standard output. Standard error gets one line of JSON for each event, such as the progress of a
 build. A failure prints no result, and its last line is `{"event": "error", "code": ..., "message": ..., "details": ...}`.
 
 | Exit code | Meaning |
@@ -107,4 +107,5 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
   provider raises; an error in an object that a function of yours returned, if it is not an error of the database driver; and what Python or a library prints itself, such as from a thread.
 - **The `code` of the error** says more than the exit code. A lock (`store_locked`) and an unsupported schema
   (`unsupported_format`) both end with 3, and only the first is worth another try.
+- **If nobody reads standard error any more,** the step goes on, with its result and its exit code. An interrupt in the first moment, while Python still starts, ends without the last line.
 - **An interrupted `build`** leaves no build that is served. Repeat it.

@@ -340,6 +340,8 @@ def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Pa
     kind = text_of(table, 'kind', 'store.')
     if kind == 'sqlite':
         [path] = _exactly(table, 'path')
+        if '://' in path:  # which can hold a password, and errors name the path
+            raise ConfigurationError('store.path must be the path of a file and no address')
         return partial(SqliteStore, folder / path)
     if kind not in _REMOTE:
         raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')

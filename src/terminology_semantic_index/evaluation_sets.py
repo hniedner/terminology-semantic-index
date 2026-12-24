@@ -10,6 +10,7 @@ from collections import Counter
 from dataclasses import dataclass
 import hashlib
 import json
+from reprlib import repr as shown
 from typing import TYPE_CHECKING
 
 from .catalog import Embedding
@@ -183,7 +184,7 @@ def _version_1(document: object) -> list[object]:
 def _of_format_1(document: object, *keys: str) -> list[object]:
     number, *parts = _part(document, 'The set', 'format', *keys)
     if type(number) is not int or number != FORMAT:
-        raise EvaluationSetError(f'The set has the format {number!r}; this version of the package reads {FORMAT}')
+        raise EvaluationSetError(f'The set has the format {shown(number)}; this version of the package reads {FORMAT}')
     return parts
 
 

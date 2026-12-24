@@ -53,6 +53,15 @@ def test_a_record_becomes_an_entry_with_its_texts_in_the_order_of_the_kinds() ->
     assert dict(entry.attributes) == {'semantic_type': ('x', 'y')}
 
 
+def test_a_payload_that_is_nested_too_deeply_is_refused_as_that() -> None:
+    nested: list[object] = []
+    for _ in range(200_000):
+        nested = [nested]
+
+    with pytest.raises(IndexBuildError, match='nested too deeply'):
+        _ = prepare(replace(record(), payload={'a': nested}), PROFILE)
+
+
 def test_values_that_can_be_read_only_once_are_kept() -> None:
     once = cast('Any', (value for value in ('live', 'old')))
 

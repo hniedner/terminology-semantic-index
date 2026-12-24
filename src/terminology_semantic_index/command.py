@@ -81,6 +81,8 @@ class _Result(NamedTuple):
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run one step and return its exit code. ``arguments`` are those of the command line by default."""
     given = _Given()
+    if sys.stderr is None:  # was closed, and `print` would take standard output instead
+        sys.stderr = StringIO()
     try:
         _ = _parser().parse_args(arguments, given)  # `--help` ends here with `SystemExit`
     except (SemanticIndexError, KeyboardInterrupt) as error:
@@ -109,10 +111,10 @@ def _ended(error: BaseException, *, is_shown: bool = False) -> int:
             return _fail(_INTERRUPTED, 'interrupted', 'The step was interrupted', {})
         case SemanticIndexError():
             if is_shown:
-                traceback.print_exception(error)
+                _trace(error)
             return _fail(_exit_code(error), error.code, str(error), error.details)
         case _:
-            traceback.print_exception(error)
+            _trace(error)
             return _fail(_UNEXPECTED, 'unexpected', f'{type(error).__name__}: {error}', {})
 
 
@@ -121,6 +123,8 @@ def _run(given: _Given) -> int:
     with redirect_stdout(sys.stderr):
         result = step(load_deployment(given.deployment), given)
     try:
+        if sys.stdout is None:
+            raise OSError('standard output is closed')
         print(json.dumps(result.value), flush=True)  # noqa: T201
     except OSError as error:
         sys.stdout = StringIO()  # else Python writes again at its end, and fails with another exit code
@@ -155,7 +159,22 @@ def _say(event: str, details: Mapping[str, object], **more: object) -> None:
         line = json.dumps({'event': event, **more, 'details': details}, default=_type_name, allow_nan=False)
     except (TypeError, ValueError, RecursionError) as error:
         line = json.dumps({'event': event, **more, 'details': {'unreadable': type(error).__name__}})
-    print(line, file=sys.stderr, flush=True)  # noqa: T201
+    with _heard_or_not():
+        print(line, file=sys.stderr, flush=True)  # noqa: T201
+
+
+def _trace(error: BaseException) -> None:
+    with _heard_or_not():
+        traceback.print_exception(error)
+
+
+@contextmanager
+def _heard_or_not() -> Generator[None]:
+    """If nobody reads standard error any more, the step goes on: its result and its exit code still tell the truth."""
+    try:
+        yield
+    except OSError:
+        sys.stderr = StringIO()  # else Python writes again at its end, and fails with another exit code
 
 
 # Arguments
@@ -394,8 +413,11 @@ def _by_source(option: str, values: Iterable[str], names: list[str]) -> dict[str
 def _split(value: str, names: list[str]) -> tuple[str, str]:
     if len(names) == 1 and '=' not in value:
         return names[0], value
-    source, _, stated = value.partition('=')
-    return source, stated
+    # The longest name first, because a name can hold the sign too.
+    for name in sorted(names, key=len, reverse=True):
+        if value.startswith(f'{name}='):
+            return name, value.removeprefix(f'{name}=')
+    return '', ''
 
 
 type _Read = tuple[SourceRelease, Iterator[SourceRecord]]

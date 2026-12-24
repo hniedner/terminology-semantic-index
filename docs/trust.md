@@ -70,7 +70,7 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 
 | Must never happen | Held by |
 | --- | --- |
-| A value of the file, which can be a password, is shown in an error | `test_command.py`: `test_an_unknown_key_is_refused_by_name_and_its_value_never_appears` |
+| A value of the file is shown in an error, except its paths and the names of its functions, so no key takes a password | `test_command.py`: `test_an_unknown_key_is_refused_by_name_and_its_value_never_appears` |
 | A source file, an evaluation set or a file of questions names a function to run | `test_operator_files_run_nothing.py`: `test_a_function_that_a_file_names_as_a_value_is_not_loaded`, `test_a_key_for_a_function_is_refused`. The part "ranking" of an evaluation set takes any key, and is only compared |
 
 ## The model, and a service that sends JSON

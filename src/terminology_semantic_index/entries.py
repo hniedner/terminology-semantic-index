@@ -67,8 +67,10 @@ def _payload(record: SourceRecord) -> str:
     try:
         text = json.dumps(record.payload, allow_nan=False)
         is_kept = has_text_keys(record.payload)
-    except (TypeError, ValueError, RecursionError) as error:
-        raise _refused(record, 'has a payload that is not JSON') from error
+    except RecursionError:
+        raise _refused(record, 'has a payload that is nested too deeply') from None
+    except (TypeError, ValueError):  # whose text and notes can hold a part of the payload
+        raise _refused(record, 'has a payload that is not JSON') from None
     if not is_kept:
         raise _refused(record, 'has a payload with a key that is no text')
     return text

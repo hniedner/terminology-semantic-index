@@ -20,9 +20,11 @@ import re
 import sqlite3
 import subprocess
 import sys
+import textwrap
 import time
 import traceback
 import tracemalloc
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import unquote
 from urllib.parse import urlsplit
@@ -1149,6 +1151,30 @@ def held_catalog(setting: str) -> Failing:
             yield of_the_collection(made, **{setting: '200'}), OPERATIONS['read_catalog']
 
     return failing
+
+
+def test_the_connect_of_the_page_for_adopters_has_its_settings_in_every_transaction(
+    made: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store rolls back before it begins, which would undo a setting that was not committed."""
+    page = (Path(__file__).parent.parent / 'docs' / 'adopting.md').read_text(encoding='utf-8')
+    [example] = [one for one in re.findall(r'```python\n(.*?)```', page, re.DOTALL) if 'statement_timeout' in one]
+    monkeypatch.setitem(sys.modules, 'psycopg', SimpleNamespace(connect=lambda _address: made.connect()))
+    names: dict[str, Any] = {}
+    exec(compile(textwrap.dedent(example), 'docs/adopting.md', 'exec'), names)  # noqa: S102 - our own page
+    shown: list[object] = []
+
+    def watched() -> Any:
+        connection = names['connect']()
+        connection.rollback()
+        cursor = connection.cursor()
+        for setting in ('statement_timeout', 'search_path'):
+            cursor.execute(f'SHOW {setting}')
+            shown.extend(cursor.fetchone())
+        return connection
+
+    assert PostgresStore(watched, made.schema()).read_catalog() is None
+    assert shown[:2] == ['5s', 'vectors']
 
 
 def missing_right(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:

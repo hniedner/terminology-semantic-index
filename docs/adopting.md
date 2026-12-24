@@ -23,7 +23,21 @@ This page lists what an application must supply, what stays the same after versi
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md#search) gives measured
    times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
-   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `IndexStorageError` with the code `storage`. Use a `connect` without this limit to build, because it ends long statements of a build too. For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
+   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `IndexStorageError` with the code `storage`. Use a `connect` without this limit to build, because it ends long statements of a build too. **Commit what you set:** the store rolls back before each transaction, which undoes a `SET` that was not committed, without an error:
+
+   ```python
+   import psycopg
+
+   def connect():
+       connection = psycopg.connect('postgresql://reader@db.example.org/terms')
+       cursor = connection.cursor()
+       cursor.execute("SET statement_timeout = '5s'")
+       cursor.execute('SET search_path = vectors')  # the schema that holds pgvector
+       connection.commit()
+       return connection
+   ```
+
+   For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
    `embed_query`, do the same for a query.

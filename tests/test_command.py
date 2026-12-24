@@ -282,6 +282,20 @@ def test_a_value_can_hold_an_equals_sign_if_the_source_is_named(site: Site, tsi:
     assert named['releases'][0]['version'] == '1=2'
 
 
+def test_a_source_with_an_equals_sign_in_its_name_can_be_named(site: Site, tsi: Tsi) -> None:
+    names = ['a', 'a=b']
+    for number, name in enumerate(names):
+        _ = (site.etc / f'{number}.toml').write_text(source_file(name))
+    file = site.deployment(sources=['0.toml', '1.toml'])
+    options = [
+        part
+        for name, records in zip(names, ({'R': 'red'}, COLOURS), strict=True)
+        for part in ('--records', f'{name}={site.records(records, f"{len(name)}.jsonl")}', '--release', f'{name}=1')
+    ]
+
+    assert tsi('build', file, '--sample', *options).succeeded()['counts']['records'] == 4
+
+
 def test_the_function_that_fetches_is_not_imported_if_every_record_comes_from_a_file(site: Site, tsi: Tsi) -> None:
     file = site.deployment(fetch=site.function('http', 'raise RuntimeError("must not be imported")'))
 
@@ -777,6 +791,7 @@ WRONG_DEPLOYMENTS = {
     'no-kind': 'format = 1\n[store]\npath = "index.sqlite3"\n',
     'unknown-kind': 'format = 1\n[store]\nkind = "files"\npath = "index.sqlite3"\n',
     'sqlite-without-path': 'format = 1\n[store]\nkind = "sqlite"\n',
+    'sqlite-with-an-address': HEAD.replace(SQLITE, 'kind = "sqlite"\npath = "postgresql://me:word@db.test/x"'),
     'sqlite-with-schema': HEAD + 'schema = "terms"\n',
     'sqlite-with-connect': HEAD + 'connect = "operator.database:connect"\n',
     'postgresql-without-schema': f'format = 1\n[store]\n{POSTGRES}\n'.replace('schema = "terms"\n', ''),
@@ -1837,6 +1852,57 @@ def test_a_result_that_cannot_be_written_is_an_error_and_not_a_success(site: Sit
     line = json.loads(done.stderr.splitlines()[-1])
     assert (line['code'], line['details']) == ('unexpected', {})
     assert ('Broken pipe' if closed else 'Bad file descriptor') in line['message']
+
+
+class Gone(StringIO):
+    """The writing end of a pipe that nobody reads any more."""
+
+    @override
+    def write(self, text: str, /) -> int:
+        raise BrokenPipeError('Broken pipe')
+
+
+@pytest.mark.parametrize('stream', [Gone, lambda: None], ids=['broken', 'closed'])
+def test_a_step_that_was_done_is_a_success_also_if_nobody_reads_the_events(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, stream: Callable[[], Any]
+) -> None:
+    file = site.deployment()
+    monkeypatch.setattr(sys, 'stderr', stream())
+
+    code = main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1'])
+
+    assert (code, json.loads(capsys.readouterr().out)['counts']['records']) == (0, 3)
+
+
+@pytest.mark.parametrize('stream', [Gone, lambda: None], ids=['broken', 'closed'])
+@pytest.mark.parametrize(('arguments', 'code'), [(['list', 'absent.toml'], 2), (['list', 'failing.toml'], 1)])
+def test_an_error_keeps_its_exit_code_and_stays_out_of_the_result_if_nobody_reads_it(  # noqa: PLR0913, PLR0917
+    site: Site,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    stream: Callable[[], Any],
+    arguments: list[str],
+    code: int,
+) -> None:
+    raises = site.function('database', LATE.format(raises='raise SystemExit("ended")'))
+    file = site.deployment(store=POSTGRES_OF.format(raises), provider=None)
+    monkeypatch.setattr(sys, 'stderr', stream())
+
+    ended = main([arguments[0], file if 'failing' in arguments[1] else arguments[1]])
+
+    assert (ended, capsys.readouterr().out) == (code, '')
+
+
+def test_a_closed_standard_output_is_an_error_and_not_a_success(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = site.built()
+    file = site.deployment(provider=None)
+    monkeypatch.setattr(sys, 'stdout', None)
+
+    assert main(['list', file]) == 1
+
+    assert 'its result was not written' in json.loads(capsys.readouterr().err.splitlines()[-1])['message']
 
 
 def test_a_result_that_fails_when_it_is_flushed_is_an_error_and_not_a_success(

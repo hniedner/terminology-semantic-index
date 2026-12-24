@@ -219,7 +219,10 @@ def _pages(value: object) -> Pages | None:
 def _address(table: Mapping[str, object], name: str) -> str:
     address = text_of(table, 'address', name)
     if not _is_safe(address):
-        raise ConfigurationError(f'{name}address must be an https address without a user name, password or fragment')
+        raise ConfigurationError(
+            f'{name}address must be an https address without a user name, password, fragment or '
+            'blank, and with the whole host'
+        )
     return address
 
 
@@ -227,6 +230,8 @@ def _is_safe(address: str) -> bool:
     try:
         parts = urlsplit(address)
         _ = parts.port  # a wrong one raises
-        return parts.scheme == 'https' and bool(parts.hostname) and '@' not in parts.netloc and '#' not in address
+        # `urlsplit` leaves line breaks out in silence. With a brace, the source could choose the server.
+        is_plain = address.isprintable() and not set(address) & {' ', '#'} and not set(parts.netloc) & {'@', '{', '}'}
+        return parts.scheme == 'https' and bool(parts.hostname) and is_plain
     except ValueError:
         return False
