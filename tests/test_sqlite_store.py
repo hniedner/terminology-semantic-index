@@ -582,6 +582,14 @@ def test_a_table_that_lost_a_column_takes_no_record(tmp_path: Path) -> None:
         store.create('ab' * 16, layout())
 
 
+def test_an_error_of_the_text_that_a_caller_decodes_is_no_damage(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+
+    with pytest.raises(UnicodeDecodeError):
+        _ = store.read(BUILD, (RecordId(key.decode(), 's') for key in (b'K1', b'\xff')))
+
+
 @pytest.mark.parametrize('missing', ['no such module: fts5', 'no such function: json_object'])
 def test_a_sqlite_that_lacks_an_ability_is_no_damage(tmp_path: Path, missing: str) -> None:
     """Somebody who is told that the store is damaged would replace a good one."""
