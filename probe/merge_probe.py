@@ -20,8 +20,8 @@ class Noise(EmbeddingProvider):
         return found / np.linalg.norm(found, axis=1, keepdims=True)
 
 
-def ask(method, path):
-    status, answer = opensearch_client.send(ADDRESS, method, path, None)
+def ask(method, path, body=None):
+    status, answer = opensearch_client.send(ADDRESS, method, path, body)
     return status, json.loads(answer)
 
 
@@ -38,23 +38,29 @@ def case(name, steps):
         if isinstance(step, int):
             time.sleep(step)
             continue
-        said = None if step == 'state' else ask('POST', f'/{name}-{build}/{step}')[1].get('_shards')
+        at = round(time.monotonic() - done)
+        if step == 'fast':
+            said = ask('PUT', f'/{name}-{build}/_settings', b'{"index.soft_deletes.retention_lease.sync_interval": "1s"}')
+        else:
+            said = None if step == 'state' else ask('POST', f'/{name}-{build}/{step}')[1].get('_shards')
         _ = ask('POST', f'/{name}-{build}/_refresh')
-        _, stats = ask('GET', f'/{name}-{build}/_stats/store,segments,docs?level=shards')
+        if step not in {'state', 'fast'}:
+            time.sleep(15)  # the server keeps the size of a store for 10 seconds
+        _, stats = ask('GET', f'/{name}-{build}/_stats/store,segments,docs?level=shards&include_segment_file_sizes=true')
         total = stats['_all']['total']
         [shard] = next(iter(stats['indices'][f'{name}-{build}']['shards'].values()))
         leases = [(one['id'], one['retaining_seq_no']) for one in shard.get('retention_leases', {}).get('leases', [])]
-        print(json.dumps({'case': name, 'step': step, 'after': round(time.monotonic() - done), 'mb': round(total['store']['size_in_bytes'] / 1e6, 1),
-                          'segments': total['segments']['count'], 'leases': leases, 'seq': shard.get('seq_no', {}).get('max_seq_no'), 'said': said}), flush=True)
+        print(json.dumps({'case': name, 'step': step, 'asked_at': at, 'mb': round(total['store']['size_in_bytes'] / 1e6, 1),
+                          'segments': total['segments']['count'], 'leases': leases, 'seq': shard.get('seq_no', {}).get('max_seq_no'), 'said': said, 'files': {k: round(v['size_in_bytes'] / 1e6, 1) for k, v in total['segments']['file_sizes'].items() if v['size_in_bytes'] > 5e5}}), flush=True)
 
 
 ONE = '_forcemerge?max_num_segments=1'
 CASES = {
-    'at-once': [ONE, 5, ONE, 40, ONE, 40, ONE],
-    'after-flush': ['_flush?force=true', ONE, 40, ONE],
+    'at-once': [ONE, 40, ONE],
     'waited': [40, ONE],
-    'waited-twice': [70, ONE],
+    'waited-more': [70, ONE],
     'no-number': [40, '_forcemerge'],
+    'fast-lease': ['fast', 5, ONE],
 }
 threads = [threading.Thread(target=case, args=one) for one in CASES.items()]
 for one in threads:
