@@ -152,6 +152,33 @@ class Candidates:
     similarity: Array[np.float32]
 
 
+# As many fields as no build has: whoever asks for this many gets all.
+EVERY_FIELD = 2**31 - 1
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Nearest:
+    """The fields that can decide the first places of a search, one entry of each array for a field.
+
+    ``record`` holds the numbers that the store gave the records. The fields are in the order of these numbers, and
+    those of one record as they were written. ``lexical`` and ``similarity`` are as in ``Candidates``.
+
+    A field that passes the filter and is missing here holds no word of the query, and it has no vector or a similarity
+    below ``threshold``, which is minus infinity if none is missing. ``lowest`` and ``highest`` are the smallest and the
+    largest similarity of all fields that pass, sent or not, and NaN if none has a vector. ``total`` counts the records
+    that pass.
+    """
+
+    record: Array[np.int32]
+    kind: Array[np.int8]
+    lexical: Array[np.float64]
+    similarity: Array[np.float32]
+    threshold: float
+    lowest: float
+    highest: float
+    total: int
+
+
 class StoredCatalog(NamedTuple):
     version: str
     document: str
@@ -312,4 +339,33 @@ class Compacting(Protocol):
 
         ``IndexStorageError`` if that fails: the build still serves. ``BuildGoneError`` if it is not there.
         """
+        ...
+
+
+class Narrowed(Protocol):
+    """One vector or hybrid search in one read of a build."""
+
+    def nearest(self, fields: int) -> Nearest:
+        """All fields with a word of the query, and about ``fields`` of the others: those with the largest similarity.
+
+        If at most ``fields`` pass the filter, it gives all, with the threshold minus infinity.
+        """
+        ...
+
+    def identify(self, numbers: Sequence[int]) -> list[RecordId]:
+        """The records with these numbers, in the order asked. ``IndexStorageError`` if the build does not hold one."""
+        ...
+
+
+@runtime_checkable
+class Narrowing(Protocol):
+    """A store that can answer vector and hybrid search without giving every field. Only for one without a window.
+
+    The engine still ranks. It asks for more fields if those that came do not decide the page.
+    """
+
+    def narrow(
+        self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter
+    ) -> AbstractContextManager[Narrowed]:
+        """Begin a search with the arguments of ``candidates``. It sees one state of the build until it is left."""
         ...

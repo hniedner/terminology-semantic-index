@@ -166,6 +166,7 @@ def postgres_subject() -> Subject:
         open=lambda: PostgresStore(made.connect, first),
         other=lambda: PostgresStore(made.connect, second),
         tells_abandoned=False,
+        narrows=True,
         secrets=(unquote(urlsplit(made.address).password or ''),),
         fail_next_write=made.fail_next_write,
         lose_record=lose_record,

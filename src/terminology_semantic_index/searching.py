@@ -16,11 +16,15 @@ from .errors import IndexCompatibilityError
 from .errors import IndexQueryError
 from .errors import IndexStorageError
 from .fusion import MODES
+from .fusion import Asked
 from .fusion import Span
 from .fusion import rank_candidates
 from .fusion import rank_matches
+from .fusion import rank_nearest
 from .results import Hit
 from .results import Record
+from .store import EVERY_FIELD
+from .store import Narrowing
 from .store import RecordId
 from .vectors import vector_bytes
 from .words import is_storable
@@ -45,6 +49,9 @@ __all__ = ['Query', 'Search', 'find_page', 'find_record', 'read_payload']
 MAX_QUERY_LENGTH = 10_000
 # The owner-approved 64-word prefix bounds the work of a word search, not the vector input.
 _MOST_WORDS = 64
+# How many fields a store that can narrow a search is asked for, for each record that the page needs: a record has
+# several, and one with a word can rank before nearer ones without. The last question is for all, so that it ends.
+_FIELDS = (16, 128)
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -146,15 +153,34 @@ class Search:
         _ = load_numpy()  # before the model computes anything for a search that cannot be answered
         build_id, condition = self.manifest.build_id, self.query.condition
         mode = 'hybrid' if self.query.mode == 'hybrid' else 'vector'
-        fields = self.candidates(mode, self.vector(provider))
+        vector = self.vector(provider)
+        if isinstance(self.store, Narrowing):
+            return self._narrowed(self.store, mode, vector, ranking)
+        fields = self.candidates(mode, vector)
         page = rank_candidates(fields, self.exact(), ranking, mode, self.query.span)
         if self.store.window is None:
             return page, len(fields.records)
         return page, self.store.total(build_id, None, None, condition)
 
     def candidates(self, mode: Literal['vector', 'hybrid'], vector: bytes) -> Candidates:
-        words = self._words() if mode == 'hybrid' else ()
-        return self.store.candidates(self.manifest.build_id, words, vector, self.query.condition)
+        return self.store.candidates(self.manifest.build_id, self._asked(mode), vector, self.query.condition)
+
+    def _asked(self, mode: Literal['vector', 'hybrid']) -> tuple[str, ...]:
+        return self._words() if mode == 'hybrid' else ()
+
+    def _narrowed(
+        self, store: Narrowing, mode: Literal['vector', 'hybrid'], vector: bytes, ranking: Ranking
+    ) -> tuple[list[Ranked], int]:
+        # Before the read, because a store is asked nothing else during one.
+        asked = Asked(self.exact(), ranking, mode, self.query.span)
+        needed = self.query.offset + self.query.limit
+        with store.narrow(self.manifest.build_id, self._asked(mode), vector, self.query.condition) as search:
+            for fields in (*(min(each * needed, EVERY_FIELD) for each in _FIELDS), EVERY_FIELD):
+                found = search.nearest(fields)
+                page = rank_nearest(found, search.identify, asked)
+                if page is not None:
+                    return page, found.total
+        raise IndexStorageError('The store left out fields although all were asked', location=self.store.location)
 
     def vector(self, provider: EmbeddingProvider) -> bytes:
         vector = vector_bytes(provider.embed_query(self.query.text))
