@@ -101,9 +101,18 @@ type Check = Callable[[Subject], None]
 CHECKS: dict[str, Check] = {}
 
 
+# Those among them about an optional ability, which nobody need run on a store without it.
+ABOUT_NARROWING: set[str] = set()
+
+
 def check(function: Check) -> Check:
     CHECKS[function.__name__] = function
     return function
+
+
+def check_of_narrowing(function: Check) -> Check:
+    ABOUT_NARROWING.add(function.__name__)
+    return check(function)
 
 
 def require[T](ability: T | None, what: str) -> T:
@@ -2078,7 +2087,7 @@ NARROWED = (
 )
 
 
-@check
+@check_of_narrowing
 def nearest_sends_fields_as_candidates_has_them_and_says_what_it_left_out(subject: Subject) -> None:
     narrowing(subject)
     store = subject.open()
@@ -2106,7 +2115,7 @@ def nearest_sends_fields_as_candidates_has_them_and_says_what_it_left_out(subjec
                     keeps_the_promise(answer, named_fields(asked, answer), every, fields, case)
 
 
-@check
+@check_of_narrowing
 def nearest_sends_far_fewer_fields_than_a_large_build_has(subject: Subject) -> None:
     """6,000 fields, of which about 100 are asked. "About" is taken widely: from a quarter to ten times as many."""
     narrowing(subject)
@@ -2148,7 +2157,7 @@ def numbered(asked: Any) -> dict[RecordId, int]:
     return dict(zip(asked.identify(numbers), numbers, strict=True))
 
 
-@check
+@check_of_narrowing
 def identify_gives_the_records_in_the_order_asked(subject: Subject) -> None:
     narrowing(subject)
     ids = [rid(key, source) for key in ('b', 'a', 'é') for source in ('t', 's')]
@@ -2168,7 +2177,7 @@ def identify_gives_the_records_in_the_order_asked(subject: Subject) -> None:
             _ = asked.identify([numbers[rid('a')]])
 
 
-@check
+@check_of_narrowing
 def a_narrowed_read_of_a_build_that_is_not_there_raises(subject: Subject) -> None:
     narrowing(subject)
     gone = (removed(subject), NOT_BUILT)
@@ -2191,7 +2200,7 @@ def narrowed_answer(store: Store, build: str) -> object:
     return sent, found.threshold, found.lowest, found.highest, found.total
 
 
-@check
+@check_of_narrowing
 def a_narrowed_read_that_a_removal_interrupts_is_complete_or_raises(subject: Subject) -> None:
     narrowing(subject)
     hook = require(subject.during_next_read, 'act during a read')

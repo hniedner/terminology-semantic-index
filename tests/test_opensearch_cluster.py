@@ -27,6 +27,7 @@ import pytest
 import opensearch_client
 from opensearch_subject import Answer
 from opensearch_subject import Server
+from store_contract import ABOUT_NARROWING
 from store_contract import ALIGNED
 from store_contract import ALL
 from store_contract import BUILD
@@ -109,7 +110,7 @@ def made() -> Iterator[Cluster]:
         some.close()
 
 
-@pytest.mark.parametrize('check', CHECKS)
+@pytest.mark.parametrize('check', [name for name in CHECKS if name not in ABOUT_NARROWING])
 def test_the_documented_rights_of_a_builder_are_enough_for_every_promise(check: str, made: Cluster) -> None:
     first, second = made.prefix(), made.prefix()
     CHECKS[check](
