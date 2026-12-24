@@ -19,6 +19,7 @@ from typing import cast
 from .decoding import EACH
 from .decoding import Answer
 from .decoding import read_answer
+from .decoding import read_build_id
 from .decoding import read_choice
 from .decoding import read_flag
 from .decoding import read_json
@@ -506,7 +507,7 @@ def _catalog(value: object) -> Catalog:
         )
     _, builds, active = read_values(value, 'format', 'builds', 'active')
     catalog = Catalog(
-        builds={key: _build(key, build) for key, build in read_object(builds).items()},
+        builds={read_build_id(key): _build(key, build) for key, build in read_object(builds).items()},
         active=read_optional(read_text, active),
     )
     _require_order(catalog)

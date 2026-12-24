@@ -528,6 +528,33 @@ def test_damage_in_a_finished_build_is_a_storage_error(tmp_path: Path, damage: D
     assert refused.value.location == str(store.path)
 
 
+def test_a_file_of_a_format_that_sqlite_does_not_know_is_a_storage_error(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+    content = store.path.read_bytes()
+    store.path.write_bytes(content[:44] + (5).to_bytes(4, 'big') + content[48:])  # the format of the schema
+
+    with pytest.raises(IndexStorageError, match=r'^unsupported file format') as refused:
+        _ = store.read_catalog()
+
+    assert refused.value.location == str(store.path)
+
+
+def test_a_table_whose_stored_name_is_not_utf_8_is_a_storage_error(tmp_path: Path) -> None:
+    """SQLite quotes the name in its message, which Python then cannot decode."""
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+    content = store.path.read_bytes()
+    assert content.count(b'tablefieldsfields') == 1  # its row in the schema: the type, the name, the table
+    store.path.write_bytes(content.replace(b'tablefieldsfields', b'table\xfb\xc0eldsfields'))
+
+    with pytest.raises(IndexStorageError, match='not valid UTF-8') as refused:
+        _ = store.read_catalog()
+
+    assert refused.value.location == str(store.path)
+    assert refused.value.__cause__ is None
+
+
 @pytest.mark.parametrize('operation', SCORED)
 @pytest.mark.parametrize('value', [math.nan, math.inf, -math.inf])
 @pytest.mark.parametrize('similarity', ['cosine', 'dot'])

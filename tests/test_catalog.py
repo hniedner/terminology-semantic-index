@@ -1364,6 +1364,15 @@ def test_a_document_without_a_valid_format_is_refused(version: object) -> None:
     assert_refused_without_quoting(changed(('format',), put(version)))
 
 
+def test_a_document_with_a_build_id_that_the_engine_never_gives_is_refused() -> None:
+    """A store would refuse the id with a plain ValueError, as if the caller had named it."""
+    document = encode(active())
+    assert A in document
+
+    with refused(IndexStorageError):
+        _ = decode(document.replace(A, 'G' * 32))
+
+
 def test_the_error_for_a_damaged_document_says_so() -> None:
     with pytest.raises(IndexStorageError, match=r'^The stored catalog is damaged$'):
         _ = decode('')
