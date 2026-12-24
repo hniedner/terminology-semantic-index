@@ -39,6 +39,7 @@ from .store import RecordRow
 from .store import StoredCatalog
 from .store import gone
 from .store import require_build_id
+from .words import plain
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -173,7 +174,7 @@ class PostgresStore:
                 'The name of a schema has 1 to 63 of the characters a-z, 0-9 and _, and starts with no digit'
             )
         self._connect: Connect = connect
-        self._schema: str = schema
+        self._schema: str = plain(schema)
         self._failed: set[str] = set()
 
     @property

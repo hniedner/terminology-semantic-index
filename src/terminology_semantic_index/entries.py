@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-from reprlib import Repr
 from typing import TYPE_CHECKING
 from typing import NamedTuple
 from typing import cast
 
 from .errors import IndexBuildError
+from .errors import shown
 from .ingest import has_text_keys
 from .store import LONGEST_ID
 from .store import FieldRow
@@ -33,7 +33,6 @@ if TYPE_CHECKING:
 __all__ = ['Entry', 'embedded_kinds', 'embedded_texts', 'prepare', 'store_row']
 
 # A key in a message: whole, or without its middle, because a wrong one can be a whole document.
-_shown = Repr(maxstring=200).repr
 
 
 class Entry(NamedTuple):
@@ -61,7 +60,7 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
     if record_id.source not in profile.policies:
         raise _refused(record, 'names a source that the build does not have')
     _require_short(record, record_id)
-    attributes = {plain(name): _values(record, profile, name) for name in record.attributes}
+    attributes = dict(_values(record, profile, name) for name in record.attributes)
     return Entry(record_id, _payload(record), _texts(record, profile), attributes)
 
 
@@ -81,14 +80,16 @@ def _payload(record: SourceRecord) -> str:
 
 
 def _refused(record: SourceRecord, reason: str) -> IndexBuildError:
-    return IndexBuildError(f'Record {_shown(record.key)} {reason}')
+    return IndexBuildError(f'Record {shown(record.key)} {reason}')
 
 
 def _record_id(record: SourceRecord, profile: Profile) -> RecordId:
     _require_storable(record, 'key', record.key)
     if not record.key.strip():
         raise _refused(record, 'has no key')
-    return RecordId(plain(record.key), plain(_only_source(record, profile) if record.source is None else record.source))
+    source = _only_source(record, profile) if record.source is None else record.source
+    _require_storable(record, 'source', source)
+    return RecordId(plain(record.key), plain(source))
 
 
 def _require_short(record: SourceRecord, record_id: RecordId) -> None:
@@ -121,9 +122,10 @@ def _texts(record: SourceRecord, profile: Profile) -> tuple[tuple[int, str], ...
 
 def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
     texts: dict[str, list[str]] = {kind.name: [] for kind in profile.kinds}
+    kinds = tuple(texts)  # not a dictionary, for which a wrong name can be of an impossible type
     for name, text in record.fields:
-        if name not in texts:
-            raise _refused(record, f'has a text of the unknown kind {_shown(name)}')
+        if name not in kinds:
+            raise _refused(record, f'has a text of the unknown kind {shown(name)}')
         _require_storable(record, 'text', text)
         if text.strip():
             texts[name].append(plain(text))
@@ -152,15 +154,15 @@ def _uses(kind: TextKind) -> set[str]:
     return {use for use, wanted in (('vector', kind.embedded), ('words', kind.words), ('name', kind.exact)) if wanted}
 
 
-def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, ...]:
+def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, tuple[str, ...]]:
     if name not in profile.attributes:
-        raise _refused(record, f'has the attribute {_shown(name)}, which the profile does not have')
+        raise _refused(record, f'has the attribute {shown(name)}, which the profile does not have')
     values = own_texts(record.attributes[name])
     if values is None:
         raise _refused(record, f'needs a tuple of texts for the attribute {name!r}')
     for value in values:
         _require_storable(record, 'value of an attribute', value)
-    return values
+    return plain(name), values
 
 
 def embedded_texts(entry: Entry, profile: Profile) -> list[str]:

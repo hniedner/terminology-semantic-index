@@ -13,6 +13,7 @@ from contextlib import closing
 from contextlib import contextmanager
 from contextlib import suppress
 from dataclasses import replace
+from enum import Enum
 import math
 from pathlib import Path
 import random
@@ -28,6 +29,7 @@ import traceback
 import tracemalloc
 from types import SimpleNamespace
 from typing import Any
+from typing import cast
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 import uuid
@@ -792,12 +794,17 @@ def test_no_answer_while_the_driver_connects_is_a_storage_error(error: type[OSEr
     assert 'not-a-word' not in ''.join(traceback.format_exception(raised.value))
 
 
-def test_a_file_that_the_function_connect_cannot_read_stays_its_own_error(tmp_path: Path) -> None:
-    def connect() -> Any:
-        return (tmp_path / 'password').read_text()
+@pytest.mark.parametrize('error', [FileNotFoundError(2, 'none', '/run/password'), FileNotFoundError(2, 'none')])
+def test_a_file_that_the_function_connect_cannot_read_stays_its_own_error(error: OSError) -> None:
+    """Python names the file of a password, and not that of a certificate."""
 
-    with pytest.raises(FileNotFoundError):
+    def connect() -> Any:
+        raise error
+
+    with pytest.raises(FileNotFoundError) as raised:
         _ = PostgresStore(connect, 'terms').read_catalog()
+
+    assert raised.value is error
 
 
 def test_a_lost_connection_during_a_statement_does_not_show_its_text(made: Server, store: PostgresStore) -> None:
@@ -814,6 +821,15 @@ def test_a_lost_connection_during_a_statement_does_not_show_its_text(made: Serve
         _ = store.counts(BUILD)
 
     assert 'not-a-word' not in ''.join(traceback.format_exception(raised.value))
+
+
+def test_the_name_of_a_schema_can_be_a_member_of_an_enum() -> None:
+    class Name(str, Enum):  # noqa: UP042 - ``StrEnum`` shows its value
+        TERMS = 'terms'
+
+    connect = cast('Any', object)
+
+    assert PostgresStore(connect, Name.TERMS).location == PostgresStore(connect, 'terms').location
 
 
 def test_a_high_number_of_a_record_takes_no_memory(made: Server, store: PostgresStore) -> None:

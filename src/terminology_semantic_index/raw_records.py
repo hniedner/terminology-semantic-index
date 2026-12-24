@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from typing import cast
 
 from .decoding import read_text
+from .errors import shown
 from .ingest import IngestError
 from .ingest import SourceRecord
 
@@ -83,7 +84,7 @@ def _texts(raw: object, record: str | int, path: Path) -> list[str]:
 
 
 def _refused(record: str | int, path: Path, reason: str) -> IngestError:
-    record = record[:200] if isinstance(record, str) else record  # a wrong key can be a whole document
+    told = record[:200] if isinstance(record, str) else record
     return IngestError(
-        f'Record {record!r} {reason} at the path {path.text}', code='invalid_record', record=record, path=path.text
+        f'Record {shown(record)} {reason} at the path {path.text}', code='invalid_record', record=told, path=path.text
     )

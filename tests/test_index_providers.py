@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
+import itertools
 import math
 import sqlite3
 import struct
@@ -733,6 +734,82 @@ class OldSequence:
 
     def __getitem__(self, position: int) -> Sequence[float]:
         return self._vectors[position]
+
+
+def refilled(count: int) -> Iterator[Any]:
+    """As a library does that saves memory: one array, which holds the next vector each time."""
+    row = np.zeros(4, dtype=np.float32)
+    for number in range(count):
+        row[:] = 0
+        row[number % 4] = 1
+        yield row
+
+
+class Refilled(OldSequence):
+    def __getitem__(self, position: int) -> Any:
+        if position >= len(self):
+            raise IndexError
+        return next(itertools.islice(refilled(position + 1), position, None))
+
+
+@pytest.mark.parametrize('answer', [refilled, lambda count: Refilled([()] * count)], ids=['generator', 'sequence'])
+def test_an_array_that_is_filled_again_for_each_text_gives_each_text_its_own_vector(
+    answer: Callable[[int], Any],
+) -> None:
+    store, model = Given(Database('m')), Misshapen()
+    model.answer = answer
+    _ = built(opened(store, model), [record(f'C{number}', f'text {number}') for number in range(4)])
+
+    assert len(set(store.written)) == 4
+
+
+@pytest.mark.parametrize('changed', [{'model': 'other'}, {'name': 'other'}, {'revision': 'other'}, {'revision': None}])
+def test_a_model_that_changes_during_the_first_batch_leaves_no_build(changed: dict[str, object]) -> None:
+    class Reloaded(Model):
+        @override
+        def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+            vectors = super().embed(texts)
+            for name, value in changed.items():
+                setattr(self, name, value)
+            return vectors
+
+    index = opened(MemoryStore(Database('m')), Reloaded(revision='v1'))
+
+    with pytest.raises(IndexCompatibilityError, match='changed during the build'):
+        _ = built(index)
+
+    assert index.list_builds() == ()
+
+
+def test_a_model_can_learn_its_revision_while_it_embeds_the_first_texts() -> None:
+    class Late(Model):
+        @override
+        def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+            self.revision = 'v1'
+            return super().embed(texts)
+
+    manifest = built(opened(MemoryStore(Database('m')), Late(revision=None)))
+
+    assert manifest.embedding is not None and manifest.embedding.revision == 'v1'
+
+
+def test_the_default_embed_query_keeps_the_error_of_the_provider_as_its_cause() -> None:
+    error = TypeError('the tokenizer got no text')
+
+    class Failing(list[Any]):
+        @override
+        def __iter__(self) -> Iterator[Any]:
+            raise error
+
+    model = Misshapen()
+    index = opened(MemoryStore(Database('m')), model)
+    _ = served(index)
+    model.answer = lambda _: Failing([[1.0]])
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = index.search_page('alpha')
+
+    assert refused.value.__cause__ is error
 
 
 def test_vectors_that_only_have_positions_are_accepted() -> None:

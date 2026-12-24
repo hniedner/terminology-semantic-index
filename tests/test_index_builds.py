@@ -145,6 +145,15 @@ def test_a_build_keeps_the_retrieval_time_of_a_release_also_after_a_rebuild(retr
     assert manifest.releases == index.rebuild(manifest.build_id).releases == (release,)
 
 
+def test_a_long_key_that_is_there_twice_is_shown_in_part() -> None:
+    twice = [record('K' * 1_500, 'alpha'), record('K' * 1_500, 'beta')]
+
+    with pytest.raises(IndexBuildError, match='supplied twice') as refused:
+        _ = built(opened(MemoryStore(Database('m'))), twice)
+
+    assert len(str(refused.value)) < 400
+
+
 @pytest.mark.parametrize(
     ('supplied', 'release', 'told'),
     [

@@ -1881,6 +1881,20 @@ def test_a_step_that_was_done_is_a_success_also_if_nobody_reads_the_events(
     assert (code, json.loads(capsys.readouterr().out)['counts']['records']) == (0, 3)
 
 
+def test_a_function_that_prints_does_not_fail_the_step_if_nobody_reads_it(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    talking = PROVIDER.replace(
+        'def make():', 'import sys\n\ndef make():\n    print("a", flush=True)\n    print("b", file=sys.stderr)'
+    )
+    file = site.deployment(provider=site.function('talking', talking))
+    monkeypatch.setattr(sys, 'stderr', Gone())
+
+    code = main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1'])
+
+    assert (code, json.loads(capsys.readouterr().out)['counts']['records']) == (0, 3)
+
+
 @pytest.mark.parametrize('stream', [Gone, lambda: None], ids=['broken', 'closed'])
 @pytest.mark.parametrize(('arguments', 'code'), [(['list', 'absent.toml'], 2), (['list', 'failing.toml'], 1)])
 def test_an_error_keeps_its_exit_code_and_stays_out_of_the_result_if_nobody_reads_it(  # noqa: PLR0913, PLR0917

@@ -40,7 +40,7 @@ The publisher of a terminology, and whoever can change its files or answers on t
 | Pages of two releases become one build, if the source file says where a record names its release (`must_equal`) | `test_sources.py`: `test_a_recorded_page_with_a_concept_of_another_release_stops_the_build`, `test_a_total_that_changes_between_pages_stops_the_release` |
 | A text, a key or a payload is run, or changed by a store | checks `scan_gives_the_fields_as_written_and_in_their_order`, `keys_with_any_characters_stay_apart`, `a_payload_comes_back_to_the_byte` |
 | A payload that is nested very deeply ends the process | `test_ingest.py`: `test_a_payload_that_is_nested_too_deeply_for_the_temporary_file_is_refused` |
-| An error shows the content of a refused record, beyond the first 200 characters of its key, or of a name that is wrong | `test_sources.py`: `test_a_refused_record_is_named_with_its_path_and_without_its_content` |
+| An error shows the content of a refused record, beyond 200 characters of its key, or of a name that is wrong | `test_sources.py`: `test_a_refused_record_is_named_with_its_path_and_without_its_content` |
 
 **Not noticed:**
 
@@ -70,7 +70,7 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 
 | Must never happen | Held by |
 | --- | --- |
-| A value of the file is shown in an error, except its paths and the names of its functions, so no key takes a password | `test_command.py`: `test_an_unknown_key_is_refused_by_name_and_its_value_never_appears` |
+| A value of the file is shown in an error, except its paths, the schema or prefix, and the names of its functions, so no key takes a password | `test_command.py`: `test_an_unknown_key_is_refused_by_name_and_its_value_never_appears` |
 | A source file, an evaluation set or a file of questions names a function to run | `test_operator_files_run_nothing.py`: `test_a_function_that_a_file_names_as_a_value_is_not_loaded`, `test_a_key_for_a_function_is_refused`. The part "ranking" of an evaluation set takes any key, and is only compared |
 
 ## The model, and a service that sends JSON

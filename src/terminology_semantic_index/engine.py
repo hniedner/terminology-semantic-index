@@ -229,8 +229,6 @@ class SemanticIndex:
         hits, total = self._read(
             build, lambda: find_page(self.store, build.manifest, query, self.ranking, self.provider)
         )
-        if query.mode != 'lexical':
-            self._require_model_of(build.manifest)  # a provider can take another model while it embeds the query
         return Page(hits=hits, total=total, window=self.store.window, manifest=deepcopy(build.manifest))
 
     def _serving(self, pin: Pin) -> Build:
@@ -476,7 +474,7 @@ class SemanticIndex:
         build, ranking = find_complete(self._collection.read(), build_id), self._identity
         self._require_model_of(build.manifest)
         require_same_binding(judged, build.manifest, ranking)
-        held = self._read(build, lambda: self.store.read(build_id, expected_records(judged)))
+        held = self._read(build, lambda: self.store.read(build.manifest.build_id, expected_records(judged)))
         report = report_of(judged, build.manifest, ranking, held, partial(self._answered, build_id))
         self._require_same_ranking(ranking)
         if judged.test_only and build.manifest.kind == 'production':

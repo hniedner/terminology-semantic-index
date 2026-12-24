@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from reprlib import Repr
 from typing import TYPE_CHECKING
 from typing import override
 
@@ -125,6 +126,19 @@ class IndexStorageError(SemanticIndexError):
     def __str__(self) -> str:
         message = super().__str__()
         return message if self.location is None else f'{message} ({self.location})'
+
+
+_SHORT = Repr(maxstring=200)
+
+
+def shown(name: object) -> str:
+    """A key or a name for a message, with at most 200 characters of its begin and its end.
+
+    A wrong one can be a whole document, and keys often begin alike.
+    """
+    if isinstance(name, str):
+        return _SHORT.repr(str.__str__(name))
+    return str(name) if isinstance(name, int) else f'of the type {type(name).__name__}'
 
 
 @contextmanager

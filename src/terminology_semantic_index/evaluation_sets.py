@@ -93,7 +93,10 @@ class EvaluationSet:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Questions:
-    """Questions with the records to find, for a comparison. They hold no floors and are bound to no build."""
+    """Questions with the records to find, for a comparison. They hold no floors and are bound to no build.
+
+    Only ``read_questions`` checks them completely, so do not make them yourself.
+    """
 
     version: str
     digest: str

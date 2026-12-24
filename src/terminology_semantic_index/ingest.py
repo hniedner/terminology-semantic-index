@@ -21,6 +21,7 @@ from typing import cast
 from typing import override
 
 from .errors import SemanticIndexError
+from .errors import shown
 
 __all__ = [
     'DuplicateKeyError',
@@ -126,7 +127,7 @@ def _line(record: SourceRecord) -> str:
 
 
 def _refused(record: SourceRecord, reason: str) -> IngestError:
-    return IngestError(f'The payload of record {record.key[:200]!r} {reason}', code='invalid_record')
+    return IngestError(f'The payload of record {shown(record.key)} {reason}', code='invalid_record')
 
 
 def has_text_keys(value: object) -> bool:
@@ -140,7 +141,7 @@ def has_text_keys(value: object) -> bool:
 def _require_tuples(record: SourceRecord) -> None:
     for name, values in record.attributes.items():
         if isinstance(values, str):  # which JSON would give back as its characters
-            raise IngestError(f'the attribute {name} of a record needs a tuple of texts', code='invalid_record')
+            raise IngestError(f'the attribute {shown(name)} of a record needs a tuple of texts', code='invalid_record')
 
 
 def _check_end(page: SourcePage, size: int, cursors: set[str]) -> None:

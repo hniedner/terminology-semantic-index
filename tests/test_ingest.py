@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import replace
 import traceback
 from types import MappingProxyType
+from typing import Any
 from typing import cast
 
 import pytest
@@ -222,6 +223,18 @@ def test_a_payload_with_a_key_that_is_no_text_is_refused_before_the_temporary_fi
     ):
         pass
     assert refusal.value.code == 'invalid_record'
+
+
+def test_a_long_name_of_an_attribute_is_shown_in_part() -> None:
+    record = SourceRecord('C1', (), attributes=cast('Any', {'n' * 5_000: 'live'}))
+
+    with (
+        pytest.raises(IngestError, match='tuple of texts') as refusal,
+        reconcile_pages(RELEASE, lambda _: SourcePage(RELEASE, (record,), 1)),
+    ):
+        pytest.fail('records were given')
+
+    assert len(str(refusal.value)) < 400
 
 
 def test_a_payload_that_is_no_json_is_refused_without_its_content() -> None:

@@ -14,6 +14,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
+from enum import Enum
 import itertools
 import json
 import re
@@ -285,6 +286,13 @@ def test_a_prefix_that_needs_care_is_refused(prefix: str) -> None:
         _ = OpenSearchStore(pretended.send, prefix)
 
     assert pretended.sent == []
+
+
+def test_a_prefix_can_be_a_member_of_an_enum() -> None:
+    class Name(str, Enum):  # noqa: UP042 - ``StrEnum`` shows its value
+        TERMS = 'terms'
+
+    assert OpenSearchStore(Pretended().send, Name.TERMS).location == OpenSearchStore(Pretended().send, 'terms').location
 
 
 @pytest.mark.parametrize('prefix', ['a', 'x' * 63, 'terms-2_b'])

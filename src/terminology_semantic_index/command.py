@@ -10,9 +10,11 @@ from argparse import Namespace
 from collections.abc import Callable
 from contextlib import ExitStack
 from contextlib import contextmanager
+from contextlib import redirect_stderr
 from contextlib import redirect_stdout
 from dataclasses import replace
 from io import StringIO
+from io import TextIOBase
 from itertools import chain
 import json
 from pathlib import Path
@@ -22,6 +24,7 @@ from typing import TYPE_CHECKING
 from typing import BinaryIO
 from typing import NamedTuple
 from typing import NoReturn
+from typing import TextIO
 from typing import cast
 from typing import override
 
@@ -78,11 +81,61 @@ class _Result(NamedTuple):
     good: bool = True
 
 
+class _Heard(TextIOBase):
+    """Standard error. If nobody reads it any more, the step goes on: its result and its exit code still tell the truth.
+
+    Also for the functions of the operator, whose output goes there.
+    """
+
+    def __init__(self, stream: TextIO | None) -> None:
+        super().__init__()
+        self._stream: TextIO | None = stream
+
+    @property
+    def is_heard(self) -> bool:
+        return self._stream is not None
+
+    @override
+    def write(self, text: str, /) -> int:
+        with self._or_not():
+            if self._stream is not None:
+                _ = self._stream.write(text)
+        return len(text)
+
+    @override
+    def flush(self) -> None:
+        with self._or_not():
+            if self._stream is not None:
+                self._stream.flush()
+
+    @override
+    def fileno(self) -> int:
+        return super().fileno() if self._stream is None else self._stream.fileno()
+
+    def __getattr__(self, name: str) -> object:
+        """What a library asks beyond text, such as ``buffer``."""
+        return cast('object', getattr(self._stream, name))
+
+    @contextmanager
+    def _or_not(self) -> Generator[None]:
+        try:
+            yield
+        except (OSError, ValueError):  # the second one of a file that was closed
+            self._stream = None
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run one step and return its exit code. ``arguments`` are those of the command line by default."""
+    heard = _Heard(sys.stderr)
+    with redirect_stderr(heard):
+        code = _main(arguments)
+    if not heard.is_heard:
+        sys.stderr = StringIO()  # else Python writes again at its end, and fails with another exit code
+    return code
+
+
+def _main(arguments: Sequence[str] | None) -> int:
     given = _Given()
-    if sys.stderr is None:  # was closed, and `print` would take standard output instead
-        sys.stderr = StringIO()
     try:
         _ = _parser().parse_args(arguments, given)  # `--help` ends here with `SystemExit`
     except (SemanticIndexError, KeyboardInterrupt) as error:
@@ -111,10 +164,10 @@ def _ended(error: BaseException, *, is_shown: bool = False) -> int:
             return _fail(_INTERRUPTED, 'interrupted', 'The step was interrupted', {})
         case SemanticIndexError():
             if is_shown:
-                _trace(error)
+                traceback.print_exception(error)
             return _fail(_exit_code(error), error.code, str(error), error.details)
         case _:
-            _trace(error)
+            traceback.print_exception(error)
             return _fail(_UNEXPECTED, 'unexpected', f'{type(error).__name__}: {error}', {})
 
 
@@ -159,22 +212,7 @@ def _say(event: str, details: Mapping[str, object], **more: object) -> None:
         line = json.dumps({'event': event, **more, 'details': details}, default=_type_name, allow_nan=False)
     except (TypeError, ValueError, RecursionError) as error:
         line = json.dumps({'event': event, **more, 'details': {'unreadable': type(error).__name__}})
-    with _heard_or_not():
-        print(line, file=sys.stderr, flush=True)  # noqa: T201
-
-
-def _trace(error: BaseException) -> None:
-    with _heard_or_not():
-        traceback.print_exception(error)
-
-
-@contextmanager
-def _heard_or_not() -> Generator[None]:
-    """If nobody reads standard error any more, the step goes on: its result and its exit code still tell the truth."""
-    try:
-        yield
-    except OSError:
-        sys.stderr = StringIO()  # else Python writes again at its end, and fails with another exit code
+    print(line, file=sys.stderr, flush=True)  # noqa: T201
 
 
 # Arguments

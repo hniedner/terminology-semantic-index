@@ -120,9 +120,10 @@ def is_from_driver(error: BaseException) -> bool:
 def _is_failure(error: BaseException) -> bool:
     """Whether the driver reports a failure, or the network does. pg8000 gives that error as it is while it connects.
 
-    An error about a file, which names it, is one of the function that connects, such as one that reads a password.
+    An error about a file is one of the function that connects, such as one that reads a password.
     """
-    return is_from_driver(error) or (isinstance(error, OSError) and cast('object', error.filename) is None)
+    names_file = isinstance(error, FileNotFoundError) or getattr(error, 'filename', None) is not None
+    return is_from_driver(error) or (isinstance(error, OSError) and not names_file)
 
 
 def _is_base(kind: type) -> bool:

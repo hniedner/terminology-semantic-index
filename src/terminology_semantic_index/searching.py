@@ -13,6 +13,7 @@ from typing import SupportsIndex
 from typing import cast
 
 from .arrays import load_numpy
+from .building import require_same_model
 from .decoding import read_json
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
@@ -185,6 +186,8 @@ class Search:
 
     def vector(self, provider: EmbeddingProvider) -> bytes:
         vector = vector_bytes(provider.embed_query(self.query.text))
+        if self.manifest.embedding is not None:  # a provider can take another model while it embeds the query
+            _ = require_same_model(provider, self.manifest.build_id, self.manifest.embedding)
         width, wanted = len(vector) // 4, self.manifest.embedding and self.manifest.embedding.dimensions
         if width != wanted:
             raise IndexCompatibilityError(

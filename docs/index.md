@@ -497,7 +497,7 @@ written. A build that has lost rows is refused with `IndexStorageError`. **Not f
 stayed, such as a letter of a text. To exclude that in SQLite, [publish a copy](operations.md#publish-a-store) and compare
 its SHA-256.
 
-An `IndexStorageError` shows no password, and neither does its traceback. The error of the driver, or of your `send`, stays in `__context__`, where a tool that dumps objects can find what they hold.
+An `IndexStorageError` shows no password, and neither does its traceback. After the connection was made, it quotes the first line of what PostgreSQL says about a statement. The error of the driver, or of your `send`, stays in `__context__`, where a tool that dumps objects can find what they hold.
 
 What the index refuses or cannot do is a `SemanticIndexError` with a `code` that does not change, and `details` as plain
 data:

@@ -194,6 +194,12 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
     'payload-nothing': (replace(record(), payload=cast('Any', None)), 'has a payload that is no dictionary'),
     'payload-a-list': (replace(record(), payload=cast('Any', [1])), 'has a payload that is no dictionary'),
     'payload-a-text': (replace(record(), payload=cast('Any', 'x')), 'has a payload that is no dictionary'),
+    'source-no-text': (replace(record(), source=cast('Any', 7)), 'has a source that is no text'),
+    'attribute-no-text': (
+        replace(record(), attributes=cast('Any', {7: ('x',)})),
+        'has the attribute 7, which the profile does not have',
+    ),
+    'kind-no-text': (record(cast('Any', (['x' * 900], 'name'))), 'has a text of the unknown kind of the type list'),
     'text-no-text': (record(cast('Any', ('name', 1))), 'has a text that is no text'),
     'key-no-text': (record(key=cast('Any', 1)), 'has a key that is no text'),
     'payload-no-json-type': (replace(record(), payload={'a': {1, 2}}), 'has a payload that is not JSON'),
