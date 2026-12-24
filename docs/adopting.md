@@ -86,7 +86,7 @@ connection of its own. It runs no code out of records, stores, evaluation sets o
   builds are made again from the source, so keep the source.
 - **Ranking:** a ranking that you use keeps its rules in all of 1.x. A better rule comes as another ranking with an [identity](design.md#identity-of-a-ranking) of its own, which you choose. So an upgrade
   does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The one exception is the repair of a wrong result, which the notes of the version announce.
-- **Scores:** the same build and query give the same scores and pages in one installation. With another version of NumPy, or another minor version of the database, the similarities are equal within rounding, so records
+- **Scores:** the same build and query give the same scores and pages in one installation. With another version of NumPy, or another minor version of the database, the similarities and the scores by words are equal within rounding, so records
   that are that close can change places. If all similarities of a search are close together, the scaling to 0 to 1 enlarges the rounding, and scores and order can change more. A new major version of PostgreSQL or OpenSearch needs a new evaluation. Another version of Python can know more letters, so words in scripts that are
   new in Unicode can be found differently.
 - **Your functions:** `connect`, `send`, `fetch`, `on_event` and the methods of your `EmbeddingProvider` are called with the same arguments in all of 1.x, and what they have to give back stays the
@@ -188,7 +188,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 ## Size and time
 
 Measured once on 23 December 2026 with a whole release of the NCI Thesaurus (26.11e): 213,992 records and 931,725 texts, each with a vector of 768 numbers; 879,553 of the texts are different. The
-application and the server ran on one Linux machine with 4 processors (Intel Xeon 6975P-C) and 16 GB of memory: first SQLite, then PostgreSQL 19 with pgvector 1.0, 4 GB of `shared_buffers` and its default of 2 parallel workers for a query, then OpenSearch 3.10.1 with a
+application and the server ran on one Linux machine with 4 processors (Intel Xeon 6975P-C) and 16 GB of memory: first SQLite, then PostgreSQL 19 with pgvector 1.0, 4 GB of `shared_buffers`, its default of 2 parallel workers for a query and the driver pg8000, then OpenSearch 3.10.1 with a
 heap of 4 GB. The server and the files of one store were removed before the next one began; the page cache was not emptied apart from that. Times are the median of 20 different
 phrases, in brackets the middle half of them. They grow with the number of texts, and searches that run at the same time share the processors. Another machine can need twice as long: the
 same build in SQLite took between 1.6 and 3.2 minutes on three of them.
@@ -206,6 +206,8 @@ same build in SQLite took between 1.6 and 3.2 minutes on three of them.
 | Export of all vectors | 16 s | 2 minutes | 3 minutes |
 | Memory of the application at most, before and after a hybrid search | 59 and 148 MB | 63 and 207 MB | 59 and 68 MB |
 
+- **The driver for PostgreSQL matters more than parallel workers.** pg8000 is written in Python. In two other runs of 100 searches, with the compiled driver of psycopg on another machine, half of the searches by
+  meaning took less than 1.1 s, against 1.5 s. 4 workers in place of 2 saved less than 0.1 s. One hybrid search in twenty took 3.4 s or more with either driver, because very many texts hold one of its words.
 - **The model comes on top.** On such machines, without a graphics processor, SapBERT needed about 11 minutes for a twentieth of these texts, so nearly 4 hours for all.
 - **All three find the same records by meaning:** of the first ten in 800 searches, OpenSearch had 1 of 8,000 records that SQLite does not have, and PostgreSQL in 160 searches none of 1,600. By words PostgreSQL
   gives the same too. OpenSearch has 2.1 % other records by words and 4.7 % in hybrid search with the default weights, because only its best 1,000 candidates compete, the scores are scaled over them alone, and it weighs words a little differently.
