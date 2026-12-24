@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from importlib import import_module
+from itertools import count
 import re
 from typing import TYPE_CHECKING
 from typing import NamedTuple
@@ -15,13 +16,12 @@ from typing import override
 from .embeddings import EmbeddingProvider
 from .engine import SemanticIndex
 from .errors import ConfigurationError
-from .errors import IndexStorageError
 from .errors import SemanticIndexError
 from .evaluation_sets import load_questions
 from .evaluation_sets import load_set
 from .fusion import Ranking
 from .opensearch_store import OpenSearchStore
-from .postgres_connection import is_from_driver
+from .postgres_connection import storage_error_of
 from .postgres_store import PostgresStore
 from .sources import load_source
 from .sqlite_store import SqliteStore
@@ -86,19 +86,12 @@ class Deployment:
     def read_questions(path: pathlib.Path) -> Questions:
         return _read(path, load_questions)
 
-    def load_fetch(self) -> Fetch:
+    def load_fetch(self) -> Callable[[str], Fetch]:
+        """What gives the function for each source by its name, so that an error says for which one it was."""
         if self.fetch is None:
             raise ConfigurationError('fetch is missing, and a source without a file of records needs it')
         named = _Named(self.fetch, 'fetch must name a function that takes an address and returns bytes')
-        function = cast('Callable[[str], object]', named.guarded(named.load)())
-
-        def fetch(address: str) -> bytes:
-            answer = function(address)
-            if not isinstance(answer, bytes):
-                raise TypeError('it returned no bytes')
-            return answer
-
-        return named.guarded(fetch)
+        return partial(named.fetching, named.imported())
 
 
 def _read[Content](path: pathlib.Path, read: Callable[[pathlib.Path], Content]) -> Content:
@@ -119,6 +112,8 @@ class _Named(NamedTuple):
     name: str
     contract: str
 
+    # The wrappers take every error but that of the keyboard: a cancelled task of `asyncio` is no `Exception`.
+
     def load(self) -> Callable[..., object]:
         module, _, attribute = self.name.partition(':')
         function = cast('object', getattr(import_module(module), attribute))
@@ -126,36 +121,63 @@ class _Named(NamedTuple):
             raise TypeError('it is no function')
         return function
 
-    def failed(self, reason: str) -> OperatorFunctionError:
-        return OperatorFunctionError(f'{self.name} failed with {reason}', expected=self.contract)
+    def imported(self) -> Callable[..., object]:
+        """The function. An error of the package has no meaning of its own while a module is imported."""
+        try:
+            return self.load()
+        except KeyboardInterrupt:
+            raise
+        except BaseException as error:
+            raise self.failed(error) from None
+
+    def failed(self, error: BaseException, where: str = '', **details: object) -> OperatorFunctionError:
+        return self.refused(f'{type(error).__name__}{where}', **details)
+
+    def refused(self, reason: str, **details: object) -> OperatorFunctionError:
+        return OperatorFunctionError(f'{self.name} failed with {reason}', code=None, **details, expected=self.contract)
 
     def guarded[**Given, Result](self, function: Callable[Given, Result]) -> Callable[Given, Result]:
-        """The function, whose errors say which one it is. Those of the package keep their meaning."""
+        """The function, whose errors say which one it is. Those of the package keep their code and text."""
 
         def call(*args: Given.args, **kwargs: Given.kwargs) -> Result:
             try:
                 return function(*args, **kwargs)
-            except SemanticIndexError:
+            except (SemanticIndexError, KeyboardInterrupt):
                 raise
-            except (Exception, SystemExit) as error:
-                raise self.failed(f'{type(error).__name__}: {error}') from error
+            except BaseException as error:
+                raise self.failed(error) from None
+
+        return call
+
+    def fetching(self, function: Callable[..., object], source: str) -> Fetch:
+        """As ``guarded``, but an error also names the request. The query of an address can hold a key."""
+        numbers = count(1)
+
+        def call(address: str) -> bytes:
+            number, asked = next(numbers), address.partition('?')[0]
+            try:
+                return _content(function(address))
+            except KeyboardInterrupt:
+                raise
+            except BaseException as error:
+                where = f' at request {number} for the source {source}, {asked}'
+                raise self.failed(error, where, source=source, address=asked, request=number) from None
 
         return call
 
     def connecting[Result](self, function: Callable[[], Result]) -> Callable[[], Result]:
-        """As ``guarded``, but an error is told by its type only: its text can hold a password.
-
-        An error of the driver, or of the store, means that the store cannot be used.
-        """
+        """As ``guarded``, but an error of the driver, or of the store, means that the store cannot be used."""
 
         def call() -> Result:
             try:
                 return function()
-            except (Exception, SystemExit) as error:
-                kind = type(error).__name__
-                if isinstance(error, IndexStorageError) or is_from_driver(error):
-                    raise IndexStorageError(f'{self.name} got no connection: {kind}') from None
-                raise self.failed(kind) from None
+            except KeyboardInterrupt:
+                raise
+            except BaseException as error:
+                kind = storage_error_of(error)
+                if kind is not None:
+                    raise kind(f'{self.name} got no connection: {type(error).__name__}') from None
+                raise self.failed(error) from None
 
         return call
 
@@ -165,12 +187,18 @@ class _Named(NamedTuple):
         def call(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
             try:
                 return _answer(function(method, path, body))
-            except OSError:
+            except (OSError, KeyboardInterrupt):
                 raise
-            except (Exception, SystemExit) as error:
-                raise self.failed(type(error).__name__) from None
+            except BaseException as error:
+                raise self.failed(error) from None
 
         return call
+
+
+def _content(value: object) -> bytes:
+    if not isinstance(value, bytes):
+        raise TypeError('it returned no bytes')
+    return value
 
 
 def _answer(value: object) -> tuple[int, bytes]:
@@ -227,9 +255,9 @@ class _Provider(EmbeddingProvider):
 
 def _provider(name: str) -> EmbeddingProvider:
     named = _Named(name, 'provider must name a function without arguments that returns an EmbeddingProvider')
-    made = named.guarded(named.guarded(named.load)())()
+    made = named.guarded(named.imported())()
     if not isinstance(made, EmbeddingProvider):
-        raise named.failed('a value of another kind')
+        raise named.refused('a value of another kind')
     return _Provider(named, made)
 
 
@@ -317,7 +345,7 @@ def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Pa
         raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
     name, key, opened = _REMOTE[kind]
     chosen, _ = _exactly(table, name, key)
-    return opened(cast('str', function), chosen)
+    return opened(partial(_Named, cast('str', function)), chosen)
 
 
 def _exactly(table: Mapping[str, object], *keys: str) -> list[str]:
@@ -326,8 +354,8 @@ def _exactly(table: Mapping[str, object], *keys: str) -> list[str]:
     return [text_of(settings, key, 'store.') for key in keys]
 
 
-def _postgres(connect: str, schema: str) -> Callable[[], Store]:
-    named = _Named(connect, 'store.connect must name a function without arguments that returns a DB-API connection')
+def _postgres(connect: Callable[[str], _Named], schema: str) -> Callable[[], Store]:
+    named = connect('store.connect must name a function without arguments that returns a DB-API connection')
     try:
         _ = PostgresStore(partial(_connection, dict), schema)  # which loads and connects nothing
     except ValueError as error:
@@ -346,9 +374,9 @@ def _connection(function: Callable[[], object]) -> Connection:
     return cast('Connection', made)
 
 
-def _opensearch(send: str, prefix: str) -> Callable[[], Store]:
-    named = _Named(
-        send, 'store.send must name a function that takes a method, a path and a body and returns a status and bytes'
+def _opensearch(send: Callable[[str], _Named], prefix: str) -> Callable[[], Store]:
+    named = send(
+        'store.send must name a function that takes a method, a path and a body and returns a status and bytes'
     )
     try:
         _ = OpenSearchStore(lambda _method, _path, _body: (0, b''), prefix)  # which sends nothing

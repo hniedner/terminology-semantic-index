@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import replace
@@ -496,6 +497,38 @@ def test_a_limit_that_is_no_text_is_refused_by_name_before_anything_is_embedded(
         _ = served(index)
 
     assert model.calls == 0
+
+
+@pytest.mark.parametrize('can_say', [True, False])
+def test_a_limit_that_is_no_text_is_refused_by_its_type_also_if_the_model_says_it_only_when_asked(
+    can_say: bool,
+) -> None:
+    class Answers(list[bool]):
+        """It asks the model when it is read."""
+
+        def __init__(self, model: Model, answers: list[bool]) -> None:
+            super().__init__(answers)
+            self.model: Model = model
+
+        @override
+        def __iter__(self) -> Iterator[bool]:
+            self.model.longest_input = cast('Any', b'secret')
+            return super().__iter__()
+
+    class Late(Model):
+        @override
+        def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+            if can_say:
+                return Answers(self, [False] * len(texts))
+            self.longest_input = cast('Any', b'secret')
+            return None
+
+    index = opened(MemoryStore(Database('m')), Late())
+
+    with pytest.raises(IndexCompatibilityError, match=r'^longest_input .* bytes$'):
+        _ = built(index)
+
+    assert index.list_builds() == ()
 
 
 @pytest.mark.parametrize('error', [RuntimeError, KeyboardInterrupt])

@@ -14,6 +14,7 @@ from typing import cast
 from typing import override
 
 from .errors import IndexStorageError
+from .errors import StoreLockedError
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -68,6 +69,10 @@ def _element(value: object) -> str:
     return f'"{quoted}"'
 
 
+# A lock that was not given in time, and a deadlock.
+_LOCKED = frozenset({'55P03', '40P01'})
+
+
 class Statements:
     """Runs statements in one transaction. In a statement, ``{name}`` stands for one of the names given here."""
 
@@ -99,13 +104,34 @@ def _is_base(kind: type) -> bool:
     return kind.__name__ == 'Error' and hasattr(sys.modules.get(kind.__module__), 'DatabaseError')
 
 
+def _state(error: BaseException) -> object:
+    """The SQLSTATE, which psycopg, psycopg2 and pg8000 keep in three places."""
+    match cast('tuple[object, ...]', error.args):
+        case ({'C': str(state)}, *_):
+            return state
+        case _:
+            return cast('object', getattr(error, 'sqlstate', None) or getattr(error, 'pgcode', None))
+
+
+def _is_lock(error: BaseException) -> bool:
+    return isinstance(error, StoreLockedError) or _state(error) in _LOCKED
+
+
+def storage_error_of(error: BaseException) -> type[IndexStorageError] | None:
+    """What an error means for a store that asked for a connection, or None if it is no error of a store."""
+    if not (isinstance(error, IndexStorageError) or is_from_driver(error)):
+        return None
+    return StoreLockedError if _is_lock(error) else IndexStorageError
+
+
 def _reason(error: BaseException) -> str:
-    """What the server says, without the parts that quote the statement and the stored text."""
+    """The first line of what the server says. The others can quote the statement and the stored text."""
     match cast('tuple[object, ...]', error.args):
         case ({'M': str(message)}, *_):  # pg8000 gives each part by its letter
-            return message
-        case _:  # in other drivers all parts but the first are on lines of their own
-            return str(error).partition('\n')[0]
+            said = message
+        case _:
+            said = str(error)
+    return said.partition('\n')[0]
 
 
 class _StorageErrors(AbstractContextManager[None]):
@@ -122,8 +148,9 @@ class _StorageErrors(AbstractContextManager[None]):
         if error is None or not is_from_driver(error):
             return
         reason = f' - {_reason(error)}' if self._quoted else ''
+        kind = StoreLockedError if _is_lock(error) else IndexStorageError
         # Not the cause, which would show the same in every traceback.
-        raise IndexStorageError(f'{self._what}: {type(error).__name__}{reason}') from None
+        raise kind(f'{self._what}: {type(error).__name__}{reason}') from None
 
 
 @contextmanager
@@ -133,14 +160,15 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
     connecting = _StorageErrors(f'No connection to {location}', quoted=False)
     with connecting:
         connection = connect()
-    with _StorageErrors(f'{location} failed', quoted=True), closing(connection):
-        if getattr(connection, 'autocommit', False):
-            raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
+    failed = _StorageErrors(f'{location} failed', quoted=True)
+    # Once more inside, so that an error of closing does not show that of a statement as it was.
+    with failed, closing(connection), failed:
         with connecting:
+            if getattr(connection, 'autocommit', False):
+                raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
             # A connection of a pool can be in the middle of a transaction, which has an old snapshot.
             _ = connection.rollback()
-            cursor = connection.cursor()
-        statements = Statements(cursor, names)
-        _ = statements.run(mode)
+            statements = Statements(connection.cursor(), names)
+            _ = statements.run(mode)  # with which some connections of a pool connect
         yield statements
         _ = connection.commit()

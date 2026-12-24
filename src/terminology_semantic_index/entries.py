@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from typing import NamedTuple
 
 from .errors import IndexBuildError
+from .ingest import has_text_keys
 from .store import LONGEST_ID
 from .store import FieldRow
 from .store import RecordId
@@ -63,9 +64,13 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
 
 def _payload(record: SourceRecord) -> str:
     try:
-        return json.dumps(record.payload, allow_nan=False)
+        text = json.dumps(record.payload, allow_nan=False)
+        is_kept = has_text_keys(record.payload)
     except (TypeError, ValueError, RecursionError) as error:
         raise _refused(record, 'has a payload that is not JSON') from error
+    if not is_kept:
+        raise _refused(record, 'has a payload with a key that is no text')
+    return text
 
 
 def _refused(record: SourceRecord, reason: str) -> IndexBuildError:

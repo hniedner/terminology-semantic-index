@@ -41,6 +41,7 @@ from .errors import IndexCompatibilityError
 from .errors import IndexEvaluationError
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .errors import StoreLockedError
 from .evaluation import DEPTH
 from .evaluation import binding
 from .evaluation import expected_records
@@ -251,6 +252,8 @@ class SemanticIndex:
         build_id = build.manifest.build_id
         try:
             yield
+        except StoreLockedError:
+            raise  # nothing is lost, and the check below would meet the lock too
         except (BuildGoneError, IndexStorageError) as error:
             self._require_kept(build_id)
             if isinstance(error, BuildGoneError):
@@ -318,10 +321,11 @@ class SemanticIndex:
         releases: Sequence[SourceRelease],
         profile: Profile,
         *,
-        kind: BuildKind = 'sample',
+        kind: BuildKind = 'production',
     ) -> Manifest:
         """Embed and store the records as a new complete build, which is not active yet.
 
+        A build for production needs an evaluation before it can be activated; ``kind='sample'`` needs none.
         A build that fails or is interrupted is discarded. After an interrupt in the very last moment the list can hold
         it as complete; the next activation removes it, like every other build that is not activated.
         """

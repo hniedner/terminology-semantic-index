@@ -19,6 +19,7 @@ __all__ = [
     'IndexStorageError',
     'NoActiveIndexError',
     'SemanticIndexError',
+    'StoreLockedError',
 ]
 
 
@@ -119,6 +120,12 @@ class IndexStorageError(SemanticIndexError):
     def __str__(self) -> str:
         message = super().__str__()
         return message if self.location is None else f'{message} ({self.location})'
+
+
+class StoreLockedError(IndexStorageError):
+    """Another connection locks the store. The same call can succeed when the lock is gone."""
+
+    code: str = 'store_locked'
 
 
 class IndexCapabilityError(SemanticIndexError):
