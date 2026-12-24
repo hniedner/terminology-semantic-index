@@ -859,3 +859,15 @@ def test_an_interrupt_while_space_is_given_back_is_raised_and_the_build_stays_co
     [(new, _, _)] = store.compacted
     assert listed(index)[new] == 'complete' and database.builds[new].rows
     assert index.search_build(new, 'alpha').total > 0
+
+
+@pytest.mark.parametrize('kind', ['prod', 'Sample', '', None])
+def test_a_wrong_kind_of_build_is_refused_before_anything_is_stored_or_embedded(kind: Any) -> None:
+    database, model = Database('m'), Model()
+    index = opened(MemoryStore(database), model)
+
+    with pytest.raises(ValueError) as refused:
+        _ = built(index, kind=kind)
+
+    assert 'production' in str(refused.value) and 'sample' in str(refused.value)
+    assert (model.calls, MemoryStore(database).read_catalog()) == (0, None)

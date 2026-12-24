@@ -584,3 +584,46 @@ def test_the_weakest_match_gets_the_score_0_among_those_that_pass_the_filter(tmp
     page = index.search_page('red', mode='lexical', condition=Filter(none_of={'status': ('A4',)}))
 
     assert [(hit.record.key, hit.score) for hit in page.hits][::2] == [('A1', 1.0), ('A3', 0.0)]
+
+
+class OwnStore(MemoryStore):
+    """A store of somebody else that says whether it can compare vectors: it raises ``refusal``, if it has one."""
+
+    refusal: Exception | None = None
+
+    def require_vectors(self) -> None:
+        if self.refusal is not None:
+            raise self.refusal
+
+
+@pytest.mark.parametrize(
+    ('store', 'refusal', 'modes'),
+    [
+        (MemoryStore, None, MODES),
+        (OwnStore, None, MODES),
+        (OwnStore, IndexCapabilityError('no vectors here'), ('lexical',)),
+    ],
+    ids=['without-the-ability', 'able', 'unable'],
+)
+def test_a_probe_names_the_modes_by_vector_only_if_the_store_can_compare_vectors(
+    store: type[MemoryStore], refusal: Exception | None, modes: tuple[str, ...]
+) -> None:
+    database = Database('m')
+    _ = served(opened(MemoryStore(database)))
+    handle = store(database)
+    if isinstance(handle, OwnStore):
+        handle.refusal = refusal
+
+    assert opened(handle).verify_active().modes == modes
+
+
+def test_a_store_that_fails_while_it_is_asked_about_vectors_fails_the_probe() -> None:
+    database = Database('m')
+    _ = served(opened(MemoryStore(database)))
+    handle = OwnStore(database)
+    handle.refusal = failed = IndexStorageError('the server went away')
+
+    with pytest.raises(IndexStorageError) as raised:
+        _ = opened(handle).verify_active()
+
+    assert raised.value is failed

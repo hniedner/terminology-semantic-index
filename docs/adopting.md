@@ -45,8 +45,8 @@ places:
 
 ## What stays the same after 1.0.0
 
-Version numbers follow [semantic versioning](https://semver.org). From 1.0.0 on, only a new major version may break what is listed here. The one exception to all of it is
-the repair of a security fault, if there is no other way. The notes of the version then say so first.
+Version numbers follow [semantic versioning](https://semver.org). From 1.0.0 on, only a new major version may break what is listed here. Two things can break a promise in a minor version:
+the repair of a security fault, if there is no other way, and the repair of a wrong ranking, see below. The notes of the version say first what breaks and what to do. Even then nothing changes silently: what is no longer allowed is refused with an error.
 
 **Modules that you can import,** all below `terminology_semantic_index`. Public are the names in the `__all__` of each, or only the ones that the table names, and `__version__` of the package itself:
 
@@ -72,7 +72,7 @@ What a [candidate](https://pypi.org/project/terminology-semantic-index/#history)
 releases, and a failure that is noticed is an error and never another result. Two more things about the Python objects:
 
 - **One index can serve several threads at once.** It then calls your functions and your provider from several threads at once. How often and from which thread they are called can change.
-- **What the package returns can get more fields.** Read them by name, and do not unpack them.
+- **What the package returns can get more fields.** Read them by name, and do not unpack them. Only `RecordId` stays key and source.
 
 **What the package never does in 1.x:** it needs no other package to be installed, except NumPy for vectors: search by meaning, evaluation, comparison and export. The driver for PostgreSQL is yours to choose. It reads no credential and opens no network
 connection of its own. It runs no Python and no program out of records, stores, evaluation sets or source files; triggers and functions that somebody put into a database run there. Only a deployment file of `tsi` names functions to run, which are yours.
@@ -81,7 +81,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
   and not before.
 - **JSON:** what `to_dict` gives, the reports of `evaluate` and `compare`, and the output and events of `tsi` only get more fields, and `from_dict` ignores fields that it does not
   know. A minor version can also add a value, such as a search mode, a state of a build or an event, so your code needs a case for one that it does not know.
-  `from_dict` of an older version refuses a value that it does not know, with the code `unreadable_answer`. `from_dict` of a later 1.x also reads what an earlier 1.x gave: a field that was added later then has a default. **So upgrade the clients first, then the service that gives the answers.**
+  `from_dict` of an older version refuses a value that it does not know, with the code `unreadable_answer`. Only a search mode that it does not know is left out of a `Readiness`. `from_dict` of a later 1.x also reads what an earlier 1.x gave: a field that was added later then has a default. **So upgrade the clients first, then the service that gives the answers.**
 - **Errors:** a cause keeps its `code` and the names in its `details`, which can get more. A class can get another parent, but keeps those that it has. A new cause can have a new code. So can a part of `storage` that is told apart later, such as a full disk, with a subclass of
   `IndexStorageError`. So your code needs a case for a code that it does not know. Messages can change.
 - **Events** that `on_event` gets keep their names and the names in their details. Both can get more.
@@ -93,7 +93,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
   `unsupported_format` and never misreads it. The format belongs to the whole collection: after the first build in a newer one, an older version refuses the old builds too. **So upgrade the readers first, then what builds.** A new major version can refuse the format of the one before it. Nothing is ever converted silently:
   builds are made again from the source, so keep the source.
 - **Ranking:** a ranking that you use keeps its rules in all of 1.x. A better rule comes as another ranking with an [identity](design.md#identity-of-a-ranking) of its own, which you choose. So an upgrade
-  does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The one exception here is the repair of a wrong result, which the notes of the version announce. Such a repair
+  does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The exception is the repair of a wrong result, which the notes of the version announce. Such a repair
   changes the identity: an upgraded application refuses its production builds until they are evaluated again, with a set for the new identity. So evaluate with the new version before you upgrade what serves.
 - **Scores:** the same build, query and vector of the query give the same scores and pages in one installation, that is with the same versions of everything on the same kind of processor. If your model does not give the same vector each time, records can repeat or be missing
   between two pages. With another version of this package, of NumPy, SQLite or pgvector, or another minor version of PostgreSQL or OpenSearch, the similarities and the scores by words are equal within rounding, so records

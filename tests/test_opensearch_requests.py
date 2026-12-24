@@ -450,6 +450,7 @@ def test_a_server_that_does_not_answer_is_a_storage_error_by_the_type_alone(oper
     text = shown(failed.value)
     assert 'ConnectionRefusedError' in text and 'terms-*' in text
     assert 'hunter2' not in text and 'search.example' not in text, text
+    names_its_place_once(failed.value)
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)
@@ -460,6 +461,12 @@ def test_a_failure_of_the_caller_s_own_function_is_passed_on(operation: str) -> 
         _ = OPERATIONS[operation](answering(error))
 
     assert passed.value is error
+
+
+def names_its_place_once(error: IndexStorageError) -> None:
+    place = 'OpenSearch indexes terms-*'
+    assert error.location == place
+    assert str(error).count(place) == 1, str(error)
 
 
 # Answers that cannot be used.
@@ -482,13 +489,15 @@ UNUSABLE: dict[str, Answer] = {
 @pytest.mark.parametrize('unusable', UNUSABLE)
 @pytest.mark.parametrize('operation', OPERATIONS)
 def test_an_answer_that_cannot_be_used_is_a_storage_error(operation: str, unusable: str) -> None:
-    with pytest.raises(IndexStorageError):
+    with pytest.raises(IndexStorageError) as failed:
         _ = OPERATIONS[operation](answering(UNUSABLE[unusable]))
+
+    names_its_place_once(failed.value)
 
 
 @pytest.mark.parametrize('unusable', ['page-of-a-proxy', 'empty', 'a-list'])
 def test_a_success_without_an_object_names_the_indexes_and_what_is_wrong(unusable: str) -> None:
-    with pytest.raises(IndexStorageError, match=r'terms-.* gave an answer that is not JSON$'):
+    with pytest.raises(IndexStorageError, match=r'terms-.* gave an answer that is not JSON'):
         _ = answering(UNUSABLE[unusable]).read_catalog()
 
 
@@ -497,7 +506,7 @@ def test_a_refusal_without_a_known_type_gives_the_request_and_the_status_alone(c
     with pytest.raises(IndexStorageError) as refused:
         _ = answering((401, content)).read_catalog()
 
-    assert re.fullmatch(r'OpenSearch refused GET /terms-catalog/[\w/]+: 401', str(refused.value))
+    assert re.match(r'OpenSearch refused GET /terms-catalog/[\w/]+: 401($| \(OpenSearch )', str(refused.value))
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)
@@ -655,8 +664,10 @@ def test_a_step_that_the_server_does_not_confirm_raises(operation: str) -> None:
         result = pretended.send(method, path, body)
         return unconfirmed if request in f'{method} {path}' else result
 
-    with pytest.raises(IndexStorageError, match=message):
+    with pytest.raises(IndexStorageError, match=message) as failed:
         _ = run(OpenSearchStore(send, 'terms'))
+
+    names_its_place_once(failed.value)
 
 
 def test_a_search_without_words_still_notices_that_the_build_is_not_there() -> None:
@@ -698,6 +709,7 @@ def test_a_queue_that_stays_full_ends_in_an_error_after_a_limited_number_of_trie
 
     assert failed.value.code == 'store_overloaded'
     assert re.search(r'terms-.* is overloaded', str(failed.value))
+    names_its_place_once(failed.value)
     assert 1 < len(pretended.bulks()) <= 100
     assert naps and all(nap > 0 for nap in naps)
     with pytest.raises(IndexStateError, match=f'{BUILD} lacks the records of a write that failed'):
@@ -1125,10 +1137,11 @@ def test_a_flush_or_a_refresh_that_failed_on_a_copy_or_reached_none_is_a_failure
     server = Merging(before=[[copy()]], half_done=request_name)
     server.lost = {'total': 2, 'successful': successful, 'failed': successful}
 
-    with pytest.raises(IndexStorageError, match='a copy of the shard failed'):
+    with pytest.raises(IndexStorageError, match='a copy of the shard failed') as failed:
         server.compact()
 
     assert server.merging is merged
+    names_its_place_once(failed.value)
 
 
 def requires_the_requests(error: IndexStorageError) -> None:

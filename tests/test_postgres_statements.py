@@ -193,7 +193,7 @@ def test_counts_compares_the_rows_with_those_at_the_end_of_the_build() -> None:
     assert store_on(server()).counts(BUILD) == Counts(records=2, fields=3, vectors=2)
     totals = {'records': 2, 'fields': 3, 'vectors': 2, 'statistics': [2, 3]}
 
-    with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows since it was finished$'):
+    with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows since it was finished'):
         _ = store_on(server(**{'WITH held': [[(json.dumps(totals),)]]})).counts(BUILD)
 
 

@@ -492,7 +492,7 @@ def test_a_search_with_a_partial_answer_raises(made: Server, store: OpenSearchSt
     spoiled = spoiling(made, how)
 
     said = {'timed_out': 'stopped a search before its end', 'failed_shard': 'a copy of the shard failed'}
-    with pytest.raises(IndexStorageError, match=rf'tsi-test-.*{said[how]}$'):
+    with pytest.raises(IndexStorageError, match=rf'tsi-test-.*{said[how]}'):
         _ = READS[name][0](store, BUILD)
 
     assert spoiled
@@ -521,7 +521,7 @@ def test_candidates_notice_a_record_that_lost_one_of_its_fields(
     second = {'query': {'term': {'position': 1}}}
     assert made.ask('POST', f'/{index}/_delete_by_query?refresh=true', second)['deleted'] == 1
 
-    with pytest.raises(IndexStorageError, match=r'^A record of the build has lost a field$'):
+    with pytest.raises(IndexStorageError, match=r'^A record of the build has lost a field'):
         _ = store.candidates(BUILD, (), pack(ALIGNED), ALL)
 
 

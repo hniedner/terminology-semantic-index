@@ -191,8 +191,9 @@ ASKED: dict[str, Callable[[SemanticIndex, str], object]] = {
         lambda: RuntimeError('the model failed'),
         lambda: sqlite3.OperationalError('no such table: vectors'),
         locked,
+        lambda: TypeError('the model was called wrongly'),
     ],
-    ids=['runtime', 'own-table', 'own-lock'],
+    ids=['runtime', 'own-table', 'own-lock', 'own-type-error'],
 )
 @pytest.mark.parametrize('operation', ASKED)
 def test_an_error_of_the_model_reaches_the_caller_unchanged(
@@ -546,3 +547,90 @@ def test_what_stops_the_question_about_shortened_texts_reaches_the_caller_and_le
 
     assert raised.value is model.error
     assert [status.manifest.build_id for status in index.list_builds()] == [before]
+
+
+class Misshapen(Model):
+    """A model whose answer is what ``answer`` makes of the number of texts, once that is set."""
+
+    answer: Callable[[int], Any] | None = None
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        given = list(texts)
+        return super().embed(given) if self.answer is None else self.answer(len(given))
+
+
+class MisshapenQuery(Model):
+    answer: Callable[[], Any] | None = None
+
+    @override
+    def embed_query(self, text: str) -> Sequence[float]:
+        return super().embed_query(text) if self.answer is None else self.answer()
+
+
+QUERY_ANSWERS: dict[str, Callable[[], Any]] = {
+    'a-list-of-one-vector': lambda: Model().embed(['alpha']),
+    'a-list-of-two-vectors': lambda: Model().embed(['alpha', 'beta']),
+    'none': lambda: None,
+    'a-number': lambda: 1.0,
+    'a-text': lambda: 'alpha',
+    'texts-for-numbers': lambda: ['1.0'] * 128,
+    'an-array-of-texts': lambda: np.array(['alpha'] * 128),
+}
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+@pytest.mark.parametrize('answer', QUERY_ANSWERS.values(), ids=QUERY_ANSWERS)
+def test_a_query_answer_of_a_wrong_shape_is_incompatible(answer: Callable[[], Any], mode: Mode) -> None:
+    model = MisshapenQuery()
+    index = opened(MemoryStore(Database('m')), model)
+    _ = served(index)
+    model.answer = answer
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = index.search_page('alpha', mode=mode)
+
+    assert refused.value.code == 'incompatible'
+
+
+BUILD_ANSWERS: dict[str, Callable[[int], Any]] = {
+    'none': lambda _: None,
+    'a-number-for-the-list': lambda _: 1.0,
+    'a-number-for-each-vector': lambda count: [1.0] * count,
+    'none-for-each-vector': lambda count: [None] * count,
+    'a-text-for-each-vector': lambda count: ['alpha'] * count,
+    'rows-of-texts': lambda count: [['alpha', 'beta']] * count,
+    'a-list-of-vectors-for-each-text': lambda count: [[[1.0, 0.0]]] * count,
+    'an-array-of-numbers': np.ones,
+}
+
+
+@pytest.mark.parametrize('answer', BUILD_ANSWERS.values(), ids=BUILD_ANSWERS)
+def test_an_answer_of_a_wrong_shape_stops_a_build_as_incompatible(answer: Callable[[int], Any]) -> None:
+    model = Misshapen()
+    model.answer = answer
+    index = opened(MemoryStore(Database('m')), model)
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = built(index)
+
+    assert refused.value.code == 'incompatible'
+    assert index.list_builds() == ()
+
+
+@pytest.mark.parametrize('method', ['embed', 'shortened'])
+def test_a_type_error_while_the_answer_of_the_model_is_read_reaches_the_caller_unchanged(method: str) -> None:
+    """An answer can be computed only while it is read, so this error too is one of the model."""
+    error = TypeError('the tokenizer got no text')
+
+    def later(*_: object) -> Iterator[Any]:
+        yield from ()
+        raise error
+
+    model = Model()
+    setattr(model, method, later)
+
+    with pytest.raises(TypeError) as raised:
+        _ = built(opened(MemoryStore(Database('m')), model))
+
+    assert raised.value is error
