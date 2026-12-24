@@ -215,6 +215,10 @@ def edit(database: Database, step: Callable[[Catalog], Catalog]) -> None:
     _ = store.replace_catalog(catalog.encode(step(catalog.decode(stored.document))), stored.version)
 
 
+# The weights of the original code, under which its scores and reports were recorded.
+ORIGINAL = Ranking(lexical_weight=0.55, vector_weight=0.45)
+
+
 def admit(database: Database, build_id: str, ranking: Ranking | None = None) -> None:
     """A passing report, for tests that need an admitted build and no questions."""
     identity = (ranking or Ranking()).identity(MemoryStore(database).ranking)

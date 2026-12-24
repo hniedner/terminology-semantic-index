@@ -17,6 +17,7 @@ from typing import override
 
 import pytest
 
+from index_subject import ORIGINAL
 from index_subject import PROFILE
 from index_subject import SOURCE
 from index_subject import VERSION
@@ -145,9 +146,9 @@ def _recorded_results() -> dict[str | None, Any]:
 def test_the_recorded_report_comes_out_again_is_stored_and_admits_the_build(tmp_path: Path) -> None:
     # PRD-P5: recorded vectors give the complete report of the original code, and it admits the production build.
     old = json.loads((Path(__file__).parent / 'fixtures' / 'evaluation' / 'test-only-v1.json').read_bytes())
-    index = SemanticIndex(SqliteStore(tmp_path / 'index.sqlite3'), RecordedModel())
+    index = SemanticIndex(SqliteStore(tmp_path / 'index.sqlite3'), RecordedModel(), ranking=ORIGINAL)
     build_id = recorded_build(index).build_id
-    bound = binding(index.store, SAMPLE_PROFILE)
+    bound = binding(index.store, SAMPLE_PROFILE, ORIGINAL)
     content = json.dumps(
         {
             'format': 1,
@@ -275,7 +276,8 @@ class Orthogonal(Model):
 def test_each_mode_has_its_own_floor_and_the_score_is_that_of_the_weaker_one(
     expected: str, vector_floor: float, hybrid_floor: float, passed: bool
 ) -> None:
-    index = memory(Orthogonal(2, revision='hashing-v1'))
+    # The words weigh more than the vector, so that the two modes rank the records the other way round.
+    index = memory(Orthogonal(2, revision='hashing-v1'), ranking=ORIGINAL)
     build_id = built(index, [record('C1', 'target'), record('C2', 'query filler')], kind='production').build_id
     floors = {
         'vector': {'hit_at_5': 1e-9, 'mrr_at_10': vector_floor},
@@ -338,7 +340,7 @@ def test_with_several_sources_a_record_is_found_and_missed_by_source_and_key() -
 
 
 def test_the_binding_of_a_build_makes_a_set_that_the_build_accepts() -> None:
-    ranking = Ranking(lexical_weight=0.3, vector_weight=0.7)
+    ranking = Ranking(lexical_weight=0.6, vector_weight=0.4)
     index = memory(ranking=ranking)
     build_id = twelve(index)
 
@@ -503,7 +505,7 @@ def test_the_ranking_of_an_index_cannot_be_changed_so_one_evaluation_measures_on
     fixed: Any = index
 
     with pytest.raises(AttributeError):
-        fixed.ranking = Ranking(lexical_weight=0.3, vector_weight=0.7)
+        fixed.ranking = Ranking(lexical_weight=0.6, vector_weight=0.4)
 
     assert index.ranking == Ranking()
 
@@ -699,7 +701,7 @@ def test_a_failed_evaluation_under_a_ranking_without_an_admission_is_not_announc
     build_id = twelve(index)
     _ = index.evaluate(build_id, passing(index))
     _ = index.activate(build_id)
-    ranking = Ranking(lexical_weight=0.3, vector_weight=0.7)
+    ranking = Ranking(lexical_weight=0.6, vector_weight=0.4)
     other = SemanticIndex(index.store, Model(), ranking=ranking, on_event=events)
 
     _ = other.evaluate(build_id, failing(other))

@@ -45,8 +45,8 @@ _MOST_KINDS = 127
 class Ranking:
     """The weights of the two scores in hybrid search. ``ValueError`` unless both are 0 to 1 and their sum is 1."""
 
-    lexical_weight: float = 0.55
-    vector_weight: float = 0.45
+    lexical_weight: float = 0.3
+    vector_weight: float = 0.7
 
     def __post_init__(self) -> None:
         weights = (self.lexical_weight, self.vector_weight)
