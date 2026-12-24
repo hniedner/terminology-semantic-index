@@ -700,6 +700,19 @@ def test_vectors_are_compared_also_if_the_server_sends_binary_data_in_another_fo
     assert table(other, ['alpha']) == table(usual, ['alpha'])
 
 
+@pytest.mark.parametrize('name', ['UTF8', 'utf-8', 'Unicode', 'UNICODE'])
+def test_every_name_of_utf_8_is_accepted_for_the_connection(made: Server, store: PostgresStore, name: str) -> None:
+    built(store, SAMPLE)
+
+    def named() -> Any:
+        connection = made.connect()
+        connection.cursor().execute(f"SET client_encoding = '{name}'")
+        connection.commit()
+        return connection
+
+    assert len(table(PostgresStore(named, made.schemas[0]), ['alpha'])) == len(table(store, ['alpha']))
+
+
 # A removal while a read runs.
 
 

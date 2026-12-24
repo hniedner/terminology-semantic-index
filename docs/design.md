@@ -208,7 +208,8 @@ The times at the size of NCIt are on the page [Adopt this package](adopting.md#s
 2. A record's score is that of its best field. A store with a window can miss a record that is among the best neither
    by words nor by vector; the pull request of each store measures how much that matters. The kind of the best field
    is reported; on equal scores the kind that comes first in the profile wins.
-3. Records with equal scores are ordered by exact match, key and source.
+3. Records with equal scores are ordered by exact match, key and source. In vector mode the similarity decides before
+   that, because two similarities can be so close that they get one score.
 4. A filter removes records before candidates are chosen.
 5. The total is the number of records that match the filter. In lexical mode it is the number of those that also hold
    at least one word of the query in a text that is searched by words, or have the query as their exact name. Words

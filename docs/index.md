@@ -337,7 +337,7 @@ second = index.search_page(
 - **Score:** a number from 0 to 1 that orders the hits of one query. It is not a probability, and not comparable between two queries: the
   scores by words and by meaning, `lexical` and `vector`, are scaled in each search, so that the best text that was found has 1 and the weakest one 0; if all are
   equally good, all have 1. Hybrid search adds the two with their [weights](#default-weights). An exact match has 1. So do not cut a list at a fixed score.
-- **Order:** exact matches come first, then the score, then key and source. The same query on the same build gives the same
+- **Order:** exact matches come first, then the score, then key and source; in vector mode two different similarities that give one score keep their order. The same query on the same build gives the same
   pages.
 - **As JSON:** a page, a hit, a record, a snapshot, a readiness and a manifest have `to_dict`, and `from_dict` on their class reads it back, so
   that a service can send them. A client ignores fields that a later version added. Anything else that does not fit raises

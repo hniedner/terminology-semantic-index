@@ -30,6 +30,9 @@ __all__ = ['READ', 'WRITE', 'Connect', 'Connection', 'Cursor', 'Statements', 'tr
 READ = 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'
 WRITE = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE'
 
+# The second one is an old name, which the server repeats as it was set.
+_UTF8 = (('UTF8',), ('UNICODE',))
+
 # A tuple or a list, depending on the driver.
 type Row = Sequence[object]
 
@@ -195,7 +198,7 @@ def _require_utf8(run: Statements) -> None:
     With ``SHOW``, because the first query of a transaction takes its snapshot, and a read locks its tables before that.
     A database of another encoding is refused as what it is when the collection is created.
     """
-    if run.row('SHOW client_encoding') != ('UTF8',) and run.row('SHOW server_encoding') == ('UTF8',):
+    if run.row('SHOW client_encoding') not in _UTF8 and run.row('SHOW server_encoding') == ('UTF8',):
         raise IndexStorageError('The connection must send text as UTF8, so set its client_encoding to that')
 
 
