@@ -39,7 +39,7 @@ def case(name, steps):
             time.sleep(step)
             continue
         if step == 'raw':
-            print(json.dumps({'raw': ask('GET', f'/{name}-{build}/_stats/docs,segments,merge?level=shards&filter_path=_shards,indices.*.shards.*.*.routing,indices.*.shards.*.*.commit,indices.*.shards.*.*.seq_no,indices.*.shards.*.*.retention_leases,indices.*.shards.*.*.segments.count,indices.*.shards.*.*.merges.current')}), flush=True)
+            print(json.dumps({'raw': ask('GET', f'/{name}-{build}/_stats/docs,segments,merge?level=shards&filter_path=_shards,indices.*.shards.*.routing,indices.*.shards.*.commit,indices.*.shards.*.seq_no,indices.*.shards.*.retention_leases,indices.*.shards.*.segments.count,indices.*.shards.*.merges.current')}), flush=True)
             continue
         at = round(time.monotonic() - done)
         if step == 'lease':
