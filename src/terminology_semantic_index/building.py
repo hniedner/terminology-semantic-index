@@ -148,8 +148,8 @@ class _Writer:
         before = embedding_of(self.provider, 0)
         vectors = _embed(self.provider, flat)
         self._count_shortened(batch, _asked(self.provider, flat))
-        require_kept_model(self.provider, before)
-        self._begin(embedding_of(self.provider, len(vectors[0]) // 4))
+        kept = require_kept_model(self.provider, before)
+        self._begin(replace(kept, dimensions=len(vectors[0]) // 4))
         packed = iter(vectors)
         rows = [self._row(entry, list(islice(packed, len(own)))) for entry, own in zip(batch, texts, strict=True)]
         self.collection.store.write(self.manifest.build_id, rows)
@@ -262,12 +262,16 @@ def _create(collection: Collection, manifest: Manifest, embedding: Embedding) ->
         raise IndexStateError(f'Build {manifest.build_id} was discarded while it began')
 
 
-def require_kept_model(provider: EmbeddingProvider, before: Embedding) -> None:
-    """The model must be the same after it has embedded. It may know its revision only then."""
+def require_kept_model(provider: EmbeddingProvider, before: Embedding) -> Embedding:
+    """The model must be the same after it has embedded. It may know its revision only then.
+
+    Use what this gives, because another reading could already be that of another model.
+    """
     after = embedding_of(provider, before.dimensions)
     revision = after.revision if before.revision is None else before.revision
     if after != replace(before, revision=revision):
         raise IndexCompatibilityError('The model changed while it was used; repeat the call')
+    return after
 
 
 def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[bytes]:

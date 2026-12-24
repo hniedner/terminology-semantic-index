@@ -204,7 +204,7 @@ class Search:
         # Both, because a build of an unknown revision accepts every one.
         if self.manifest.embedding is not None:
             _ = require_same_model(provider, self.manifest.build_id, self.manifest.embedding)
-        require_kept_model(provider, before)
+        _ = require_kept_model(provider, before)
         width, wanted = len(vector) // 4, self.manifest.embedding and self.manifest.embedding.dimensions
         if width != wanted:
             raise IndexCompatibilityError(

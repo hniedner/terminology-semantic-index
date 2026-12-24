@@ -327,11 +327,11 @@ class Meanwhile(MemoryStore):
         return found
 
 
-@pytest.mark.parametrize('stored', ['v1', None])
-def test_a_model_that_changes_for_one_question_ends_the_comparison(stored: str | None) -> None:
+@pytest.mark.parametrize(('stored', 'first'), [('v1', 'v1'), (None, 'v1'), (None, None)])
+def test_a_model_that_changes_for_one_question_ends_the_comparison(stored: str | None, first: str | None) -> None:
     model, store = Model(revision=stored), Meanwhile(Database('comparison'))
     index, build = small(model, store)
-    model.revision = 'v1'  # which a build of an unknown revision accepts
+    model.revision = first  # a build of an unknown revision accepts every one
     store.model = model
 
     with pytest.raises(IndexCompatibilityError):

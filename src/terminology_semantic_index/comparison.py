@@ -109,7 +109,7 @@ def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> R
     return {**report, 'answers': _in_order(answers, questions)}
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Measured:
     """The build that is searched, with the ranking and the model of the index."""
 
@@ -117,7 +117,7 @@ class Measured:
     manifest: Manifest
     ranking: Ranking
     provider: EmbeddingProvider
-    # Of the provider, when the comparison began.
+    # Of the provider, when the comparison began, with the revision as soon as it is known.
     model: Embedding
 
     def search(self, judgment: Judgment) -> Search:
@@ -151,7 +151,7 @@ class Measured:
     def _found(self, judgment: Judgment) -> _Found:
         search = self.search(judgment)
         vector = search.vector(self.provider)
-        require_kept_model(self.provider, self.model)
+        self.model = require_kept_model(self.provider, self.model)
         words, _ = search.by_words()
         return _Found(words, search.candidates('hybrid', vector), self.ranking, search.query.span)
 
