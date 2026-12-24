@@ -337,7 +337,10 @@ def test_a_collection_is_created_on_a_server_that_can_hold_it(number: str) -> No
 
 UNFIT: dict[str, tuple[dict[str, Any], str]] = {
     'another-server': ({'version': {'number': '8.15.0'}}, 'OpenSearch'),
-    'compatibility-mode': ({'version': {'number': '7.10.2'}}, 'OpenSearch'),
+    'compatibility-mode': (
+        {'version': {'number': '7.10.2'}},
+        r'OpenSearch.*\(compatibility\.override_main_response_version\)',
+    ),
     'below-2.19': ({'version': {**OPENSEARCH, 'number': '2.18.0'}}, r'2\.19'),
     'below-2.19-by-number': ({'version': {**OPENSEARCH, 'number': '2.2.1'}}, r'2\.19'),
     'no-knn-plugin': ({'knn': False}, '(?i)k-?nn'),
@@ -793,6 +796,19 @@ def test_the_store_only_creates_documents(naps: list[float]) -> None:
 def stored_texts(bodies: list[bytes]) -> set[str]:
     held = [document for body in bodies for _, document in actions(body)]
     return {text for kind, text in leaves(held) if kind == 'text'}
+
+
+def test_every_document_of_a_build_says_what_it_is() -> None:
+    """A later version may ask for any of these kinds in a build of this one."""
+    pretended = Pretended()
+    store = prepared(pretended)
+
+    store.write(BUILD, SAMPLE)
+    store.finish(BUILD)
+
+    stored = [pair for body in pretended.bulks() for pair in actions(body)]
+    assert {document['role'] for _, document in stored} == {'write', 'record', 'field', 'totals'}
+    assert [action['create']['_id'] for action, document in stored if document['role'] == 'totals'] == ['totals']
 
 
 def test_a_large_write_is_cut_into_requests_of_at_most_5_mib() -> None:

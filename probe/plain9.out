@@ -10,104 +10,107 @@
 @@ -10,7 +10,7 @@
 -    vector, hybrid = _part(floors, 'floors', 'vector', 'hybrid')
 +    vector, hybrid = _part(floors, None, 'vector', 'hybrid')
-@@ comparison.x_difference__mutmut_18
-@@ -18,7 +18,7 @@
--        raise IndexEvaluationError('The two reports were made with different questions', code='reports_differ')
-+        raise IndexEvaluationError('THE TWO REPORTS WERE MADE WITH DIFFERENT QUESTIONS', code='reports_differ')
-@@ command.x__embedding__mutmut_4
+@@ sqlite_scan.x__cosines__mutmut_21
+@@ -4,7 +4,7 @@
+-        raise IndexStorageError('Stored vectors contain non-finite values')
++        raise IndexStorageError('XXStored vectors contain non-finite valuesXX')
+@@ sqlite_scan.x__unit__mutmut_14
+@@ -3,6 +3,6 @@
+-        raise IndexCompatibilityError('The query embedding contains non-finite values')
++        raise IndexCompatibilityError('XXThe query embedding contains non-finite valuesXX')
+@@ engine.x_require_release__mutmut_4
+@@ -1,7 +1,7 @@
+-        raise IndexBuildError('A release needs a source and a version')
++        raise IndexBuildError(None)
+@@ sources.x_profile_of__mutmut_5
+@@ -4,7 +4,7 @@
+-        raise ConfigurationError('A collection needs a source')
++        raise ConfigurationError('A COLLECTION NEEDS A SOURCE')
+@@ command.x__parts__mutmut_27
+@@ -2,7 +2,7 @@
+-    times = _by_source('--retrieved', given.retrieved, names)
++    times = _by_source('XX--retrievedXX', given.retrieved, names)
+@@ engine.x__moment__mutmut_3
+@@ -2,7 +2,7 @@
+-        raise IndexBuildError('The time of a retrieval must be in the form of ISO 8601') from error
++        raise IndexBuildError(None) from error
+@@ words.x__form__mutmut_8
 @@ -1,4 +1,4 @@
--        raise ConfigurationError('provider is missing in the deployment file, and this step needs it')
-+        raise ConfigurationError('PROVIDER IS MISSING IN THE DEPLOYMENT FILE, AND THIS STEP NEEDS IT')
-@@ evaluation_sets.x_read_questions__mutmut_30
-@@ -5,7 +5,7 @@
--    named = tuple(_text(source, 'A name in sources') for source in _entries(sources, 'sources'))
-+    named = tuple(_text(source, 'A name in sources') for source in _entries(sources, 'XXsourcesXX'))
-@@ collection.xǁCollectionǁ_absent__mutmut_5
-@@ -1,3 +1,3 @@
--    return IndexStorageError('The collection does not exist', location=self.store.location, code='no_collection')
-+    return IndexStorageError('The collection does not exist', code='no_collection')
-@@ command.x__parts__mutmut_36
-@@ -3,7 +3,7 @@
--    _require('--release', files, versions)
-+    _require('--RELEASE', files, versions)
-@@ sources.x__require_same_use__mutmut_4
-@@ -1,6 +1,5 @@
--            f'The sources {one.name!r} and {other.name!r} need the same kinds of text in the same order, with the same '
--            'flags, and the same attributes'
-+            None
-@@ errors.xǁIndexReleaseErrorǁ__init____mutmut_1
-@@ -1,4 +1,4 @@
--        'The index holds another release. Rebuild it for the requested release.', requested=requested, served=served
-+        None, requested=requested, served=served
-@@ words.x__plain__mutmut_5
+-    return folded if len(folded) == 1 and not unicodedata.combining(letter) else letter
++    return folded if len(folded) == 1 and not unicodedata.combining(None) else letter
+@@ words.x__plain__mutmut_1
 @@ -1,4 +1,4 @@
 -    parts = unicodedata.normalize('NFD', letter)
-+    parts = unicodedata.normalize('NFD', )
-@@ command.x__uncover__mutmut_8
-@@ -3,6 +3,6 @@
--        seen.append(inner)
-+        seen.append(None)
-@@ sources.x__profile__mutmut_8
++    parts = None
+@@ words.x__plain__mutmut_13
+@@ -1,4 +1,4 @@
+-    return parts[0] if len(parts) == 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
++    return parts[0] if len(parts) == 3 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
+@@ reading.x__answer__mutmut_2
 @@ -2,4 +2,4 @@
--        raise ConfigurationError(str(error)) from error
-+        raise ConfigurationError(str(None)) from error
-@@ exporting.x_embedded_texts_of__mutmut_20
-@@ -4,7 +4,7 @@
--                raise IndexStorageError('A stored vector is damaged', location=store.location)
-+                raise IndexStorageError('XXA stored vector is damagedXX', location=store.location)
-@@ command.x__run__mutmut_18
-@@ -6,5 +6,5 @@
--        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
-+        return _fail(_UNEXPECTED, 'unexpected', None, {})
-@@ decoding.x_read_written_json__mutmut_9
-@@ -2,5 +2,5 @@
--        json.loads(document, parse_constant=_finite, parse_float=_finite, object_pairs_hook=_once),
-+        json.loads(document, parse_constant=_finite, parse_float=None, object_pairs_hook=_once),
-@@ building.x__embed__mutmut_5
-@@ -1,7 +1,7 @@
--        raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
-+        raise IndexCompatibilityError(None)
-@@ reading.x__unreadable__mutmut_3
-@@ -1,4 +1,4 @@
--        f'The answer of the source has no usable value at the path {path.text}', code='invalid_page', path=path.text
-+        f'The answer of the source has no usable value at the path {path.text}', code='invalid_page', path=None
-@@ deployment.x__keep__mutmut_8
-@@ -1,4 +1,4 @@
--        raise ConfigurationError('keep must be a positive whole number')
-+        raise ConfigurationError('KEEP MUST BE A POSITIVE WHOLE NUMBER')
-@@ deployment.x__ranking__mutmut_20
+-        raise IngestError('The answer of the source is not JSON in UTF-8', code='invalid_page') from None
++        raise IngestError(None, code='invalid_page') from None
+@@ exporting.x_embedded_texts_of__mutmut_15
 @@ -3,7 +3,7 @@
--        raise ConfigurationError('ranking needs numbers')
-+        raise ConfigurationError('XXranking needs numbersXX')
-@@ evaluation_sets.x__releases__mutmut_16
-@@ -3,6 +3,6 @@
--        _text(source, 'A source'): None if versions is None else _versions(versions, f'releases.{source}')
-+        _text(source, 'XXA sourceXX'): None if versions is None else _versions(versions, f'releases.{source}')
-@@ catalog.x__nowhere_to_return__mutmut_11
+-            if not _is_sound(packed, dimensions) or not 0 <= kind < len(manifest.profile.kinds):
++            if not _is_sound(packed, dimensions) or not 0 <= kind <= len(manifest.profile.kinds):
+@@ command.x__run__mutmut_12
+@@ -3,7 +3,7 @@
+-        print(json.dumps(result.value), flush=True)  # noqa: T201
++        print(json.dumps(result.value), )  # noqa: T201
+@@ command.x__by_source__mutmut_10
+@@ -3,7 +3,7 @@
+-            raise _CallError(f'{option} needs SOURCE=VALUE with one of the sources {", ".join(names)}')
++            raise _CallError(None)
+@@ fusion.x_rank_by_places__mutmut_38
+@@ -9,7 +9,7 @@
+-    listed = rough[rough > 0]
++    listed = rough[rough >= 0]
+@@ deployment.x__names__mutmut_2
 @@ -1,5 +1,5 @@
--        return IndexEvaluationError('Only a sample was active before, and a sample never replaces a production build')
-+        return IndexEvaluationError(None)
-@@ command.x__parser__mutmut_7
+-        raise ConfigurationError('sources must be a list of paths')
++        raise ConfigurationError(None)
+@@ deployment.x__content__mutmut_2
+@@ -1,4 +1,4 @@
+-        raise TypeError('it returned no bytes')
++        raise TypeError(None)
+@@ searching.x__hits__mutmut_10
+@@ -1,7 +1,7 @@
+-        raise IndexStorageError(f'Build {manifest.build_id} has lost a record', location=store.location)
++        raise IndexStorageError(f'Build {manifest.build_id} has lost a record', location=None)
+@@ evaluation_sets.x__releases__mutmut_6
+@@ -1,5 +1,5 @@
+-    releases = _object(value, 'releases')
++    releases = _object(value, 'XXreleasesXX')
+@@ deployment.x__store__mutmut_30
+@@ -4,7 +4,7 @@
+-        raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
++        raise ConfigurationError(f'store.kind must be sqlite, {"XX or XX".join(_REMOTE)}')
+@@ command.x__parser__mutmut_2
 @@ -1,5 +1,5 @@
 -    parser = _Parser(prog='tsi', description='Build, evaluate and serve an index as a deployment file describes it.')
-+    parser = _Parser(prog='TSI', description='Build, evaluate and serve an index as a deployment file describes it.')
-@@ command.x__parser__mutmut_41
++    parser = _Parser(prog=None, description='Build, evaluate and serve an index as a deployment file describes it.')
+@@ command.x__parser__mutmut_31
+@@ -2,7 +2,7 @@
+-        name: steps.add_parser(name, help=help_, description=help_, allow_abbrev=False)
++        name: steps.add_parser(name, description=help_, allow_abbrev=False)
+@@ command.x__parser__mutmut_84
+@@ -13,7 +13,7 @@
+-        _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')
++        _ = parsers[name].add_argument('build_id', metavar='XXbuildXX', help='the id of a build')
+@@ command.x__parser__mutmut_134
+@@ -18,7 +18,7 @@
+-        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
++        '--to', type=Path, required=False, metavar='FOLDER', help='a folder that is not there'
+@@ command.x__parser__mutmut_163
+@@ -24,7 +24,7 @@
+-    _ = compare.add_argument('--final', action='store_true', help='also score the half that was set aside')
++    _ = compare.add_argument('--final', action='store_true', help=None)
+@@ evaluation_sets.x__model__mutmut_56
 @@ -6,7 +6,7 @@
--        _ = added.add_argument('deployment', type=Path, help='the deployment file')
-+        _ = added.add_argument('deployment', type=Path, )
-@@ command.x__parser__mutmut_112
-@@ -16,7 +16,7 @@
--    _ = check.add_argument('--without-provider', action='store_true', help='do not load the model')
-+    _ = check.add_argument('--without-provider', action='store_true', )
-@@ command.x__parser__mutmut_147
-@@ -22,7 +22,7 @@
--        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
-+        '--questions', type=Path, required=True, metavar='FILE', help=None
-@@ command.x__parser__mutmut_192
-@@ -26,7 +26,7 @@
--    _ = parsers['build'].add_argument('--sample', action='store_true', help='a sample, which needs no evaluation')
-+    _ = parsers['build'].add_argument('--sample', action='store_true', )
-@@ exporting.x_write_vectors__mutmut_10
-@@ -6,7 +6,7 @@
--        raise FileExistsError(errno.EEXIST, 'File exists', str(folder))
-+        raise FileExistsError(errno.EEXIST, 'File exists', str(None))
+-        model=_text(model, 'model.model'),
++        model=_text(model, 'XXmodel.modelXX'),
+@@ searching.x__require_storable__mutmut_6
+@@ -1,3 +1,3 @@
+-        raise IndexQueryError('A query cannot contain a NUL character or a lone surrogate')
++        raise IndexQueryError('A QUERY CANNOT CONTAIN A NUL CHARACTER OR A LONE SURROGATE')

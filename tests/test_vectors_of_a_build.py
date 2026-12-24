@@ -15,6 +15,7 @@ import json
 import math
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import override
@@ -34,6 +35,7 @@ from index_subject import record
 from index_subject import served
 from memory_store import Database
 from memory_store import MemoryStore
+from terminology_semantic_index import exporting
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexStateError
@@ -360,6 +362,27 @@ def test_an_unfinished_export_is_in_a_hidden_folder_beside_the_target_that_is_na
     assert len(seen) == 1 and seen[0].startswith('.out-')
 
 
+def test_an_export_on_windows_where_a_rename_replaces_no_folder_is_complete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rename = Path.rename
+
+    def refusing(self: Path, target: Path) -> Path:
+        if target.exists():
+            raise FileExistsError(target)
+        return rename(self, target)
+
+    index = opened(MemoryStore(Database('first')))
+    build = served(index).build_id
+    monkeypatch.setattr(exporting, 'os', SimpleNamespace(name='nt'))
+    monkeypatch.setattr(Path, 'rename', refusing)
+
+    index.export_vectors(build, tmp_path / 'out')
+
+    assert {path.name for path in (tmp_path / 'out').iterdir()} == {'manifest.json', 'texts.jsonl', 'vectors.npy'}
+    assert [path.name for path in tmp_path.iterdir()] == ['out']
+
+
 def test_of_two_exports_to_one_folder_at_the_same_time_one_writes_it_and_the_other_is_refused(tmp_path: Path) -> None:
     database = Database('m')
     build_id = build_of(database).build_id
@@ -484,7 +507,7 @@ def test_files_that_somebody_puts_into_the_folder_during_an_export_stay(
     with pytest.raises(OSError) as refused:
         _ = SemanticIndex(MemoryStore(database)).export_vectors(build_id, out)
 
-    assert refused.value.errno == errno.ENOTEMPTY
+    assert refused.value.errno in {errno.ENOTEMPTY, errno.EEXIST}  # by the file system
     assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob('*')) == ['out', 'out/theirs']
 
 

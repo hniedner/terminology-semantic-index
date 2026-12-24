@@ -206,8 +206,9 @@ same build in SQLite took between 1.6 and 3.2 minutes on three of them.
 | Export of all vectors | 16 s | 2 minutes | 3 minutes |
 | Memory of the application at most, before and after a hybrid search | 59 and 148 MB | 63 and 207 MB | 59 and 68 MB |
 
-- **The driver for PostgreSQL matters more than parallel workers.** pg8000 is written in Python. In two other runs of 100 searches, with the compiled driver of psycopg on another machine, half of the searches by
-  meaning took less than 1.1 s, against 1.5 s. 4 workers in place of 2 saved less than 0.1 s. One hybrid search in twenty took 3.4 s or more with either driver, because very many texts hold one of its words.
+- **The driver for PostgreSQL seems to matter more than parallel workers for a search by meaning.** pg8000 is written in Python. In two other runs of 100 searches, half of them took less than 1.1 s with the
+  compiled driver of psycopg, against 1.5 s with pg8000. The two ran on different machines, so a part of the difference can be theirs. 4 workers in place of 2 saved less than 0.1 s. One hybrid search in twenty
+  took 3.4 s or more with either driver, because very many texts hold one of its words.
 - **The model comes on top.** On such machines, without a graphics processor, SapBERT needed about 11 minutes for a twentieth of these texts, so nearly 4 hours for all.
 - **All three find the same records by meaning:** of the first ten in 800 searches, OpenSearch had 1 of 8,000 records that SQLite does not have, and PostgreSQL in 160 searches none of 1,600. By words PostgreSQL
   gives the same too. OpenSearch has 2.1 % other records by words and 4.7 % in hybrid search with the default weights, because only its best 1,000 candidates compete, the scores are scaled over them alone, and it weighs words a little differently.

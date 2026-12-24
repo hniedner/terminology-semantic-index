@@ -667,20 +667,6 @@ def test_a_source_without_a_release_section_is_read_from_its_pages_if_the_releas
     assert [release['version'] for release in named['releases']] == ['7']
 
 
-@pytest.mark.parametrize('step', ['build', 'sample'])
-def test_the_help_of_a_step_with_records_says_what_each_argument_takes(
-    step: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    with pytest.raises(SystemExit):
-        _ = main([step, '--help'])
-
-    said = ' '.join(capsys.readouterr().out.split())
-    for argument in ('--records [SOURCE=]FILE', '--release [SOURCE=]VERSION', '--retrieved [SOURCE=]TIME'):
-        assert argument in said
-    for explained in ('json lines', 'for a file it is needed', 'was retrieved'):
-        assert explained in said.lower()
-
-
 WRONG_CALLS = {
     'nothing': [],
     'unknown-step': ['destroy', 'FILE'],
@@ -724,13 +710,17 @@ def test_help_is_printed_and_ends_with_0(arguments: list[str], capsys: pytest.Ca
     assert 'usage' in capsys.readouterr().out.lower()
 
 
+# What a step with records shows and explains.
+RECORDS = ['--records [SOURCE=]FILE', '--release [SOURCE=]VERSION', '--retrieved [SOURCE=]TIME']
+EXPLAINED = ['json lines', 'for a file it is needed', 'was retrieved']
 # The arguments, what is shown as it is written, and what is explained in some words.
 HELP = {
     'tsi': ([], ['usage: tsi [-h] step '], ['build, evaluate and serve an index', 'list all builds']),
     'list': (['list'], ['usage: tsi list '], ['list all builds', 'the deployment file', 'traceback']),
     'activate': (['activate'], [' deployment build '], ['the id of a build', 'earlier builds stay']),
     'check': (['check'], [], ['mode that is needed', 'not load the model']),
-    'build': (['build'], [], ['needs no evaluation']),
+    'build': (['build'], RECORDS, ['needs no evaluation', *EXPLAINED]),
+    'sample': (['sample'], RECORDS, EXPLAINED),
     'export': (['export'], ['--to FOLDER'], ['a folder that is not there']),
     'compare': (['compare'], ['--questions FILE'], ['questions with their answers', 'half that was set aside']),
 }
@@ -738,8 +728,14 @@ HELP = {
 
 @pytest.mark.parametrize(('arguments', 'shown', 'explained'), HELP.values(), ids=HELP)
 def test_the_help_names_the_command_its_arguments_and_what_they_are_for(
-    arguments: list[str], shown: list[str], explained: list[str], capsys: pytest.CaptureFixture[str]
+    arguments: list[str],
+    shown: list[str],
+    explained: list[str],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.delenv('FORCE_COLOR', raising=False)
+    monkeypatch.setenv('NO_COLOR', '1')
     with pytest.raises(SystemExit):
         _ = main([*arguments, '--help'])
 
@@ -847,7 +843,6 @@ def test_a_wrong_deployment_file_is_refused_and_named(site: Site, tsi: Tsi, cont
         (HEAD + '[ranking]\nlexical_weight = 1.0\n', 'ranking.vector_weight'),
         (HEAD + '[ranking]\nlexical_weight = "1"\nvector_weight = 0\n', 'ranking'),
         (HEAD + '[ranking]\nlexical_weight = 0.9\nvector_weight = 0.9\n', 'ranking'),
-        ('format = 1\n[store]\nkind = "files"\n', 'store.kind'),
         ('format = 1\n[store]\nkind = "opensearch"\nprefix = "terms"\nsend = "x"\n', 'store.send'),
         (with_top('keep = 0'), 'keep'),
         (with_top('sources = "a.toml"'), 'sources'),
@@ -867,7 +862,7 @@ def test_an_unknown_kind_of_store_is_answered_with_the_kinds_that_there_are(site
 
     message = tsi('list', '../etc/wrong.toml').failed(2, 'invalid_configuration')
 
-    assert 'sqlite, postgresql or opensearch' in message
+    assert 'store.kind' in message and 'sqlite, postgresql or opensearch' in message
 
 
 @pytest.mark.parametrize(

@@ -74,6 +74,14 @@
 @@ -3,6 +3,6 @@
 -        raise IndexStorageError(f'{self.location} stopped a search before its end')
 +        raise IndexStorageError(None)
+@@ opensearch_store.xǁOpenSearchStoreǁ_write_totals__mutmut_27
+@@ -7,4 +7,4 @@
+-    self._store(build_id, [('totals', json.dumps({'role': 'totals', 'stored': totals}).encode())])
++    self._store(build_id, [('totals', json.dumps({'role': 'XXtotalsXX', 'stored': totals}).encode())])
+@@ opensearch_store.xǁOpenSearchStoreǁ_write_totals__mutmut_28
+@@ -7,4 +7,4 @@
+-    self._store(build_id, [('totals', json.dumps({'role': 'totals', 'stored': totals}).encode())])
++    self._store(build_id, [('totals', json.dumps({'role': 'TOTALS', 'stored': totals}).encode())])
 @@ opensearch_requests.xǁRequestsǁ_is_refused_for_now__mutmut_24
 @@ -3,7 +3,7 @@
 -    refused = RefusedRequestError('OpenSearch refused a document', status, cast('Json', result))
@@ -86,3 +94,7 @@
 @@ -2,7 +2,7 @@
 -            answer = cast('dict[str | int, object]', answer)[step]
 +            answer = cast('DICT[STR | INT, OBJECT]', answer)[step]
+@@ opensearch_store.xǁOpenSearchStoreǁ_server__mutmut_39
+@@ -8,5 +8,5 @@
+-                'compatibility mode of OpenSearch (compatibility.override_main_response_version)'
++                'COMPATIBILITY MODE OF OPENSEARCH (COMPATIBILITY.OVERRIDE_MAIN_RESPONSE_VERSION)'

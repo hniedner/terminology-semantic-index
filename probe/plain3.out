@@ -10,108 +10,108 @@
 @@ -4,4 +4,4 @@
 -        _ = parser.add_argument(name, action='append', default=[], metavar=f'[SOURCE=]{value}', help=help_)
 +        _ = parser.add_argument(name, action='append', default=[], metavar=f'[SOURCE=]{value}', help=None)
-@@ exporting.x__publish__mutmut_8
-@@ -8,6 +8,6 @@
--        with suppress(OSError):  # somebody has put files into it, which is why the rename failed
-+        with suppress(None):  # somebody has put files into it, which is why the rename failed
-@@ searching.x__values__mutmut_2
-@@ -1,5 +1,5 @@
--            raise IndexQueryError(f'The values of the attribute {name!r} must be a tuple of texts')
-+            raise IndexQueryError(None)
-@@ engine.xǁSemanticIndexǁ_require_provider__mutmut_5
-@@ -2,5 +2,5 @@
--        raise IndexCapabilityError('This index has no embedding provider')
-+        raise IndexCapabilityError('THIS INDEX HAS NO EMBEDDING PROVIDER')
-@@ searching.x_find_page__mutmut_22
-@@ -7,7 +7,7 @@
--        raise IndexCapabilityError('This index has no embedding provider, so it can only search by words')
-+        raise IndexCapabilityError('THIS INDEX HAS NO EMBEDDING PROVIDER, SO IT CAN ONLY SEARCH BY WORDS')
-@@ command.x__parts__mutmut_19
-@@ -1,7 +1,7 @@
--    versions = _by_source('--release', given.release, names)
-+    versions = _by_source('--RELEASE', given.release, names)
-@@ deployment.x__provider__mutmut_13
-@@ -2,5 +2,5 @@
--        raise named.refused('a value of another kind')
-+        raise named.refused('XXa value of another kindXX')
-@@ words.x__form__mutmut_6
+@@ exporting.x__publish__mutmut_2
+@@ -1,6 +1,6 @@
+-    if os.name == 'nt':
++    if os.name == 'XXntXX':
+@@ comparison.x_difference__mutmut_44
+@@ -22,7 +22,7 @@
+-        raise IndexEvaluationError('The two reports have no question in common', code='too_few_questions')
++        raise IndexEvaluationError('THE TWO REPORTS HAVE NO QUESTION IN COMMON', code='too_few_questions')
+@@ deployment.xǁ_Namedǁload__mutmut_19
+@@ -4,5 +4,5 @@
+-        raise TypeError('it is no function')
++        raise TypeError(None)
+@@ evaluation_sets.x_read_questions__mutmut_46
+@@ -9,7 +9,7 @@
+-        version=_text(version, 'version'),
++        version=_text(version, 'XXversionXX'),
+@@ command.x__parts__mutmut_9
+@@ -1,6 +1,6 @@
+-    files = _by_source('--records', given.records, names)
++    files = _by_source('XX--recordsXX', given.records, names)
+@@ command.x__parts__mutmut_43
+@@ -4,7 +4,7 @@
+-    _require('--records', times, files)
++    _require('XX--recordsXX', times, files)
+@@ words.x__form__mutmut_2
 @@ -1,4 +1,4 @@
 -    return folded if len(folded) == 1 and not unicodedata.combining(letter) else letter
-+    return folded if len(folded) == 2 and not unicodedata.combining(letter) else letter
-@@ fusion.xǁRankingǁ__post_init____mutmut_19
++    return folded if (len(folded) == 1 and not unicodedata.combining(letter)) and False else letter
+@@ errors.xǁIndexReleaseErrorǁ__init____mutmut_9
 @@ -1,4 +1,4 @@
--        raise ValueError('The weights of a ranking must be 0 to 1, and their sum must be 1')
-+        raise ValueError('THE WEIGHTS OF A RANKING MUST BE 0 TO 1, AND THEIR SUM MUST BE 1')
-@@ words.x__plain__mutmut_11
+-        'The index holds another release. Rebuild it for the requested release.', requested=requested, served=served
++        'THE INDEX HOLDS ANOTHER RELEASE. REBUILD IT FOR THE REQUESTED RELEASE.', requested=requested, served=served
+@@ words.x__plain__mutmut_7
 @@ -1,4 +1,4 @@
--    return parts[0] if len(parts) == 2 and parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
-+    return parts[0] if len(parts) == 2 or parts[0].isascii() else letter  # noqa: PLR2004 - the letter and its accent
-@@ embeddings.xǁHashingEmbeddingProviderǁ__init____mutmut_2
-@@ -1,5 +1,5 @@
--    if dimensions < 1:
-+    if dimensions <= 1:
-@@ deployment.xǁ_Namedǁfetching__mutmut_7
-@@ -3,7 +3,7 @@
--        number, asked = next(numbers), address.partition('?')[0]
-+        number, asked = next(numbers), address.rpartition('?')[0]
-@@ building.x__create__mutmut_19
-@@ -6,4 +6,4 @@
--        raise IndexStateError(f'Build {manifest.build_id} was discarded while it began')
-+        raise IndexStateError(None)
-@@ command.x__run__mutmut_24
+-    parts = unicodedata.normalize('NFD', letter)
++    parts = unicodedata.normalize('nfd', letter)
+@@ command.x__uncover__mutmut_12
+@@ -5,4 +5,4 @@
+-        inner = inner.__cause__ or inner.__context__
++        inner = inner.__cause__ and inner.__context__
+@@ building.x__require_one_for_each__mutmut_5
+@@ -1,7 +1,7 @@
+-            'Embedding provider answered for an unexpected number of texts whether they are shortened'
++            'EMBEDDING PROVIDER ANSWERED FOR AN UNEXPECTED NUMBER OF TEXTS WHETHER THEY ARE SHORTENED'
+@@ exporting.x_embedded_texts_of__mutmut_22
+@@ -4,7 +4,7 @@
+-                raise IndexStorageError('A stored vector is damaged', location=store.location)
++                raise IndexStorageError('A STORED VECTOR IS DAMAGED', location=store.location)
+@@ command.x__run__mutmut_20
 @@ -6,5 +6,5 @@
 -        return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
-+        return _fail(_UNEXPECTED, 'XXunexpectedXX', f'The step was done, but its result was not written: {error}', {})
-@@ fusion.x_rank_by_places__mutmut_31
-@@ -7,7 +7,7 @@
--        vectors > 0, 1 / (constant + vectors), 0
-+        vectors >= 0, 1 / (constant + vectors), 0
-@@ deployment.xǁ_Namedǁsending__mutmut_4
-@@ -3,7 +3,7 @@
--            return _answer(function(method, path, body))
-+            return _answer(function(method, path, None))
-@@ comparison.x__require_questions__mutmut_16
-@@ -1,7 +1,7 @@
--            'There are too few questions to compare rankings',
-+            'THERE ARE TOO FEW QUESTIONS TO COMPARE RANKINGS',
-@@ searching.x__hits__mutmut_9
-@@ -1,7 +1,7 @@
--        raise IndexStorageError(f'Build {manifest.build_id} has lost a record', location=store.location)
-+        raise IndexStorageError(None, location=store.location)
-@@ evaluation_sets.xǁEvaluationSetǁ__post_init____mutmut_17
++        return _fail('unexpected', f'The step was done, but its result was not written: {error}', {})
+@@ deployment.x__require_own_module__mutmut_10
 @@ -4,4 +4,4 @@
--        _require_above_0(self.hybrid, 'floors.hybrid')
-+        _require_above_0(self.hybrid, 'FLOORS.HYBRID')
-@@ deployment.x__store__mutmut_28
-@@ -4,7 +4,7 @@
--        raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
+-        raise ConfigurationError('provider needs a module of its own, without another function that the file names')
 +        raise ConfigurationError(None)
-@@ catalog.x__catalog__mutmut_45
-@@ -10,6 +10,6 @@
--    if len({frozenset(_sources(build.manifest)) for build in _held(catalog)}) > 1:
-+    if len({frozenset(_sources(build.manifest)) for build in _held(catalog)}) > 2:
-@@ command.x__parser__mutmut_28
-@@ -2,7 +2,7 @@
--        name: steps.add_parser(name, help=help_, description=help_, allow_abbrev=False)
-+        name: steps.add_parser(name, help=help_, description=None, allow_abbrev=False)
-@@ command.x__parser__mutmut_81
-@@ -13,7 +13,7 @@
--        _ = parsers[name].add_argument('build_id', metavar='build', help='the id of a build')
-+        _ = parsers[name].add_argument('build_id', metavar='build', )
-@@ command.x__parser__mutmut_129
-@@ -18,8 +18,7 @@
--        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
+@@ building.x__embed__mutmut_8
+@@ -1,7 +1,7 @@
+-        raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
++        raise IndexCompatibilityError('EMBEDDING PROVIDER RETURNED AN UNEXPECTED VECTOR COUNT')
+@@ reading.x__unreadable__mutmut_6
+@@ -1,4 +1,3 @@
+-        f'The answer of the source has no usable value at the path {path.text}', code='invalid_page', path=path.text
 -    )
-+        '--to', type=Path, required=True, metavar='FOLDER', )
-@@ command.x__parser__mutmut_157
++        f'The answer of the source has no usable value at the path {path.text}', code='invalid_page', )
+@@ engine.xǁSemanticIndexǁ_serving__mutmut_11
+@@ -2,6 +2,6 @@
+-            f'Build {build.manifest.build_id} has not passed an evaluation with the ranking of this index'
++            None
+@@ deployment.x__ranking__mutmut_21
+@@ -3,7 +3,7 @@
+-        raise ConfigurationError('ranking needs numbers')
++        raise ConfigurationError('RANKING NEEDS NUMBERS')
+@@ evaluation_sets.x__releases__mutmut_17
+@@ -3,6 +3,6 @@
+-        _text(source, 'A source'): None if versions is None else _versions(versions, f'releases.{source}')
++        _text(source, 'a source'): None if versions is None else _versions(versions, f'releases.{source}')
+@@ catalog.x__nowhere_to_return__mutmut_14
+@@ -1,5 +1,5 @@
+-        return IndexEvaluationError('Only a sample was active before, and a sample never replaces a production build')
++        return IndexEvaluationError('ONLY A SAMPLE WAS ACTIVE BEFORE, AND A SAMPLE NEVER REPLACES A PRODUCTION BUILD')
+@@ command.x__parser__mutmut_13
+@@ -1,6 +1,6 @@
+-    steps = parser.add_subparsers(dest='step', metavar='step', required=True, parser_class=_Parser)
++    steps = parser.add_subparsers(dest='step', metavar=None, required=True, parser_class=_Parser)
+@@ command.x__parser__mutmut_49
+@@ -10,7 +10,7 @@
+-            help='print the whole traceback of an error, with texts that can hold a password',
++            help=None,
+@@ command.x__parser__mutmut_122
+@@ -18,7 +18,7 @@
+-        '--to', type=Path, required=True, metavar='FOLDER', help='a folder that is not there'
++        '--to', type=Path, required=None, metavar='FOLDER', help='a folder that is not there'
+@@ command.x__parser__mutmut_150
 @@ -22,7 +22,7 @@
 -        '--questions', type=Path, required=True, metavar='FILE', help='questions with their answers'
-+        '--questions', type=Path, required=True, metavar='file', help='questions with their answers'
-@@ evaluation_sets.x__model__mutmut_50
-@@ -5,7 +5,7 @@
--        provider=_text(provider, 'model.provider'),
-+        provider=_text(provider, 'XXmodel.providerXX'),
-@@ searching.x__require_storable__mutmut_5
-@@ -1,3 +1,3 @@
--        raise IndexQueryError('A query cannot contain a NUL character or a lone surrogate')
-+        raise IndexQueryError('a query cannot contain a nul character or a lone surrogate')
++        '--questions', type=Path, metavar='FILE', help='questions with their answers'
+@@ engine.xǁSemanticIndexǁ_read__mutmut_1
+@@ -1,5 +1,5 @@
+-    build_id = build.manifest.build_id
++    build_id = None
+@@ exporting.x_write_vectors__mutmut_11
+@@ -7,7 +7,7 @@
+-    with TemporaryDirectory(dir=folder.parent, prefix=f'.{folder.name}-') as holder:
++    with TemporaryDirectory(dir=None, prefix=f'.{folder.name}-') as holder:
