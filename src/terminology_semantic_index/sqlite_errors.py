@@ -42,12 +42,30 @@ def require_sqlite() -> None:
         )
 
 
-# What SQLite says when a table or an index that the store created is gone, or part of a full-text table.
-_LOST = ('no such table: ', 'no such index: ', 'vtable constructor failed: ', 'invalid fts5 file format')
+# What SQLite says without a code of its own when its header or its schema is damaged: a table, an index, a column or a
+# part of a full-text table that the store created is gone or has another name. Other failures of a statement are bugs.
+# A wrong name in the SQL of this package would look like damage here too; the message and the cause show it. Not in the
+# list is `no such function`: a SQLite can be built without the functions for JSON, and the store is whole.
+_DAMAGED = (
+    'invalid fts5 file format',
+    'no such column: ',
+    'no such index: ',
+    'no such module: ',
+    'no such table: ',
+    'no such tokenizer: ',
+    'parse error in ',
+    'table ',
+    'unknown tokenizer: ',
+    'unrecognized column option: ',
+    'unrecognized option: ',
+    'unsupported file format',
+    'vtable constructor failed: ',
+)
+_NO_FULL_TEXT = 'no such module: fts5'  # this SQLite was built without it, and the store is whole
 _UNDECODABLE = 'The store holds text that is not valid UTF-8'
 
 
-def _result_code(error: sqlite3.Error) -> int:
+def _result_code(error: sqlite3.Error | UnicodeDecodeError) -> int:
     """The primary result code, which is the low byte; the rest names the sub-case.
 
     An error of the module itself has none, such as a value it cannot bind or a text it cannot decode.
@@ -55,34 +73,38 @@ def _result_code(error: sqlite3.Error) -> int:
     return (getattr(error, 'sqlite_errorcode', None) or 0) & 0xFF
 
 
-def _kind(error: sqlite3.Error) -> type[IndexStorageError]:
+def _kind(error: sqlite3.Error | UnicodeDecodeError) -> type[IndexStorageError]:
     return StoreLockedError if _result_code(error) in _LOCKED else IndexStorageError
 
 
-def _storage_failure(error: sqlite3.Error) -> str | None:
-    """What a database error says about the store, or nothing if it is a bug."""
+def _storage_failure(error: sqlite3.Error | UnicodeDecodeError) -> str | None:
+    """What an error says about the store, or nothing if it is a bug."""
     message = str(error)
     if _result_code(error) in _STORAGE_ERROR_CODES:
         return message
-    if message.startswith('Could not decode to UTF-8'):
+    # The second one is of Python, which cannot decode a message of SQLite that quotes a damaged name.
+    if message.startswith(('Could not decode to UTF-8', "'utf-8' codec can't decode")):
         return _UNDECODABLE
-    return message if message.startswith(_LOST) else None
+    return message if message.startswith(_DAMAGED) and message != _NO_FULL_TEXT else None
 
 
-def _cause(error: sqlite3.Error, message: str) -> sqlite3.Error | None:
+def _cause(error: sqlite3.Error | UnicodeDecodeError, message: str) -> Exception | None:
     """The original error, unless it quotes stored text, which would then be in every traceback."""
     return None if message is _UNDECODABLE else error
 
 
 @contextmanager
 def storage_errors(path: Path) -> Generator[None]:
-    """Raise a failure of the store as IndexStorageError, with the file that is open."""
+    """Raise a failure of the store as IndexStorageError, with the file that is open.
+
+    No code of an application may run inside: its UnicodeDecodeError would be taken for damage.
+    """
     try:
         yield
     except IndexStorageError as error:
         error.location = error.location or str(path)
         raise
-    except sqlite3.Error as error:
+    except (sqlite3.Error, UnicodeDecodeError) as error:
         message = _storage_failure(error)
         if message is None:
             raise

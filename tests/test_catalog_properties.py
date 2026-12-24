@@ -39,6 +39,7 @@ from terminology_semantic_index.errors import IndexReleaseError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import NoActiveIndexError
 from terminology_semantic_index.ingest import SourceRelease
+from test_catalog import A
 from test_catalog import completed
 from test_catalog import finished
 from test_catalog import manifest
@@ -108,7 +109,7 @@ def _with_aim(
 
 
 # Few names, so that the steps meet.
-_IDS = st.sampled_from(['a', 'b', 'c', 'd', 'e'])
+_IDS = st.sampled_from([letter * 32 for letter in 'abcde'])
 _RANKINGS = st.sampled_from(['r', 'r', 'r', 'é'])
 _KINDS: st.SearchStrategy[BuildKind] = st.sampled_from(['sample', 'production'])
 _VERSIONS = st.sampled_from(['1', '2'])
@@ -254,6 +255,6 @@ def test_a_report_that_is_nested_too_deep_is_refused() -> None:
 
     # Catching the wrong error here keeps its thousand frames out of the report, which pytest needs 20 seconds to write.
     with pytest.raises((IndexBuildError, RecursionError)) as refusal:
-        _ = encode(record_report(completed(Catalog(), 'a'), 'a', 'r', report('a', nested=nested)))
+        _ = encode(record_report(completed(Catalog(), A), A, 'r', report(A, nested=nested)))
     assert refusal.type is IndexBuildError
     assert 'nested too deeply' in str(refusal.value)

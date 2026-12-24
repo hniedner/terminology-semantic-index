@@ -362,6 +362,7 @@ class SqliteStore:
     # Reading
 
     def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
+        wanted = list(records)  # outside, so that an error of the caller's iterator is not taken for one of the store
         with self._read(build_id) as (conn, build):
             found = {
                 record: _row(
@@ -369,7 +370,7 @@ class SqliteStore:
                     'SELECT payload FROM records WHERE build = ? AND key = ? AND source = ?',
                     (build, record.key, record.source),
                 )
-                for record in records
+                for record in wanted
             }
         return {record: cast('str', row[0]) for record, row in found.items() if row is not None}
 

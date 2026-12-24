@@ -516,4 +516,9 @@ as a profile without kinds, is a plain `ValueError`, and a missing temporary dir
 `on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
 `index_build_unfinished`, `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
 
+**Give a user of a service only the `code`** and, for an `IndexStorageError`, the `public_message`. Every other message, the `details` and the data of an event are for the operator: they can hold a path, the
+name of a schema, the text of another error, or the name and revision of the model as your provider states them.
+
+**At the start of a service** call `verify_active()`. `SemanticIndex(...)` alone reads nothing, so a store that cannot be used would show only at the first search.
+
 A damaged store is not repaired. Restore it from a copy, or build again from the source.

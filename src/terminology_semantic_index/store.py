@@ -30,12 +30,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field
-import re
 from typing import TYPE_CHECKING
 from typing import NamedTuple
 from typing import Protocol
 from typing import runtime_checkable
 
+from .decoding import read_build_id
 from .errors import IndexStateError
 
 if TYPE_CHECKING:
@@ -56,11 +56,6 @@ if TYPE_CHECKING:
 LONGEST_ID = 2_048
 
 
-def is_build_id(value: object) -> bool:
-    """Whether it is the text of 32 lowercase hexadecimal characters that the engine gives a build."""
-    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{32}', value) is not None
-
-
 class CatalogConflictError(IndexStateError):
     """Another writer replaced the catalog since it was read."""
 
@@ -75,8 +70,7 @@ class BuildGoneError(IndexStateError):
 
 def require_build_id(value: str) -> None:
     """``ValueError`` for any other text. Only a hexadecimal id can become part of a statement or of a name."""
-    if not is_build_id(value):
-        raise ValueError('A build id has 32 lowercase hexadecimal characters')
+    _ = read_build_id(value)
 
 
 def gone(build_id: str) -> BuildGoneError:
