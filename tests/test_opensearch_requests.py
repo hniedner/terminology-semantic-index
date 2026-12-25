@@ -53,8 +53,10 @@ from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
+from terminology_semantic_index.store import FieldRow
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import RecordId
+from terminology_semantic_index.store import RecordRow
 from terminology_semantic_index.store import StoredCatalog
 
 if TYPE_CHECKING:
@@ -1589,6 +1591,32 @@ ASKED: dict[str, Callable[[OpenSearchStore], object]] = {
     'total': lambda store: store.total(BUILD, ['alpha'], 'alpha', Filter()),
     'require_vectors': lambda store: store.require_vectors(BUILD),
 }
+
+
+def test_a_stored_record_is_read_as_it_was_written() -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    first = FieldRow(kind=0, text='alpha', words=None, name='alpha', vector=None)
+    second = FieldRow(kind=2, text='Beta 2', words=None, name=None, vector=None)
+    stored = {
+        'payload': '{"a": 1}',
+        'fields': [[0, 'alpha', 'alpha'], [2, 'Beta 2', None]],
+        'attributes': {'status': ['live', 'old'], 'type': []},
+    }
+    honest = full(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = honest(method, path, body)
+        return status, content.replace(json.dumps(STORED).encode(), json.dumps(stored).encode())
+
+    assert list(OpenSearchStore(send, 'terms').scan(BUILD)) == [
+        RecordRow(
+            id=RecordId('K1', 's'),
+            payload='{"a": 1}',
+            fields=(first, second),
+            attributes={'status': ('live', 'old'), 'type': ()},
+        )
+    ]
 
 
 def answers_to(name: str, number: int = -1, way: tuple[str | int, ...] = (), new: object = None) -> list[bytes]:
