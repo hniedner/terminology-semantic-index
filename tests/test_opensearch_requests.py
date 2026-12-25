@@ -21,6 +21,7 @@ import json
 import re
 import time
 import traceback
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
 from urllib.parse import parse_qs
@@ -48,6 +49,9 @@ from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import StoredCatalog
+
+if TYPE_CHECKING:
+    from terminology_semantic_index.embeddings import Similarity
 
 type Answer = tuple[int, bytes]
 
@@ -535,6 +539,24 @@ def test_a_damaged_record_is_a_storage_error(stored: object) -> None:
         _ = list(OpenSearchStore(send, 'terms').scan(BUILD))
 
     assert raised.value.location is not None
+
+
+@pytest.mark.parametrize(('similarity', 'asked'), [('cosine', [0.6, 0.0, 0.8]), ('dot', [6e14, 0.0, 8e14])])
+def test_the_query_has_the_length_1_for_cosine_and_the_greatest_one_for_dot(
+    similarity: Similarity, asked: list[float]
+) -> None:
+    """Of the dot product only: the numbers of a cosine search stay as they were in 1.0.0rc1."""
+    pretended = Pretended()
+    store = store_on(pretended)
+    _ = store.replace_catalog('{}', None)
+    store.create(BUILD, layout(similarity))
+    pretended.sent.clear()
+
+    with suppress(IndexStorageError):  # the pretended server finds nothing
+        _ = store.candidates(BUILD, [], pack([3.0, 0.0, 4.0]), Filter())
+
+    [first, *_] = [json.loads(body) for _, _, body in pretended.sent if body and b'"script"' in body]
+    assert first['query']['script_score']['script']['params']['q'] == pytest.approx(asked, rel=1e-12)
 
 
 def finding(pretended: Pretended, records: Sequence[str | None], kind: int) -> Callable[..., Answer]:
