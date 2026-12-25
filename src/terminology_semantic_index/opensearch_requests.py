@@ -39,7 +39,7 @@ BLOCKED = 'cluster_block_exception'
 _FIRST = ('error', 'root_cause', 0)
 # What the server says of a limit that an operator set, and what to look at.
 _ADVICE = {
-    'maximum shards open': 'the cluster has as many shards as its setting cluster.max_shards_per_node allows',
+    'shards open': 'the cluster has as many shards as its setting cluster.max_shards_per_node allows',
     'Result window is too large': 'the setting index.max_result_window of the index is too small for the store',
     'Time exceeded': 'the time limit search.default_search_timeout of the cluster ended the search',
     'Cancellation timeout': 'the time limit search.cancel_after_time_interval of the cluster ended the search',

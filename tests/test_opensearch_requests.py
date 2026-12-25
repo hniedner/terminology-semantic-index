@@ -755,6 +755,12 @@ def test_a_search_that_a_limit_of_the_server_ends_is_told_as_a_timeout(name: str
 
 
 ADVICE = {
+    'shards-of-3.10.1': (
+        'validation_exception',
+        'Validation Failed: 1: this action would add [2] total LOCAL_ONLY shards, but this cluster currently has '
+        '[16]/[1] maximum LOCAL_ONLY shards open;',
+        'cluster.max_shards_per_node',
+    ),
     'shards': (
         'validation_exception',
         'Validation Failed: 1: this action would add [2] total shards, but this cluster currently has [1]/[1] '

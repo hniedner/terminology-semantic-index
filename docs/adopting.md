@@ -25,9 +25,17 @@ This page lists what an application must supply, what stays the same after versi
    times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
    function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `StoreTimeoutError` with the code `store_timeout`. Use a `connect` without this limit to build, because it ends long statements of a build too.
 
-   **The safest way is an option of the connection,** which no rollback undoes: `psycopg.connect(address, options='-c statement_timeout=5s')`, also with psycopg2. **If you use `SET`, commit it.** The store refuses a connection in the middle of a transaction, because it would have to undo what was set there. Every query in `connect` opens a transaction, also a check whether the connection is alive, or `register_vector` of pgvector with psycopg2.
+   **The safest way is an option of the connection,** which no rollback undoes. pgvector often has a schema of its own, which the connection then has to name too, here `vectors`:
 
-   **Rights: a role or a setting for row-level security can still be lost without a sign, and the search then runs with more rights than you meant.** The safest way is a login of its own that has only these rights. Otherwise:
+   - psycopg and psycopg2: `connect(address, options='-c statement_timeout=5s -c search_path=vectors')`
+   - pg8000: `connect(..., startup_params={'statement_timeout': '5s', 'search_path': 'vectors'})`
+
+   **If you use `SET`, commit it.** The store refuses a connection in the middle of a transaction, because it would have to undo what was set there. Every query in `connect` opens a transaction, also a check whether the connection is alive, or `register_vector` of pgvector with psycopg2.
+
+   **Row-level security must not hide rows of a build.** The store counts the rows of a build and reads its tables together, so a policy that hides a record makes the build look damaged: `IndexStorageError`, that it has lost rows. Some searches by words can still answer, with the visible records only. Who may see what
+   belongs into your service, as a [filter](index.md#search) that it sets itself, or into one collection for each group.
+
+   **Rights: a role that `connect` sets can still be lost without a sign, and the search then runs with more rights than you meant.** The safest way is a login of its own that has only these rights. Otherwise:
 
    - **Use `SET` and not `SET LOCAL`,** and `set_config(..., false)` and not `set_config(..., true)`. The local ones end with the commit, and the store cannot see that they were there.
    - **Do not rely on `SET` behind a pooler that lends a server connection for one transaction,** such as PgBouncer in transaction mode. There a committed `SET` can be missing in the next transaction, or stay for somebody else.
@@ -49,12 +57,12 @@ This page lists what an application must supply, what stays the same after versi
    ```
 
    **Pools:** `close()` has to give the connection back, as in SQLAlchemy, or in psycopg_pool with `close_returns=True`. The pools of psycopg2 do not fit. SQLAlchemy and psycopg_pool lend connections without a transaction, with one exception: **SQLAlchemy with pg8000 and `pool_pre_ping=True`** leaves one open after its check. Call `rollback()` on that connection
-   in `connect` before you return it. A driver other than psycopg, psycopg2 and pg8000 may not show its state. Then the store undoes an open transaction without a sign, so commit there with special care.
+   in `connect` before you return it, and only after you have committed what you set. If the store refuses a connection, it tells SQLAlchemy to forget it (`invalidate`), so the next one is refused too until `connect` is right. A pool of another kind may lend the refused connection again, without the settings. A driver other than psycopg, psycopg2 and pg8000 may not show its state. Then the store undoes an open transaction without a sign, so commit there with special care.
 
    For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server. Let `send` raise a `TimeoutError` then, so that the error is a `StoreTimeoutError`. `http.client` does so; some other clients have an error of their own for it.
 
    **Which limits are a `StoreTimeoutError`:** `statement_timeout`; the limits of a search that OpenSearch has itself; a status 408 or 504, such as of a proxy; and the time to wait for a connection, or for one of a pool, with psycopg, psycopg_pool, SQLAlchemy and pg8000.
-   A limit after which PostgreSQL closes the connection, such as `transaction_timeout`, is one only with psycopg. psycopg2 and pg8000 say no more than that the connection was lost, and so does psycopg2 if it cannot connect in time. That is an `IndexStorageError` with the code `storage`.
+   A limit after which PostgreSQL closes the connection, such as `transaction_timeout` or `idle_session_timeout`, is one only with psycopg. psycopg2 and pg8000 say no more than that the connection was lost, and so does psycopg2 if it cannot connect in time. That is an `IndexStorageError` with the code `storage`.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
    `embed_query`, do the same for a query.
@@ -241,6 +249,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | A profile has at most 127 kinds of text | A store keeps the kind in a small number | |
 | A word of more than 255 characters is not found by words. The manifest counts them | As above | |
 | No text holds a NUL character or half of a surrogate pair. A record with one is refused | PostgreSQL cannot store them | |
+| The different words of one text have about 1 MB together in PostgreSQL, such as 100,000 words. A build with more in one text is refused there | PostgreSQL's type for words (`tsvector`) has this limit | |
 | A query has at most 10,000 characters, and its first 64 words are searched | Bounds the work of a search | |
 | A filter has at most 500 attributes | SQLite and OpenSearch cannot take a condition of about 1,000 parts | |
 | Stores that `nci-sip-mcp` wrote before are refused. Build again from the source | | |

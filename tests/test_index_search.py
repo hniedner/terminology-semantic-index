@@ -477,6 +477,9 @@ BLANK = {
     'grapheme-joiner': '\u034f',
     'khmer-vowels': '\u17b4\u17b5',
     'variations': '\u180b\u180d\u180f\ufe00\ufe0f\U000e0100\U000e01ef',
+    'musical-null': '\U0001d159',
+    'khitan-filler': '\U00016fe4',
+    'not-assigned-and-ignored': '\u2065\ufff0\ufff8\U000e0000\U000e0fff',
     'mixed': ' \u200b\n\u200e ',
     'every-such-character': UNSEEN,
 }
@@ -1055,6 +1058,14 @@ def test_a_probe_searches_each_time_also_when_the_rows_were_counted(read: str, w
 
     with pytest.raises(IndexStorageError, match='no such table'):
         _ = index.verify_active()
+
+
+def test_an_array_without_a_length_is_refused_as_the_values_of_a_filter() -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    with pytest.raises(IndexQueryError, match='must be texts in a tuple, a list or a set'):
+        _ = index.search_page('alpha', condition=Filter(any_of={'status': cast('Any', np.array('Active'))}))
 
 
 def test_a_wrong_character_in_a_filter_is_told_of_the_filter() -> None:
