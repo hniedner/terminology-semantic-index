@@ -54,10 +54,12 @@ from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.searching import MOST_ATTRIBUTES
 from terminology_semantic_index.sqlite_errors import storage_errors
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
+from terminology_semantic_index.store import Layout
 from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import RecordRow
 
@@ -196,7 +198,10 @@ def store_of_schema(number: int, directory: Path) -> Path:
 OTHER_SCHEMAS = {
     'older': (older_store, r'schema 6\b.* reads 7\. Build the index again from the source$'),
     'newer': (partial(store_of_schema, 8), r'schema 8\b.* reads 7\. Install a newer version$'),
-    'development': (partial(store_of_schema, 1009), r'schema 1009\b.* reads 7\.'),
+    'development': (
+        partial(store_of_schema, 1009),
+        r'schema 1009\b.* reads 7\. Build the index again from the source$',
+    ),
 }
 
 
@@ -390,6 +395,7 @@ SEARCHES: dict[str, Operation] = {
     'vector-only': lambda store: table(store),  # noqa: PLW0108 - table takes more than the store
     'filtered': lambda store: hits(store, *WORDS, condition=LIVE),
     'read_catalog': lambda store: store.read_catalog(),
+    'embedded': lambda store: list(store.embedded(BUILD)),
 }
 JOINED = ('counts', 'scan', 'exact', 'words', 'total', 'candidates')
 SCORED = ('candidates', 'vector-only')
@@ -489,6 +495,10 @@ DAMAGE: dict[str, tuple[Damage, tuple[str, ...]]] = {
     'slot-past-the-end': (slot_of_alpha(2), ('candidates',)),
     'slot-far-away': (slot_of_alpha(99), ('candidates',)),
     'slot-negative': (slot_of_alpha(-2), ('candidates',)),
+    'kind-too-large': (sql('UPDATE fields SET kind = 300 WHERE slot IS NULL'), SCORED),
+    'words-too-many-to-add': (sql(f'UPDATE fields SET searched = {2**63 - 1} WHERE {ALPHA}'), ('counts',)),  # noqa: S608
+    'unknown-similarity': (sql("UPDATE builds SET similarity = 'x'"), SCORED),
+    'width-too-large': (sql('UPDATE builds SET dimensions = 1 << 62'), ('embedded',)),
     'record-index-lost-entry': (row_without_entry('records_identity', 'records', K1), ('counts', *SCORED)),
     'record-index-kept-entry': (
         entry_without_row('records_identity', f'DELETE FROM records WHERE {K1}'),  # noqa: S608
@@ -1102,6 +1112,97 @@ def test_a_collection_is_not_created_without_its_log(
     assert store.replace_catalog('{}', None) == store.catalog_version()
 
 
+def test_the_store_waits_a_minute_for_a_lock_and_names_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[int] = []
+    connect = sqlite3.connect
+
+    def asked(*args: Any, **options: Any) -> sqlite3.Connection:
+        connection = connect(*args, **options)
+        waits.extend(connection.execute('PRAGMA busy_timeout').fetchone())
+        return connection
+
+    monkeypatch.setattr(sqlite3, 'connect', asked)
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    _ = store.replace_catalog('{}', None)
+    _ = store.read_catalog()
+
+    assert set(waits) == {60_000}
+    assert store.location == str(tmp_path / 'index.sqlite3')
+
+
+def short_reads(statement: str, times: int) -> tuple[Callable[..., sqlite3.Connection], list[str]]:
+    """Connections on which SQLite finds the log cut off for a moment, as it does while other processes come and go."""
+    begun: list[str] = []
+
+    class Short(sqlite3.Connection):
+        @override
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            if statement in sql and len(begun) < times:
+                begun.append(sql)
+                error = sqlite3.OperationalError('disk I/O error')
+                error.sqlite_errorcode = sqlite3.SQLITE_IOERR_SHORT_READ
+                raise error
+            return super().execute(sql, parameters)
+
+    return partial(sqlite3.connect, factory=Short), begun
+
+
+OPENING: dict[str, Callable[[SqliteStore], object]] = {
+    'read_catalog': lambda store: store.read_catalog(),
+    'counts': lambda store: store.counts(BUILD),
+    'replace_catalog': lambda store: store.replace_catalog('{}', store.catalog_version()),
+}
+
+
+@pytest.mark.parametrize('statement', ['sqlite_master', ' catalog'], ids=['at-the-begin', 'later'])
+@pytest.mark.parametrize('operation', OPENING)
+def test_a_log_that_is_cut_off_for_a_moment_does_not_fail_the_operation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, statement: str
+) -> None:
+    if (operation, statement) == ('counts', ' catalog'):
+        pytest.skip('this operation does not read the catalog')
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, SAMPLE)
+    connect, met = short_reads(statement, 3)
+    monkeypatch.setattr(sqlite3, 'connect', connect)
+
+    assert OPENING[operation](store)
+    assert len(met) == 3
+
+
+def test_a_log_that_stays_cut_off_is_a_storage_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, SAMPLE)
+    connect, met = short_reads('sqlite_master', 1000)
+    monkeypatch.setattr(sqlite3, 'connect', connect)
+
+    with pytest.raises(IndexStorageError, match='disk I/O error') as raised:
+        _ = store.read_catalog()
+
+    assert (raised.value.code, raised.value.location) == ('storage', str(store.path))
+    assert len(met) < 30
+
+
+def test_a_catalog_is_read_from_one_state_of_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, SAMPLE)
+    asked: list[tuple[str, bool]] = []
+
+    class Watched(sqlite3.Connection):
+        @override
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            asked.append((sql, self.in_transaction))
+            return super().execute(sql, parameters)
+
+    monkeypatch.setattr(sqlite3, 'connect', partial(sqlite3.connect, factory=Watched))
+    _ = store.read_catalog()
+
+    assert all(inside for sql, inside in asked if sql.startswith('SELECT'))
+    assert any('FROM catalog' in sql for sql, _ in asked)
+
+
 def test_a_place_where_sqlite_keeps_no_log_is_told_as_that_and_not_as_a_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1486,3 +1587,30 @@ def test_a_similarity_differs_from_that_of_the_original_code_by_rounding_only(
 
     original = matrix @ (query / np.linalg.norm(query)) / np.linalg.norm(matrix, axis=1)
     assert found == pytest.approx(original.tolist(), rel=0, abs=1e-6)
+
+
+def test_a_filter_can_have_as_many_attributes_as_the_index_allows(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    names = [f'a{number}' for number in range(MOST_ATTRIBUTES)]
+    _ = store.replace_catalog('{}', None)
+    store.create(BUILD, Layout(attributes=tuple(names), dimensions=3, similarity='cosine'))
+    store.write(BUILD, SAMPLE)
+    store.finish(BUILD)
+    condition = Filter(none_of=dict.fromkeys(names, ('x',)))
+
+    assert store.total(BUILD, ['alpha'], 'alpha', condition) == 2
+    assert len(store.exact(BUILD, 'alpha', condition)) == 2
+    assert len(hits(store, 'alpha', condition=condition)) == 2
+    assert len(table(store, ['alpha'], condition=condition)) == 3
+
+
+def test_the_lease_of_a_killed_process_goes_with_all_its_files(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    _ = store.replace_catalog('{}', None)
+    lease = store.path.with_name(f'{store.path.name}.{BUILD}.lease')
+    for file in (lease, lease.with_name(f'{lease.name}-journal')):
+        _ = file.write_bytes(b'')
+
+    store.remove(BUILD)
+
+    assert list(tmp_path.glob('*.lease*')) == []

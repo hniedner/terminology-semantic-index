@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import Field
 from dataclasses import asdict
+from itertools import chain
 import json
 import math
 import re
@@ -15,6 +17,11 @@ from typing import cast
 from .errors import IndexCompatibilityError
 
 EACH = '*'
+
+# How long an answer can be as JSON, beside a multiple of what its objects hold if each is counted once.
+_MOST_CHARACTERS, _MOST_TIMES = 100_000_000, 100
+# What a number or an empty list counts, and from which length on a text is remembered.
+_SMALL, _LONG = 32, 1_000
 
 
 def read_json(document: str) -> object:
@@ -67,9 +74,46 @@ def _known_part(value: dict[str, object], known: Mapping[str, object]) -> dict[s
     return {key: _without_news(part, inner[key]) for key, part in value.items() if key in inner}
 
 
+class _Sizes:
+    """About how many characters a value has as JSON: ``of`` counts what is there several times as often as it is."""
+
+    def __init__(self) -> None:
+        self._known: dict[int, int] = {}
+        self.once: int = 0  # the same, but with each object only once
+
+    def of(self, value: object) -> int:
+        own, parts = _own_size(value), _parts(value)
+        if parts is None and own <= _LONG:
+            self.once += own
+            return own
+        if id(value) not in self._known:
+            self.once += own
+            self._known[id(value)] = own  # for one that holds itself, which JSON refuses
+            self._known[id(value)] += sum(map(self.of, parts or ()))
+        return self._known[id(value)]
+
+
+def _own_size(value: object) -> int:
+    return len(value) if isinstance(value, str) else _SMALL
+
+
+def _require_no_more_than_it_holds(value: object) -> None:
+    """Refuse what holds the same objects so often that it would be many times as long when it is written out."""
+    sizes = _Sizes()
+    if sizes.of(value) > _MOST_CHARACTERS + _MOST_TIMES * sizes.once:
+        raise ValueError
+
+
+def _parts(value: object) -> Iterable[object] | None:
+    if isinstance(value, dict):
+        return chain.from_iterable(cast('dict[object, object]', value).items())
+    return cast('Iterable[object]', value) if isinstance(value, list | tuple) else None
+
+
 def read_answer[Kind](name: str, read: Callable[[object], Kind], known: Mapping[str, object], value: object) -> Kind:
     """What another process sent, without its news, or an error that does not repeat its text."""
     try:
+        _require_no_more_than_it_holds(value)
         # Through JSON, because a value can hold what JSON has not, such as NaN, which Python also reads.
         document = cast('object', json.loads(json.dumps(value, allow_nan=False)))
         return read(_without_news(document, known))

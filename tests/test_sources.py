@@ -9,6 +9,7 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+from typing import Any
 from urllib.parse import parse_qs
 from urllib.parse import urlsplit
 
@@ -254,6 +255,7 @@ INVALID = {
     'size-float': (changed('size = 2', 'size = 2.0'), 'pages.size'),
     'size-text': (changed('size = 2', 'size = "2"'), 'pages.size'),
     'size-true': (changed('size = 2', 'size = true'), 'pages.size'),
+    'size-enormous': (changed('size = 2', 'size = 0x' + 'f' * 5_000), 'pages.size'),
     # paths, wherever the file has one
     'path-key': (changed('key = "code"', 'key = "co de"'), 'key'),
     'path-text': (changed('path = "aliases[].text"', 'path = "aliases[].sub[].text"'), 'text[1].path'),
@@ -265,6 +267,12 @@ INVALID = {
     'path-total': (changed('total = "found.total"', 'total = "found[x].total"'), 'pages.total'),
     'path-records': (changed('records = "found.items"', 'records = "found.ítems"'), 'pages.records'),
 }
+
+
+def test_the_largest_page_is_accepted() -> None:
+    pages = read_source(changed('size = 2', 'size = 1_000_000').encode()).pages
+
+    assert pages is not None and pages.size == 1_000_000
 
 
 @pytest.mark.parametrize(('config', 'named'), INVALID.values(), ids=INVALID.keys())
@@ -311,6 +319,14 @@ def test_an_unknown_key_is_refused_by_name_and_its_value_is_not_repeated(after: 
         'https://[::1/x',
         'https://source.test:99999/x',
         'https://source.test/x?from={offset}#{release}',
+        'https://{release}/x',
+        'https://data{release}.source.test/x',
+        'https://source.test:{offset}/x',
+        ' https://source.test/x',
+        'https://source.test/x\\ny',
+        'https://source .test/x',
+        'https://source.test/x y',
+        'https://source.test/\\u007f',
     ],
 )
 def test_only_an_https_address_with_a_host_and_without_a_user_is_accepted(section: str, address: str) -> None:
@@ -538,6 +554,13 @@ def test_a_key_that_the_pattern_refuses_names_the_entry_of_the_source_file() -> 
         _ = list(source_of().read_lines(lines_of(raw('C2x')), RELEASE))
 
 
+def test_a_very_long_key_that_the_pattern_refuses_is_shown_in_part() -> None:
+    with pytest.raises(IngestError, match=r'\bkey_pattern\b') as refused:
+        _ = list(source_of().read_lines(lines_of(raw('x' * 5_000)), RELEASE))
+
+    assert len(str(refused.value)) < 500 and len(str(refused.value.details)) < 500
+
+
 @pytest.mark.parametrize(('more', 'path', 'record'), REFUSED.values(), ids=REFUSED.keys())
 def test_a_refused_record_is_named_with_its_path_and_without_its_content(
     more: dict[str, object], path: str, record: object
@@ -659,6 +682,17 @@ def test_a_release_response_without_exactly_one_version_is_refused(document: obj
 # Pages
 
 
+@pytest.mark.parametrize('version', ['.', '..'])
+def test_a_release_that_would_be_a_step_in_the_address_is_refused(version: str) -> None:
+    release = SourceRelease('vocab', version)
+
+    with pytest.raises(IngestError) as refusal, source_of().read_pages(release, unexpected):
+        pass
+
+    assert refusal.value.code == 'invalid_release'
+    assert 'part of an address' in str(refusal.value)
+
+
 def test_pages_are_all_read_before_the_first_record_from_addresses_with_encoded_values() -> None:
     documents = [raw(f'C{number}', version='a/b c?&') for number in range(1, 6)]
     fetch, asked = paged(documents)
@@ -739,6 +773,17 @@ def test_a_page_response_without_total_and_records_is_refused(content: bytes, na
     assert (named or 'JSON') in str(refusal.value)
     assert str(refusal.value.details.get('path', '')).startswith(named or '')
     assert SENTINEL not in str(refusal.value)
+
+
+@pytest.mark.parametrize('content', [None, '[]', 7, [b'[]']], ids=str)
+def test_what_the_function_that_fetches_returns_must_be_bytes(content: Any) -> None:
+    for ask in (
+        lambda: source_of().latest_release(lambda _address: content),
+        lambda: source_of().read_pages(RELEASE, lambda _address: content).__enter__(),
+    ):
+        with pytest.raises(IngestError, match='bytes') as refusal:
+            _ = ask()
+        assert refusal.value.code == 'invalid_page'
 
 
 class OfflineError(ValueError):

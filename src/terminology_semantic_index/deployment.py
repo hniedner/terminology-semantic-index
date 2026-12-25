@@ -7,12 +7,18 @@ from dataclasses import dataclass
 from functools import partial
 from importlib import import_module
 from itertools import count
+from itertools import islice
+import os
 import re
+import struct
 from typing import TYPE_CHECKING
 from typing import NamedTuple
 from typing import cast
 from typing import override
 
+from .building import embedding_of
+from .building import of_one_model
+from .building import require_kept_model
 from .embeddings import EmbeddingProvider
 from .engine import SemanticIndex
 from .errors import ConfigurationError
@@ -28,6 +34,7 @@ from .sqlite_store import SqliteStore
 from .tables import read_format_1
 from .tables import read_table
 from .tables import text_of
+from .vectors import vector_bytes
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -46,6 +53,8 @@ if TYPE_CHECKING:
 
 __all__ = ['Deployment', 'OperatorFunctionError', 'load_deployment']
 
+# An address of a server, also without its slashes, or the settings of a connection. `C:/` is the disk of a path.
+_ADDRESS = re.compile(r'://|^[a-z][\w+.-]+:/|^(?![a-z]:[/\\]).*:.*@|(?:password|pwd)\s*=', re.IGNORECASE)
 _FUNCTION = re.compile(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*', re.ASCII)
 
 
@@ -121,6 +130,13 @@ class _Named(NamedTuple):
             raise TypeError('it is no function')
         return function
 
+    def loaded(self) -> Callable[..., object]:
+        """For a store: an ``OSError`` of the module is no failure of the store, which nobody has asked yet."""
+        try:
+            return self.load()
+        except OSError as error:
+            raise self.failed(error) from None
+
     def imported(self) -> Callable[..., object]:
         """The function. An error of the package has no meaning of its own while a module is imported."""
         try:
@@ -171,7 +187,7 @@ class _Named(NamedTuple):
         def call() -> Result:
             try:
                 return function()
-            except KeyboardInterrupt:
+            except (KeyboardInterrupt, OperatorFunctionError):
                 raise
             except BaseException as error:
                 kind = storage_error_of(error)
@@ -209,6 +225,12 @@ def _answer(value: object) -> tuple[int, bytes]:
             raise TypeError
 
 
+def _own_row(vector: Sequence[float]) -> tuple[float, ...]:
+    """A checked copy, because a provider can fill one row again for each text."""
+    packed = vector_bytes(vector)
+    return cast('tuple[float, ...]', struct.unpack(f'<{len(packed) // 4}f', packed))
+
+
 class _Provider(EmbeddingProvider):
     """The provider of the operator. Its identity is taken again after each call, because the index compares it."""
 
@@ -227,8 +249,12 @@ class _Provider(EmbeddingProvider):
     @override
     def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
         def call() -> Sequence[Sequence[float]]:
-            vectors = list(self._inner.embed(texts))  # a generator would run after this call
+            given, before = list(texts), embedding_of(self._inner, 0)
+            # Now, because a generator would run after this call, and one more, because it could have no end.
+            found = islice(self._inner.embed(given), len(given) + 1)
+            vectors, model = of_one_model(self._inner, before, found, _own_row)
             self._identify()
+            _ = require_kept_model(self, model)
             return vectors
 
         return self._named.guarded(call)()
@@ -237,7 +263,7 @@ class _Provider(EmbeddingProvider):
     def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
         def call() -> Sequence[bool] | None:
             answers = self._inner.shortened(texts)
-            told = None if answers is None else list(answers)  # a generator would run after this call
+            told = None if answers is None else list(islice(answers, len(texts) + 1))
             self._identify()
             return told
 
@@ -246,7 +272,7 @@ class _Provider(EmbeddingProvider):
     @override
     def embed_query(self, text: str) -> Sequence[float]:
         def call() -> Sequence[float]:
-            vector = self._inner.embed_query(text)
+            vector = _own_row(self._inner.embed_query(text))
             self._identify()
             return vector
 
@@ -284,11 +310,19 @@ def _deployment(content: bytes, folder: pathlib.Path) -> Deployment:
         store=_store(store, connect or send, folder),
         ranking=_ranking(table.get('ranking')),
         keep=_keep(table.get('keep', 1)),
-        sources=tuple(folder / name for name in _names(table.get('sources', []))),
-        evaluation=None if evaluation is None else folder / evaluation,
+        sources=tuple(_path(folder, name, key) for key, name in _names(table.get('sources', [])).items()),
+        evaluation=None if evaluation is None else _path(folder, evaluation, 'evaluation'),
         provider=provider,
         fetch=fetch,
     )
+
+
+def _path(folder: pathlib.Path, name: str, key: str) -> pathlib.Path:
+    """An address can hold a password, and errors name the path. A file that is there is none, whatever its name is."""
+    path = folder / name
+    if _ADDRESS.search(name) and not os.path.lexists(path):
+        raise ConfigurationError(f'{key} must be the path of a file and no address')
+    return path
 
 
 def _optional_text(table: Mapping[str, object], key: str, name: str = '') -> str | None:
@@ -311,11 +345,11 @@ def _require_own_module(provider: str | None, others: Iterable[str | None]) -> N
         raise ConfigurationError('provider needs a module of its own, without another function that the file names')
 
 
-def _names(value: object) -> list[str]:
+def _names(value: object) -> dict[str, str]:
     if not isinstance(value, list):
         raise ConfigurationError('sources must be a list of paths')
     names = {f'sources[{number}]': name for number, name in enumerate(cast('list[object]', value))}
-    return [text_of(names, key) for key in names]
+    return {key: text_of(names, key) for key in names}
 
 
 def _keep(value: object) -> int:
@@ -340,7 +374,7 @@ def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Pa
     kind = text_of(table, 'kind', 'store.')
     if kind == 'sqlite':
         [path] = _exactly(table, 'path')
-        return partial(SqliteStore, folder / path)
+        return partial(SqliteStore, _path(folder, path, 'store.path'))
     if kind not in _REMOTE:
         raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
     name, key, opened = _REMOTE[kind]
@@ -362,7 +396,7 @@ def _postgres(connect: Callable[[str], _Named], schema: str) -> Callable[[], Sto
         raise ConfigurationError(f'store.schema: {error}') from error
 
     def opened() -> Store:
-        return PostgresStore(named.connecting(partial(_connection, named.connecting(named.load)())), schema)
+        return PostgresStore(named.connecting(partial(_connection, named.connecting(named.loaded)())), schema)
 
     return opened
 
@@ -382,7 +416,7 @@ def _opensearch(send: Callable[[str], _Named], prefix: str) -> Callable[[], Stor
         _ = OpenSearchStore(lambda _method, _path, _body: (0, b''), prefix)  # which sends nothing
     except ValueError as error:
         raise ConfigurationError(f'store.prefix: {error}') from error
-    return lambda: OpenSearchStore(named.sending(named.connecting(named.load)()), prefix)
+    return lambda: OpenSearchStore(named.sending(named.connecting(named.loaded)()), prefix)
 
 
 # The kinds of store on a server: the key for the name of the collection, the key for the function, and what opens it.

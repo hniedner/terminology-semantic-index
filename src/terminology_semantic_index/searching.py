@@ -2,47 +2,55 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing
 from dataclasses import dataclass
 from itertools import chain
+from operator import index
 from typing import TYPE_CHECKING
 from typing import Literal
+from typing import SupportsIndex
 from typing import cast
 
 from .arrays import load_numpy
+from .building import embedding_of
+from .building import require_kept_model
+from .building import require_same_model
 from .decoding import read_json
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexQueryError
 from .errors import IndexStorageError
+from .errors import shown
 from .fusion import MODES
 from .fusion import Span
 from .fusion import rank_candidates
 from .fusion import rank_matches
 from .results import Hit
 from .results import Record
+from .store import Filter
 from .store import RecordId
 from .vectors import vector_bytes
 from .words import is_storable
 from .words import name_key
+from .words import own_texts
+from .words import plain
 from .words import split_words
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
-    from collections.abc import Mapping
-
     from .catalog import Manifest
     from .embeddings import EmbeddingProvider
     from .fusion import Mode
     from .fusion import Ranked
     from .fusion import Ranking
     from .store import Candidates
-    from .store import Filter
     from .store import Store
 
 __all__ = ['Query', 'Search', 'find_page', 'find_record', 'read_payload']
 
 MAX_QUERY_LENGTH = 10_000
+# SQLite and OpenSearch refuse a condition of about 1,000 parts.
+MOST_ATTRIBUTES = 500
 # The owner-approved 64-word prefix bounds the work of a word search, not the vector input.
 _MOST_WORDS = 64
 
@@ -58,23 +66,39 @@ class Query:
     condition: Filter
 
     def __post_init__(self) -> None:
-        if self.limit < 1 or self.offset < 0:
-            raise IndexQueryError('A page needs a positive limit and an offset of at least 0')
-        if self.mode not in MODES:
+        limit, offset = _whole(self.limit), _whole(self.offset)
+        if limit < 1 or offset < 0:
+            raise IndexQueryError('A page needs a positive whole number as limit and one of at least 0 as offset')
+        # A number of NumPy would go on into requests and ranks. JSON has no such type, and a small one overflows.
+        object.__setattr__(self, 'limit', limit)
+        object.__setattr__(self, 'offset', offset)
+        if not isinstance(cast('object', self.mode), str) or self.mode not in MODES:
             raise IndexQueryError(f'The search mode must be one of: {", ".join(MODES)}')
-        _require_text(self.text)
-        for value in _values(self.condition):
-            _require_storable(value)
+        object.__setattr__(self, 'text', _own_text(self.text))
+        object.__setattr__(self, 'condition', _own_condition(self.condition))
 
     @property
     def span(self) -> Span:
         return Span(self.offset, self.limit)
 
 
-def _require_text(text: str) -> None:
-    if len(text) > MAX_QUERY_LENGTH:
+def _whole(number: SupportsIndex) -> int:
+    """The number, also one of NumPy, or -1 for what is no whole one. So is ``True``, although Python counts with it."""
+    try:
+        return -1 if isinstance(number, bool) else index(number)
+    except TypeError:
+        return -1
+
+
+def _own_text(text: str) -> str:
+    """The content of the text, which its class could hide from a check."""
+    if not isinstance(cast('object', text), str):
+        raise IndexQueryError('A query must be a text')
+    content = plain(text)
+    if len(content) > MAX_QUERY_LENGTH:
         raise IndexQueryError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
-    _require_storable(text)
+    _require_storable(content)
+    return content
 
 
 def _require_storable(text: str) -> None:
@@ -82,15 +106,36 @@ def _require_storable(text: str) -> None:
         raise IndexQueryError('A query cannot contain a NUL character or a lone surrogate')
 
 
-def _conditions(condition: Filter) -> Iterable[tuple[str, tuple[str, ...]]]:
-    return chain(condition.any_of.items(), condition.none_of.items())
+def _own_condition(condition: Filter) -> Filter:
+    if not isinstance(cast('object', condition), Filter):
+        raise IndexQueryError('A condition must be a Filter')
+    own = Filter(any_of=_own(condition.any_of), none_of=_own(condition.none_of))
+    if len(own.any_of) + len(own.none_of) > MOST_ATTRIBUTES:
+        raise IndexQueryError(f'A filter can have at most {MOST_ATTRIBUTES} attributes')
+    return own
 
 
-def _values(condition: Filter) -> Iterable[str]:
-    for name, values in _conditions(condition):
-        if isinstance(values, str):  # which is a tuple of its characters, as far as the type goes
-            raise IndexQueryError(f'The values of the attribute {name!r} must be a tuple of texts')
-        yield from values
+def _own(conditions: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]]:
+    """A checked copy, because the caller can change theirs while a model embeds the query."""
+    if not isinstance(cast('object', conditions), Mapping):
+        raise IndexQueryError('A condition needs a mapping of attributes to their values')
+    given = dict(conditions)
+    own = {
+        plain(name) if isinstance(cast('object', name), str) else name: _own_values(name, values)
+        for name, values in given.items()
+    }
+    if len(own) != len(given):  # a class of texts can hold two apart that have the same content
+        raise IndexQueryError('A condition names an attribute twice')
+    return own
+
+
+def _own_values(name: str, values: object) -> tuple[str, ...]:
+    texts = own_texts(values)
+    if texts is None:
+        raise IndexQueryError(f'The values of the attribute {shown(name)} must be a tuple of texts')
+    for text in texts:
+        _require_storable(text)
+    return tuple(dict.fromkeys(texts))  # each value once, because a store compares it with every record
 
 
 def find_page(
@@ -109,9 +154,10 @@ def find_page(
 
 
 def _require_answerable(store: Store, manifest: Manifest, query: Query) -> None:
-    for name, _ in _conditions(query.condition):
+    for name in chain(query.condition.any_of, query.condition.none_of):
         if name not in manifest.profile.attributes:
-            raise IndexQueryError(f'The build has no attribute {name!r}', attributes=list(manifest.profile.attributes))
+            known = list(manifest.profile.attributes)
+            raise IndexQueryError(f'The build has no attribute {shown(name)}', attributes=known)
     if store.window is not None and query.offset + query.limit > store.window:
         raise IndexQueryError(f'Only the first {store.window} records can be paged', window=store.window)
 
@@ -154,10 +200,25 @@ class Search:
 
     def candidates(self, mode: Literal['vector', 'hybrid'], vector: bytes) -> Candidates:
         words = self._words() if mode == 'hybrid' else ()
-        return self.store.candidates(self.manifest.build_id, words, vector, self.query.condition)
+        build_id = self.manifest.build_id
+        try:
+            return self.store.candidates(build_id, words, vector, self.query.condition)
+        except IndexCompatibilityError as error:
+            if error.code != 'incompatible':  # such as the format of another version
+                raise
+            # The width of the vector is that of the catalog, so the model is not wrong.
+            raise IndexStorageError(
+                f'Build {build_id} is damaged: the store states another width of its vectors',
+                location=self.store.location,
+            ) from error
 
     def vector(self, provider: EmbeddingProvider) -> bytes:
+        before = embedding_of(provider, 0)
         vector = vector_bytes(provider.embed_query(self.query.text))
+        # Both, because a build of an unknown revision accepts every one.
+        if self.manifest.embedding is not None:
+            _ = require_same_model(provider, self.manifest.build_id, self.manifest.embedding)
+        _ = require_kept_model(provider, before)
         width, wanted = len(vector) // 4, self.manifest.embedding and self.manifest.embedding.dimensions
         if width != wanted:
             raise IndexCompatibilityError(
@@ -193,7 +254,9 @@ def _kind(store: Store, manifest: Manifest, number: int) -> str:
 
 def find_record(store: Store, manifest: Manifest, key: str, source: str | None) -> Record | None:
     """The record with this key, or None. ``IndexQueryError`` if the build has several sources and none is named."""
-    record = RecordId(key, _source(manifest, source))
+    if not isinstance(cast('object', key), str):
+        raise IndexQueryError('The key of a record must be a text')
+    record = RecordId(plain(key), plain(_source(manifest, source)))
     return _records(store, manifest, [record]).get(record) if is_storable(key) else None
 
 

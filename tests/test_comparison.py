@@ -312,6 +312,32 @@ def resampled(groups: Sequence[Sequence[Fraction]]) -> tuple[float, float]:
     return means[499], means[19_499]
 
 
+class Meanwhile(MemoryStore):
+    """After the first question another model is there, and after the second one the old one again."""
+
+    model: Model | None = None
+    asked: int = 0
+
+    @override
+    def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        found = super().candidates(build_id, words, vector, condition)
+        if self.model is not None:
+            self.asked += 1
+            self.model.revision = 'another' if self.asked == 1 else 'v1'
+        return found
+
+
+@pytest.mark.parametrize(('stored', 'first'), [('v1', 'v1'), (None, 'v1'), (None, None)])
+def test_a_model_that_changes_for_one_question_ends_the_comparison(stored: str | None, first: str | None) -> None:
+    model, store = Model(revision=stored), Meanwhile(Database('comparison'))
+    index, build = small(model, store)
+    model.revision = first  # a build of an unknown revision accepts every one
+    store.model = model
+
+    with pytest.raises(IndexCompatibilityError):
+        _ = index.compare(build, questions_of([named(key) for key in SMALL]))
+
+
 def test_the_part_set_aside_is_scored_with_the_difference_to_the_index_and_its_interval() -> None:
     records, queries = scattered()
     index = memory(Model(8), ranking=ORIGINAL)

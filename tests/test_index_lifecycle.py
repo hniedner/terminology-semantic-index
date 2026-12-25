@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from index_subject import SOURCE
@@ -86,6 +88,17 @@ def test_an_activation_keeps_the_builds_asked_for_and_deletes_every_other_one(ke
 
     kept = {second, third} if keep == 1 else {first, second, third}
     assert held(index) == set(database.builds) == kept and never not in kept
+
+
+@pytest.mark.parametrize('keep', ['1', None, 1.5, float('nan'), True, 0], ids=str)
+def test_a_number_of_builds_to_keep_that_is_no_whole_one_is_refused(keep: Any) -> None:
+    index = opened(MemoryStore(Database('first')))
+    first, second, _ = three(index)
+    index.activate(second)
+
+    for build in (first, second):  # also for the one that is active already
+        with pytest.raises(ValueError, match='keeps at least one earlier build'):
+            _ = index.activate(build, keep=keep)
 
 
 def test_a_failed_removal_does_not_undo_an_activation_and_is_tried_again() -> None:

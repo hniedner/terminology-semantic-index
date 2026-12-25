@@ -14,6 +14,7 @@ from typing import Literal
 from typing import cast
 
 from .arrays import load_numpy
+from .building import require_kept_model
 from .errors import IndexEvaluationError
 from .evaluation import DEPTH
 from .evaluation import binding
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from collections.abc import Sequence
 
+    from .catalog import Embedding
     from .catalog import Manifest
     from .embeddings import EmbeddingProvider
     from .evaluation_sets import Judgment
@@ -107,7 +109,7 @@ def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> R
     return {**report, 'answers': _in_order(answers, questions)}
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Measured:
     """The build that is searched, with the ranking and the model of the index."""
 
@@ -115,6 +117,8 @@ class Measured:
     manifest: Manifest
     ranking: Ranking
     provider: EmbeddingProvider
+    # Of the provider, when the comparison began, with the revision as soon as it is known.
+    model: Embedding
 
     def search(self, judgment: Judgment) -> Search:
         query = Query(text=judgment.query.strip(), limit=DEPTH, mode='hybrid', offset=0, condition=Filter())
@@ -147,6 +151,7 @@ class Measured:
     def _found(self, judgment: Judgment) -> _Found:
         search = self.search(judgment)
         vector = search.vector(self.provider)
+        self.model = require_kept_model(self.provider, self.model)
         words, _ = search.by_words()
         return _Found(words, search.candidates('hybrid', vector), self.ranking, search.query.span)
 
@@ -203,7 +208,7 @@ def _linked(expected: Iterable[Sequence[RecordId]]) -> dict[RecordId, RecordId]:
 
     def smallest(record: RecordId) -> RecordId:
         while (next_ := above.setdefault(record, record)) != record:
-            record = next_
+            above[record] = record = above[next_]  # a shorter way for the next question
         return record
 
     for records in expected:

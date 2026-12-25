@@ -88,7 +88,10 @@ def scan(
     """
     numpy = load_numpy()
     records, places = _records(selection)
-    plain = numpy.fromiter(_plain(selection), dtype=_PLAIN)
+    try:
+        plain = numpy.fromiter(_plain(selection), dtype=_PLAIN)
+    except OverflowError:
+        raise IndexStorageError('Stored fields have an unknown kind') from None
     fields = _compare(selection, places, len(plain), numpy.frombuffer(query, dtype='<f4'), similarity)
     first = len(fields.record) - len(plain)
     fields.record[first:] = places.of(plain['record'])

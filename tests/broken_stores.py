@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
+from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import replace
 from fnmatch import fnmatchcase
@@ -302,6 +303,20 @@ class ReadsAGoneBuildAsEmpty(MemoryStore):
         return super()._rows(build_id) if build_id in self._db.builds else []
 
 
+@breaks('every_read_of_a_build_that_is_not_there_raises', raises=pytest.fail.Exception)
+class RemembersTheCandidatesOfAGoneBuild(MemoryStore):
+    @override
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._remembered: dict[str, Candidates] = {}
+
+    @override
+    def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        if build_id not in self._remembered:
+            self._remembered[build_id] = super().candidates(build_id, words, vector, condition)
+        return self._remembered[build_id]
+
+
 @breaks('remove_may_be_repeated_and_leaves_other_builds', raises=BuildGoneError)
 class RefusesASecondRemoval(MemoryStore):
     @override
@@ -337,6 +352,15 @@ class ParsesThePayload(Altering):
     @override
     def _altered(self, row: RecordRow) -> RecordRow:
         return replace(row, payload=json.dumps(json.loads(row.payload)))
+
+
+@breaks('a_stored_value_is_never_run')
+class RunsThePayload(Altering):
+    @override
+    def _altered(self, row: RecordRow) -> RecordRow:
+        with suppress(Exception):
+            _ = eval(json.loads(row.payload))  # noqa: S307 - what the check has to notice
+        return row
 
 
 @breaks('scan_gives_the_fields_as_written_and_in_their_order')
@@ -640,6 +664,15 @@ class AlwaysCosine(MemoryStore):
     @override
     def _similarity(self, query: bytes, vector: bytes, similarity: str) -> float:
         return super()._similarity(query, vector, 'cosine')
+
+
+@breaks('dot_products_of_very_short_and_very_long_vectors_are_exact')
+class LosesSmallProducts(MemoryStore):
+    """Like a score of 32 bits to which 1 was added, so that it is never negative."""
+
+    @override
+    def _similarity(self, query: bytes, vector: bytes, similarity: str) -> float:
+        return float(np.float32(1 + super()._similarity(query, vector, similarity))) - 1
 
 
 @breaks('equal_vectors_have_one_similarity_however_many_are_compared')

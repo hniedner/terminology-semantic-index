@@ -11,19 +11,29 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+from collections.abc import Iterable
+from collections.abc import Iterator
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
+from enum import Enum
+import gc
 import itertools
 import json
 import re
+import sys
 import time
 import traceback
+from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 from urllib.parse import parse_qs
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 import uuid
+import weakref
 
 import pytest
 
@@ -43,8 +53,14 @@ from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
+from terminology_semantic_index.store import FieldRow
 from terminology_semantic_index.store import Filter
+from terminology_semantic_index.store import RecordId
+from terminology_semantic_index.store import RecordRow
 from terminology_semantic_index.store import StoredCatalog
+
+if TYPE_CHECKING:
+    from terminology_semantic_index.embeddings import Similarity
 
 type Answer = tuple[int, bytes]
 
@@ -286,6 +302,13 @@ def test_a_prefix_that_needs_care_is_refused(prefix: str) -> None:
     assert pretended.sent == []
 
 
+def test_a_prefix_can_be_a_member_of_an_enum() -> None:
+    class Name(str, Enum):  # noqa: UP042 - ``StrEnum`` shows its value
+        TERMS = 'terms'
+
+    assert OpenSearchStore(Pretended().send, Name.TERMS).location == OpenSearchStore(Pretended().send, 'terms').location
+
+
 @pytest.mark.parametrize('prefix', ['a', 'x' * 63, 'terms-2_b'])
 def test_an_ordinary_prefix_is_accepted(prefix: str) -> None:
     assert OpenSearchStore(Pretended().send, prefix).window == 1000
@@ -406,6 +429,226 @@ def test_a_server_with_a_passing_fault_is_not_called_unfit(status: int) -> None:
         begin(OpenSearchStore(send, 'terms'))
 
 
+# What an operator switches off after a build.
+
+SWITCHED_OFF: dict[str, Answer] = {
+    'inline-scripts': forbidden_script(),
+    # As 2.19.0 and 3.10.1 answer with ``search.allow_expensive_queries: false``.
+    'expensive-queries': failure(400, 'exception'),
+}
+
+
+def scripts_answered_by(result: Answer) -> tuple[OpenSearchStore, list[bool]]:
+    """A build that was made where scripts work, and a switch after which a search with one gets ``result``."""
+    pretended, switched = Pretended(), [False]
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if switched[0] and b'"script"' in (body or b''):
+            return result
+        return pretended.send(method, path, body)
+
+    return OpenSearchStore(send, 'terms'), switched
+
+
+def vector_search(store: OpenSearchStore) -> object:
+    return store.candidates(BUILD, [], pack([1.0, 0.0, 0.0]), Filter())
+
+
+ASKING_ABOUT_VECTORS: dict[str, Operation] = {
+    'require_vectors': lambda store: cast('Any', store).require_vectors(BUILD),
+    'candidates': vector_search,
+}
+
+
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+@pytest.mark.parametrize('setting', SWITCHED_OFF)
+def test_a_search_by_vector_that_the_server_no_longer_allows_is_a_missing_capability(setting: str, asking: str) -> None:
+    store, switched = scripts_answered_by(SWITCHED_OFF[setting])
+    assert hasattr(store, 'require_vectors'), 'the store cannot be asked whether it can compare vectors'
+    _ = ASKING_ABOUT_VECTORS[asking](store)
+    switched[0] = True
+
+    with pytest.raises(IndexCapabilityError) as refused:
+        _ = ASKING_ABOUT_VECTORS[asking](store)
+
+    assert refused.value.code == 'missing_capability'
+
+
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+@pytest.mark.parametrize('status', [429, 500, 503])
+def test_a_passing_fault_of_a_search_by_vector_stays_a_storage_error(status: int, asking: str) -> None:
+    store, switched = scripts_answered_by(failure(status, 'some_exception'))
+    assert hasattr(store, 'require_vectors'), 'the store cannot be asked whether it can compare vectors'
+    switched[0] = True
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = ASKING_ABOUT_VECTORS[asking](store)
+
+    assert failed.value.code == ('store_overloaded' if status == 429 else 'storage')
+
+
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+def test_a_server_that_refuses_a_search_without_a_script_too_does_not_lack_scripts(asking: str) -> None:
+    """A closed index, for example, has the same status as a script that is not allowed."""
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return failure(400, 'index_closed_exception') if '/_search' in path else pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError, match='400 index_closed_exception') as failed:
+        _ = ASKING_ABOUT_VECTORS[asking](OpenSearchStore(send, 'terms'))
+
+    assert failed.value.code == 'storage'
+
+
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+@pytest.mark.parametrize('dimensions', [500_000, 4, 0, -1, '3'])
+def test_another_width_than_that_of_the_field_is_damage_and_makes_no_long_request(
+    dimensions: object, asking: str
+) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    [mappings] = [one['mappings'] for one in pretended.indexes.values() if 'dimensions' in str(one)]
+    mappings['_meta']['dimensions'] = dimensions
+
+    with pytest.raises(IndexStorageError, match='width of its vectors') as damaged:
+        _ = ASKING_ABOUT_VECTORS[asking](store_on(pretended))
+
+    assert damaged.value.location is not None
+    assert all(len(body or b'') < 10_000 for _, _, body in pretended.sent)
+
+
+DAMAGED_RECORDS: dict[str, object] = {
+    'nothing': {},
+    'payload-no-text': {'payload': 1, 'fields': [], 'attributes': {}},
+    'no-fields': {'payload': '{}', 'attributes': {}},
+    'field-too-short': {'payload': '{}', 'fields': [[0, 'alpha']], 'attributes': {}},
+    'attributes-a-list': {'payload': '{}', 'fields': [], 'attributes': ['x']},
+    'attribute-of-numbers': {'payload': '{}', 'fields': [], 'attributes': {'status': [1]}},
+    'field-of-numbers': {'payload': '{}', 'fields': [[0, 1, None]], 'attributes': {}},
+    'field-with-a-number-as-name': {'payload': '{}', 'fields': [[0, 'alpha', 2]], 'attributes': {}},
+    'field-with-a-text-as-kind': {'payload': '{}', 'fields': [['0', 'alpha', None]], 'attributes': {}},
+}
+
+
+@pytest.mark.parametrize('stored', DAMAGED_RECORDS.values(), ids=DAMAGED_RECORDS)
+def test_a_damaged_record_is_a_storage_error(stored: object) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search' in path:
+            hit = {'_source': {'stored': stored}, 'sort': ['K1\0s']}
+            return answer(200, NOTHING_FOUND | {'hits': {'hits': [hit]}})
+        return pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError, match='damaged') as raised:
+        _ = list(OpenSearchStore(send, 'terms').scan(BUILD))
+
+    assert raised.value.location is not None
+
+
+@pytest.mark.parametrize(('similarity', 'asked'), [('cosine', [0.6, 0.0, 0.8]), ('dot', [6e14, 0.0, 8e14])])
+def test_the_query_has_the_length_1_for_cosine_and_the_greatest_one_for_dot(
+    similarity: Similarity, asked: list[float]
+) -> None:
+    """Of the dot product only: the numbers of a cosine search stay as they were in 1.0.0rc1."""
+    pretended = Pretended()
+    store = store_on(pretended)
+    _ = store.replace_catalog('{}', None)
+    store.create(BUILD, layout(similarity))
+    pretended.sent.clear()
+
+    with suppress(IndexStorageError):  # the pretended server finds nothing
+        _ = store.candidates(BUILD, [], pack([3.0, 0.0, 4.0]), Filter())
+
+    [first, *_] = [json.loads(body) for _, _, body in pretended.sent if body and b'"script"' in body]
+    assert first['query']['script_score']['script']['params']['q'] == pytest.approx(asked, rel=1e-12)
+
+
+def finding(pretended: Pretended, records: Sequence[str | None], kind: int) -> Callable[..., Answer]:
+    """Every search finds one field of each record: first as the best of its record, then with its place."""
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search' not in path:
+            return pretended.send(method, path, body)
+        is_best = b'"collapse"' in (body or b'')
+        hits = [{'sort': [1.5, one] if is_best else [one, 0, kind, 1], '_score': 1.5} for one in records]
+        return answer(200, NOTHING_FOUND | {'hits': {'hits': hits}})
+
+    return send
+
+
+@pytest.mark.parametrize('kind', [300, 2**63 - 1], ids=['too-large', 'missing'])
+def test_a_field_of_an_impossible_kind_is_a_storage_error(kind: int) -> None:
+    """The server sorts a field without a kind as the largest number."""
+    pretended = Pretended()
+    _ = prepared(pretended)
+    send = finding(pretended, ['K1\0s'], kind)
+
+    with pytest.raises(IndexStorageError, match='unknown kind') as raised:
+        _ = vector_search(OpenSearchStore(send, 'terms'))
+
+    assert raised.value.location is not None
+
+
+FIELD_SEARCHES: dict[str, Callable[[OpenSearchStore], object]] = {
+    'vector': vector_search,
+    'hybrid': lambda store: store.candidates(BUILD, ['alpha'], pack([1.0, 0.0, 0.0]), Filter()),
+    'words': lambda store: list(store.words(BUILD, ['alpha'], Filter())),
+    'exact': lambda store: store.exact(BUILD, 'alpha', Filter()),
+}
+
+
+@pytest.mark.parametrize('search', FIELD_SEARCHES.values(), ids=FIELD_SEARCHES)
+def test_a_field_that_names_no_record_is_a_storage_error(search: Callable[[OpenSearchStore], object]) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    with pytest.raises(IndexStorageError, match='A stored record is damaged') as raised:
+        _ = search(OpenSearchStore(finding(pretended, ['K1\0s', None], 0), 'terms'))
+
+    assert raised.value.location is not None
+
+
+def test_a_server_that_gives_the_same_page_again_is_an_error_and_no_endless_scan() -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    stored = {'key': 'K1', 'source': 's', 'payload': '{}', 'attributes': {}, 'fields': []}
+    hit = {'_id': 'x', '_source': {'stored': stored}, 'sort': ['K1']}
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search' not in path:
+            return pretended.send(method, path, body)
+        pretended.sent.append((method, path, body))
+        size = json.loads(body or b'{}')['size']
+        return answer(200, NOTHING_FOUND | {'hits': {'hits': [hit] * size}})
+
+    with pytest.raises(IndexStorageError, match='same part of an answer'):
+        for _ in itertools.islice(OpenSearchStore(send, 'terms').scan(BUILD), 100_000):
+            pass
+
+    assert len(pretended.sent) < 10
+
+
+def test_the_first_refusal_is_told_if_nobody_can_ask_for_its_reason() -> None:
+    pretended, refused = Pretended(), [False]
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if b'"script"' not in (body or b''):
+            return pretended.send(method, path, body)
+        if refused[0]:
+            raise ConnectionResetError
+        refused[0] = True
+        return failure(400, 'too_many_clauses')
+
+    with pytest.raises(IndexStorageError, match='400 too_many_clauses'):
+        _ = vector_search(OpenSearchStore(send, 'terms'))
+
+
 # A request without an answer, and errors of the caller's function.
 
 type Operation = Callable[[OpenSearchStore], object]
@@ -450,6 +693,7 @@ def test_a_server_that_does_not_answer_is_a_storage_error_by_the_type_alone(oper
     text = shown(failed.value)
     assert 'ConnectionRefusedError' in text and 'terms-*' in text
     assert 'hunter2' not in text and 'search.example' not in text, text
+    names_its_place_once(failed.value)
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)
@@ -460,6 +704,12 @@ def test_a_failure_of_the_caller_s_own_function_is_passed_on(operation: str) -> 
         _ = OPERATIONS[operation](answering(error))
 
     assert passed.value is error
+
+
+def names_its_place_once(error: IndexStorageError) -> None:
+    place = 'OpenSearch indexes terms-*'
+    assert error.location == place
+    assert str(error).count(place) == 1, str(error)
 
 
 # Answers that cannot be used.
@@ -482,13 +732,15 @@ UNUSABLE: dict[str, Answer] = {
 @pytest.mark.parametrize('unusable', UNUSABLE)
 @pytest.mark.parametrize('operation', OPERATIONS)
 def test_an_answer_that_cannot_be_used_is_a_storage_error(operation: str, unusable: str) -> None:
-    with pytest.raises(IndexStorageError):
+    with pytest.raises(IndexStorageError) as failed:
         _ = OPERATIONS[operation](answering(UNUSABLE[unusable]))
+
+    names_its_place_once(failed.value)
 
 
 @pytest.mark.parametrize('unusable', ['page-of-a-proxy', 'empty', 'a-list'])
 def test_a_success_without_an_object_names_the_indexes_and_what_is_wrong(unusable: str) -> None:
-    with pytest.raises(IndexStorageError, match=r'terms-.* gave an answer that is not JSON$'):
+    with pytest.raises(IndexStorageError, match=r'gave an answer that is not JSON \(.*terms-\*\)'):
         _ = answering(UNUSABLE[unusable]).read_catalog()
 
 
@@ -497,7 +749,7 @@ def test_a_refusal_without_a_known_type_gives_the_request_and_the_status_alone(c
     with pytest.raises(IndexStorageError) as refused:
         _ = answering((401, content)).read_catalog()
 
-    assert re.fullmatch(r'OpenSearch refused GET /terms-catalog/[\w/]+: 401', str(refused.value))
+    assert re.match(r'OpenSearch refused GET /terms-catalog/[\w/]+: 401($| \(OpenSearch )', str(refused.value))
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)
@@ -616,19 +868,25 @@ UNCONFIRMED: dict[str, tuple[Operation, str, Answer, str]] = {
         lambda store: store.create(OTHER_BUILD, layout()),
         f'PUT /terms-{OTHER_BUILD}',
         answer(200, {'acknowledged': True, 'shards_acknowledged': False}),
-        r'terms-\*: the shard of a new index did not start',
+        r'shard of a new index did not start in time \(.*terms-\*\)',
     ),
     'finish': (
         lambda store: store.finish(BUILD),
         '_block/write',
         answer(200, {'acknowledged': False}),
-        r'terms-\* did not block writes',
+        r'did not block writes to a finished build \(.*terms-\*\)',
     ),
     'remove': (
         lambda store: store.remove(BUILD),
         'DELETE',
         answer(200, {'acknowledged': False}),
-        r'terms-\* did not delete a build',
+        r'did not delete a build \(.*terms-\*\)',
+    ),
+    'counts': (
+        lambda store: store.counts(BUILD),
+        '_mget',
+        answer(200, {'docs': [{'_id': 'totals', 'found': False}]}),
+        r'is not finished, or has lost rows .*\(.*terms-\*\)',
     ),
     'replace_catalog': (
         lambda store: store.replace_catalog('new', store.catalog_version()),
@@ -640,7 +898,7 @@ UNCONFIRMED: dict[str, tuple[Operation, str, Answer, str]] = {
         lambda store: store.write(BUILD, SAMPLE),
         '_bulk',
         answer(200, {'items': []}),
-        r'terms-\* answered for 0 of 1 documents',
+        r'answered for 0 of 1 documents \(.*terms-\*\)',
     ),
 }
 
@@ -655,8 +913,10 @@ def test_a_step_that_the_server_does_not_confirm_raises(operation: str) -> None:
         result = pretended.send(method, path, body)
         return unconfirmed if request in f'{method} {path}' else result
 
-    with pytest.raises(IndexStorageError, match=message):
+    with pytest.raises(IndexStorageError, match=message) as failed:
         _ = run(OpenSearchStore(send, 'terms'))
+
+    names_its_place_once(failed.value)
 
 
 def test_a_search_without_words_still_notices_that_the_build_is_not_there() -> None:
@@ -697,7 +957,8 @@ def test_a_queue_that_stays_full_ends_in_an_error_after_a_limited_number_of_trie
         store.write(BUILD, SAMPLE)
 
     assert failed.value.code == 'store_overloaded'
-    assert re.search(r'terms-.* is overloaded', str(failed.value))
+    assert re.search(r'is overloaded .*\(.*terms-\*\)', str(failed.value))
+    names_its_place_once(failed.value)
     assert 1 < len(pretended.bulks()) <= 100
     assert naps and all(nap > 0 for nap in naps)
     with pytest.raises(IndexStateError, match=f'{BUILD} lacks the records of a write that failed'):
@@ -991,7 +1252,8 @@ class Merging:
         index, name = parts.path.split('/')[1:3]
         assert index == INDEX, path
         if name == '_mapping':  # how the store asks, after a failure, whether the build is still there
-            return answer(200, {INDEX: {'mappings': {'_meta': {'dimensions': 256, 'similarity': 'cosine'}}}})
+            width = {'properties': {'vector': {'dimension': 256}}}
+            return answer(200, {INDEX: {'mappings': {'_meta': {'dimensions': 256, 'similarity': 'cosine'}, **width}}})
         if name == '_mget' != self.refused:  # what `finish` counted
             stored = {'role': 'totals', 'stored': {'field.vector': self.vectors}}
             found = {'found': False} if self.vectors is None else {'found': True, '_source': stored}
@@ -1125,10 +1387,11 @@ def test_a_flush_or_a_refresh_that_failed_on_a_copy_or_reached_none_is_a_failure
     server = Merging(before=[[copy()]], half_done=request_name)
     server.lost = {'total': 2, 'successful': successful, 'failed': successful}
 
-    with pytest.raises(IndexStorageError, match='a copy of the shard failed'):
+    with pytest.raises(IndexStorageError, match='A copy of the shard failed') as failed:
         server.compact()
 
     assert server.merging is merged
+    names_its_place_once(failed.value)
 
 
 def requires_the_requests(error: IndexStorageError) -> None:
@@ -1255,3 +1518,239 @@ def test_a_build_that_is_not_finished_is_not_compacted(clock: list[float]) -> No
 def test_compacting_a_build_that_is_gone_says_so(clock: list[float]) -> None:
     with pytest.raises(BuildGoneError):
         store_on(Pretended()).compact(BUILD)
+
+
+# Answers of another form, such as those of a proxy or of a service that only looks like OpenSearch.
+
+
+STORED = {'payload': '{}', 'fields': [[0, 'alpha', 'alpha']], 'attributes': {'status': ['live']}}
+
+
+def full(pretended: Pretended) -> Callable[..., Answer]:
+    """Every search finds the one field or the one record, and every document that is asked for is there."""
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = pretended.send(method, path, body)
+        if '/_mget' in path:
+            held = [
+                {'_id': one, 'found': True, '_source': {'stored': STORED}} for one in json.loads(body or b'')['ids']
+            ]
+            return answer(200, {'docs': held})
+        if '/_search' not in path or '"aggs"' in (body or b'').decode():
+            return status, content
+        sort = json.loads(body or b'{}').get('sort', [])
+        placed = {1: ['K1\0s'], 2: [1.5, 'K1\0s']}.get(len(sort), ['K1\0s', 0, 0, 1])
+        hit = {
+            '_id': 'x',
+            '_score': 1.5,
+            'sort': placed,
+            '_source': {'stored': STORED},
+            'fields': {'vector': [[1.0, 0, 0]]},
+        }
+        return answer(200, NOTHING_FOUND | {'hits': {'total': {'value': 1}, 'hits': [hit]}})
+
+    return send
+
+
+def places(value: object, way: tuple[str | int, ...] = ()) -> Iterator[tuple[str | int, ...]]:
+    """The way to each part of an answer, but only to the first ones of a list."""
+    if way:
+        yield way
+    parts = value.items() if isinstance(value, dict) else enumerate(value[:4]) if isinstance(value, list) else ()
+    for name, part in cast('Iterable[tuple[str | int, object]]', parts):
+        yield from places(part, (*way, name))
+
+
+def changed(content: bytes, way: tuple[str | int, ...], new: object) -> bytes:
+    document = json.loads(content)
+    holder = document
+    for name in way[:-1]:
+        holder = holder[name]
+    if new is ...:
+        del holder[way[-1]]
+    else:
+        holder[way[-1]] = new
+    return json.dumps(document).encode()
+
+
+ASKED: dict[str, Callable[[OpenSearchStore], object]] = {
+    **FIELD_SEARCHES,
+    'ranking': lambda store: store.ranking,
+    'catalog_version': lambda store: store.catalog_version(),
+    'read_catalog': lambda store: store.read_catalog(),
+    'replace_catalog': lambda store: store.replace_catalog('{"a": 1}', store.catalog_version()),
+    'create': lambda store: store.create('1' * 32, layout()),
+    'write': lambda store: store.write(BUILD, SAMPLE),
+    'finish': lambda store: store.finish(BUILD),
+    'compact': lambda store: store.compact(BUILD),
+    'remove': lambda store: store.remove(BUILD),
+    'counts': lambda store: store.counts(BUILD),
+    'read': lambda store: store.read(BUILD, [RecordId('K1', 's')]),
+    'scan': lambda store: list(store.scan(BUILD)),
+    'embedded': lambda store: list(store.embedded(BUILD)),
+    'total': lambda store: store.total(BUILD, ['alpha'], 'alpha', Filter()),
+    'require_vectors': lambda store: store.require_vectors(BUILD),
+}
+
+
+def test_a_stored_record_is_read_as_it_was_written() -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    first = FieldRow(kind=0, text='alpha', words=None, name='alpha', vector=None)
+    second = FieldRow(kind=2, text='Beta 2', words=None, name=None, vector=None)
+    stored = {
+        'payload': '{"a": 1}',
+        'fields': [[0, 'alpha', 'alpha'], [2, 'Beta 2', None]],
+        'attributes': {'status': ['live', 'old'], 'type': []},
+    }
+    honest = full(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = honest(method, path, body)
+        return status, content.replace(json.dumps(STORED).encode(), json.dumps(stored).encode())
+
+    assert list(OpenSearchStore(send, 'terms').scan(BUILD)) == [
+        RecordRow(
+            id=RecordId('K1', 's'),
+            payload='{"a": 1}',
+            fields=(first, second),
+            attributes={'status': ('live', 'old'), 'type': ()},
+        )
+    ]
+
+
+def answers_to(name: str, number: int = -1, way: tuple[str | int, ...] = (), new: object = None) -> list[bytes]:
+    """What the server says while an operation runs. One value of the answer with this number is another one."""
+    pretended = Pretended()
+    _ = prepared(pretended)
+    honest, answers = full(pretended), list[bytes]()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = honest(method, path, body)
+        answers.append(content)
+        return status, changed(content, way, new) if len(answers) == number + 1 else content
+
+    with suppress(SemanticIndexError):
+        _ = ASKED[name](OpenSearchStore(send, 'terms'))
+    return answers
+
+
+@pytest.mark.usefixtures('naps')
+@pytest.mark.parametrize('name', ASKED)
+def test_an_answer_of_another_form_is_an_error_of_the_package_and_never_one_of_python(name: str) -> None:
+    """Each value of each answer is taken away once, and once replaced by one of each other type."""
+    given = answers_to(name)
+
+    assert given
+    for number, content in enumerate(given):
+        for way, new in itertools.product(places(json.loads(content)), (..., None, 'zz', 7, -1.5, True, [], {})):
+            _ = answers_to(name, number, way, new)
+
+
+@pytest.mark.parametrize(
+    'wrong', [None, 200, (200,), (200, None), ('200', b'{}'), (200, {}), (200, b'{}', 1), [None, b'{}']], ids=str
+)
+def test_what_send_returns_must_be_a_status_and_bytes(wrong: Any) -> None:
+    store = OpenSearchStore(lambda _method, _path, _body: wrong, 'terms')
+
+    with pytest.raises(IndexStorageError, match='send must return a status and the bytes') as refused:
+        _ = store.read_catalog()
+
+    assert refused.value.location is not None
+
+
+@pytest.mark.parametrize('kind', [ValueError, TypeError, KeyError, RuntimeError])
+def test_an_error_of_send_that_is_none_of_the_network_reaches_the_caller_unchanged(kind: type[Exception]) -> None:
+    error = kind('a bug of the function')
+
+    def send(_method: str, _path: str, _body: bytes | None) -> Answer:
+        raise error
+
+    with pytest.raises(kind) as raised:
+        _ = OpenSearchStore(send, 'terms').read_catalog()
+
+    assert raised.value is error
+
+
+def test_the_error_for_an_answer_of_another_form_says_so_and_quotes_nothing() -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    secret = {'hits': {'hits': [{'sort': ['zebra'], '_score': 1.5}]}}
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return answer(200, NOTHING_FOUND | secret) if '/_search' in path else pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError, match='gave an answer of another form') as refused:
+        _ = OpenSearchStore(send, 'terms').exact(BUILD, 'alpha', Filter())
+
+    assert 'zebra' not in shown(refused.value)
+    assert refused.value.__context__ is not None
+
+
+class DefectError(ValueError):
+    """An error of the caller's own function."""
+
+
+def test_an_error_of_send_reaches_each_of_several_threads_unchanged() -> None:
+    """One store serves all of them, and each has an error of its own."""
+
+    def send(_method: str, path: str, _body: bytes | None) -> Answer:
+        raise DefectError(path)
+
+    store = OpenSearchStore(send, 'terms')
+
+    def ask(_: int) -> type[BaseException]:
+        try:
+            found = store.read_catalog()
+        except Exception as error:
+            return type(error)
+        raise AssertionError(found)
+
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with ThreadPoolExecutor(8) as pool:
+            assert set(pool.map(ask, range(4_000))) == {DefectError}
+    finally:
+        sys.setswitchinterval(before)
+
+
+def test_a_store_keeps_nothing_of_an_error_of_send() -> None:
+    """Which holds all that the failed call held, such as a password."""
+
+    def send(_method: str, _path: str, _body: bytes | None) -> Answer:
+        raise DefectError
+
+    store = OpenSearchStore(send, 'terms')
+    with pytest.raises(DefectError) as raised:
+        _ = store.read_catalog()
+    kept = weakref.ref(raised.value)
+
+    del raised
+    _ = gc.collect()
+
+    assert kept() is None
+    assert store.window == 1000
+
+
+@pytest.mark.parametrize(
+    'stored',
+    [
+        STORED | {'fields': [[0, 'a\ud800', None]]},
+        STORED | {'fields': [[0, 'alpha', 'a\0']]},
+        STORED | {'attributes': {'status': ['\udc00']}},
+        STORED | {'payload': '"\ud800"'},
+    ],
+    ids=['text', 'name', 'attribute', 'payload'],
+)
+def test_a_stored_text_that_no_build_accepts_is_damage(stored: object) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    honest = full(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = honest(method, path, body)
+        return status, content.replace(json.dumps(STORED).encode(), json.dumps(stored).encode())
+
+    with pytest.raises(IndexStorageError, match='damaged'):
+        _ = list(OpenSearchStore(send, 'terms').scan(BUILD))

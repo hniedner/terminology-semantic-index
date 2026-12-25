@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
 import json
+import re
 import sys
 import traceback
 from types import ModuleType
@@ -32,6 +33,7 @@ from store_contract import pack
 from store_contract import record
 from store_contract import rid
 from terminology_semantic_index.catalog import Counts
+from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.postgres_store import PostgresStore
@@ -97,6 +99,7 @@ def server(**answers: list[list[Any]]) -> Pretended:
     """A primary server with a finished build. An answer is named by its key, or by the text of a statement."""
     totals = {'records': 2, 'fields': 3, 'written': 3, 'vectors': 2, 'statistics': [3, 4]}
     usual: dict[str, list[list[Any]]] = {
+        'SHOW': [[('UTF8',)]],
         'pg_is_in_recovery': [[(False,)]],
         'to_regclass': [[(True,)]],
         'FOR UPDATE': [[('open', 2, 'cosine')]],
@@ -113,6 +116,93 @@ def server(**answers: list[list[Any]]) -> Pretended:
 
 def store_on(pretended: Pretended) -> PostgresStore:
     return PostgresStore(pretended.connect, 'terms')
+
+
+def test_a_driver_that_does_not_tell_its_autocommit_mode_is_accepted() -> None:
+    """The attribute is an optional part of the DB-API."""
+    pretended = server()
+
+    class Silent:
+        def __getattr__(self, name: str) -> Any:
+            if name == 'autocommit':
+                raise AttributeError(name)
+            return getattr(pretended, name)
+
+    def connect() -> Any:
+        return Silent()
+
+    store = PostgresStore(connect, 'terms')
+    store.write(BUILD, SAMPLE)
+
+    assert pretended.statements('INSERT INTO')
+
+
+@pytest.mark.parametrize(
+    ('statement', 'row'),
+    [
+        ('SELECT searched', (None, 1.0)),
+        ('SELECT searched', (3, None)),
+        ('SELECT searched', (3, float('nan'))),
+        ('SELECT searched', (3, float('inf'))),
+        ('SELECT similarity', ('cosine', None)),
+        ('SELECT similarity', (None, 3)),
+    ],
+)
+def test_a_build_that_lacks_a_number_is_damaged(statement: str, row: tuple[object, ...]) -> None:
+    store = store_on(server(**{statement: [[row]]}))
+
+    with pytest.raises(IndexStorageError, match=f'build {BUILD} is damaged'):
+        _ = store.candidates(BUILD, ['alpha'], pack(ALIGNED), ALL)
+
+
+@pytest.mark.parametrize('encoding', ['LATIN1', 'SQL_ASCII', b'SQL_ASCII'], ids=str)
+def test_a_connection_that_cannot_send_every_character_is_refused(encoding: object) -> None:
+    """Else only the first query with such a character would fail."""
+    pretended = server(**{'SHOW client_encoding': [[(encoding,)]]})
+    # psycopg gives every text as bytes for SQL_ASCII
+    known = b'UTF8' if isinstance(encoding, bytes) else 'UTF8'
+    pretended.answers = {'SHOW client': [[(encoding,)]], 'SHOW server': [[(known,)]]} | pretended.answers
+
+    with pytest.raises(IndexStorageError, match='client_encoding'):
+        _ = store_on(pretended).read_catalog()
+
+    assert not pretended.statements('SELECT format')
+
+
+DAMAGED_ROWS = {
+    'attributes-a-list': ('K1', 's', '{}', '[1]', '[[0, "alpha", null]]'),
+    'attributes-of-numbers': ('K1', 's', '{}', '{"status": [1]}', '[[0, "alpha", null]]'),
+    'attributes-no-json': ('K1', 's', '{}', '{', '[[0, "alpha", null]]'),
+    'field-of-numbers': ('K1', 's', '{}', '{}', '[[0, 1, null]]'),
+    'field-too-short': ('K1', 's', '{}', '{}', '[[0]]'),
+    'fields-an-object': ('K1', 's', '{}', '{}', '{"a": 1}'),
+}
+
+
+@pytest.mark.parametrize('row', DAMAGED_ROWS.values(), ids=DAMAGED_ROWS)
+def test_a_damaged_record_is_a_storage_error(row: tuple[str, ...]) -> None:
+    store = store_on(server(FETCH=[[row], []]))
+
+    with pytest.raises(IndexStorageError, match='A stored record is damaged'):
+        _ = list(store.scan(BUILD))
+
+
+@pytest.mark.parametrize('holders', [-1, -5, 4])
+def test_an_impossible_number_of_fields_with_a_word_is_damage(holders: int) -> None:
+    store = store_on(server(**{'SELECT word, holders': [[('alpha', holders)]]}))
+
+    with pytest.raises(IndexStorageError, match='do not match each other'):
+        _ = list(store.words(BUILD, ['alpha'], ALL))
+
+
+def test_a_read_locks_its_tables_before_its_first_query() -> None:
+    """The query takes the snapshot, which must not be older than the lock."""
+    pretended = server()
+
+    _ = store_on(pretended).total(BUILD, None, None, ALL)
+
+    before = [query for query, _ in pretended.sent[: [query[:4] for query, _ in pretended.sent].index('LOCK')]]
+    assert before and all(query.startswith(('SET', 'SHOW')) for query in before), before
 
 
 # A write that fails before the database knows of it.
@@ -193,8 +283,15 @@ def test_counts_compares_the_rows_with_those_at_the_end_of_the_build() -> None:
     assert store_on(server()).counts(BUILD) == Counts(records=2, fields=3, vectors=2)
     totals = {'records': 2, 'fields': 3, 'vectors': 2, 'statistics': [2, 3]}
 
-    with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows since it was finished$'):
+    with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows since it was finished'):
         _ = store_on(server(**{'WITH held': [[(json.dumps(totals),)]]})).counts(BUILD)
+
+
+def test_more_fields_with_a_word_than_fields_is_damage() -> None:
+    damaged = server(**{'SELECT searched': [[(0, 1.0)]], 'SELECT word, holders': [[('alpha', 2)]]})
+
+    with pytest.raises(IndexStorageError, match='The tables of the build do not match each other'):
+        _ = list(store_on(damaged).words(BUILD, ['alpha'], ALL))
 
 
 KNOWS: dict[str, Callable[[PostgresStore], object]] = {
@@ -302,7 +399,7 @@ def test_an_exhausted_pool_is_a_storage_error(driver: Any) -> None:
 
     text = error_text(store_on(pretended).read_catalog)
 
-    assert text.endswith("No connection to PostgreSQL schema terms: PoolError')"), text
+    assert re.search(r"No connection( to PostgreSQL schema terms)?: PoolError'\)$", text), text
 
 
 def test_an_error_of_another_module_with_the_same_name_is_passed_on() -> None:
@@ -356,6 +453,22 @@ def test_a_lock_has_a_code_of_its_own_because_it_is_worth_another_try(driver: st
     assert refused.value.code == code
 
 
+NEEDS_VECTORS: dict[str, tuple[str, Callable[[PostgresStore], object]]] = {
+    'write': ('INSERT INTO', lambda store: store.write(BUILD, SAMPLE)),
+    'candidates': ('SELECT similarity', lambda store: store.candidates(BUILD, [], pack(ALIGNED), ALL)),
+}
+
+
+@pytest.mark.parametrize('operation', NEEDS_VECTORS)
+@pytest.mark.parametrize('state', ['42704', '42883'], ids=['no-such-type', 'no-such-function'])
+def test_what_needs_the_type_vector_says_that_it_is_missing(state: str, operation: str) -> None:
+    statement, run = NEEDS_VECTORS[operation]
+    pretended = server(**{'pg_extension': [[('0.8.1', False)]], statement: [[failed(state, 'psycopg')]]})
+
+    with pytest.raises(IndexCapabilityError, match='pgvector'):
+        _ = run(store_on(pretended))
+
+
 def test_a_lock_on_the_tables_of_a_build_keeps_its_code_also_if_the_server_goes_away_then() -> None:
     pretended = server(
         **{
@@ -380,7 +493,7 @@ def test_an_error_of_a_statement_gives_its_first_line_also_if_the_connection_can
         def close(self) -> None:
             raise ValueError('cannot be closed')
 
-    pretended = Broken({'pg_is_in_recovery': [[error]]})
+    pretended = Broken({'SHOW': [[('UTF8',)]], 'pg_is_in_recovery': [[error]]})
 
     with pytest.raises(ValueError, match='cannot be closed') as raised:
         _ = store_on(pretended).read_catalog()

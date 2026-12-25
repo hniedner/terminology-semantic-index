@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Generator
 from contextlib import contextmanager
 import sqlite3
+import time
 from typing import TYPE_CHECKING
 
 from .errors import IndexCapabilityError
@@ -29,6 +31,8 @@ _STORAGE_ERROR_CODES = _LOCKED | frozenset(
     }
 )
 
+# In seconds, before an action is repeated.
+_PAUSES = (0.01, 0.02, 0.05, 0.1)
 
 # The oldest version the whole test suite passed on.
 _MINIMUM_SQLITE = (3, 37, 2)
@@ -47,6 +51,7 @@ def require_sqlite() -> None:
 # A wrong name in the SQL of this package would look like damage here too; the message and the cause show it. Not in the
 # list is `no such function`: a SQLite can be built without the functions for JSON, and the store is whole.
 _DAMAGED = (
+    'integer overflow',  # of a sum of stored numbers
     'invalid fts5 file format',
     'no such column: ',
     'no such index: ',
@@ -109,3 +114,23 @@ def storage_errors(path: Path) -> Generator[None]:
         if message is None:
             raise
         raise _kind(error)(message, location=str(path)) from _cause(error, message)
+
+
+def repeated[Result](action: Callable[[], Result]) -> Result:
+    """The result of an action that can be done again, also if SQLite finds its log cut off for some milliseconds.
+
+    That happens while several processes open and close the file without a pause.
+    """
+    for pause in _PAUSES:
+        try:
+            return action()
+        except (sqlite3.OperationalError, IndexStorageError) as error:
+            if not _is_cut_off(error):
+                raise
+        time.sleep(pause)
+    return action()
+
+
+def _is_cut_off(error: Exception) -> bool:
+    failure = error.__cause__ if isinstance(error, IndexStorageError) else error
+    return isinstance(failure, sqlite3.Error) and failure.sqlite_errorcode == sqlite3.SQLITE_IOERR_SHORT_READ

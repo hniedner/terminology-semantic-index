@@ -18,6 +18,7 @@ from .arrays import load_numpy
 from .errors import IndexStorageError
 from .store import Candidates
 from .store import RecordId
+from .vectors import LONGEST
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -35,6 +36,7 @@ __all__ = [
     'all_of',
     'any_of',
     'any_word',
+    'asked_of',
     'assembled',
     'attribute_token',
     'compared',
@@ -124,14 +126,31 @@ def numbers_of(vector: bytes, similarity: str) -> list[float]:
     return [number / length for number in numbers] if length else numbers
 
 
+def asked_of(vector: bytes, similarity: str) -> tuple[list[float], float]:
+    """The numbers of the vector of a query for the script, and by how much they make a product larger.
+
+    The server keeps a score as a number of 32 bits, and beside the 1 of the script a small product would be lost. So
+    the query gets the greatest length of a vector, with which the product of the two longest ones still fits.
+    """
+    numbers = numbers_of(vector, similarity)
+    length = math.hypot(*numbers) if similarity == 'dot' else 0
+    times = LONGEST / length if length else 1.0
+    return [number * times for number in numbers], times
+
+
 def compared(vector: Sequence[float], clauses: Sequence[Json]) -> Json:
     """The fields with a vector that pass the clauses, with the similarity as their score."""
     script = {'lang': 'painless', 'source': _PRODUCT, 'params': {'q': vector}}
     return {'script_score': {'query': all_of([{'exists': {'field': 'vector'}}, *clauses]), 'script': script}}
 
 
-def assembled(fields: Sequence[tuple[Place, float]], lexical: Iterable[tuple[Place, float]]) -> Candidates:
-    """The fields in their order, each with its similarity as the script gives it, or 0 if it has no vector."""
+def assembled(
+    fields: Sequence[tuple[Place, float]], lexical: Iterable[tuple[Place, float]], times: float
+) -> Candidates:
+    """The fields in their order, each with its similarity as the script gives it, or 0 if it has no vector.
+
+    The script gives ``times`` the product, as ``asked_of`` says.
+    """
     numpy = load_numpy()
     places = [place for place, _ in fields]
     numbers = _numbered(places)
@@ -139,10 +158,18 @@ def assembled(fields: Sequence[tuple[Place, float]], lexical: Iterable[tuple[Pla
     return Candidates(
         records=list(map(record_id, numbers)),
         record=numpy.array([numbers[text] for text, *_ in places], dtype=numpy.int32),
-        kind=numpy.array([kind for _, _, kind, _ in places], dtype=numpy.int8),
+        kind=_kinds(places),
         lexical=numpy.array([by_words.get(place, math.nan) for place in places], dtype=numpy.float64),
-        similarity=_products(fields),
+        similarity=_products(fields, times),
     )
+
+
+def _kinds(places: Sequence[Place]) -> Array[np.int8]:
+    numpy = load_numpy()
+    try:
+        return numpy.array([kind for _, _, kind, _ in places], dtype=numpy.int8)
+    except OverflowError:
+        raise IndexStorageError('Stored fields have an unknown kind') from None
 
 
 def _numbered(places: Sequence[Place]) -> dict[str, int]:
@@ -153,10 +180,10 @@ def _numbered(places: Sequence[Place]) -> dict[str, int]:
     return {text: number for number, text in enumerate(sizes)}
 
 
-def _products(fields: Sequence[tuple[Place, float]]) -> Array[np.float32]:
+def _products(fields: Sequence[tuple[Place, float]], times: float) -> Array[np.float32]:
     """What the script compared, or NaN for 0, which it never gives."""
     numpy = load_numpy()
     moved = numpy.array([score for _, score in fields], dtype=numpy.float64)
     with numpy.errstate(divide='ignore'):
         product = numpy.where(moved >= 1, moved - 1, 1 - 1 / moved)
-    return numpy.where(numpy.equal(moved, 0), numpy.nan, product).astype(numpy.float32)
+    return numpy.where(numpy.equal(moved, 0), numpy.nan, product / times).astype(numpy.float32)

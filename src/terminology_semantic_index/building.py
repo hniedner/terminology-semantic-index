@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import asdict
 from dataclasses import dataclass
 from dataclasses import field
@@ -25,12 +26,13 @@ from .errors import IndexBuildError
 from .errors import IndexCompatibilityError
 from .errors import IndexModelRevisionError
 from .errors import IndexStateError
+from .errors import shown
 from .store import Layout
 from .vectors import vector_bytes
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from collections.abc import Generator
-    from collections.abc import Iterable
     from collections.abc import Sequence
 
     from .catalog import Manifest
@@ -40,7 +42,15 @@ if TYPE_CHECKING:
     from .store import RecordId
     from .store import RecordRow
 
-__all__ = ['require_known_similarity', 'require_same_model', 'without_repeated_keys', 'write_build']
+__all__ = [
+    'embedding_of',
+    'of_one_model',
+    'require_kept_model',
+    'require_known_similarity',
+    'require_same_model',
+    'without_repeated_keys',
+    'write_build',
+]
 
 _BATCH = 64
 # A report of the progress after this many batches.
@@ -54,12 +64,20 @@ def require_known_similarity(provider: EmbeddingProvider) -> None:
         )
 
 
-def _require_limit(provider: EmbeddingProvider) -> None:
+def _require_identity(provider: EmbeddingProvider) -> None:
     """Before anything is embedded, because the catalog would refuse another type only at the end of the build."""
-    limit = cast('object', provider.longest_input)
-    if limit is not None and not isinstance(limit, str):
+    require_known_similarity(provider)
+    _require_text('name', provider.name)
+    _require_text('model', provider.model)
+    for name, value in {'revision': provider.revision, 'longest_input': provider.longest_input}.items():
+        if value is not None:
+            _require_text(name, value, ' or None')
+
+
+def _require_text(name: str, value: object, otherwise: str = '') -> None:
+    if not isinstance(value, str):
         raise IndexCompatibilityError(
-            f'longest_input of the provider must be a text or None, and it is of the type {type(limit).__name__}'
+            f'{name} of the provider must be a text{otherwise}, and it is of the type {type(value).__name__}'
         )
 
 
@@ -105,7 +123,7 @@ def without_repeated_keys(entries: Iterable[Entry]) -> Generator[Entry]:
     seen: set[RecordId] = set()
     for entry in entries:
         if entry.id in seen:
-            raise IndexBuildError(f'Record {entry.id.key!r} of {entry.id.source!r} was supplied twice')
+            raise IndexBuildError(f'Record {shown(entry.id.key)} of {shown(entry.id.source)} was supplied twice')
         seen.add(entry.id)
         yield entry
 
@@ -128,12 +146,13 @@ class _Writer:
 
     def add(self, batch: Sequence[Entry]) -> None:
         texts = [embedded_texts(entry, self.manifest.profile) for entry in batch]
-        _require_limit(self.provider)
+        _require_identity(self.provider)
         flat = list(chain.from_iterable(texts))
-        vectors = _embed(self.provider, flat)
+        vectors, used = _embed(self.provider, flat)
         self._count_shortened(batch, _asked(self.provider, flat))
-        self._begin(embedding_of(self.provider, len(vectors[0])))
-        packed = iter([vector_bytes(vector) for vector in vectors])
+        kept = require_kept_model(self.provider, used)  # again, because the provider was asked something else
+        self._begin(replace(kept, dimensions=len(vectors[0]) // 4))
+        packed = iter(vectors)
         rows = [self._row(entry, list(islice(packed, len(own)))) for entry, own in zip(batch, texts, strict=True)]
         self.collection.store.write(self.manifest.build_id, rows)
         self.records += len(rows)
@@ -216,12 +235,20 @@ def _tell_empty(collection: Collection, finished: Manifest) -> None:
 def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:
     """Which of the texts the model shortened, if the provider can say it."""
     answers = provider.shortened(texts)
-    answers = None if answers is None else list(answers)
-    _require_limit(provider)  # again, because a provider may load its tokenizer only for this question
+    answers = None if answers is None else _own_answers(texts, answers)
+    _require_identity(provider)  # again, because a provider may load its tokenizer only for this question
     if answers is None:
         return None
     _require_one_for_each(texts, answers)
     return [bool(answer) for answer in answers]
+
+
+def _own_answers(texts: Sequence[str], answers: object) -> list[bool]:
+    try:
+        found = iter(cast('Iterable[bool]', answers))
+    except TypeError:
+        raise IndexCompatibilityError('Embedding provider gave no list that says whether texts are shortened') from None
+    return list(islice(found, len(texts) + 1))  # it could have no end
 
 
 def _require_one_for_each(texts: Sequence[str], answers: Sequence[object]) -> None:
@@ -245,10 +272,47 @@ def _create(collection: Collection, manifest: Manifest, embedding: Embedding) ->
         raise IndexStateError(f'Build {manifest.build_id} was discarded while it began')
 
 
-def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[Sequence[float]]:
-    vectors = list(provider.embed(texts))
+def require_kept_model(provider: EmbeddingProvider, before: Embedding) -> Embedding:
+    """The model must be the same after it has embedded. It may know its revision only then.
+
+    Use what this gives, because another reading could already be that of another model.
+    """
+    after = embedding_of(provider, before.dimensions)
+    revision = after.revision if before.revision is None else before.revision
+    if after != replace(before, revision=revision):
+        raise IndexCompatibilityError('The model changed while it was used; repeat the call')
+    return after
+
+
+def of_one_model[Row](
+    provider: EmbeddingProvider, before: Embedding, vectors: Iterable[Sequence[float]], own: Callable[..., Row]
+) -> tuple[list[Row], Embedding]:
+    """An own copy of each vector, and the one model that gave them all. It may say its revision only while it embeds.
+
+    Go on from this model, because ``before`` with an unknown revision would accept every later one.
+    """
+    model, rows = before, list[Row]()
+    for vector in vectors:
+        model = require_kept_model(provider, model)
+        # Now, because a library can fill one array again for each text.
+        rows.append(own(vector))
+    return rows, require_kept_model(provider, model)
+
+
+def _embed(provider: EmbeddingProvider, texts: list[str]) -> tuple[list[bytes], Embedding]:
+    before = embedding_of(provider, 0)
+    given = provider.embed(texts)
+    try:
+        found = iter(given)
+    except TypeError as error:  # a provider can break its type
+        raise IndexCompatibilityError('Embedding provider returned no vectors') from error
+    vectors, model = of_one_model(provider, before, islice(found, len(texts) + 1), vector_bytes)  # it could have no end
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
-    if not len(vectors[0]) or len({len(vector) for vector in vectors}) != 1:
+    _require_one_width(set(map(len, vectors)))
+    return vectors, model
+
+
+def _require_one_width(widths: set[int]) -> None:
+    if len(widths) != 1 or 0 in widths:
         raise IndexCompatibilityError('Embedding provider returned inconsistent vector dimensions')
-    return vectors

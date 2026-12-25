@@ -12,6 +12,8 @@ Include:
 - the embedding model;
 - a minimal reproduction and the observed impact.
 
+[Who can send what](docs/trust.md) says what must never happen, and which test holds it.
+
 ## Supported versions
 
 Only the latest release on PyPI receives security fixes.

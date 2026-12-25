@@ -13,14 +13,17 @@ import json
 from pathlib import Path
 import sqlite3
 from typing import TYPE_CHECKING
+from typing import Literal
 from typing import cast
 from uuid import uuid4
 
 from .catalog import Counts
+from .embeddings import SIMILARITIES
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
+from .sqlite_errors import repeated
 from .sqlite_errors import require_sqlite
 from .sqlite_errors import storage_errors
 from .sqlite_scan import NO_SLOT
@@ -47,9 +50,12 @@ __all__ = ['SqliteStore']
 
 # 1 to 6 are those of the original code. 1.0.0 was developed under numbers above 1000, which no version reads.
 SCHEMA_VERSION = 7
+_DEVELOPMENT = 1000
 # Raised by every change that alters a score or the order of equal scores.
 _RANKING_VERSION = 1
 _CHUNK = 2048
+# No vector has as many numbers. SQLite could not take their bytes as a value of a statement.
+_NO_WIDTH = 2**31
 # How long a writer waits for another one. The longest transaction removes a build, which takes seconds.
 _PATIENCE = 60.0
 # Processes that create the same file at once can disturb each other, but one of them always comes through.
@@ -96,6 +102,9 @@ _SCHEMA = (
 )
 _TABLES = ('fields', 'attributes', 'vectors', 'records')
 
+# What a connection is for. `create` may make the file, and begins its transaction itself.
+type _Use = Literal['read', 'write', 'create']
+
 
 class SqliteStore:
     """A collection in the file at ``path``. The first catalog creates the file and its directory."""
@@ -127,9 +136,11 @@ class SqliteStore:
         return self._catalog('document')
 
     def _catalog(self, document: str) -> StoredCatalog | None:
-        if not self._exists():
-            return None
-        with self._connect() as conn:
+        # As a whole: only the pages written last are still in the log, and the catalog is among them.
+        return repeated(lambda: self._stored_catalog(document)) if self._exists() else None
+
+    def _stored_catalog(self, document: str) -> StoredCatalog | None:
+        with self._connect('read') as conn:
             if _is_empty(conn):
                 return None
             stored = _row(conn, f'SELECT version, {document} FROM catalog')  # noqa: S608 - from above
@@ -151,6 +162,9 @@ class SqliteStore:
             return self._create_collection(document)
         if not self._exists():
             raise CatalogConflictError('The collection does not exist')
+        return repeated(lambda: self._replaced(document, expected))
+
+    def _replaced(self, document: str, expected: str) -> str:
         version = _new_version()
         with self._write() as conn:
             if _is_empty(conn):
@@ -172,7 +186,7 @@ class SqliteStore:
 
     def _created(self, version: str, document: str) -> bool:
         """Whether the file was free to become this collection."""
-        with self._connect(create=True) as conn:
+        with self._connect('create') as conn:
             has_log = _is_empty(conn) and self._prepare_file(conn)
             _ = conn.execute('BEGIN IMMEDIATE')
             # Another process may have created the collection while this one waited for the lock.
@@ -210,33 +224,32 @@ class SqliteStore:
     # Connections
 
     @contextmanager
-    def _connect(self, *, create: bool = False) -> Generator[sqlite3.Connection]:
+    def _connect(self, use: _Use) -> Generator[sqlite3.Connection]:
         """Commit or roll back, and close."""
-        # Only the first catalog creates the file: a store that disappeared is an error, not a new empty one.
-        uri = f'{self.path.as_uri()}?mode={"rwc" if create else "rw"}'
-        with (
-            storage_errors(self.path),
-            closing(sqlite3.connect(uri, uri=True, timeout=_PATIENCE)) as conn,
-            conn,
-        ):
-            # Closing the last connection writes a leftover log into the file. Not into a file that is refused.
-            _ = conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
-            _require_schema(conn)
-            _ = conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, False)
+        with storage_errors(self.path), closing(repeated(lambda: self._open(use))) as conn, conn:
             yield conn
+
+    def _open(self, use: _Use) -> sqlite3.Connection:
+        # Only the first catalog creates the file: a store that disappeared is an error, not a new empty one.
+        uri = f'{self.path.as_uri()}?mode={"rwc" if use == "create" else "rw"}'
+        conn = sqlite3.connect(uri, uri=True, timeout=_PATIENCE)
+        try:
+            _begin(conn, use)
+        except BaseException:
+            conn.close()
+            raise
+        return conn
 
     @contextmanager
     def _read(self, build_id: str) -> Generator[tuple[sqlite3.Connection, int]]:
         """One snapshot of the file, and the number of the build in it."""
         _ = _words(build_id)
-        with self._connect() as conn:
-            _ = conn.execute('BEGIN')
+        with self._connect('read') as conn:
             yield conn, _number(conn, build_id)
 
     @contextmanager
     def _write(self) -> Generator[sqlite3.Connection]:
-        with self._connect() as conn:
-            _ = conn.execute('BEGIN IMMEDIATE')
+        with self._connect('write') as conn:
             yield conn
 
     # Building
@@ -396,6 +409,8 @@ class SqliteStore:
     def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
         with self._read(build_id) as (conn, build):
             (dimensions,) = cast('tuple[int]', _row(conn, 'SELECT dimensions FROM builds WHERE id = ?', (build,)))
+            if not 0 < dimensions < _NO_WIDTH:
+                raise IndexStorageError('The stored width of the vectors is impossible')
             rows = cast(
                 'Iterable[tuple[str, str, int, str, bytes]]',
                 conn.execute(
@@ -453,6 +468,8 @@ class SqliteStore:
             similarity, dimensions = cast(
                 'tuple[str, int]', _row(conn, 'SELECT similarity, dimensions FROM builds WHERE id = ?', (build,))
             )
+            if similarity not in SIMILARITIES:
+                raise IndexStorageError('The stored similarity of the vectors is unknown')
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
             passes, values = _condition(build, condition)
@@ -509,13 +526,27 @@ def _is_empty(conn: sqlite3.Connection) -> bool:
 
 def _delete(lease: Path) -> None:
     """A lease that nobody holds. One that stays, because its directory cannot be written, says nothing else."""
-    with suppress(OSError):
-        lease.unlink()
+    # SQLite leaves the second file if the process was killed while it held the lock.
+    for file in (lease, lease.with_name(f'{lease.name}-journal')):
+        with suppress(OSError):
+            file.unlink()
 
 
 def _new_version() -> str:
     """Random, so that a version never names two documents, also not in a new file or after an old copy was restored."""
     return uuid4().hex
+
+
+def _begin(conn: sqlite3.Connection, use: _Use) -> None:
+    """Check the file, and begin the transaction. All that is read sees one state of the file, the check included."""
+    # Closing the last connection writes a leftover log into the file. Not into a file that is refused.
+    _ = conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, True)
+    if use == 'read':
+        _ = conn.execute('BEGIN')
+    _require_schema(conn)
+    _ = conn.setconfig(sqlite3.SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, False)
+    if use == 'write':
+        _ = conn.execute('BEGIN IMMEDIATE')
 
 
 def _require_schema(conn: sqlite3.Connection) -> None:
@@ -534,7 +565,11 @@ def _require_schema(conn: sqlite3.Connection) -> None:
     if not own:
         raise IndexStorageError('The file is a database of something else, not an index store')
     if version != SCHEMA_VERSION:
-        advice = 'Build the index again from the source' if version < SCHEMA_VERSION else 'Install a newer version'
+        advice = (
+            'Install a newer version'
+            if SCHEMA_VERSION < version < _DEVELOPMENT
+            else 'Build the index again from the source'
+        )
         raise IndexCompatibilityError(
             f'The file has schema {version}, and this version of the package reads {SCHEMA_VERSION}. {advice}',
             code='unsupported_format',

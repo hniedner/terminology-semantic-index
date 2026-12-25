@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing
 from contextlib import contextmanager
 from copy import deepcopy
@@ -11,13 +12,16 @@ from functools import partial
 from itertools import chain
 from typing import TYPE_CHECKING
 from typing import Protocol
+from typing import cast
 from uuid import uuid4
 
 from .arrays import load_numpy
+from .building import embedding_of
 from .building import require_known_similarity
 from .building import require_same_model
 from .building import without_repeated_keys
 from .building import write_build
+from .catalog import BUILD_KINDS
 from .catalog import Catalog
 from .catalog import Manifest
 from .catalog import Pin
@@ -39,6 +43,7 @@ from .errors import IndexBuildError
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexEvaluationError
+from .errors import IndexQueryError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
@@ -51,6 +56,7 @@ from .exporting import embedded_texts_of
 from .exporting import write_vectors
 from .fusion import MODES
 from .fusion import Ranking
+from .ingest import SourceRelease
 from .ingest import utc_now
 from .results import Activation
 from .results import BuildStatus
@@ -66,6 +72,7 @@ from .store import BuildGoneError
 from .store import Compacting
 from .store import Filter
 from .store import RecordId
+from .store import VectorSearch
 from .words import is_storable
 
 if TYPE_CHECKING:
@@ -73,7 +80,6 @@ if TYPE_CHECKING:
     from collections.abc import Container
     from collections.abc import Generator
     from collections.abc import Iterable
-    from collections.abc import Mapping
     from collections.abc import Sequence
     from pathlib import Path
 
@@ -87,7 +93,6 @@ if TYPE_CHECKING:
     from .exporting import EmbeddedText
     from .fusion import Mode
     from .ingest import SourceRecord
-    from .ingest import SourceRelease
     from .profile import Profile
     from .store import Store
 
@@ -180,13 +185,17 @@ class SemanticIndex:
     def verify_active(self, *, pin: Pin = _ACTIVE) -> Readiness:
         build = self._serving(pin)
         self._require_served(build)
-        return Readiness(manifest=deepcopy(build.manifest), modes=self._modes())
+        with self._reading(build):
+            modes = self._modes(build.manifest.build_id)
+        return Readiness(manifest=deepcopy(build.manifest), modes=modes)
 
-    def _modes(self) -> tuple[Mode, ...]:
+    def _modes(self, build_id: str) -> tuple[Mode, ...]:
         if self.provider is None:
             return ('lexical',)
         try:
             _ = load_numpy()
+            if isinstance(self.store, VectorSearch):
+                self.store.require_vectors(build_id)
         except IndexCapabilityError:
             return ('lexical',)
         return MODES
@@ -224,6 +233,7 @@ class SemanticIndex:
         return Page(hits=hits, total=total, window=self.store.window, manifest=deepcopy(build.manifest))
 
     def _serving(self, pin: Pin) -> Build:
+        _require_pin(pin)
         build = choose(self._collection.read(), pin)
         if not is_admitted(build, self._identity):
             raise IndexEvaluationError(
@@ -465,7 +475,7 @@ class SemanticIndex:
         build, ranking = find_complete(self._collection.read(), build_id), self._identity
         self._require_model_of(build.manifest)
         require_same_binding(judged, build.manifest, ranking)
-        held = self._read(build, lambda: self.store.read(build_id, expected_records(judged)))
+        held = self._read(build, lambda: self.store.read(build.manifest.build_id, expected_records(judged)))
         report = report_of(judged, build.manifest, ranking, held, partial(self._answered, build_id))
         self._require_same_ranking(ranking)
         if judged.test_only and build.manifest.kind == 'production':
@@ -489,10 +499,9 @@ class SemanticIndex:
         _ = load_numpy()
         build, ranking = find_complete(self._collection.read(), build_id), self._identity
         self._require_model_of(build.manifest)
-        measured = Measured(self.store, build.manifest, self.ranking, provider)
+        measured = Measured(self.store, build.manifest, self.ranking, provider, embedding_of(provider, 0))
         report = self._read(build, lambda: compare_rankings(measured, questions, final=final))
         self._require_same_ranking(ranking)
-        self._require_model_of(build.manifest)  # a provider can take another model while it answers
         return report
 
     def _answered(self, build_id: str, mode: Mode, query: str) -> list[RecordId]:
@@ -558,6 +567,8 @@ def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
 
 
 def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: BuildKind) -> Manifest:
+    if kind not in BUILD_KINDS:
+        raise ValueError(f'The kind of a build is one of: {", ".join(BUILD_KINDS)}')
     for release in releases:
         require_release(release)
     return Manifest(
@@ -569,14 +580,35 @@ def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: Bui
     )
 
 
+def _require_pin(pin: object) -> None:
+    if not isinstance(pin, Pin) or not isinstance(cast('object', pin.releases), Mapping):
+        raise IndexQueryError('A pin must be a Pin, and its releases a mapping of sources to versions')
+    if not isinstance(cast('object', pin.build_id), str | None):
+        raise IndexQueryError('The build id of a pin must be a text')
+
+
+def _require_a_release(release: object) -> None:
+    if not isinstance(release, SourceRelease):
+        raise IndexBuildError('A release must be a SourceRelease')
+
+
 def require_release(release: SourceRelease) -> None:
     """Refuse a release that no build can have."""
+    _require_a_release(release)
+    _require_texts(release)
     if not release.source.strip() or not release.version.strip():
         raise IndexBuildError('A release needs a source and a version')
     if not is_storable(release.source + release.version):
         raise IndexBuildError('A release cannot contain a NUL character or a lone surrogate')
     if release.retrieved_at is not None:
         _ = _moment(release.retrieved_at)
+
+
+def _require_texts(release: SourceRelease) -> None:
+    needed: list[object] = [release.source, release.version]
+    optional: list[object] = [release.date, release.retrieved_at]
+    if not all(isinstance(text, str) for text in [*needed, *(text for text in optional if text is not None)]):
+        raise IndexBuildError('What a release says must be texts')
 
 
 def _moment(text: str) -> datetime:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from typing import cast
 from urllib.parse import quote
 
 from .decoding import read_json
@@ -98,6 +99,8 @@ class Source:
         if self.pages is None:
             raise ConfigurationError(f'The file of the source {self.name!r} has no [pages]')
         pages = self.pages
+        if release.version in {'.', '..'}:  # which are steps in an address, also if they are encoded
+            raise IngestError('A release with this name cannot be part of an address', code='invalid_release')
         return reconcile_pages(
             release, lambda cursor: self._page(pages, release, fetch, int(cursor or 0)), progress=progress
         )
@@ -130,6 +133,8 @@ def _line(line: bytes, number: int) -> object:
 
 
 def _answer(content: bytes) -> object:
+    if not isinstance(cast('object', content), bytes):
+        raise IngestError('The function that fetches must return the bytes of the answer', code='invalid_page')
     try:
         return read_json(content.decode())
     except (ValueError, RecursionError):

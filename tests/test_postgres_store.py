@@ -5,22 +5,34 @@ Needs a server, see ``postgres_subject``. Damage is made with SQL, as another pr
 
 from __future__ import annotations
 
+from collections import namedtuple
 from collections.abc import Callable
 from collections.abc import Iterator
 from concurrent.futures import Future
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextlib import contextmanager
 from contextlib import suppress
 from dataclasses import replace
+from enum import Enum
 import math
 from pathlib import Path
 import random
 import re
+import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
+import textwrap
 import time
+import traceback
+import tracemalloc
+from types import SimpleNamespace
 from typing import Any
+from typing import cast
+from urllib.parse import unquote
+from urllib.parse import urlsplit
 import uuid
 
 import pg8000.dbapi  # pyright: ignore[reportMissingTypeStubs] - it has none
@@ -56,6 +68,7 @@ from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.errors import StoreLockedError
 from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
@@ -168,7 +181,7 @@ def test_a_server_that_does_not_answer_is_a_storage_error_without_a_credential(o
 
     text = error_text(lambda: OPERATIONS[operation](PostgresStore(refuse, 'terms')))
 
-    assert 'IndexStorageError: No connection to PostgreSQL schema terms' in text
+    assert 'IndexStorageError: No connection' in text and 'PostgreSQL schema terms' in text
     assert 'InterfaceError' in text, 'the kind of the failure helps an operator'
     assert not leaked([secret, 'someone'], text), text
 
@@ -680,19 +693,49 @@ def test_remove_in_a_missing_collection_is_no_error(store: PostgresStore) -> Non
     assert store.read_catalog() is None
 
 
+def test_scores_do_not_depend_on_how_many_digits_the_connection_asks_for(made: Server) -> None:
+    schema = made.schema()
+    built(PostgresStore(made.connect, schema), [record(f'K{one}', cell('alpha' + ' beta' * one)) for one in range(9)])
+
+    few = PostgresStore(lambda: connect(made.address, extra_float_digits='-15'), schema)
+
+    assert table(few, ['alpha']) == table(PostgresStore(made.connect, schema), ['alpha'])
+    assert hits(few, 'alpha') == hits(PostgresStore(made.connect, schema), 'alpha')
+
+
+def test_vectors_are_compared_also_if_the_server_sends_binary_data_in_another_form(made: Server) -> None:
+    usual = new_collection(made)
+    other = PostgresStore(lambda: connect(made.address, bytea_output='escape'), made.schemas[0])
+
+    assert table(other, ['alpha']) == table(usual, ['alpha'])
+
+
+@pytest.mark.parametrize('name', ['UTF8', 'utf-8', 'Unicode', 'UNICODE'])
+def test_every_name_of_utf_8_is_accepted_for_the_connection(made: Server, store: PostgresStore, name: str) -> None:
+    built(store, SAMPLE)
+
+    def named() -> Any:
+        connection = made.connect()
+        connection.cursor().execute(f"SET client_encoding = '{name}'")
+        connection.commit()
+        return connection
+
+    assert len(table(PostgresStore(named, made.schemas[0]), ['alpha'])) == len(table(store, ['alpha']))
+
+
 # A removal while a read runs.
 
 
 @pytest.mark.parametrize('name', READS)
 def test_a_removal_waits_for_a_read_that_began(made: Server, store: PostgresStore, name: str) -> None:
-    """The read holds its tables from its second statement on. The removal starts before its last one."""
+    """The read holds its tables before its first query. The removal starts before its last one."""
     built(store, SAMPLE)
     complete = BUILD_READS[name](store)
     with ThreadPoolExecutor(1) as pool:
         removals: list[Any] = []
 
         def remove(number: int, query: str) -> None:
-            if 'LOCK' not in query and 'SET' not in query:
+            if not query.startswith(('LOCK', 'SET', 'SHOW')):  # which take no snapshot
                 made.before = None
                 removals.append(pool.submit(store.remove, BUILD))
                 until_blocked(made, number)
@@ -741,10 +784,117 @@ def test_candidates_of_a_damaged_build_raise(
     built(store, [record(f'K{one}', cell('beta'), cell('alpha', kind=1)) for one in range(3)])
     _ = sql(made, LOST_VECTORS[damage].format(number=number))
 
-    with pytest.raises(IndexStorageError, match=r'^The tables of the build do not match each other$'):
+    with pytest.raises(IndexStorageError, match=r'^The tables of the build do not match each other'):
         _ = store.candidates(BUILD, words, pack(ALIGNED), ALL)
     with pytest.raises(IndexStorageError, match='has lost rows'):
         _ = store.counts(BUILD)
+
+
+DAMAGED_VALUES = {
+    'totals-no-json': "totals = 'x'",
+    'totals-nothing': 'totals = NULL',
+    'totals-nested': "totals = repeat('[', 200000)",
+    'totals-a-list': "totals = '[]'",
+    'similarity': "similarity = 'x'",
+    'fields-with-words': 'searched = -7',
+}
+
+
+@pytest.mark.parametrize('damage', DAMAGED_VALUES)
+def test_a_damaged_value_of_a_build_is_a_storage_error(made: Server, store: PostgresStore, damage: str) -> None:
+    built(store, SAMPLE)
+    _ = sql(made, f'UPDATE {{schema}}.builds SET {DAMAGED_VALUES[damage]}')  # noqa: S608 - texts of this test
+
+    with pytest.raises(IndexStorageError) as raised:
+        _ = store.counts(BUILD), table(store, ['alpha'])
+
+    assert raised.value.location is not None
+
+
+def test_a_search_in_a_build_with_an_unknown_similarity_names_the_build(made: Server, store: PostgresStore) -> None:
+    built(store, SAMPLE)
+    _ = sql(made, "UPDATE {schema}.builds SET similarity = 'x'")
+
+    with pytest.raises(IndexStorageError, match=f'build {BUILD} is damaged'):
+        _ = store.candidates(BUILD, [], pack(ALIGNED), ALL)
+
+
+@pytest.mark.parametrize(
+    'error', [TimeoutError, ConnectionResetError, ssl.SSLCertVerificationError, socket.gaierror, OSError]
+)
+def test_no_answer_while_the_driver_connects_is_a_storage_error(error: type[OSError]) -> None:
+    """pg8000 gives the error of the socket as it is."""
+
+    def silent() -> Any:
+        raise error('timed out at postgresql://someone:not-a-word@localhost/x')
+
+    with pytest.raises(IndexStorageError, match=rf'^No connection: {error.__name__} ') as raised:
+        _ = PostgresStore(silent, 'terms').read_catalog()
+
+    assert 'not-a-word' not in ''.join(traceback.format_exception(raised.value))
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        FileNotFoundError(2, 'none', '/run/password'),
+        FileNotFoundError(2, 'none'),
+        PermissionError(13, 'no', '/run/password'),
+    ],
+)
+def test_a_file_that_the_function_connect_cannot_read_stays_its_own_error(error: OSError) -> None:
+    """Python names the file of a password, and not that of a certificate."""
+
+    def connect() -> Any:
+        raise error
+
+    with pytest.raises(OSError) as raised:
+        _ = PostgresStore(connect, 'terms').read_catalog()
+
+    assert raised.value is error
+
+
+def test_a_lost_connection_during_a_statement_does_not_show_its_text(made: Server, store: PostgresStore) -> None:
+    """Only what the database says is quoted. A tunnel or a pool can put an address into its error."""
+    built(store, SAMPLE)
+
+    def lost(_number: int, query: str) -> None:
+        if 'SELECT totals' in query:
+            made.before = None
+            raise ConnectionResetError('at postgresql://someone:not-a-word@localhost/x')
+
+    made.before = lost
+    with pytest.raises(IndexStorageError, match=r'^The database failed: ConnectionResetError \(') as raised:
+        _ = store.counts(BUILD)
+
+    assert 'not-a-word' not in ''.join(traceback.format_exception(raised.value))
+
+
+def test_the_name_of_a_schema_can_be_a_member_of_an_enum() -> None:
+    class Name(str, Enum):  # noqa: UP042 - ``StrEnum`` shows its value
+        TERMS = 'terms'
+
+    connect = cast('Any', object)
+
+    assert PostgresStore(connect, Name.TERMS).location == PostgresStore(connect, 'terms').location
+
+
+def test_a_high_number_of_a_record_takes_no_memory(made: Server, store: PostgresStore) -> None:
+    """Whoever can change a number could otherwise make each search take as much memory as they want."""
+    built(store, SAMPLE)
+    answer = table(store, ['alpha'])
+    for name, column in {'records': 'number', 'fields': 'record', 'vectors': 'record'}.items():
+        _ = sql(made, f'UPDATE {{schema}}.{name}_{{build}} SET {column} = 200000000 WHERE {column} = 1')  # noqa: S608 - names of this test
+
+    tracemalloc.start()
+    try:
+        found = table(store, ['alpha'])
+        _, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert found == answer
+    assert most < 10_000_000
 
 
 def test_a_build_that_loses_its_row_during_a_write_is_named(made: Server, store: PostgresStore) -> None:
@@ -768,7 +918,7 @@ def test_a_word_in_a_field_that_has_no_vector_beside_it_is_damage(
     built(store, [record(f'K{one}', cell('beta'), cell('alpha', kind=1)) for one in range(3)])
     _ = sql(made, 'UPDATE {schema}.fields_{build} SET position = 7 WHERE record = %s AND position = 1', number)
 
-    with pytest.raises(IndexStorageError, match=r'^The tables of the build do not match each other$'):
+    with pytest.raises(IndexStorageError, match=r'^The tables of the build do not match each other'):
         _ = store.candidates(BUILD, ['alpha'], pack(ALIGNED), ALL)
 
 
@@ -813,7 +963,7 @@ def test_a_build_that_lost_a_row_before_its_end_is_not_finished(made: Server, st
     store.write(BUILD, SAMPLE)
     _ = sql(made, lost)
 
-    with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows before it was finished$'):
+    with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows before it was finished'):
         store.finish(BUILD)
 
 
@@ -832,7 +982,7 @@ def test_scan_of_a_record_without_fields_raises(made: Server, store: PostgresSto
     built(store, SAMPLE)
     _ = sql(made, 'DELETE FROM {schema}.fields_{build} WHERE record = 1')
 
-    with pytest.raises(IndexStorageError, match=r'^A record of the build has lost its fields$'):
+    with pytest.raises(IndexStorageError, match=r'^A record of the build has lost its fields'):
         _ = list(store.scan(BUILD))
 
 
@@ -877,13 +1027,12 @@ def test_a_failed_start_of_a_write_is_remembered_by_the_handle(made: Server, sto
 
 def test_an_error_does_not_show_stored_text(made: Server, store: PostgresStore) -> None:
     collection(store).create(BUILD, layout())
-    stored = record('K1', cell('zebra words'), attributes={'status': ('zebra value',)})
+    stored = record('zebra key', cell('zebra words'), attributes={'status': ('zebra value',)})
 
     text = error_text(lambda: store.write(BUILD, [stored, stored]))
 
     assert 'duplicate key' in text, 'the reason helps an operator'
     assert 'zebra' not in text
-    assert 'K1' not in text
 
 
 def test_an_error_names_the_reason_that_a_driver_gives_on_its_first_line(made: Server, store: PostgresStore) -> None:
@@ -896,7 +1045,9 @@ def test_an_error_names_the_reason_that_a_driver_gives_on_its_first_line(made: S
             raise pg8000.dbapi.DatabaseError('out of shared memory\nDETAIL:  Key (key)=(zebra)\nHINT:  none')
 
     made.before = fail
-    with pytest.raises(IndexStorageError, match=r'failed: DatabaseError - out of shared memory$'):
+    with pytest.raises(
+        IndexStorageError, match=r'failed: DatabaseError - out of shared memory( \(PostgreSQL schema \w+\))?$'
+    ):
         _ = store.counts(BUILD)
 
 
@@ -1079,3 +1230,288 @@ def test_a_field_without_words_counts_for_the_scores(store: PostgresStore) -> No
 def test_nothing_is_abandoned_or_known_to_be(store: PostgresStore) -> None:
     with store.lease(NOT_BUILT):
         assert store.is_abandoned(NOT_BUILT) is None
+
+
+# Where an error comes from.
+
+type Failing = Callable[[Server], Iterator[tuple[PostgresStore, Operation]]]
+
+
+def of_the_collection(made: Server, **settings: str) -> PostgresStore:
+    """Another handle on the collection of ``made``."""
+    return PostgresStore(lambda: connect(made.address, **settings), made.schemas[0])
+
+
+def new_collection(made: Server) -> PostgresStore:
+    handle = PostgresStore(made.connect, made.schema())
+    built(handle, SAMPLE)
+    return handle
+
+
+def no_connection(_: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+    def refuse() -> Any:
+        raise pg8000.dbapi.InterfaceError('invalid address "postgresql://someone:not-a-word@localhost/x"')
+
+    yield PostgresStore(refuse, 'terms'), OPERATIONS['read_catalog']
+
+
+def autocommit(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+    def committing() -> Any:
+        connection = made.connect()
+        connection.autocommit = True
+        return connection
+
+    yield PostgresStore(committing, made.schema()), OPERATIONS['read_catalog']
+
+
+def held_catalog(setting: str) -> Failing:
+    """Another program holds the catalog until the server gives up, by the limit that ``setting`` names."""
+
+    def failing(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+        _ = new_collection(made)
+        with closing(connect(made.address)) as other:
+            other.cursor().execute(f'LOCK TABLE {made.schemas[0]}.catalog IN ACCESS EXCLUSIVE MODE')
+            yield of_the_collection(made, **{setting: '200'}), OPERATIONS['read_catalog']
+
+    return failing
+
+
+def test_the_connect_of_the_page_for_adopters_has_its_settings_in_every_transaction(
+    made: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store rolls back before it begins, which would undo a setting that was not committed."""
+    page = (Path(__file__).parent.parent / 'docs' / 'adopting.md').read_text(encoding='utf-8')
+    [example] = [one for one in re.findall(r'```python\n(.*?)```', page, re.DOTALL) if 'statement_timeout' in one]
+    monkeypatch.setitem(sys.modules, 'psycopg', SimpleNamespace(connect=lambda _address: made.connect()))
+    names: dict[str, Any] = {}
+    exec(compile(textwrap.dedent(example), 'docs/adopting.md', 'exec'), names)  # noqa: S102 - our own page
+    shown: list[object] = []
+
+    def watched() -> Any:
+        connection = names['connect']()
+        connection.rollback()
+        cursor = connection.cursor()
+        for setting in ('statement_timeout', 'search_path'):
+            cursor.execute(f'SHOW {setting}')
+            shown.extend(cursor.fetchone())
+        return connection
+
+    assert PostgresStore(watched, made.schema()).read_catalog() is None
+    assert shown[:2] == ['5s', 'vectors']
+
+
+def missing_right(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+    _ = new_collection(made)
+    role = made.schemas[0]
+    _ = made.execute(f'CREATE ROLE {role}')
+    try:
+        _ = sql(made, f'GRANT USAGE ON SCHEMA {{schema}} TO {role}')
+        _ = sql(made, f'GRANT SELECT ON ALL TABLES IN SCHEMA {{schema}} TO {role}')
+        yield of_the_collection(made, role=role), OPERATIONS['remove']
+    finally:
+        _ = made.execute(f'DROP OWNED BY {role}')
+        _ = made.execute(f'DROP ROLE {role}')
+
+
+def damaged(statement: str, operation: Operation) -> Failing:
+    def failing(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+        handle = new_collection(made)
+        _ = sql(made, statement)
+        yield handle, operation
+
+    return failing
+
+
+def lost_before_the_end(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+    handle = PostgresStore(made.connect, made.schema())
+    collection(handle).create(BUILD, layout())
+    handle.write(BUILD, SAMPLE)
+    _ = sql(made, 'DELETE FROM {schema}.records_{build}')
+    yield handle, OPERATIONS['finish']
+
+
+class ReplicaCursor:
+    """A cursor whose server says that it is in recovery."""
+
+    def __init__(self, cursor: Any) -> None:
+        self._cursor = cursor
+        self._asked = ''
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cursor, name)
+
+    def execute(self, query: str, values: Any = ()) -> None:
+        self._asked = query
+        self._cursor.execute(query, values)
+
+    def fetchone(self) -> Any:
+        row = self._cursor.fetchone()
+        return [True] if 'pg_is_in_recovery' in self._asked else row
+
+
+class Cursors:
+    """A connection whose cursors are those of the driver inside ``wrap``."""
+
+    def __init__(self, connection: Any, wrap: Callable[[Any], Any]) -> None:
+        self._connection = connection
+        self._wrap = wrap
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+    def cursor(self) -> Any:
+        return self._wrap(self._connection.cursor())
+
+
+def with_cursors(made: Server, wrap: Callable[[Any], Any], schema: str) -> PostgresStore:
+    def connecting() -> Any:
+        return Cursors(made.connect(), wrap)
+
+    return PostgresStore(connecting, schema)
+
+
+def replica(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
+    yield with_cursors(made, ReplicaCursor, made.schema()), OPERATIONS['read_catalog']
+
+
+FAILURES: dict[str, tuple[Failing, type[IndexStorageError]]] = {
+    'no-connection': (no_connection, IndexStorageError),
+    'autocommit': (autocommit, IndexStorageError),
+    'time-limit': (held_catalog('statement_timeout'), IndexStorageError),
+    'lock': (held_catalog('lock_timeout'), StoreLockedError),
+    'missing-right': (missing_right, IndexStorageError),
+    'replica': (replica, IndexStorageError),
+    'catalog-without-its-row': (damaged('DELETE FROM {schema}.catalog', OPERATIONS['read_catalog']), IndexStorageError),
+    'records-lost': (damaged('DELETE FROM {schema}.records_{build}', OPERATIONS['counts']), IndexStorageError),
+    'records-lost-before-the-end': (lost_before_the_end, IndexStorageError),
+    'fields-lost': (damaged('DELETE FROM {schema}.fields_{build}', OPERATIONS['scan']), IndexStorageError),
+    'table-lost': (damaged('DROP TABLE {schema}.records_{build}', OPERATIONS['counts']), IndexStorageError),
+}
+
+
+def names_its_place_once(made: Server, error: IndexStorageError, store: PostgresStore) -> None:
+    """The location is set, the message has it once, and no log of the error shows a credential."""
+    place = f'PostgreSQL schema {store.location.rsplit(" ", 1)[1]}'
+    assert error.location == place
+    assert str(error).count(place) == 1, str(error)
+    text = ''.join(traceback.format_exception(error)) + repr(error) + repr(error.details)
+    password = unquote(urlsplit(made.address).password or '')
+    assert not leaked([password, 'not-a-word', 'someone'], text), text
+
+
+@pytest.mark.parametrize(('failing', 'kind'), FAILURES.values(), ids=FAILURES)
+def test_an_error_of_the_store_says_where_it_happened(
+    made: Server, failing: Failing, kind: type[IndexStorageError]
+) -> None:
+    with contextmanager(failing)(made) as (handle, operation), pytest.raises(IndexStorageError) as failed:
+        _ = operation(handle)
+
+    assert type(failed.value) is kind
+    names_its_place_once(made, failed.value, handle)
+
+
+# The rows of the driver.
+
+
+class ShapedCursor:
+    """A cursor whose rows are what ``shape`` makes of the names of the columns and the values of a row."""
+
+    def __init__(self, cursor: Any, shape: Callable[[list[str], Any], Any]) -> None:
+        self._cursor = cursor
+        self._shape = shape
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cursor, name)
+
+    def _shaped(self, row: Any) -> Any:
+        return self._shape([column[0] for column in self._cursor.description], row)
+
+    def fetchone(self) -> Any:
+        row = self._cursor.fetchone()
+        return None if row is None else self._shaped(row)
+
+    def fetchall(self) -> Any:
+        return [self._shaped(row) for row in self._cursor.fetchall()]
+
+
+def with_rows(made: Server, shape: Callable[[list[str], Any], Any]) -> PostgresStore:
+    return with_cursors(made, lambda cursor: ShapedCursor(cursor, shape), made.schemas[0])
+
+
+def as_mapping(columns: list[str], row: Any) -> dict[str, Any]:
+    """As ``dict_row`` of psycopg."""
+    return dict(zip(columns, row, strict=True))
+
+
+READING_ROWS: dict[str, Operation] = {
+    **{
+        name: OPERATIONS[name]
+        for name in ('ranking', 'catalog_version', 'read_catalog', 'create_catalog', 'replace_catalog')
+    },
+    'write': lambda store: store.write(OTHER_BUILD, SAMPLE),
+    'finish': lambda store: store.finish(OTHER_BUILD),
+    **BUILD_READS,
+}
+
+
+def as_scalar(_columns: list[str], row: Any) -> Any:
+    """As ``scalar_row`` of psycopg."""
+    return row[0]
+
+
+def as_named_tuple(columns: list[str], row: Any) -> Any:
+    """As ``namedtuple_row`` of psycopg, which refuses two columns of one name."""
+    return namedtuple('Row', [re.sub(r'\W', 'f', name) for name in columns])._make(row)  # pyright: ignore[reportUntypedNamedTuple]
+
+
+@pytest.mark.parametrize('shape', [as_mapping, as_scalar], ids=['mapping', 'scalar'])
+@pytest.mark.parametrize('operation', READING_ROWS)
+def test_rows_that_are_no_sequences_are_refused_as_what_they_are(
+    made: Server, operation: str, shape: Callable[[list[str], Any], Any]
+) -> None:
+    collection(new_collection(made)).create(OTHER_BUILD, layout())
+    handle = with_rows(made, shape)
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = READING_ROWS[operation](handle)
+
+    assert 'sequence' in str(failed.value).lower(), str(failed.value)
+    assert 'replica' not in str(failed.value)
+    names_its_place_once(made, failed.value, handle)
+
+
+class OwnRow:
+    """A row class of a driver: read by position, and not registered as a ``Sequence``."""
+
+    def __init__(self, values: Any) -> None:
+        self._values = tuple(values)
+
+    def __len__(self) -> int:
+        return len(self._values)
+
+    def __getitem__(self, at: int) -> Any:
+        return self._values[at]
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._values)
+
+
+@pytest.mark.parametrize(
+    'shape',
+    [lambda _, row: tuple(row), lambda _, row: OwnRow(row), as_named_tuple],
+    ids=['tuple', 'own-class', 'named-tuple'],
+)
+@pytest.mark.parametrize('name', ['read_catalog', *BUILD_READS])
+def test_rows_that_are_no_mappings_are_read_as_rows_as_lists_are(
+    made: Server, name: str, shape: Callable[[list[str], Any], Any]
+) -> None:
+    plain = new_collection(made)
+    handle = with_rows(made, shape)
+    read = OPERATIONS[name]
+
+    found, expected = read(handle), read(plain)
+
+    if name == 'candidates':
+        assert repr(found) == repr(expected)
+    else:
+        assert found == expected

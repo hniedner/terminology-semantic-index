@@ -77,8 +77,12 @@ So a store needs no transaction over several documents, and the lifecycle rules 
 5. **What is active after a production build has passed an evaluation too.** An activation refuses a sample while a production
    build is active, and a rollback from a production build does not go to a sample. The sample that was active before the first
    production build is no longer kept from then on; the next activation removes it. Pages that were begun on it can be finished.
-6. **Pages are stable.** The same query on the same build with the same ranking gives the same pages. A pin with the
+6. **Pages are stable.** In one installation, the same query on the same build with the same ranking gives the same pages.
+   With other versions, scores can differ [by rounding](adopting.md#what-stays-the-same-after-100). A pin with the
    build id keeps the following pages on that build, or raises.
+7. **A result names its releases.** The manifest comes with every page and every record.
+8. **A failure that is noticed is an error,** never a shorter or another result. What is not noticed is under
+   [checks and errors](index.md#checks-and-errors).
 
 **Cost for each search:** two reads of the catalog's version, a few bytes. The parsed catalog is kept in
 memory for each version, so manifests and reports are read only after a change.
@@ -204,7 +208,8 @@ The times at the size of NCIt are on the page [Adopt this package](adopting.md#s
 2. A record's score is that of its best field. A store with a window can miss a record that is among the best neither
    by words nor by vector; the pull request of each store measures how much that matters. The kind of the best field
    is reported; on equal scores the kind that comes first in the profile wins.
-3. Records with equal scores are ordered by exact match, key and source.
+3. Records with equal scores are ordered by exact match, key and source. In vector mode the similarity decides before
+   that, because two similarities can be so close that they get one score.
 4. A filter removes records before candidates are chosen.
 5. The total is the number of records that match the filter. In lexical mode it is the number of those that also hold
    at least one word of the query in a text that is searched by words, or have the query as their exact name. Words
@@ -277,7 +282,7 @@ version is not included for the same reason, and neither is the version of pgvec
 only multiplies vectors.
 
 The ranking version is a number of the store, not the version of the package. It is raised only by a change
-that alters scores or their order. A test compares recorded scores under that number, so a change without a
+that alters scores or their order by more than rounding. A test compares recorded scores under that number, so a change without a
 new number fails. The engine has such a number for the fusion and one for the analyser. The caller sets the weights and
 parameters on the handle. Both weights are stored as given, because 1 - 0.55 is not 0.45 for a computer. An evaluation
 report stores the identity, and a production build is served only with a ranking that it was admitted with.
@@ -637,14 +642,15 @@ create, because that can need more rights.
 - **Connection:** the function `connect` returns a DB-API connection. Each transaction takes one and closes it, so a
   pool can lend them if `close` gives them back. Its driver takes `%s` parameters. The conformance suite passed with
   psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Time
-  limits, such as `lock_timeout` for a removal, are settings of the connection.
+  limits, such as `lock_timeout` for a removal, are settings of the connection. The store rolls back before each transaction, because a connection of a pool
+  can be in the middle of one. So `connect` has to [commit a `SET`](adopting.md#what-the-application-supplies).
 - **Repeated statements:** psycopg 3 prepares a statement that one connection repeats, so with a pool PostgreSQL could take
   one plan for all values, which made some searches slower. Each read of a build therefore asks for plans
   for its own values (`plan_cache_mode`), until the end of its transaction.
 - **Rights:** a reader needs `USAGE` on the schema and `SELECT` on its tables, which `ALTER DEFAULT PRIVILEGES` can
   grant for the tables of later builds. Builds are made and removed by the role that owns the tables.
 - **Search path:** put pgvector into a schema of its own, in which only its owner can create objects, and set the search path of the connection to that
-  schema alone. The store needs nothing else there: its tables are named with their schema, and PostgreSQL always searches its own functions. A role other than the owner needs `USAGE`
+  schema alone, committed as above. The store needs nothing else there: its tables are named with their schema, and PostgreSQL always searches its own functions. A role other than the owner needs `USAGE`
   on the schema of pgvector. The reason: the store calls functions by their name, and PostgreSQL prefers one whose types fit exactly, also over its own. So whoever may create
   a function in a schema on the path could have it run with the rights of the one who searches or builds. In a database that comes from PostgreSQL 14 or older, `public` can
   still be open to everybody.
@@ -743,8 +749,9 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   some of its fields. A search that misses a shard, or that the server stopped, raises.
 - **Search** compares every vector that passes the filter, in a script of the store with 64-bit numbers. The function of the
   plugin is faster, but on 3.10.1 it gave scores that differed by up to 2e-7 while the server warmed up, and so could move a
-  record to another page. A similarity comes back with an error of about 1e-7, or that part of a dot product above 1. Records that
-  are closer to each other than that can count as equal, and are then ordered by key and source.
+  record to another page. A similarity comes back with an error of about 1e-7 of the lengths of the two vectors multiplied,
+  which are 1 for the cosine. Records that are closer to each other than that can count as equal, and are then ordered by key
+  and source.
 - **Window:** 1,000 records by words and 1,000 by vector. The first 1,000 records of a search can be paged.
 - **Long texts:** names and values of attributes are stored as SHA-256 beside the text, because OpenSearch indexes no value of more
   than 32,766 bytes.

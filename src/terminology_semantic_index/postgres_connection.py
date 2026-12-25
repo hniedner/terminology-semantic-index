@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Generator
+from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from contextlib import closing
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ from typing import override
 
 from .errors import IndexStorageError
 from .errors import StoreLockedError
+from .errors import located
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -27,6 +29,9 @@ __all__ = ['READ', 'WRITE', 'Connect', 'Connection', 'Cursor', 'Statements', 'tr
 # what that one did, which a stricter isolation refuses with an error of its own.
 READ = 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'
 WRITE = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE'
+
+# The second one is an old name, which the server repeats as it was set.
+_UTF8 = (('UTF8',), ('UNICODE',))
 
 # A tuple or a list, depending on the driver.
 type Row = Sequence[object]
@@ -69,6 +74,8 @@ def _element(value: object) -> str:
     return f'"{quoted}"'
 
 
+# No such type, and no such function. A schema without the right to use it counts as not there.
+_UNKNOWN = frozenset({'42704', '42883'})
 # A lock that was not given in time, and a deadlock.
 _LOCKED = frozenset({'55P03', '40P01'})
 
@@ -88,12 +95,38 @@ class Statements:
 
     def row(self, statement: str, *values: object) -> tuple[object, ...] | None:
         found = self.run(statement, *values).fetchone()
+        _require_sequence(found)
         return None if found is None else tuple(found)
+
+    def rows(self, statement: str, *values: object) -> Sequence[Row]:
+        found = self.run(statement, *values).fetchall()
+        _require_sequence(next(iter(found), None))
+        return found
+
+
+def _require_sequence(row: object) -> None:
+    """Refuse the rows of a driver that is set to mappings, or to the first value of each row alone."""
+    if row is not None and (isinstance(row, Mapping | str | bytes) or not hasattr(row, '__getitem__')):
+        raise IndexStorageError('The connection must give rows as sequences, and not as mappings or single values')
+
+
+def is_unknown_name(error: IndexStorageError) -> bool:
+    """Whether the database did not know a type or a function of a statement."""
+    return error.__context__ is not None and _state(error.__context__) in _UNKNOWN
 
 
 def is_from_driver(error: BaseException) -> bool:
     """Whether a DB-API driver reports a failure. Its classes have these names in every driver."""
     return any(base.__name__ in {'DatabaseError', 'InterfaceError'} or _is_base(base) for base in type(error).__mro__)
+
+
+def _is_failure(error: BaseException) -> bool:
+    """Whether the driver reports a failure, or the network does. pg8000 gives that error as it is while it connects.
+
+    An error about a file is one of the function that connects, such as one that reads a password.
+    """
+    names_file = isinstance(error, FileNotFoundError) or getattr(error, 'filename', None) is not None
+    return is_from_driver(error) or (isinstance(error, OSError) and not names_file)
 
 
 def _is_base(kind: type) -> bool:
@@ -119,19 +152,25 @@ def _is_lock(error: BaseException) -> bool:
 
 def storage_error_of(error: BaseException) -> type[IndexStorageError] | None:
     """What an error means for a store that asked for a connection, or None if it is no error of a store."""
-    if not (isinstance(error, IndexStorageError) or is_from_driver(error)):
+    if not (isinstance(error, IndexStorageError) or _is_failure(error)):
         return None
     return StoreLockedError if _is_lock(error) else IndexStorageError
 
 
 def _reason(error: BaseException) -> str:
-    """The first line of what the server says. The others can quote the statement and the stored text."""
+    """The first line of what the database says. The others can quote the statement and the stored text.
+
+    What the network says is not told: a tunnel or a pool can put an address with a password into it.
+    """
+    if not is_from_driver(error):
+        return ''
     match cast('tuple[object, ...]', error.args):
         case ({'M': str(message)}, *_):  # pg8000 gives each part by its letter
             said = message
         case _:
             said = str(error)
-    return said.partition('\n')[0]
+    first, _, _ = said.partition('\n')
+    return f' - {first}'
 
 
 class _StorageErrors(AbstractContextManager[None]):
@@ -145,24 +184,35 @@ class _StorageErrors(AbstractContextManager[None]):
     def __exit__(
         self, _kind: type[BaseException] | None, error: BaseException | None, _trace: TracebackType | None
     ) -> None:
-        if error is None or not is_from_driver(error):
+        if error is None or not _is_failure(error):
             return
-        reason = f' - {_reason(error)}' if self._quoted else ''
+        reason = _reason(error) if self._quoted else ''
         kind = StoreLockedError if _is_lock(error) else IndexStorageError
-        # Not the cause, which would show the same in every traceback.
+        # Not the cause, which would show the same in every traceback. The context keeps it, for ``is_unknown_name``.
         raise kind(f'{self._what}: {type(error).__name__}{reason}') from None
+
+
+def _require_utf8(run: Statements) -> None:
+    """Refuse a connection whose text cannot hold every character, which would fail only at the first query with one.
+
+    With ``SHOW``, because the first query of a transaction takes its snapshot, and a read locks its tables before that.
+    A database of another encoding is refused as what it is when the collection is created. psycopg gives every text as
+    bytes if the connection has the encoding ``SQL_ASCII``.
+    """
+    if run.row('SHOW client_encoding') not in _UTF8 and run.row('SHOW server_encoding') in {('UTF8',), (b'UTF8',)}:
+        raise IndexStorageError('The connection must send text as UTF8, so set its client_encoding to that')
 
 
 @contextmanager
 def transaction(connect: Connect, mode: str, names: dict[str, str], location: str) -> Generator[Statements]:
     """One transaction on a connection of its own, which is closed at the end. Closing without a commit undoes it."""
     # A driver can quote the whole address in its message, with the password.
-    connecting = _StorageErrors(f'No connection to {location}', quoted=False)
-    with connecting:
+    connecting = _StorageErrors('No connection', quoted=False)
+    with located(location), connecting:
         connection = connect()
-    failed = _StorageErrors(f'{location} failed', quoted=True)
+    failed = _StorageErrors('The database failed', quoted=True)
     # Once more inside, so that an error of closing does not show that of a statement as it was.
-    with failed, closing(connection), failed:
+    with located(location), failed, closing(connection), failed:
         with connecting:
             if getattr(connection, 'autocommit', False):
                 raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
@@ -170,5 +220,6 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
             _ = connection.rollback()
             statements = Statements(connection.cursor(), names)
             _ = statements.run(mode)  # with which some connections of a pool connect
+            _require_utf8(statements)
         yield statements
         _ = connection.commit()

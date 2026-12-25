@@ -36,7 +36,13 @@ from typing import Protocol
 from typing import runtime_checkable
 
 from .decoding import read_build_id
+from .decoding import read_list
+from .decoding import read_number
+from .decoding import read_object
+from .decoding import read_optional
+from .decoding import read_text
 from .errors import IndexStateError
+from .words import is_storable
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -304,6 +310,15 @@ class Store(Protocol):
 
 
 @runtime_checkable
+class VectorSearch(Protocol):
+    """A store that can lose the search by vector while the search by words still works. Not every store can."""
+
+    def require_vectors(self, build_id: str) -> None:
+        """``IndexCapabilityError``, with the reason, if this handle cannot compare vectors. It compares none."""
+        ...
+
+
+@runtime_checkable
 class Compacting(Protocol):
     """A store that can make a finished build smaller after the catalog has it as complete. Not every store does."""
 
@@ -313,3 +328,27 @@ class Compacting(Protocol):
         ``IndexStorageError`` if that fails: the build still serves. ``BuildGoneError`` if it is not there.
         """
         ...
+
+
+def stored_fields(value: object) -> tuple[FieldRow, ...]:
+    """The fields of a record from JSON: kind, text and name of each. A damaged one raises ``TypeError`` or the like."""
+    return tuple(_stored_field(read_list(each)) for each in read_list(value))
+
+
+def _stored_field(parts: list[object]) -> FieldRow:
+    kind, text, name = parts
+    return FieldRow(
+        kind=read_number(kind), text=_stored_text(text), words=None, name=read_optional(_stored_text, name), vector=None
+    )
+
+
+def stored_attributes(value: object) -> dict[str, tuple[str, ...]]:
+    return {name: tuple(map(_stored_text, read_list(each))) for name, each in read_object(value).items()}
+
+
+def _stored_text(value: object) -> str:
+    """A text that a build would refuse was never written by one."""
+    text = read_text(value)
+    if not is_storable(text):
+        raise ValueError
+    return text

@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import TYPE_CHECKING
 from typing import Any
 
 import pytest
@@ -24,6 +25,9 @@ from terminology_semantic_index.evaluation_sets import Judgment
 from terminology_semantic_index.evaluation_sets import load_set
 from terminology_semantic_index.evaluation_sets import read_set
 from terminology_semantic_index.store import RecordId
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 DOCUMENT: dict[str, Any] = {
     'format': 1,
@@ -171,7 +175,7 @@ _WRONG: dict[str, tuple[tuple[str | int, ...], tuple[object, ...]]] = {
     'category': (('queries', 0, 'category'), ('', None, 3)),
     'expected': (('queries', 0, 'expected'), ([], 'C1', None, [''], [1], [None])),
     'twice': (('queries', 0, 'expected'), (['C1', 'C1'], ['C1', {'source': 'ncit', 'key': 'C1'}])),
-    'other-source': (('queries', 0, 'expected', 1, 'source'), ('mondo', '', None)),
+    'other-source': (('queries', 0, 'expected', 1, 'source'), ('mondo', '', None, ['ncit'], {'a': 1})),
     'key': (('queries', 0, 'expected', 1, 'key'), (' ', 7, None)),
     'same-query': (('queries', 1, 'query'), ('Neoplasm', '\tNeoplasm\n')),
 }
@@ -186,7 +190,7 @@ def test_a_wrong_value_is_refused_by_its_place(path: tuple[str | int, ...], valu
     with pytest.raises(EvaluationSetError) as refusal:
         _ = read_set(changed(path, value))
 
-    start = 'The set has the format ' if path == ('format',) else place(path)
+    start = f'The set has the format {value!r};' if path == ('format',) else place(path)
     message = str(refusal.value)
     assert message.startswith(start) or message == "queries holds the query 'Neoplasm' twice"
 
@@ -317,6 +321,18 @@ QUESTIONS: dict[str, Any] = {
         {'query': 'neoplasm', 'category': 'synonym', 'expected': ['C3262']},
     ],
 }
+
+
+@pytest.mark.parametrize('read', [evaluation_sets.read_set, evaluation_sets.read_questions])
+@pytest.mark.parametrize('depth', [500, 80_000])
+def test_a_deeply_nested_format_is_refused_and_not_repeated(read: Callable[[bytes], object], depth: int) -> None:
+    document = DOCUMENT if read is evaluation_sets.read_set else QUESTIONS
+    content = encoded(document).replace(b'"format": 1', b'"format": ' + b'[' * depth + b']' * depth, 1)
+
+    with pytest.raises(EvaluationSetError) as refusal:
+        _ = read(content)
+
+    assert len(str(refusal.value)) < 300
 
 
 def test_a_file_of_questions_is_read_with_the_digest_of_its_bytes(tmp_path: Path) -> None:

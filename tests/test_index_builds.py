@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Generator
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
+import sqlite3
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
@@ -54,6 +57,7 @@ from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import Layout
 from terminology_semantic_index.store import RecordId
+from terminology_semantic_index.store import RecordRow
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -145,17 +149,39 @@ def test_a_build_keeps_the_retrieval_time_of_a_release_also_after_a_rebuild(retr
     assert manifest.releases == index.rebuild(manifest.build_id).releases == (release,)
 
 
+def test_a_long_key_that_is_there_twice_is_shown_in_part() -> None:
+    twice = [record('K' * 1_500, 'alpha'), record('K' * 1_500, 'beta')]
+
+    with pytest.raises(IndexBuildError, match='supplied twice') as refused:
+        _ = built(opened(MemoryStore(Database('m'))), twice)
+
+    assert len(str(refused.value)) < 400
+
+
 @pytest.mark.parametrize(
     ('supplied', 'release', 'told'),
     [
         (records(), SourceRelease('', VERSION), 'source and a version'),
         (records(), SourceRelease(SOURCE, ' '), 'source and a version'),
         (records(), replace(RELEASE, retrieved_at='yesterday'), 'ISO 8601'),
+        (records(), replace(RELEASE, retrieved_at=cast('Any', 7)), 'texts'),
+        (records(), replace(RELEASE, date=cast('Any', 7)), 'texts'),
+        (records(), replace(RELEASE, version=cast('Any', 7)), 'texts'),
         (records(), replace(RELEASE, retrieved_at='2026-01-03T00:00:00'), 'time zone'),
         ([], RELEASE, 'records'),
         ([record('C1', 'alpha'), record('C1', 'beta', source=SOURCE)], RELEASE, f"'C1' of '{SOURCE}'"),
     ],
-    ids=['no source', 'no version', 'not a time', 'no time zone', 'no records', 'one key twice'],
+    ids=[
+        'no source',
+        'no version',
+        'not a time',
+        'time no text',
+        'date no text',
+        'version no text',
+        'no time zone',
+        'no records',
+        'one key twice',
+    ],
 )
 def test_refused_input_leaves_no_build(supplied: list[SourceRecord], release: SourceRelease, told: str) -> None:
     database = Database('first')
@@ -238,6 +264,34 @@ def test_without_a_model_that_is_said_before_what_else_is_wrong_with_the_call(op
 
     with pytest.raises(IndexCapabilityError):
         _ = calls[operation]()
+
+
+def test_a_rebuild_of_a_build_that_lost_a_text_is_refused_and_leaves_no_build() -> None:
+    class Shortened(MemoryStore):
+        loses: bool = False
+
+        @override
+        def scan(self, build_id: str) -> Generator[RecordRow]:
+            rows = super().scan(build_id)
+            return (replace(row, fields=row.fields[:1]) for row in rows) if self.loses else rows
+
+    store = Shortened(Database('m'))
+    index = opened(store)
+    old = served(index, [record('C1', 'alpha', 'beta'), record('C2', 'gamma')]).build_id
+    store.loses = True
+
+    with pytest.raises(IndexStorageError, match=f'^Build {old} has lost records or texts') as refused:
+        _ = index.rebuild(old)
+
+    assert refused.value.location == store.location
+
+    assert [status.manifest.build_id for status in index.list_builds()] == [old]
+
+
+@pytest.mark.parametrize('wrong', ['2026-01', None])
+def test_what_is_no_release_is_refused(wrong: Any) -> None:
+    with pytest.raises(IndexBuildError, match='must be a SourceRelease'):
+        _ = opened(MemoryStore(Database('m'))).build([record('C1', 'alpha')], [wrong], PROFILE, kind='sample')
 
 
 def test_a_rebuild_with_another_model_holds_the_same_records_under_a_new_id(tmp_path: Path) -> None:
@@ -608,6 +662,28 @@ def detailed(key: str, source: str, name: str) -> SourceRecord:
     )
 
 
+@pytest.mark.parametrize(
+    'statement',
+    [
+        "UPDATE fields SET text = 'al' || char(0) || 'pha'",
+        "UPDATE attributes SET value = 'li' || char(0) || 've'",
+    ],
+    ids=['text', 'attribute'],
+)
+def test_a_rebuild_takes_no_damaged_text_from_a_file(tmp_path: Path, statement: str) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    index = opened(store)
+    build_id = served(index, [replace(record('C1', 'alpha'), attributes={'status': ['live']})]).build_id
+    with closing(sqlite3.connect(store.path)) as connection, connection:
+        assert connection.execute(statement).rowcount
+
+    with pytest.raises(IndexStorageError) as damaged:
+        _ = index.rebuild(build_id)
+
+    assert damaged.value.location == store.location
+    assert [one.manifest.build_id for one in index.list_builds()] == [build_id]
+
+
 def held_rows(store: SqliteStore, build: str) -> list[RecordRow]:
     return list(store.scan(build))
 
@@ -859,3 +935,15 @@ def test_an_interrupt_while_space_is_given_back_is_raised_and_the_build_stays_co
     [(new, _, _)] = store.compacted
     assert listed(index)[new] == 'complete' and database.builds[new].rows
     assert index.search_build(new, 'alpha').total > 0
+
+
+@pytest.mark.parametrize('kind', ['prod', 'Sample', '', None])
+def test_a_wrong_kind_of_build_is_refused_before_anything_is_stored_or_embedded(kind: Any) -> None:
+    database, model = Database('m'), Model()
+    index = opened(MemoryStore(database), model)
+
+    with pytest.raises(ValueError) as refused:
+        _ = built(index, kind=kind)
+
+    assert 'production' in str(refused.value) and 'sample' in str(refused.value)
+    assert (model.calls, MemoryStore(database).read_catalog()) == (0, None)

@@ -21,6 +21,7 @@ from typing import cast
 from typing import override
 
 from .errors import SemanticIndexError
+from .errors import shown
 
 __all__ = [
     'DuplicateKeyError',
@@ -115,10 +116,18 @@ def _append(records: tuple[SourceRecord, ...], seen: set[str], spool: TextIO) ->
 def _line(record: SourceRecord) -> str:
     try:
         if not has_text_keys(record.payload):
-            raise IngestError(f'The payload of record {record.key!r} has a key that is no text', code='invalid_record')
+            raise _refused(record, 'has a key that is no text')
         return json.dumps(_record_fields(record))
+    except IngestError:
+        raise
+    except (TypeError, ValueError):  # whose text and notes can hold a part of the payload
+        raise _refused(record, 'is not JSON') from None
     except RecursionError:
-        raise IngestError(f'The payload of record {record.key!r} is nested too deeply', code='invalid_record') from None
+        raise _refused(record, 'is nested too deeply') from None
+
+
+def _refused(record: SourceRecord, reason: str) -> IngestError:
+    return IngestError(f'The payload of record {shown(record.key)} {reason}', code='invalid_record')
 
 
 def has_text_keys(value: object) -> bool:
@@ -132,7 +141,7 @@ def has_text_keys(value: object) -> bool:
 def _require_tuples(record: SourceRecord) -> None:
     for name, values in record.attributes.items():
         if isinstance(values, str):  # which JSON would give back as its characters
-            raise IngestError(f'the attribute {name} of a record needs a tuple of texts', code='invalid_record')
+            raise IngestError(f'the attribute {shown(name)} of a record needs a tuple of texts', code='invalid_record')
 
 
 def _check_end(page: SourcePage, size: int, cursors: set[str]) -> None:

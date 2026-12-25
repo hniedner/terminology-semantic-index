@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Callable
 from dataclasses import replace
 import json
+import traceback
+from typing import Any
 from typing import cast
+from typing import override
 
+import numpy as np
 import pytest
 
 from terminology_semantic_index.entries import embedded_texts
@@ -50,6 +56,80 @@ def test_a_record_becomes_an_entry_with_its_texts_in_the_order_of_the_kinds() ->
     assert entry.texts == ((NAME, 'alpha'), (SYNONYM, 'second'), (SYNONYM, 'first'), (NOTE, 'n'))
     assert json.loads(entry.payload) == given.payload
     assert dict(entry.attributes) == {'semantic_type': ('x', 'y')}
+
+
+LONG = 'STORED a whole definition ' * 400
+WITH_CONTENT = {
+    'text-as-kind': record((LONG, 'name')),
+    'text-as-attribute': replace(record(), attributes={LONG: ('live',)}),
+    'text-as-key': record(key=LONG),
+    'payload-that-is-no-json': replace(record(), payload={LONG: {1}}),
+}
+
+
+@pytest.mark.parametrize('given', WITH_CONTENT.values(), ids=WITH_CONTENT)
+def test_a_refused_record_shows_its_content_in_no_part_of_the_error(given: SourceRecord) -> None:
+    """Of a name that is wrong, the first 200 characters are shown at most."""
+    with pytest.raises(IndexBuildError) as refusal:
+        _ = prepare(given, PROFILE)
+
+    shown = ''.join(traceback.format_exception(refusal.value))
+    assert max(map(len, shown.splitlines())) < 400
+
+
+def test_a_payload_that_is_nested_too_deeply_is_refused_as_that() -> None:
+    nested: list[object] = []
+    for _ in range(200_000):
+        nested = [nested]
+
+    with pytest.raises(IndexBuildError, match='nested too deeply'):
+        _ = prepare(replace(record(), payload={'a': nested}), PROFILE)
+
+
+def test_values_that_can_be_read_only_once_are_refused() -> None:
+    """The next build of the same record would have none of them."""
+    lazy = replace(record(), attributes={'status': cast('Any', iter(('live', 'old')))})
+
+    for _ in range(2):
+        with pytest.raises(IndexBuildError, match="needs a tuple of texts for the attribute 'status'"):
+            _ = prepare(lazy, PROFILE)
+
+
+class Apart(str):
+    """A text that Python takes for another one than its content, but only as a key."""
+
+    __slots__: tuple[()] = ()
+
+    @override
+    def __hash__(self) -> int:
+        return 1
+
+
+PAIRS: dict[str, Callable[[], Any]] = {
+    'objects': lambda: np.array([['name', 'alpha'], ['synonym', 'beta']], dtype=object),  # as pandas gives its rows
+    'texts': lambda: np.array([['name', 'alpha'], ['synonym', 'beta']]),
+    'deque': lambda: (deque(('name', 'alpha')), ['synonym', 'beta']),
+    'iterator': lambda: iter([('name', 'alpha'), ('synonym', 'beta')]),
+}
+
+
+@pytest.mark.parametrize('pairs', PAIRS.values(), ids=PAIRS)
+def test_the_pairs_of_a_record_can_be_rows_of_any_kind(pairs: Callable[[], Any]) -> None:
+    assert prepare(replace(record(), fields=pairs()), PROFILE).texts == ((0, 'alpha'), (1, 'beta'))
+
+
+@pytest.mark.parametrize('wrong', [None, 'C1', {'key': 'C1'}], ids=str)
+def test_what_is_no_record_is_refused(wrong: Any) -> None:
+    with pytest.raises(IndexBuildError, match='must be a SourceRecord'):
+        _ = prepare(wrong, PROFILE)
+
+
+def test_a_record_that_names_an_attribute_twice_is_refused() -> None:
+    twice = {Apart('status'): ('live',), 'status': ('old',)}
+    assert len(twice) == 2
+
+    with pytest.raises(IndexBuildError, match='names an attribute twice'):
+        _ = prepare(replace(record(), attributes=twice), PROFILE)
 
 
 def test_a_record_may_leave_out_the_only_source() -> None:
@@ -142,9 +222,60 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
         'has a value of an attribute with a NUL character or a lone surrogate',
     ),
     'text-instead-of-values': (
-        replace(record(), attributes=cast('dict[str, tuple[str, ...]]', {'status': 'live'})),
-        "has a text for the attribute 'status' instead of a tuple of texts",
+        replace(record(), attributes=cast('Any', {'status': 'live'})),
+        "needs a tuple of texts for the attribute 'status'",
     ),
+    'number-instead-of-a-value': (
+        replace(record(), attributes=cast('Any', {'status': (1,)})),
+        "needs a tuple of texts for the attribute 'status'",
+    ),
+    'nothing-instead-of-values': (
+        replace(record(), attributes=cast('Any', {'status': None})),
+        "needs a tuple of texts for the attribute 'status'",
+    ),
+    'fields-without-a-comma': (
+        replace(record(), fields=cast('Any', ('name', 'alpha'))),
+        'needs pairs of a kind and a text as its fields',
+    ),
+    'fields-of-three': (
+        replace(record(), fields=cast('Any', (('name', 'alpha', 'x'),))),
+        'needs pairs of a kind and a text as its fields',
+    ),
+    'fields-a-text-of-two-letters': (
+        replace(record(), fields=cast('Any', ('na',))),
+        'needs pairs of a kind and a text as its fields',
+    ),
+    'fields-a-set': (
+        replace(record(), fields=cast('Any', ({'name', 'alpha'},))),
+        'needs pairs of a kind and a text as its fields',
+    ),
+    'fields-a-number-of-numpy': (
+        replace(record(), fields=cast('Any', (np.array(5),))),
+        'needs pairs of a kind and a text as its fields',
+    ),
+    'attributes-nothing': (
+        replace(record(), attributes=cast('Any', None)),
+        'needs a mapping of names to tuples of texts as its attributes',
+    ),
+    'attributes-a-list': (
+        replace(record(), attributes=cast('Any', ['status'])),
+        'needs a mapping of names to tuples of texts as its attributes',
+    ),
+    'fields-nothing': (
+        replace(record(), fields=cast('Any', None)),
+        'needs pairs of a kind and a text as its fields',
+    ),
+    'payload-nothing': (replace(record(), payload=cast('Any', None)), 'has a payload that is no dictionary'),
+    'payload-a-list': (replace(record(), payload=cast('Any', [1])), 'has a payload that is no dictionary'),
+    'payload-a-text': (replace(record(), payload=cast('Any', 'x')), 'has a payload that is no dictionary'),
+    'source-no-text': (replace(record(), source=cast('Any', 7)), 'has a source that is no text'),
+    'attribute-no-text': (
+        replace(record(), attributes=cast('Any', {7: ('x',)})),
+        'has the attribute 7, which the profile does not have',
+    ),
+    'kind-no-text': (record(cast('Any', (['x' * 900], 'name'))), 'has a text of the unknown kind of the type list'),
+    'text-no-text': (record(cast('Any', ('name', 1))), 'has a text that is no text'),
+    'key-no-text': (record(key=cast('Any', 1)), 'has a key that is no text'),
     'payload-no-json-type': (replace(record(), payload={'a': {1, 2}}), 'has a payload that is not JSON'),
     'payload-key-no-text': (
         replace(record(), payload={'a': [({'b': 1}, {2: 'c'})]}),

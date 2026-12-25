@@ -26,8 +26,10 @@ from .errors import IndexStorageError
 from .errors import StoreLockedError
 from .postgres_connection import READ
 from .postgres_connection import WRITE
+from .postgres_connection import is_unknown_name
 from .postgres_connection import transaction
 from .postgres_scan import Part
+from .postgres_scan import mismatch
 from .postgres_scan import scan
 from .store import BuildGoneError
 from .store import CatalogConflictError
@@ -37,6 +39,9 @@ from .store import RecordRow
 from .store import StoredCatalog
 from .store import gone
 from .store import require_build_id
+from .store import stored_attributes
+from .store import stored_fields
+from .words import plain
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -147,6 +152,12 @@ _BM25 = (
     'WHERE lexeme = ANY(%s::text[])) h)'
 )
 
+# How a read wants its statements planned and its answers written, until the end of its transaction.
+_READING = (
+    "SELECT set_config('plan_cache_mode', 'force_custom_plan', true) AS plans, "
+    "set_config('extra_float_digits', '1', true) AS digits, set_config('bytea_output', 'hex', true) AS bytes"
+)
+
 # A cursor of the server. Without one, a driver keeps the whole answer in memory.
 _DECLARE = 'DECLARE answer NO SCROLL CURSOR FOR'
 
@@ -171,7 +182,7 @@ class PostgresStore:
                 'The name of a schema has 1 to 63 of the characters a-z, 0-9 and _, and starts with no digit'
             )
         self._connect: Connect = connect
-        self._schema: str = schema
+        self._schema: str = plain(schema)
         self._failed: set[str] = set()
 
     @property
@@ -198,13 +209,31 @@ class PostgresStore:
             names |= {name: self._table(f'{name}_{build}') for name in ('records', 'fields', 'vectors', 'words')}
         return transaction(self._connect, mode, names, self.location)
 
+    def require_vectors(self, build_id: str) -> None:
+        """The type ``vector`` belongs to the connection and not to a build: it has to be on its search path."""
+        require_build_id(build_id)
+        with self._transaction(READ) as run:
+            _ = _require_vector(run)
+
+    @contextmanager
+    def _comparing(self) -> Generator[None]:
+        """For what needs the type ``vector``. If that is missing, the error says so."""
+        try:
+            yield
+        except IndexStorageError as error:
+            if is_unknown_name(error):
+                # If nobody can ask now, the first failure is what counts.
+                with suppress(IndexStorageError), self._transaction(READ) as run:
+                    _ = _require_vector(run)
+            raise
+
     def _table(self, name: str) -> str:
         return f'"{self._schema}".{name}'
 
     def _has_catalog(self, run: Statements) -> bool:
         """Whether the collection exists. A replica can lag, and would give an old catalog without a sign."""
         if run.row('SELECT pg_is_in_recovery()') != (False,):
-            raise IndexStorageError(f'{self.location} is on a replica, and the store needs the primary server')
+            raise IndexStorageError('The server is a replica, and the store needs the primary one')
         return self._has(run, 'catalog')
 
     def _has(self, run: Statements, name: str) -> bool:
@@ -239,7 +268,9 @@ class PostgresStore:
             _ = run.run('LOCK TABLE {records} IN ACCESS SHARE MODE')
             # If a connection repeats a statement, PostgreSQL can keep one plan for all values. That one normalises the
             # vector of the query again for each row, and does not know how many records pass a filter.
-            _ = run.run('SET LOCAL plan_cache_mode = force_custom_plan')
+            # A connection can also ask for few digits of a number, and for binary data in a form that not every driver
+            # reads.
+            _ = run.row(_READING)
             yield run
 
     # The catalog
@@ -261,7 +292,7 @@ class PostgresStore:
         if stored is None:
             return None
         if not stored:
-            raise IndexStorageError(f'{self.location} has lost its catalog')
+            raise IndexStorageError('The collection has lost its catalog', location=self.location)
         if stored[0] != FORMAT:
             raise IndexCompatibilityError(
                 f'{self.location} has format {stored[0]}, and this version of the package reads {FORMAT}',
@@ -320,7 +351,7 @@ class PostgresStore:
 
     def create(self, build_id: str, layout: Layout) -> None:
         require_build_id(build_id)
-        with self._transaction(WRITE, build_id) as run:
+        with self._comparing(), self._transaction(WRITE, build_id) as run:
             added = run.run(
                 'INSERT INTO {builds} (build, dimensions, similarity) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING',
                 build_id,
@@ -335,7 +366,8 @@ class PostgresStore:
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
         try:
-            self._write(build_id, rows)
+            with self._comparing():
+                self._write(build_id, rows)
         except BaseException:
             # The database may know nothing of it, for example if there was no connection.
             self._failed.add(build_id)
@@ -379,10 +411,10 @@ class PostgresStore:
 
     def counts(self, build_id: str) -> Counts:
         with self._read(build_id) as run:
-            (written,) = cast('tuple[str]', _entry(run, build_id, 'totals'))
+            (written,) = cast('tuple[str | None]', _entry(run, build_id, 'totals'))
             totals = _totals(run)
-        if json.loads(written) != totals:
-            raise IndexStorageError(f'Build {build_id} has lost rows since it was finished')
+        if _read_totals(written) != totals:
+            raise IndexStorageError(f'Build {build_id} has lost rows since it was finished', location=self.location)
         return Counts(**{name: cast('int', totals[name]) for name in ('records', 'fields', 'vectors')})
 
     def remove(self, build_id: str) -> None:
@@ -395,12 +427,12 @@ class PostgresStore:
     def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
         asked = list(filter(_is_possible, records))
         with self._read(build_id) as run:
-            rows = run.run(
+            rows = run.rows(
                 'SELECT r.key, r.source, r.payload FROM unnest(%s::text[], %s::text[]) asked(key, source) '
                 'JOIN {records} r USING (key, source)',
                 [record.key for record in asked],
                 [record.source for record in asked],
-            ).fetchall()
+            )
         return {RecordId(key, source): payload for key, source, payload in cast('list[tuple[str, str, str]]', rows)}
 
     def scan(self, build_id: str) -> Generator[RecordRow]:
@@ -416,27 +448,27 @@ class PostgresStore:
     def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
         with self._read(build_id) as run:
             # In pieces, because PostgreSQL would sort all the vectors with the records.
-            order = run.run('SELECT number FROM {records} ORDER BY key, source').fetchall()
+            order = run.rows('SELECT number FROM {records} ORDER BY key, source')
             for some in batched(cast('list[tuple[int]]', order), CHUNK):
-                rows = run.run(
+                rows = run.rows(
                     'SELECT r.key, r.source, f.kind, f.text, v.embedding::text FROM {records} r '
                     'JOIN {fields} f ON f.record = r.number JOIN {vectors} v USING (record, position) '
                     'WHERE r.number = ANY(%s::integer[]) AND v.embedding IS NOT NULL '
                     'ORDER BY r.key, r.source, f.position',
                     [number for (number,) in some],
-                ).fetchall()
+                )
                 for key, source, kind, text, vector in cast('list[tuple[str, str, int, str, str]]', rows):
                     yield RecordId(key, source), kind, text, _packed(vector)
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         passes = _condition(condition)
         with self._read(build_id) as run:
-            rows = run.run(
+            rows = run.rows(
                 'SELECT r.key, r.source, min(f.kind) FROM {fields} f JOIN {records} r ON r.number = f.record '  # noqa: S608
                 f'WHERE f.name = %s AND {passes.text} GROUP BY r.number',
                 _name(name),
                 *passes.values,
-            ).fetchall()
+            )
         return {RecordId(key, source): kind for key, source, kind in cast('list[tuple[str, str, int]]', rows)}
 
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
@@ -452,8 +484,10 @@ class PostgresStore:
 
     def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
         passes = _condition(condition)
-        with self._read(build_id) as run:
-            similarity, dimensions = cast('tuple[str, int]', _entry(run, build_id, 'similarity, dimensions'))
+        with self._comparing(), self._read(build_id) as run:
+            similarity, dimensions = cast('tuple[str, int | None]', _entry(run, build_id, 'similarity, dimensions'))
+            if similarity not in _COMPARED or dimensions is None:
+                raise _damaged(build_id)
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
             hits = _hits(run, build_id, words, 'f.record, f.position', passes)
@@ -481,18 +515,29 @@ def _server(run: Statements) -> tuple[int, int]:
 
 def _require_server(run: Statements) -> None:
     _require_version('PostgreSQL', _server(run), MINIMUM_SERVER)
-    encoding, extension = cast(
-        'tuple[str, str | None]',
-        run.row(
-            "SELECT current_setting('server_encoding'), (SELECT extversion FROM pg_extension WHERE extname = 'vector')"
-        ),
-    )
+    (encoding,) = cast('tuple[str]', run.row("SELECT current_setting('server_encoding')"))
     if encoding != 'UTF8':
         raise IndexCapabilityError(f'The index needs a database with the encoding UTF8; this one has {encoding}')
-    if extension is None:
-        raise IndexCapabilityError('The database lacks pgvector. An administrator runs: CREATE EXTENSION vector')
-    major, minor = map(int, extension.split('.')[:2])
+    major, minor = map(int, _require_vector(run).split('.')[:2])
     _require_version('pgvector', (major, minor), MINIMUM_VECTOR)
+
+
+def _require_vector(run: Statements) -> str:
+    """The version of pgvector, whose type this connection can use."""
+    version, found = cast(
+        'tuple[str | None, bool]',
+        run.row(
+            "SELECT (SELECT extversion FROM pg_extension WHERE extname = 'vector'), to_regtype('vector') IS NOT NULL"
+        ),
+    )
+    if version is None:
+        raise IndexCapabilityError('The database lacks pgvector. An administrator runs: CREATE EXTENSION vector')
+    if not found:
+        raise IndexCapabilityError(
+            'The connection does not find the type vector of pgvector. The schema of the extension has to be on the '
+            'search path of the connection, and the role needs USAGE on that schema'
+        )
+    return version
 
 
 def _require_version(what: str, found: tuple[int, int], minimum: tuple[int, int]) -> None:
@@ -519,6 +564,18 @@ def _lost(build: str) -> IndexStorageError:
     return IndexStorageError(f'The store has lost what it knew about build {build}')
 
 
+def _damaged(build: str) -> IndexStorageError:
+    return IndexStorageError(f'What the store knows about build {build} is damaged')
+
+
+def _read_totals(written: str | None) -> object:
+    """What was written at the end of the build. Whatever is no JSON equals no totals."""
+    try:
+        return cast('object', json.loads(written or ''))
+    except (ValueError, RecursionError):
+        return None
+
+
 def _totals(run: Statements) -> dict[str, object]:
     (totals,) = cast('tuple[str]', run.row(_TOTALS))
     return cast('dict[str, object]', json.loads(totals))
@@ -526,7 +583,7 @@ def _totals(run: Statements) -> dict[str, object]:
 
 def _fetched(run: Statements) -> Iterator[Sequence[object]]:
     """The rows of the declared query, in pieces."""
-    while chunk := run.run(f'FETCH {_FETCHED} FROM answer').fetchall():
+    while chunk := run.rows(f'FETCH {_FETCHED} FROM answer'):
         yield from chunk
 
 
@@ -575,12 +632,20 @@ def _indexed(words: Sequence[str]) -> str:
     )
 
 
+def _searched(run: Statements, build: str) -> tuple[int, float]:
+    """How many fields of a build are searched by words, and their mean length."""
+    searched, length = cast('tuple[int | None, float | None]', _entry(run, build, 'searched, length'))
+    if searched is None or length is None or not math.isfinite(length):
+        raise _damaged(build)
+    return searched, length
+
+
 def _hits(run: Statements, build: str, words: Sequence[str], columns: str, passes: Part) -> Part | None:
     """A query for the fields ``f`` of records ``r`` that hold one of the words, or None if no field does."""
-    searched, length = cast('tuple[int, float]', _entry(run, build, 'searched, length'))
+    searched, length = _searched(run, build)
     rows = cast(
         'list[tuple[str, int]]',
-        run.run('SELECT word, holders FROM {words} WHERE word = ANY(%s::text[])', [*words]).fetchall(),
+        run.rows('SELECT word, holders FROM {words} WHERE word = ANY(%s::text[])', [*words]),
     )
     if not rows:
         return None
@@ -597,6 +662,8 @@ def _hits(run: Statements, build: str, words: Sequence[str], columns: str, passe
 
 def _rarity(fields: int, holders: int) -> float:
     """The weight of a word. One that more than half of the fields hold keeps a small weight, as in SQLite."""
+    if not 0 <= holders <= fields:
+        raise mismatch()
     weight = math.log((fields - holders + 0.5) / (holders + 0.5))
     return weight if weight > 0 else 1e-6
 
@@ -653,14 +720,12 @@ def _record(row: tuple[str, str, str, str, str | None]) -> RecordRow:
     key, source, payload, attributes, fields = row
     if fields is None:
         raise IndexStorageError('A record of the build has lost its fields')
-    return RecordRow(
-        id=RecordId(key, source),
-        payload=payload,
-        fields=tuple(
-            FieldRow(kind=kind, text=text, words=None, name=name, vector=None)
-            for kind, text, name in cast('list[tuple[int, str, str | None]]', json.loads(fields))
-        ),
-        attributes={
-            name: tuple(values) for name, values in cast('dict[str, list[str]]', json.loads(attributes)).items()
-        },
-    )
+    try:
+        return RecordRow(
+            id=RecordId(key, source),
+            payload=payload,
+            fields=stored_fields(cast('object', json.loads(fields))),
+            attributes=stored_attributes(cast('object', json.loads(attributes))),
+        )
+    except (TypeError, ValueError, RecursionError):
+        raise IndexStorageError('A stored record is damaged') from None

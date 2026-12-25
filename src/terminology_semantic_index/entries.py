@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
+from collections.abc import Iterable
+from collections.abc import Mapping
+from collections.abc import Set
 import json
-from reprlib import Repr
 from typing import TYPE_CHECKING
 from typing import NamedTuple
+from typing import cast
 
 from .errors import IndexBuildError
+from .errors import shown
+from .ingest import SourceRecord
 from .ingest import has_text_keys
 from .store import LONGEST_ID
 from .store import FieldRow
@@ -16,21 +22,19 @@ from .store import RecordRow
 from .words import find_words
 from .words import is_storable
 from .words import name_key
+from .words import own_texts
+from .words import plain
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
     from collections.abc import Iterator
-    from collections.abc import Mapping
     from collections.abc import Sequence
 
-    from .ingest import SourceRecord
     from .profile import Profile
     from .profile import TextKind
 
 __all__ = ['Entry', 'embedded_kinds', 'embedded_texts', 'prepare', 'store_row']
 
-# A key in a message: whole, or without its middle, because a wrong one can be a whole document.
-_shown = Repr(maxstring=200).repr
+_PAIR = 2
 
 
 class Entry(NamedTuple):
@@ -54,34 +58,50 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
     NUL or a lone surrogate in a key, a text or the value of an attribute; a key that is too long together with its
     source; and a payload that is not JSON. The error names the record.
     """
+    if not isinstance(cast('object', record), SourceRecord):
+        raise IndexBuildError('A record must be a SourceRecord')
     record_id = _record_id(record, profile)
     if record_id.source not in profile.policies:
         raise _refused(record, 'names a source that the build does not have')
     _require_short(record, record_id)
-    attributes = {name: _values(record, profile, name) for name in record.attributes}
-    return Entry(record_id, _payload(record), _texts(record, profile), attributes)
+    return Entry(record_id, _payload(record), _texts(record, profile), _attributes(record, profile))
+
+
+def _attributes(record: SourceRecord, profile: Profile) -> dict[str, tuple[str, ...]]:
+    if not isinstance(cast('object', record.attributes), Mapping):
+        raise _refused(record, 'needs a mapping of names to tuples of texts as its attributes')
+    values = [_values(record, profile, name) for name in record.attributes]
+    attributes = dict(values)
+    if len(attributes) != len(values):  # a class of texts can hold two apart that have the same content
+        raise _refused(record, 'names an attribute twice')
+    return attributes
 
 
 def _payload(record: SourceRecord) -> str:
+    if not isinstance(cast('object', record.payload), dict):  # a search could not give it back
+        raise _refused(record, 'has a payload that is no dictionary')
     try:
         text = json.dumps(record.payload, allow_nan=False)
         is_kept = has_text_keys(record.payload)
-    except (TypeError, ValueError, RecursionError) as error:
-        raise _refused(record, 'has a payload that is not JSON') from error
+    except RecursionError:
+        raise _refused(record, 'has a payload that is nested too deeply') from None
+    except (TypeError, ValueError):  # whose text and notes can hold a part of the payload
+        raise _refused(record, 'has a payload that is not JSON') from None
     if not is_kept:
         raise _refused(record, 'has a payload with a key that is no text')
     return text
 
 
 def _refused(record: SourceRecord, reason: str) -> IndexBuildError:
-    return IndexBuildError(f'Record {_shown(record.key)} {reason}')
+    return IndexBuildError(f'Record {shown(record.key)} {reason}')
 
 
 def _record_id(record: SourceRecord, profile: Profile) -> RecordId:
-    if not record.key.strip():
+    key = _storable(record, 'key', record.key)
+    if not key.strip():
         raise _refused(record, 'has no key')
-    _require_storable(record, 'key', record.key)
-    return RecordId(record.key, _only_source(record, profile) if record.source is None else record.source)
+    source = _only_source(record, profile) if record.source is None else record.source
+    return RecordId(key, _storable(record, 'source', source))
 
 
 def _require_short(record: SourceRecord, record_id: RecordId) -> None:
@@ -95,9 +115,14 @@ def _only_source(record: SourceRecord, profile: Profile) -> str:
     return next(iter(profile.policies))
 
 
-def _require_storable(record: SourceRecord, what: str, text: str) -> None:
-    if not is_storable(text):
+def _storable(record: SourceRecord, what: str, text: str) -> str:
+    """The content of a text, which its class could hide from a check."""
+    if not isinstance(cast('object', text), str):
+        raise _refused(record, f'has a {what} that is no text')
+    content = plain(text)
+    if not is_storable(content):
         raise _refused(record, f'has a {what} with a NUL character or a lone surrogate')
+    return content
 
 
 def _texts(record: SourceRecord, profile: Profile) -> tuple[tuple[int, str], ...]:
@@ -112,13 +137,29 @@ def _texts(record: SourceRecord, profile: Profile) -> tuple[tuple[int, str], ...
 
 def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
     texts: dict[str, list[str]] = {kind.name: [] for kind in profile.kinds}
-    for name, text in record.fields:
-        if name not in texts:
-            raise _refused(record, f'has a text of the unknown kind {name!r}')
-        _require_storable(record, 'text', text)
-        if text.strip():
-            texts[name].append(text)
+    kinds = tuple(texts)  # not a dictionary, for which a wrong name can be of an impossible type
+    for name, text in _pairs(record):
+        if name not in kinds:
+            raise _refused(record, f'has a text of the unknown kind {shown(name)}')
+        content = _storable(record, 'text', text)
+        if content.strip():
+            texts[name].append(content)
     return texts
+
+
+def _is_pair(value: object) -> bool:
+    """A tuple, a list or a row of a table. A text of two letters and a set of two texts could be taken apart too."""
+    if not isinstance(value, Collection) or isinstance(value, str | bytes | Set | Mapping):
+        return False
+    return getattr(value, 'ndim', 1) == 1 and len(value) == _PAIR
+
+
+def _pairs(record: SourceRecord) -> list[tuple[str, str]]:
+    given = cast('object', record.fields)
+    pairs = list(given) if isinstance(given, Iterable) else [None]
+    if not all(map(_is_pair, pairs)):
+        raise _refused(record, 'needs pairs of a kind and a text as its fields')
+    return cast('list[tuple[str, str]]', pairs)
 
 
 def _require_number(record: SourceRecord, kind: TextKind, texts: int) -> None:
@@ -143,15 +184,13 @@ def _uses(kind: TextKind) -> set[str]:
     return {use for use, wanted in (('vector', kind.embedded), ('words', kind.words), ('name', kind.exact)) if wanted}
 
 
-def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, ...]:
+def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, tuple[str, ...]]:
     if name not in profile.attributes:
-        raise _refused(record, f'has the attribute {name!r}, which the profile does not have')
-    values = record.attributes[name]
-    if isinstance(values, str):  # which is a tuple of its characters, as far as the type goes
-        raise _refused(record, f'has a text for the attribute {name!r} instead of a tuple of texts')
-    for value in values:
-        _require_storable(record, 'value of an attribute', value)
-    return tuple(values)
+        raise _refused(record, f'has the attribute {shown(name)}, which the profile does not have')
+    values = own_texts(record.attributes[name])
+    if values is None:
+        raise _refused(record, f'needs a tuple of texts for the attribute {shown(name)}')
+    return plain(name), tuple(_storable(record, 'value of an attribute', value) for value in values)
 
 
 def embedded_texts(entry: Entry, profile: Profile) -> list[str]:
