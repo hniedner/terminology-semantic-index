@@ -1561,7 +1561,7 @@ FAILURES: dict[str, tuple[Failing, type[IndexStorageError]]] = {
     'autocommit': (autocommit, IndexStorageError),
     'time-limit': (
         held_catalog('statement_timeout'),
-        cast('type[IndexStorageError]', getattr(errors, 'StoreTimeoutError', type(None))),  # None until it exists
+        errors.StoreTimeoutError,
     ),
     'lock': (held_catalog('lock_timeout'), StoreLockedError),
     'missing-right': (missing_right, IndexStorageError),

@@ -213,6 +213,7 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
     'unknown-kind': (record(NAMED, ('definition', 'd')), "has a text of the unknown kind 'definition'"),
     'required-missing': (record(('synonym', 's')), "has no text of the kind 'name'"),
     'required-blank': (record(('name', ' \n'), ('synonym', 's')), "has no text of the kind 'name'"),
+    'required-unseen': (record(('name', '\u200b\ufe0f'), ('synonym', 's')), "has no text of the kind 'name'"),
     'second-of-a-single-kind': (record(NAMED, ('name', 'beta')), "has several texts of the kind 'name'"),
     'equal-second-of-a-single-kind': (record(NAMED, NAMED), "has several texts of the kind 'name'"),
     'nul-in-key': (record(key='C1\0'), 'has a key with a NUL character or a lone surrogate'),

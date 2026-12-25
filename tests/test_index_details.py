@@ -45,6 +45,7 @@ from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.errors import StoreLockedError
+from terminology_semantic_index.errors import StoreTimeoutError
 from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.fusion import Mode
 from terminology_semantic_index.ingest import SourceRecord
@@ -830,7 +831,10 @@ def test_a_record_of_a_source_that_the_build_does_not_have_is_damage() -> None:
             _ = operation()
 
 
-def test_a_lock_keeps_its_code_if_the_catalog_cannot_be_read_after_it_either() -> None:
+@pytest.mark.parametrize('kind', [StoreLockedError, StoreTimeoutError])
+def test_a_lock_and_a_timeout_keep_their_code_if_the_catalog_cannot_be_read_after_it_either(
+    kind: type[IndexStorageError],
+) -> None:
     database = Database('m')
     build_id = built(opened(MemoryStore(database))).build_id
 
@@ -846,7 +850,7 @@ def test_a_lock_keeps_its_code_if_the_catalog_cannot_be_read_after_it_either() -
         @override
         def counts(self, build_id: str) -> Counts:
             self.was_locked = True
-            raise StoreLockedError('locked')
+            raise kind('locked')
 
-    with pytest.raises(StoreLockedError):
+    with pytest.raises(kind):
         _ = opened(Locked(database)).search_build(build_id, 'alpha')

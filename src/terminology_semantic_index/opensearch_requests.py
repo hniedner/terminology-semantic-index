@@ -30,9 +30,13 @@ MOST_BYTES = 5 * 1024 * 1024
 # In seconds, before documents are sent again that the server refused because it had too much to do.
 PAUSES = (1, 2, 4, 8, 16)
 _DONE = range(200, 300)
+# Of a server or proxy that did not wait any longer.
+_LATE = {408, 504}
 _CREATED, _MISSING, _EXISTS, _BUSY = 201, 404, 409, 429
 # A block of the whole index, for example because the disk is full. It does not go away while the store waits.
 BLOCKED = 'cluster_block_exception'
+# The way to the first cause of a failure.
+_FIRST = ('error', 'root_cause', 0)
 
 
 class NoAnswerError(IndexStorageError):
@@ -64,6 +68,18 @@ class RefusedRequestError(IndexStorageError):
             kind == 'index_not_found_exception' or _found(answer, 'found') is False
         )
         self.busy: bool = busy
+
+
+# The first one passes everything on to the second.
+class StoppedRequestError(RefusedRequestError, StoreTimeoutError):  # pyright: ignore[reportUnsafeMultipleInheritance]
+    """The server, or a proxy before it, says that a time limit ended the request."""
+
+
+def _is_stopped(status: int, answer: Json | None) -> bool:
+    """The server gives its own limits for a search as a failure of the shard, and not with ``timed_out``."""
+    kind = kind_of(answer)
+    ended = kind == 'query_phase_execution_exception' and _found(answer, *_FIRST, 'reason') == 'Time exceeded'
+    return status in _LATE or kind == 'task_cancelled_exception' or ended
 
 
 class Requests:
@@ -100,13 +116,17 @@ class Requests:
         status, content = _status_and_bytes(answered)
         answer = _parsed(content)
         if status not in _DONE:
-            # The path holds nothing but names of the store and of the operation.
-            refused = RefusedRequestError(f'OpenSearch refused {method} {path.partition("?")[0]}', status, answer)
-            refused.location = self._location
-            raise refused
+            raise self._refusal(f'{method} {path.partition("?")[0]}', status, answer)
         if answer is None:
             raise IndexStorageError('The server gave an answer that is not JSON', location=self._location)
         return answer
+
+    def _refusal(self, request: str, status: int, answer: Json | None) -> RefusedRequestError:
+        """The path in ``request`` holds nothing but names of the store and of the operation."""
+        kind = StoppedRequestError if _is_stopped(status, answer) else RefusedRequestError
+        error = kind(f'OpenSearch refused {request}', status, answer)
+        error.location = self._location
+        return error
 
     def create_documents(self, alias: str, documents: Iterable[tuple[str, bytes]]) -> None:
         """Store documents under their ids. One that is there already stays, because it can only be the same.
@@ -190,7 +210,7 @@ def part(answer: object, *way: str | int) -> object:
 
 def kind_of(answer: Json | None) -> str:
     """The type of the first cause, or nothing if the answer has another form, for example that of a proxy."""
-    kind = _found(answer, 'error', 'root_cause', 0, 'type') or _found(answer, 'error', 'type')
+    kind = _found(answer, *_FIRST, 'type') or _found(answer, 'error', 'type')
     return kind if isinstance(kind, str) else ''
 
 

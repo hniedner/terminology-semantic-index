@@ -106,6 +106,6 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
 - **What is told without the flag too:** the first line of what PostgreSQL says about a statement after the connection was made; the text of an error class of this package that your
   provider raises; an error in an object that a function of yours returned, if it is not an error of the database driver; and what Python or a library prints itself, such as from a thread.
 - **The `code` of the error** says more than the exit code. A lock (`store_locked`) and an unsupported schema
-  (`unsupported_format`) both end with 3, and only the first is worth another try. After a time limit (`store_timeout`), also 3, repeat a step that reads, and look with `tsi list` before you repeat one that writes.
+  (`unsupported_format`) both end with 3, and only the first is worth another try. After a time limit (`store_timeout`), also 3, a step that reads may be repeated once, after a pause. Look with `tsi list` before you repeat one that writes.
 - **If nobody reads standard error any more,** the step goes on, with its result and its exit code, also if your functions print. If they write bytes to it or give it to a process, their error counts. An interrupt in the first moment, while Python still starts, ends without the last line.
 - **An interrupted `build`** leaves no build that is served. Repeat it.

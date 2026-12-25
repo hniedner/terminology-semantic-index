@@ -38,6 +38,7 @@ from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.errors import StoreTimeoutError
 from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Candidates
@@ -526,8 +527,15 @@ def failed(state: str, driver: str) -> DatabaseError:
 @pytest.mark.parametrize('driver', ['psycopg', 'psycopg2', 'pg8000'])
 @pytest.mark.parametrize(
     ('state', 'code'),
-    [('55P03', 'store_locked'), ('40P01', 'store_locked'), ('53100', 'storage'), ('57014', 'store_timeout')],
-    ids=['lock-not-available', 'deadlock', 'disk-full', 'cancelled'],
+    [
+        ('55P03', 'store_locked'),
+        ('40P01', 'store_locked'),
+        ('53100', 'storage'),
+        ('57014', 'store_timeout'),
+        ('25P04', 'store_timeout'),
+        ('25P03', 'store_timeout'),
+    ],
+    ids=['lock-not-available', 'deadlock', 'disk-full', 'cancelled', 'transaction-limit', 'idle-limit'],
 )
 def test_a_lock_and_a_timeout_have_codes_of_their_own(driver: str, state: str, code: str) -> None:
     pretended = server(to_regclass=[[failed(state, driver)]])
@@ -537,8 +545,59 @@ def test_a_lock_and_a_timeout_have_codes_of_their_own(driver: str, state: str, c
 
     assert refused.value.code == code
     if code == 'store_timeout':
-        assert 'StoreTimeoutError' in [kind.__name__ for kind in type(refused.value).__mro__]
+        assert isinstance(refused.value, StoreTimeoutError)
         assert 'before its end' in str(refused.value)
+
+
+def named(name: str, base: type[Exception] = DatabaseError) -> BaseException:
+    return type(name, (base,), {})('password=hunter2')
+
+
+@pytest.mark.parametrize(
+    'late',
+    [
+        TimeoutError('password=hunter2'),
+        named('ConnectionTimeout'),  # of psycopg
+        named('PoolTimeout'),  # of psycopg_pool
+        named('TimeoutError', Exception),  # of SQLAlchemy, whose pool is empty
+    ],
+    ids=['network', 'psycopg', 'psycopg-pool', 'sqlalchemy'],
+)
+def test_a_connection_that_does_not_come_in_time_is_a_timeout(late: BaseException) -> None:
+    pretended = server()
+    pretended.failures = [late, late]
+    store = PostgresStore(pretended.connect, 'terms')
+
+    with pytest.raises(StoreTimeoutError, match='No connection') as refused:
+        _ = store.read_catalog()
+
+    assert refused.value.code == 'store_timeout'
+    assert 'hunter2' not in error_text(store.read_catalog)
+
+
+def test_a_driver_that_stops_waiting_for_a_statement_is_a_timeout() -> None:
+    """pg8000 raises an error of its own then, which names the one of the network as its cause."""
+    late = DatabaseError('network error')
+    late.__cause__ = TimeoutError('timed out')
+
+    with pytest.raises(StoreTimeoutError):
+        _ = PostgresStore(server(to_regclass=[[late]]).connect, 'terms').read_catalog()
+
+
+def test_a_timeout_keeps_its_code_and_asks_the_server_nothing_more() -> None:
+    pretended = server(**{'SELECT similarity': [[failed('57014', 'psycopg')]]})
+    asked = list[int]()
+
+    def connect() -> Any:
+        if pretended.statements('SELECT similarity'):
+            asked.append(1)
+            raise DatabaseError('gone away')
+        return pretended
+
+    with pytest.raises(StoreTimeoutError):
+        _ = PostgresStore(connect, 'terms').candidates(BUILD, [], pack(ALIGNED), ALL)
+
+    assert not asked
 
 
 NEEDS_VECTORS: dict[str, tuple[str, Callable[[PostgresStore], object]]] = {

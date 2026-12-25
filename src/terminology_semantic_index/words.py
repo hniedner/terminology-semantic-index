@@ -32,6 +32,21 @@ _WORD = re.compile(r'[^\W_]+')
 _MANY_SIGNS = re.compile(r'[^\w\s\x00-\u02ff]{32,}')
 
 
+# Letters, marks and one symbol that show nothing: a joiner, fillers of Hangul, two vowels of Khmer, the empty pattern
+# of Braille, and the signs that choose a variation of the sign before them.
+_UNSEEN = frozenset(
+    map(
+        chr,
+        itertools.chain(
+            (0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0),
+            range(0x180B, 0x1810),
+            range(0xFE00, 0xFE10),
+            range(0xE0100, 0xE01F0),
+        ),
+    )
+)
+
+
 def _form(letter: str) -> str:
     """The usual form of a letter in lower case, such as the first of the two small sigmas."""
     folded = letter.casefold()
@@ -100,8 +115,8 @@ def is_storable(text: str) -> bool:
 
 
 def is_blank(text: str) -> bool:
-    """Whether nothing in the text shows: it holds only white space, control characters and signs of format."""
-    return all(sign.isspace() or unicodedata.category(sign) in {'Cc', 'Cf'} for sign in text)
+    """Whether nothing in the text shows: only white space, control characters, signs of format and ``_UNSEEN``."""
+    return all(sign.isspace() or unicodedata.category(sign) in {'Cc', 'Cf'} or sign in _UNSEEN for sign in text)
 
 
 def plain(text: str) -> str:

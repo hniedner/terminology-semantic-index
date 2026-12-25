@@ -7,7 +7,7 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ## [Unreleased]
 
-A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is settled here, because 1.x could not refuse it later.
+A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is settled here. 1.x may not refuse what worked before, or give another code to an error that the guide names with its code.
 
 **Upgrade impact:** an index of 1.0.0rc1 or 1.0.0rc2 stays readable in this version. **For 1.0.0 build your indexes again.** If you come from 1.0.0rc2, read this table first. If you come from 1.0.0rc1, read that of 1.0.0rc2 too.
 
@@ -15,8 +15,9 @@ A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is
 | --- | --- | --- | --- |
 | **Blank query** in `vector` or `hybrid` mode | Any records came, as if they fitted | `IndexQueryError`, code `invalid_query` | **`hybrid` is the default mode.** So do not search while the field is empty, such as in a search that runs with each key. In `lexical` mode a blank query still finds nothing |
 | **Dictionary as values** of a filter or of an attribute of a record | Its keys counted. The notes of 1.0.0rc2 said so, which holds no more | Refused: `IndexQueryError` in a search, `IndexBuildError` in a build, `IngestError` in the pages of a source | Give the texts in a tuple, a list or a set. `values.keys()` works too |
-| **PostgreSQL: `connect` returns a connection in the middle of a transaction** | The store undid the transaction. A `SET statement_timeout`, a `SET ROLE` or a setting for row-level security that was not committed was lost without a sign, so a search could run without its time limit, or with more rights | `IndexStorageError` | Commit or roll back in `connect`. **This also hits SQLAlchemy with pg8000 and `pool_pre_ping=True`,** which lends such connections: call `rollback()` on the connection before you return it |
-| **Time limit** that ends a search, in PostgreSQL or in your `send` | `IndexStorageError` with the code `storage` | `StoreTimeoutError` with the code `store_timeout`, also for a `TimeoutError` while `connect` runs. It is an `IndexStorageError` too | If you compare the code with `storage`, add this one. `except IndexStorageError` still works |
+| **PostgreSQL: `connect` returns a connection in the middle of a transaction** | The store undid the transaction. A `SET statement_timeout`, a `SET ROLE` or a setting for row-level security that was not committed was lost without a sign, so a search could run without its time limit, or with more rights | `IndexStorageError` | Commit or roll back in `connect`, after everything that it does: every query opens a transaction, also a check whether the connection is alive, or `register_vector` of pgvector with psycopg2. Use `SET` and not `SET LOCAL`, which ends with the commit, and do neither on a connection of a pool that others use too, because the setting stays there. **This also hits SQLAlchemy with pg8000 and `pool_pre_ping=True`,** which lends such connections: call `rollback()` on the connection before you return it |
+| **Time limit** that ends a statement in PostgreSQL, a request in your `send`, or a search in OpenSearch itself | `IndexStorageError` with the code `storage` | `StoreTimeoutError` with the code `store_timeout`, also for a `TimeoutError` while `connect` runs. It is an `IndexStorageError` too | If you compare the code with `storage`, add this one. `except IndexStorageError` still works |
+| **Text of a record in which nothing shows,** such as a zero-width space | Stored | Dropped, like a blank text. A record without another text that is embedded is refused | Nothing, if your texts can be read |
 | **Pin of a build that is not served** | The message said that the active build changed | The same code `build_replaced`. The message says that the build was removed, was never activated, or never existed | Nothing, unless you compare the message |
 
 **Known limits**, which stay in 1.0.0, beside those of 1.0.0rc2:
@@ -25,7 +26,7 @@ A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is
 - A query only of signs, such as `+++`, is not blank, because a record can have that name. Its hits by meaning can be without sense.
 - The store can only refuse an unfinished transaction if the driver shows it, as psycopg, psycopg2 and pg8000 do, also through SQLAlchemy. With another driver it is undone, as before.
 
-**Security:** see the row on PostgreSQL above. If your `connect` sets a role or a setting for row-level security, check that it commits it.
+**Security:** see the row on PostgreSQL above. If your `connect` sets a role or a setting for row-level security, check that it uses `SET` and commits it. **What was set with `SET LOCAL` or `set_config(..., true)` ends with the commit, and the store cannot notice that:** the search then runs with the rights of the login. The same can happen behind a pooler that lends a server connection for one transaction. The safest way is a login of its own that has only these rights: see [what the application supplies](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/adopting.md#what-the-application-supplies).
 
 ### Added
 
@@ -34,7 +35,8 @@ A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is
 
 ### Changed
 
-- An evaluation set refuses a query that holds only characters that do not show, such as a zero-width space.
+- An evaluation set refuses a query in which nothing shows, such as a zero-width space.
+- After a time limit the store asks the server nothing more, so the error stays a `StoreTimeoutError` also if the server is gone meanwhile.
 - The documentation says how to set a time limit that cannot be lost, what to do after a time limit, and what `total` counts.
 
 ## [1.0.0rc2] - 2026-12-25

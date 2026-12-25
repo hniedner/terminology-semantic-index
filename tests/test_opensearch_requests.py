@@ -51,6 +51,7 @@ from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
+from terminology_semantic_index.errors import StoreTimeoutError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
@@ -709,9 +710,50 @@ def test_a_server_that_does_not_answer_is_a_storage_error_by_the_type_alone(oper
 
 
 def is_timeout(error: IndexStorageError) -> bool:
-    """The class is told by its name, so that the other tests of this file run while it is missing."""
-    named = 'StoreTimeoutError' in [kind.__name__ for kind in type(error).__mro__]
-    return named and error.code == 'store_timeout'
+    return isinstance(error, StoreTimeoutError) and error.code == 'store_timeout'
+
+
+def limit_of_the_server(kind: str, reason: str) -> Answer:
+    """As 3.10.1 answered a search when `search.default_search_timeout` or `search.cancel_after_time_interval` struck."""
+    cause = {'type': kind, 'reason': reason}
+    error = {'type': 'search_phase_execution_exception', 'reason': 'all shards failed', 'root_cause': [cause]}
+    return answer(500, {'error': error, 'status': 500})
+
+
+LIMITS_OF_THE_SERVER = {
+    'default-timeout': limit_of_the_server('query_phase_execution_exception', 'Time exceeded'),
+    'cancelled': limit_of_the_server(
+        'task_cancelled_exception', 'cancelled task with reason: Cancellation timeout of 1ms is expired'
+    ),
+    'proxy-stopped-waiting': (504, b'<html>'),
+    'request-timeout': (408, b'<html>'),
+}
+
+
+@pytest.mark.parametrize('name', ['scan', 'exact', 'words', 'candidates', 'total'])
+@pytest.mark.parametrize('late', LIMITS_OF_THE_SERVER.values(), ids=LIMITS_OF_THE_SERVER)
+def test_a_search_that_a_limit_of_the_server_ends_is_told_as_a_timeout(name: str, late: Answer) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return late if '/_search' in path else pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = READS[name][0](OpenSearchStore(send, 'terms'), BUILD)
+
+    assert is_timeout(failed.value), (type(failed.value).__name__, failed.value.code)
+    names_its_place_once(failed.value)
+
+
+def test_another_failure_of_the_query_phase_is_no_timeout() -> None:
+    store = answering(limit_of_the_server('query_phase_execution_exception', 'Result window is too large'))
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = store.read_catalog()
+
+    assert not is_timeout(failed.value)
+    assert failed.value.code == 'storage'
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)

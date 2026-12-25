@@ -323,8 +323,8 @@ second = index.search_page(
 - **`search_page`** takes the query, a `limit`, an `offset`, a `mode` (`lexical`, `vector` or `hybrid`), a `condition` and a
   `pin`. The page holds the hits, the exact number of all matches, and the manifest of the build that answered. **In vector and hybrid mode every record that passes the condition is a match,** with a more or less similar text. So only the `total` of a
   search by words counts what fits the query: do not show the other one as a number of hits.
-- **A blank query** is refused in vector and hybrid mode, because a model would give any records for it. So do not search while a field is empty. In lexical mode it finds nothing. Blank is what holds only white space, control characters and
-  signs of format (the Unicode categories Cc and Cf), such as a zero-width space. A query only of signs, such as `+++`, is answered, because a record can have that name; its hits by meaning can be without sense.
+- **A blank query** is refused in vector and hybrid mode, because a model would give any records for it. So do not search while a field is empty. In lexical mode it finds nothing. Blank is what holds only white space, control characters,
+  signs of format (the Unicode categories Cc and Cf), such as a zero-width space, and a few others that show nothing, such as the fillers of Hangul, the empty pattern of Braille and signs that choose a variation. A text of a record that is blank in this sense is dropped. A query only of signs, such as `+++`, is answered, because a record can have that name; its hits by meaning can be without sense.
 - **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but `lutes` and `lut` do not find `lute`. There are no stems, no prefixes and no phrases, and a record that holds one of several words is found. What is no
   letter or digit separates words, so `tam tam` finds `tam-tam`, and `tamtam` does not.
 - **Condition:** a `Filter` with values of which a record needs one (`any_of`) and values that it must not have (`none_of`), for
@@ -526,7 +526,7 @@ data:
 | `IngestError` | A record or a page of a source does not fit. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
 | `StoreLockedError` | Another connection locks the store. An `IndexStorageError`; the same call can succeed when the lock is gone |
-| `StoreTimeoutError` | A time limit or a person stopped the store before its end. An `IndexStorageError`. Ask a search again; after a step that writes, look at the state first |
+| `StoreTimeoutError` | A time limit or a person stopped the store before its end. An `IndexStorageError`. A search may be repeated once, after a pause; after a step that writes, [look at the builds first](adopting.md#what-the-application-supplies) |
 | `IndexStorageError` | The store cannot be used or is damaged. `location` names it; `public_message` has no path |
 
 Other errors are not of this class: those of your provider and of your records arrive unchanged, a wrong value in your code, such

@@ -24,6 +24,7 @@ from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
+from .errors import StoreTimeoutError
 from .postgres_connection import READ
 from .postgres_connection import WRITE
 from .postgres_connection import is_unknown_name
@@ -252,7 +253,7 @@ class PostgresStore:
         try:
             with self._transaction(mode, build) as run:
                 yield run
-        except StoreLockedError:
+        except (StoreLockedError, StoreTimeoutError):
             raise
         except IndexStorageError:
             with self._transaction(READ) as run:

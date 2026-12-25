@@ -469,6 +469,14 @@ BLANK = {
     'soft-hyphen': '\u00ad',
     'control': '\x01',
     'delete': '\x7f',
+    'empty-braille-pattern': '\u2800',
+    'hangul-filler': '\u3164',
+    'hangul-first-filler': '\u115f',
+    'hangul-second-filler': '\u1160',
+    'half-width-filler': '\uffa0',
+    'grapheme-joiner': '\u034f',
+    'khmer-vowels': '\u17b4\u17b5',
+    'variations': '\u180b\u180d\u180f\ufe00\ufe0f\U000e0100\U000e01ef',
     'mixed': ' \u200b\n\u200e ',
     'every-such-character': UNSEEN,
 }
@@ -480,6 +488,8 @@ NOT_BLANK = {
     'zero-width-space-before': '\u200ba',
     'combining-mark': '\u0301',
     'private-use': '\ue000',
+    'braille': '\u2801',
+    'variation-after-a-sign': '\u2764\ufe0f',
 }
 
 

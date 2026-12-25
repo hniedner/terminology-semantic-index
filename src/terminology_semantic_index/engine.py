@@ -49,6 +49,7 @@ from .errors import IndexQueryError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
+from .errors import StoreTimeoutError
 from .evaluation import DEPTH
 from .evaluation import binding
 from .evaluation import expected_records
@@ -267,8 +268,8 @@ class SemanticIndex:
         build_id = build.manifest.build_id
         try:
             yield
-        except StoreLockedError:
-            raise  # nothing is lost, and the check below would meet the lock too
+        except (StoreLockedError, StoreTimeoutError):
+            raise  # nothing is lost, and the check below would meet the same
         except (BuildGoneError, IndexStorageError) as error:
             self._require_kept(build_id)
             if isinstance(error, BuildGoneError):

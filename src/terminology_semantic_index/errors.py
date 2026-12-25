@@ -161,7 +161,8 @@ class StoreLockedError(IndexStorageError):
 class StoreTimeoutError(IndexStorageError):
     """The store was stopped before its end, by a time limit or by a person.
 
-    A search can be asked again. After a step that writes nobody knows whether it was done, so read the state first.
+    A search changed nothing, so it can be asked once more after a pause, and not in a loop: the server can still be at
+    work on it. After a step that writes nobody knows whether it was done, so look at the builds first.
     """
 
     code: str = 'store_timeout'

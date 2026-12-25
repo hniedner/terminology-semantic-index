@@ -21,6 +21,7 @@ from .store import FieldRow
 from .store import RecordId
 from .store import RecordRow
 from .words import find_words
+from .words import is_blank
 from .words import is_storable
 from .words import name_key
 from .words import own_texts
@@ -170,7 +171,7 @@ def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
         if name not in kinds:
             raise _refused(record, f'has a text of the unknown kind {shown(name)}')
         content = _storable(record, 'text', text)
-        if content.strip():
+        if not is_blank(content):
             texts[name].append(content)
     return texts
 

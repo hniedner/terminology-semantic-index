@@ -79,8 +79,10 @@ def _element(value: object) -> str:
 _UNKNOWN = frozenset({'42704', '42883'})
 # A lock that was not given in time, and a deadlock.
 _LOCKED = frozenset({'55P03', '40P01'})
-# A statement that a time limit or a person ended.
-_STOPPED = '57014'
+# A statement that a time limit or a person ended, and the limits of a transaction and of a pause in it.
+_STOPPED = frozenset({'57014', '25P04', '25P03'})
+# The errors without such a state: of Python and SQLAlchemy, of psycopg, and of psycopg_pool.
+_LATE = frozenset({'TimeoutError', 'ConnectionTimeout', 'PoolTimeout'})
 # How psycopg and psycopg2 number an open and a failed transaction.
 _UNFINISHED = (2, 3)
 
@@ -131,7 +133,7 @@ def _is_failure(error: BaseException) -> bool:
     An error about a file is one of the function that connects, such as one that reads a password.
     """
     names_file = isinstance(error, FileNotFoundError) or getattr(error, 'filename', None) is not None
-    return is_from_driver(error) or (isinstance(error, OSError) and not names_file)
+    return is_from_driver(error) or ((isinstance(error, OSError) or _is_late(error)) and not names_file)
 
 
 def _is_base(kind: type) -> bool:
@@ -151,10 +153,24 @@ def _state(error: BaseException) -> object:
             return cast('object', getattr(error, 'sqlstate', None) or getattr(error, 'pgcode', None))
 
 
+def _is_late(error: BaseException | None) -> bool:
+    return any(base.__name__ in _LATE for base in type(error).__mro__)
+
+
+def _is_stopped(error: BaseException) -> bool:
+    """Whether a time limit or a person ended it. The limits of pg8000 show only in the cause of its error."""
+    return (
+        isinstance(error, StoreTimeoutError)
+        or _state(error) in _STOPPED
+        or _is_late(error)
+        or _is_late(error.__cause__)
+    )
+
+
 def _meaning(error: BaseException) -> type[IndexStorageError]:
     if isinstance(error, StoreLockedError) or _state(error) in _LOCKED:
         return StoreLockedError
-    if isinstance(error, (StoreTimeoutError, TimeoutError)) or _state(error) == _STOPPED:
+    if _is_stopped(error):
         return StoreTimeoutError
     return IndexStorageError
 
@@ -196,7 +212,7 @@ class _StorageErrors(AbstractContextManager[None]):
         if error is None or not _is_failure(error):
             return
         reason = _reason(error) if self._quoted else ''
-        what = 'The database stopped a statement before its end' if _state(error) == _STOPPED else self._what
+        what = 'The database stopped the work before its end' if _state(error) in _STOPPED else self._what
         # Not the cause, which would show the same in every traceback. The context keeps it, for ``is_unknown_name``.
         raise _meaning(error)(f'{what}: {type(error).__name__}{reason}') from None
 
@@ -236,7 +252,8 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
             if _is_unfinished(connection):
                 raise IndexStorageError(
                     'The connection is in the middle of a transaction. The store would undo it, with every setting '
-                    'that was made there, so let `connect` commit or roll back before it returns the connection'
+                    'that was made there. So let `connect` commit it if it set something, or else roll back, before it '
+                    'returns the connection'
                 )
             # One that does not show its state can still be in the middle of a transaction, which has an old snapshot.
             _ = connection.rollback()
