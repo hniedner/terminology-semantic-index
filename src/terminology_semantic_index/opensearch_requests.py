@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from typing import cast
 
 from .errors import IndexStorageError
+from .errors import StoreTimeoutError
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -20,7 +21,7 @@ if TYPE_CHECKING:
 __all__ = ['Json', 'NoAnswerError', 'RefusedRequestError', 'Requests', 'Send', 'kind_of', 'part']
 
 # Sends one request: the method, the path with its query, and the body or None. It returns the status and the body of
-# every answer, also of a refusal, and raises an `OSError` if there is none.
+# every answer, also of a refusal, and raises an `OSError` if there is none: a `TimeoutError` if it stopped waiting.
 type Send = Callable[[str, str, bytes | None], tuple[int, bytes]]
 type Json = Mapping[str, object]
 
@@ -36,6 +37,10 @@ BLOCKED = 'cluster_block_exception'
 
 class NoAnswerError(IndexStorageError):
     """Nobody knows whether the server did what was asked."""
+
+
+class LateAnswerError(NoAnswerError, StoreTimeoutError):
+    """The function of the caller stopped waiting."""
 
 
 def _is_busy(status: int, kind: str) -> bool:
@@ -90,7 +95,8 @@ class Requests:
             answered = self._sent(method, path, body)
         except OSError as error:
             # Not the cause, whose text can hold the address with a password.
-            raise NoAnswerError(f'The server gave no answer: {type(error).__name__}', location=self._location) from None
+            kind = LateAnswerError if isinstance(error, TimeoutError) else NoAnswerError
+            raise kind(f'The server gave no answer: {type(error).__name__}', location=self._location) from None
         status, content = _status_and_bytes(answered)
         answer = _parsed(content)
         if status not in _DONE:

@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+from collections.abc import Mapping
 import itertools
 import re
 from typing import cast
 import unicodedata
 
-__all__ = ['ANALYSER', 'LONGEST_WORD', 'find_words', 'is_storable', 'name_key', 'own_texts', 'plain', 'split_words']
+__all__ = [
+    'ANALYSER',
+    'LONGEST_WORD',
+    'find_words',
+    'is_blank',
+    'is_storable',
+    'name_key',
+    'own_texts',
+    'plain',
+    'split_words',
+]
 
 # Part of the identity of a ranking. Raise the number with every change of the words that a text gives.
 ANALYSER = 'words-1'
@@ -88,6 +99,11 @@ def is_storable(text: str) -> bool:
         return False
 
 
+def is_blank(text: str) -> bool:
+    """Whether nothing in the text shows: it holds only white space, control characters and signs of format."""
+    return all(sign.isspace() or unicodedata.category(sign) in {'Cc', 'Cf'} for sign in text)
+
+
 def plain(text: str) -> str:
     """The characters of a text, whatever its class says about itself.
 
@@ -100,9 +116,9 @@ def own_texts(values: object) -> tuple[str, ...] | None:
     """A copy of several texts, or None if it is something else, such as one text.
 
     What a caller gave can change while it is used, so only the copy is checked and used. What can be read only once is
-    none: the caller could use it again, and then it would be empty.
+    none: the caller could use it again, and then it would be empty. So is a mapping, whose values would be ignored.
     """
-    if isinstance(values, str) or not isinstance(values, Collection):
+    if isinstance(values, (str, Mapping)) or not isinstance(values, Collection):
         return None
     return _all_texts(list(values))
 

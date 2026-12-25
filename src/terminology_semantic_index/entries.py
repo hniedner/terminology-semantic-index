@@ -217,7 +217,7 @@ def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, tup
         raise _refused(record, f'has the attribute {shown(name)}, which the profile does not have')
     values = own_texts(record.attributes[name])
     if values is None:
-        raise _refused(record, f'needs a tuple of texts for the attribute {shown(name)}')
+        raise _refused(record, f'needs texts in a tuple, a list or a set for the attribute {shown(name)}')
     return plain(name), tuple(_storable(record, 'value of an attribute', value) for value in values)
 
 

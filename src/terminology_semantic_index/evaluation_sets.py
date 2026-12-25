@@ -24,6 +24,7 @@ from .embeddings import Similarity
 from .errors import EvaluationSetError
 from .searching import MAX_QUERY_LENGTH
 from .store import RecordId
+from .words import is_blank
 from .words import is_storable
 
 if TYPE_CHECKING:
@@ -216,7 +217,7 @@ def _entries(value: object, name: str) -> list[object]:
 
 
 def _text(value: object, name: str) -> str:
-    if not isinstance(value, str) or not value.strip() or not is_storable(value):
+    if not isinstance(value, str) or is_blank(value) or not is_storable(value):
         raise EvaluationSetError(f'{name} must be a text that is not blank')
     return value
 

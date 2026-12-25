@@ -7,6 +7,36 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ## [Unreleased]
 
+A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is settled here, because 1.x could not refuse it later.
+
+**Upgrade impact:** an index of 1.0.0rc1 or 1.0.0rc2 stays readable in this version. **For 1.0.0 build your indexes again.** If you come from 1.0.0rc2, read this table first. If you come from 1.0.0rc1, read that of 1.0.0rc2 too.
+
+| | Before, in 1.0.0rc2 | Now | What to do |
+| --- | --- | --- | --- |
+| **Blank query** in `vector` or `hybrid` mode | Any records came, as if they fitted | `IndexQueryError`, code `invalid_query` | **`hybrid` is the default mode.** So do not search while the field is empty, such as in a search that runs with each key. In `lexical` mode a blank query still finds nothing |
+| **Dictionary as values** of a filter or of an attribute of a record | Its keys counted. The notes of 1.0.0rc2 said so, which holds no more | Refused: `IndexQueryError` in a search, `IndexBuildError` in a build | Give the texts in a tuple, a list or a set. `values.keys()` works too |
+| **PostgreSQL: `connect` returns a connection in the middle of a transaction** | The store undid the transaction. A `SET statement_timeout`, a `SET ROLE` or a setting for row-level security that was not committed was lost without a sign, so a search could run without its time limit, or with more rights | `IndexStorageError` | Commit or roll back in `connect`. **This also hits SQLAlchemy with pg8000 and `pool_pre_ping=True`,** which lends such connections: call `rollback()` on the connection before you return it |
+| **Time limit** that ends a search, in PostgreSQL or in your `send` | `IndexStorageError` with the code `storage` | `StoreTimeoutError` with the code `store_timeout`. It is an `IndexStorageError` too | If you compare the code with `storage`, add this one. `except IndexStorageError` still works |
+| **Pin of a build that is not served** | The message said that the active build changed | The same code `build_replaced`. The message says that the build was removed, was never activated, or never existed | Nothing, unless you compare the message |
+
+**Known limits**, which stay in 1.0.0, beside those of 1.0.0rc2:
+
+- In `vector` and `hybrid` mode `total` is the number of records that pass the filter, not of relevant ones. **Do not show it as a number of hits.** Its name and meaning now belong to the promises for 1.x.
+- A query only of signs, such as `+++`, is not blank, because a record can have that name. Its hits by meaning can be without sense.
+- The store can only refuse an unfinished transaction if the driver shows it, as psycopg, psycopg2 and pg8000 do, also through SQLAlchemy. With another driver it is undone, as before.
+
+**Security:** see the row on PostgreSQL above. If your `connect` sets a role or a setting for row-level security, check that it commits it.
+
+### Added
+
+- `StoreTimeoutError`, with the code `store_timeout`.
+- The source distribution holds this changelog.
+
+### Changed
+
+- An evaluation set refuses a query that holds only characters that do not show, such as a zero-width space.
+- The documentation says how to set a time limit that cannot be lost, what to do after a time limit, and what `total` counts.
+
 ## [1.0.0rc2] - 2026-12-25
 
 A second candidate for 1.0.0, with repairs of what the tests of 1.0.0rc1 found. **Do not stay on 1.0.0rc1:** it can give wrong answers in the cases below. Pin 1.0.0 in an application as soon as it is there. The documentation site comes with 1.0.0; until then the

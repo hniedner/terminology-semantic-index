@@ -26,6 +26,7 @@ __all__ = [
     'NoActiveIndexError',
     'SemanticIndexError',
     'StoreLockedError',
+    'StoreTimeoutError',
 ]
 
 
@@ -157,6 +158,15 @@ class StoreLockedError(IndexStorageError):
     code: str = 'store_locked'
 
 
+class StoreTimeoutError(IndexStorageError):
+    """The store was stopped before its end, by a time limit or by a person.
+
+    A search can be asked again. After a step that writes nobody knows whether it was done, so read the state first.
+    """
+
+    code: str = 'store_timeout'
+
+
 class IndexCapabilityError(SemanticIndexError):
     """The installed index cannot serve the requested operation."""
 
@@ -175,13 +185,14 @@ class IndexReleaseError(SemanticIndexError):
 
 
 class IndexCursorError(SemanticIndexError):
-    """The build that a page belongs to is no longer served. Sources are named as in IndexReleaseError."""
+    """The pinned build is not served. Sources are named as in IndexReleaseError."""
 
     code: str = 'build_replaced'
 
     def __init__(self, requested: dict[str, str], served: dict[str, str], *, build_id: str) -> None:
         super().__init__(
-            'The active index build changed. Restart the search against the active build.',
+            'The pinned build is not served: it was removed, was never activated, or never existed. To page, start '
+            'again without the pin. To repeat an earlier result, this build is needed.',
             requested=requested,
             served=served,
             build_id=build_id,
