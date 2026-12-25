@@ -7,9 +7,11 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ## [Unreleased]
 
+## [1.0.0rc3] - 2026-12-26
+
 A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is settled here. 1.x may not refuse what worked before, or give another code to an error that the guide names with its code.
 
-**Upgrade impact:** an index of 1.0.0rc1 or 1.0.0rc2 stays readable in this version. **For 1.0.0 build your indexes again.** If you come from 1.0.0rc2, read this table first. If you come from 1.0.0rc1, read that of 1.0.0rc2 too.
+**Upgrade impact:** an index of 1.0.0rc1 or 1.0.0rc2 stays readable in this version. **For 1.0.0 build your indexes again.** If you come from 1.0.0rc2, read this table first. If you come from 1.0.0rc1, read that of 1.0.0rc2 too. The [pages of this version](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc3/docs/index.md) are in the repository until the documentation site comes with 1.0.0.
 
 | | Before, in 1.0.0rc2 | Now | What to do |
 | --- | --- | --- | --- |
@@ -26,7 +28,7 @@ A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is
 - A query only of signs, such as `+++`, is not blank, because a record can have that name. Its hits by meaning can be without sense.
 - The store can only refuse an unfinished transaction if the driver shows it, as psycopg, psycopg2 and pg8000 do, also through SQLAlchemy. With another driver it is undone, as before.
 
-**Security:** see the row on PostgreSQL above. If your `connect` sets a role or a setting for row-level security, check that it uses `SET` and commits it. **What was set with `SET LOCAL` or `set_config(..., true)` ends with the commit, and the store cannot notice that:** the search then runs with the rights of the login. The same can happen behind a pooler that lends a server connection for one transaction. The safest way is a login of its own that has only these rights: see [what the application supplies](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/adopting.md#what-the-application-supplies).
+**Security:** see the row on PostgreSQL above. If your `connect` sets a role or a setting for row-level security, check that it uses `SET` and commits it. **What was set with `SET LOCAL` or `set_config(..., true)` ends with the commit, and the store cannot notice that:** the search then runs with the rights of the login. The same can happen behind a pooler that lends a server connection for one transaction. The safest way is a login of its own that has only these rights: see [what the application supplies](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc3/docs/adopting.md#what-the-application-supplies).
 
 ### Added
 
