@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from collections.abc import Mapping
+from collections.abc import Set
 import itertools
 import re
 from typing import cast
@@ -14,6 +15,7 @@ __all__ = [
     'LONGEST_WORD',
     'find_words',
     'is_blank',
+    'is_pair',
     'is_storable',
     'name_key',
     'own_texts',
@@ -26,6 +28,7 @@ ANALYSER = 'words-1'
 
 # In characters, so at most 1,020 bytes. PostgreSQL refuses a word of more than 2,046 bytes.
 LONGEST_WORD = 255
+_PAIR = 2
 
 _WORD = re.compile(r'[^\W_]+')
 # Every accent and other mark is among these signs, which are no letters, digits or blanks.
@@ -47,6 +50,10 @@ _UNSEEN = frozenset(
         ),
     )
 )
+
+
+# Signs of format that do show, such as the one that stands around the number of a verse in Arabic.
+_SHOWN = frozenset('\u0600\u0601\u0602\u0603\u0604\u0605\u06dd\u070f\u0890\u0891\u08e2\U000110bd\U000110cd')
 
 
 def _form(letter: str) -> str:
@@ -118,7 +125,20 @@ def is_storable(text: str) -> bool:
 
 def is_blank(text: str) -> bool:
     """Whether nothing in the text shows: only white space, control characters, signs of format and ``_UNSEEN``."""
-    return all(sign.isspace() or unicodedata.category(sign) in {'Cc', 'Cf'} or sign in _UNSEEN for sign in text)
+    return all(map(_is_unseen, text))
+
+
+def _is_unseen(sign: str) -> bool:
+    if sign.isspace() or sign in _UNSEEN:
+        return True
+    return unicodedata.category(sign) in {'Cc', 'Cf'} and sign not in _SHOWN
+
+
+def is_pair(value: object) -> bool:
+    """A tuple, a list or a row of a table. A text of two letters and a set of two texts could be taken apart too."""
+    if not isinstance(value, Collection) or isinstance(value, str | bytes | Set | Mapping):
+        return False
+    return getattr(value, 'ndim', 1) == 1 and len(value) == _PAIR
 
 
 def plain(text: str) -> str:

@@ -1,0 +1,36 @@
+{
+ "mutmut": {
+  "plain": [
+   "entries.x__pairs",
+   "ingest.x__append",
+   "ingest.x__require_record",
+   "ingest.x__wrong",
+   "ingest.x__own_fields",
+   "ingest.x__is_pair_of_texts",
+   "ingest.x__own_attributes",
+   "ingest.x__own_values",
+   "ingest.x__reconcile",
+   "ingest.x__page",
+   "ingest.x__record_fields",
+   "searching.x_find_record",
+   "words.x_is_blank",
+   "words.x__is_unseen",
+   "words.x_is_pair"
+  ],
+  "postgres": [
+   "postgres_connection.x__require_usable",
+   "postgres_connection.x__is_plain",
+   "postgres_connection.x__of_driver",
+   "postgres_connection.x__is_unfinished",
+   "postgres_connection.x__unfinished"
+  ]
+ },
+ "decorated": {
+  "plain": [
+   "ingest.x_reconcile_pages"
+  ],
+  "postgres": [
+   "postgres_connection.x_transaction"
+  ]
+ }
+}

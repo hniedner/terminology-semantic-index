@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        part: [1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,52 +27,13 @@ jobs:
           ulimit -v 6000000
           M="uv run --frozen --with mutmut==3.10.0 mutmut"
           date
-          timeout 9000 $M run --max-children 4 $(python3 probe/names.py plain "$PART" 14) > run.txt 2>&1; echo "exit $?"; date
+          timeout 9000 $M run --max-children 4 $(python3 probe/names7.py plain "$PART" 1) > run.txt 2>&1; echo "exit $?"; date
           tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
           $M results --all true > results.txt 2>&1
-          for name in $(python3 probe/names.py plain "$PART" 14); do grep -F "${name%%\**}" results.txt; done > mine.txt
+          for name in $(python3 probe/names7.py plain "$PART" 1); do grep -F "${name%%\**}" results.txt; done > mine.txt
           sed 's/.*: //' mine.txt | sort | uniq -c
           if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
-          python3 probe/codes.py; echo "PART OF $(grep -c __mutmut_ results.txt)"
-          grep -vE ': killed' mine.txt | sed 's/^ *//' | while IFS= read -r l; do m=${l%%: *}; echo "@@ $m [${l##*: }]"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
-          true
-  opensearch:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
-    services:
-      opensearch:
-        image: docker.io/opensearchproject/opensearch:3.10.1
-        env: { discovery.type: single-node, DISABLE_SECURITY_PLUGIN: 'true', DISABLE_INSTALL_DEMO_CONFIG: 'true', OPENSEARCH_JAVA_OPTS: -Xms3g -Xmx3g }
-        ports: ['9200:9200']
-        options: --health-cmd "curl -sf http://127.0.0.1:9200/_cluster/health" --health-interval 3s --health-timeout 5s --health-retries 60
-    env:
-      TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Mutants
-        env: { PART: '${{ matrix.part }}' }
-        run: |
-          set +e
-          pip install -q uv
-          curl -s -X PUT localhost:9200/_cluster/settings -H 'Content-Type: application/json' -d '{"persistent":{"cluster.max_shards_per_node":20000}}'; echo
-          cat probe/opensearch.toml >> pyproject.toml
-          sed -i 's/^        return self._send(method, path, body)$/&  # pragma: no mutate/' src/terminology_semantic_index/opensearch_requests.py; grep -c 'no mutate' src/terminology_semantic_index/opensearch_requests.py
-          export CI=
-          M="uv run --frozen --with mutmut==3.10.0 mutmut"
-          date
-          timeout 9000 $M run --max-children 1 $(python3 probe/names.py opensearch "$PART" 12) > run.txt 2>&1; echo "exit $?"; date
-          tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
-          $M results --all true > results.txt 2>&1
-          for name in $(python3 probe/names.py opensearch "$PART" 12); do grep -F "${name%%\**}" results.txt; done > mine.txt
-          sed 's/.*: //' mine.txt | sort | uniq -c
-          if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
-          python3 probe/codes.py; echo "PART OF $(grep -c __mutmut_ results.txt)"
+          python3 probe/codes.py; sed 's/__mutmut_.*//; s/^ *//' mine.txt | sort | uniq -c | sed 's/^/FUNCTION /'
           grep -vE ': killed' mine.txt | sed 's/^ *//' | while IFS= read -r l; do m=${l%%: *}; echo "@@ $m [${l##*: }]"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
           true
   postgres:
@@ -81,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+        part: [1]
     services:
       postgres:
         image: docker.io/pgvector/pgvector:1.0.0-pg19
@@ -104,13 +65,13 @@ jobs:
           export CI=
           M="uv run --frozen --with mutmut==3.10.0 mutmut"
           date
-          timeout 9000 $M run --max-children 1 $(python3 probe/names.py postgres "$PART" 8) > run.txt 2>&1; echo "exit $?"; date
+          timeout 9000 $M run --max-children 1 $(python3 probe/names7.py postgres "$PART" 1) > run.txt 2>&1; echo "exit $?"; date
           tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
           $M results --all true > results.txt 2>&1
-          for name in $(python3 probe/names.py postgres "$PART" 8); do grep -F "${name%%\**}" results.txt; done > mine.txt
+          for name in $(python3 probe/names7.py postgres "$PART" 1); do grep -F "${name%%\**}" results.txt; done > mine.txt
           sed 's/.*: //' mine.txt | sort | uniq -c
           if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
-          python3 probe/codes.py; echo "PART OF $(grep -c __mutmut_ results.txt)"
+          python3 probe/codes.py; sed 's/__mutmut_.*//; s/^ *//' mine.txt | sort | uniq -c | sed 's/^/FUNCTION /'
           grep -vE ': killed' mine.txt | sed 's/^ *//' | while IFS= read -r l; do m=${l%%: *}; echo "@@ $m [${l##*: }]"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
           true
   decorated:
@@ -121,23 +82,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { group: plain, part: 1, parts: 9, only: '' }
-          - { group: plain, part: 2, parts: 9, only: '' }
-          - { group: plain, part: 3, parts: 9, only: '' }
-          - { group: plain, part: 4, parts: 9, only: '' }
-          - { group: plain, part: 5, parts: 9, only: '' }
-          - { group: plain, part: 6, parts: 9, only: '' }
-          - { group: plain, part: 7, parts: 9, only: '' }
-          - { group: plain, part: 8, parts: 9, only: '' }
-          - { group: plain, part: 9, parts: 9, only: '' }
-          - { group: postgres, part: 1, parts: 6, only: '' }
-          - { group: postgres, part: 2, parts: 6, only: '' }
-          - { group: postgres, part: 3, parts: 6, only: '' }
-          - { group: postgres, part: 4, parts: 6, only: '' }
-          - { group: postgres, part: 5, parts: 6, only: '' }
-          - { group: postgres, part: 6, parts: 6, only: '' }
-          - { group: opensearch, part: 1, parts: 2, only: '' }
-          - { group: opensearch, part: 2, parts: 2, only: '' }
+          - { group: plain, part: 1, parts: 1, only: 'reconcile_pages' }
+          - { group: postgres, part: 1, parts: 1, only: 'transaction' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
