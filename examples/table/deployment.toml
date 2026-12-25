@@ -1,0 +1,7 @@
+format = 1
+sources = ["colours.toml"]
+provider = "terminology_semantic_index.embeddings:HashingEmbeddingProvider"  # for tests: put your model here
+
+[store]
+kind = "sqlite"
+path = "index.sqlite3"

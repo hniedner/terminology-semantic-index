@@ -43,6 +43,7 @@ dev = [
     "zizmor>=1.32",
     "xenon>=0.9.3",
     "vulture>=2.16",
+    "datatables-backend[sqlalchemy]>=2.7",
 ]
 release = [
     "git-cliff>=2.14.2",
