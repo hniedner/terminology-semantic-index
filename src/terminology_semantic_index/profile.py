@@ -120,9 +120,18 @@ def _is_attribute(name: object) -> bool:
     return isinstance(name, str) and ATTRIBUTE.fullmatch(name) is not None
 
 
+def is_iterable(value: object) -> bool:
+    """As Python sees it, also with positions only, which ``Iterable`` does not count."""
+    try:
+        _ = iter(cast('Iterable[object]', value))
+    except TypeError:
+        return False
+    return True
+
+
 def _require_ordered(given: object, message: str) -> None:
     """A text is a sequence of its characters, as far as the type goes. A set has another order in each process."""
-    if not isinstance(given, Iterable) or isinstance(given, str | set | frozenset):
+    if not is_iterable(given) or isinstance(given, str | set | frozenset):
         raise ValueError(message)
 
 

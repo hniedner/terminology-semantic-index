@@ -61,6 +61,7 @@ from .fusion import Ranking
 from .ingest import SourceRelease
 from .ingest import utc_now
 from .profile import Profile
+from .profile import is_iterable
 from .results import Activation
 from .results import BuildStatus
 from .results import Page
@@ -570,7 +571,7 @@ def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
 
 
 def _prepared(records: Iterable[SourceRecord], profile: Profile) -> Iterable[Entry]:
-    if not isinstance(cast('object', records), Iterable):
+    if not is_iterable(records):
         raise IndexBuildError('The records of a build must be a list, or another collection, of SourceRecord')
     return _nonempty(prepare(record, profile) for record in records)
 
@@ -590,7 +591,7 @@ def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: Bui
 
 
 def _own_releases(given: object) -> tuple[SourceRelease, ...]:
-    if not isinstance(given, Iterable) or isinstance(given, Iterator):  # which gives them once
+    if not is_iterable(given) or isinstance(given, Iterator):  # which gives them once
         raise IndexBuildError('The releases of a build must be a list of SourceRelease')
     releases = tuple(cast('Iterable[SourceRelease]', given))
     for release in releases:
