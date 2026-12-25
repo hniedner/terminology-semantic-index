@@ -6,6 +6,7 @@ from collections.abc import Callable
 from itertools import compress
 import json
 import time
+from traceback import walk_tb
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -66,8 +67,6 @@ class Requests:
     def __init__(self, send: Send, location: str) -> None:
         self._send: Send = send
         self._location: str = location
-        # An error of the caller's function, which is not one of the answers.
-        self.raised: BaseException | None = None
 
     def ask(self, method: str, path: str, body: object = None) -> Json:
         """The JSON of a successful answer. ``RefusedRequestError`` for every other one."""
@@ -78,15 +77,20 @@ class Requests:
         if part(answer, '_shards', 'failed') != 0 or part(answer, '_shards', 'successful') == 0:
             raise IndexStorageError('A copy of the shard failed', location=self._location)
 
+    def _sent(self, method: str, path: str, body: bytes | None) -> object:
+        """Does nothing else, so that an error that came through here is one of the caller's function."""
+        return self._send(method, path, body)
+
+    def is_of_send(self, error: BaseException) -> bool:
+        """Told by its way. Nothing is noted, because several threads ask at once, and an error holds much."""
+        return any(frame.f_code is type(self)._sent.__code__ for frame, _ in walk_tb(error.__traceback__))
+
     def _answer(self, method: str, path: str, body: bytes | None) -> Json:
         try:
-            answered = self._send(method, path, body)
+            answered = self._sent(method, path, body)
         except OSError as error:
             # Not the cause, whose text can hold the address with a password.
             raise NoAnswerError(f'The server gave no answer: {type(error).__name__}', location=self._location) from None
-        except BaseException as error:
-            self.raised = error
-            raise
         status, content = _status_and_bytes(answered)
         answer = _parsed(content)
         if status not in _DONE:
