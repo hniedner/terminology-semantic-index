@@ -216,6 +216,21 @@ def test_a_stored_text_that_no_build_writes_is_damage_and_reaches_no_other_build
     assert [one.manifest.build_id for one in index.list_builds()] == [build_id]
 
 
+@pytest.mark.parametrize('name', ['statos', 'status\0'])
+def test_a_stored_attribute_that_the_build_does_not_have_is_damage(name: str) -> None:
+    """Without the name, a rebuild would give a build in which a filter on it finds nothing to refuse."""
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    build_id = served(index, [record('C1', 'alpha')]).build_id
+    rows = database.builds[build_id].rows
+    rows[RecordId('C1', SOURCE)] = replace(rows[RecordId('C1', SOURCE)], attributes={name: ('retired',)})
+
+    with pytest.raises(IndexStorageError, match=r'^Stored attributes have an unknown name \(memory://m\)$'):
+        _ = index.rebuild(build_id)
+
+    assert [one.manifest.build_id for one in index.list_builds()] == [build_id]
+
+
 def test_a_payload_that_is_no_object_is_damage_and_its_text_is_not_shown() -> None:
     database = Database('m')
     index = opened(MemoryStore(database))
