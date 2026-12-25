@@ -6,6 +6,7 @@ from collections.abc import Collection
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Set
+from dataclasses import replace
 import json
 from typing import TYPE_CHECKING
 from typing import NamedTuple
@@ -65,6 +66,33 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
         raise _refused(record, 'names a source that the build does not have')
     _require_short(record, record_id)
     return Entry(record_id, _payload(record), _texts(record, profile), _attributes(record, profile))
+
+
+def is_prepared(entry: Entry, profile: Profile) -> bool:
+    """Whether ``prepare`` gives an entry with these texts and attributes. All its kinds are in the profile."""
+    kinds = tuple(replace(kind, required=False) for kind in profile.kinds)
+    fields = tuple((kinds[number].name, text) for number, text in entry.texts)
+    record = SourceRecord(entry.id.key, fields, source=entry.id.source, attributes=entry.attributes)
+    try:
+        again = prepare(record, replace(profile, kinds=kinds))
+    except IndexBuildError:
+        return False
+    return again.texts == entry.texts and _has_required(entry, profile)
+
+
+def _has_required(entry: Entry, profile: Profile) -> bool:
+    return all(_is_served(entry, profile, number) for number, kind in enumerate(profile.kinds) if kind.required)
+
+
+def _is_served(entry: Entry, profile: Profile, wanted: int) -> bool:
+    """Whether a kind has a text, or a text of the kinds before it has all its uses, so that its own was not stored."""
+    served: dict[str, set[str]] = {}
+    for number, text in entry.texts:
+        if number == wanted:
+            return True
+        if number < wanted:
+            served.setdefault(text, set()).update(_uses(profile.kinds[number]))
+    return any(_uses(profile.kinds[wanted]) <= uses for uses in served.values())
 
 
 def _attributes(record: SourceRecord, profile: Profile) -> dict[str, tuple[str, ...]]:

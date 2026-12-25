@@ -219,6 +219,8 @@ Check this list before you choose the package or a store. "Later" says what lift
 | A text comes from one path of the source. Joined fields or a template need records that you make in Python, or a file that was prepared before | The package invents no text | A template in the source file |
 | A text that is longer than the model takes is shortened by the provider | The package does not know the model. The manifest [counts such texts](index.md#embedding-provider) if the provider can tell | |
 | Key and source of a record have at most 2,048 bytes together. A longer one is refused | What all stores can index | |
+| The name of an attribute has 1 to 64 ASCII letters, digits, `-` and `_`, so no blank | It stands as it is in every store | |
+| A profile has at most 127 kinds of text | A store keeps the kind in a small number | |
 | A word of more than 255 characters is not found by words. The manifest counts them | As above | |
 | No text holds a NUL character or half of a surrogate pair. A record with one is refused | PostgreSQL cannot store them | |
 | A query has at most 10,000 characters, and its first 64 words are searched | Bounds the work of a search | |

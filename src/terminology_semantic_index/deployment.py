@@ -251,7 +251,7 @@ class _Provider(EmbeddingProvider):
         def call() -> Sequence[Sequence[float]]:
             given, before = list(texts), embedding_of(self._inner, 0)
             # Now, because a generator would run after this call, and one more, because it could have no end.
-            found = islice(self._inner.embed(given), len(given) + 1)
+            found = islice(self._inner.embed(list(given)), len(given) + 1)
             vectors, model = of_one_model(self._inner, before, found, _own_row)
             self._identify()
             _ = require_kept_model(self, model)
@@ -262,7 +262,7 @@ class _Provider(EmbeddingProvider):
     @override
     def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
         def call() -> Sequence[bool] | None:
-            answers = self._inner.shortened(texts)
+            answers = self._inner.shortened(list(texts))
             told = None if answers is None else list(islice(answers, len(texts) + 1))
             self._identify()
             return told
