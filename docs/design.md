@@ -214,7 +214,7 @@ The times at the size of NCIt are on the page [Adopt this package](adopting.md#s
 5. The total is the number of records that match the filter. In lexical mode it is the number of those that also hold
    at least one word of the query in a text that is searched by words, or have the query as their exact name. Words
    are joined by "or", in every store: so a record matches exactly if one of its fields does. In a store whose
-   window is "all", the total equals the records that can be paged. A blank query in lexical mode has the total 0.
+   window is "all", the total equals the records that can be paged. A blank query in lexical mode has the total 0. In the other modes it is refused.
 6. **Similarity** is the plain cosine or dot product, larger for closer texts. A store converts what its database
    returns. In OpenSearch the formula depends on the engine and the kind of query, and pgvector returns a distance or a
    negative product. The conformance suite checks the conversion with known vectors. A
@@ -642,8 +642,8 @@ create, because that can need more rights.
 - **Connection:** the function `connect` returns a DB-API connection. Each transaction takes one and closes it, so a
   pool can lend them if `close` gives them back. Its driver takes `%s` parameters. The conformance suite passed with
   psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Time
-  limits, such as `lock_timeout` for a removal, are settings of the connection. The store rolls back before each transaction, because a connection of a pool
-  can be in the middle of one. So `connect` has to [commit a `SET`](adopting.md#what-the-application-supplies).
+  limits, such as `lock_timeout` for a removal, are settings of the connection. A connection in the middle of a transaction has an old snapshot, and undoing the transaction would lose what was set there. So the store refuses it:
+  `connect` has to [commit a `SET`](adopting.md#what-the-application-supplies). If the driver does not show its state, the store rolls back.
 - **Repeated statements:** psycopg 3 prepares a statement that one connection repeats, so with a pool PostgreSQL could take
   one plan for all values, which made some searches slower. Each read of a build therefore asks for plans
   for its own values (`plan_cache_mode`), until the end of its transaction.
@@ -701,7 +701,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 - **Requests:** `send(method, path, body)` sends one HTTP request and returns the status and the body of the answer.
   - The path begins with `/`, and path and query are ASCII. The body is JSON in bytes or `None`. The function
     always sets `Content-Type: application/json`, also for `_bulk`, and may compress the body.
-  - It returns every answer, also 404, and raises an `OSError` if there is none. The store reports that as `IndexStorageError`
+  - It returns every answer, also 404, and raises an `OSError` if there is none, and a `TimeoutError` if it stopped waiting. The store reports that as `IndexStorageError`, or `StoreTimeoutError`,
     with the type of the error only, because its text can hold an address with a password.
   - Address, credentials, TLS, signature, time limits and the repetition of a request without an answer belong to it. A
     request may be repeated soon after: a document has the same id each time and one that is there stays, and an index and the catalog

@@ -91,8 +91,14 @@ def test_values_that_can_be_read_only_once_are_refused() -> None:
     lazy = replace(record(), attributes={'status': cast('Any', iter(('live', 'old')))})
 
     for _ in range(2):
-        with pytest.raises(IndexBuildError, match="needs a tuple of texts for the attribute 'status'"):
+        with pytest.raises(IndexBuildError, match="needs texts in a tuple, a list or a set for the attribute 'status'"):
             _ = prepare(lazy, PROFILE)
+
+
+def test_the_keys_of_a_mapping_can_be_the_values_of_an_attribute() -> None:
+    given = replace(record(), attributes={'status': cast('Any', {'live': 1, 'old': 2}.keys())})
+
+    assert prepare(given, PROFILE).attributes == {'status': ('live', 'old')}
 
 
 class Apart(str):
@@ -207,6 +213,7 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
     'unknown-kind': (record(NAMED, ('definition', 'd')), "has a text of the unknown kind 'definition'"),
     'required-missing': (record(('synonym', 's')), "has no text of the kind 'name'"),
     'required-blank': (record(('name', ' \n'), ('synonym', 's')), "has no text of the kind 'name'"),
+    'required-unseen': (record(('name', '\u200b\ufe0f'), ('synonym', 's')), "has no text of the kind 'name'"),
     'second-of-a-single-kind': (record(NAMED, ('name', 'beta')), "has several texts of the kind 'name'"),
     'equal-second-of-a-single-kind': (record(NAMED, NAMED), "has several texts of the kind 'name'"),
     'nul-in-key': (record(key='C1\0'), 'has a key with a NUL character or a lone surrogate'),
@@ -223,15 +230,19 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
     ),
     'text-instead-of-values': (
         replace(record(), attributes=cast('Any', {'status': 'live'})),
-        "needs a tuple of texts for the attribute 'status'",
+        "needs texts in a tuple, a list or a set for the attribute 'status'",
     ),
     'number-instead-of-a-value': (
         replace(record(), attributes=cast('Any', {'status': (1,)})),
-        "needs a tuple of texts for the attribute 'status'",
+        "needs texts in a tuple, a list or a set for the attribute 'status'",
     ),
     'nothing-instead-of-values': (
         replace(record(), attributes=cast('Any', {'status': None})),
-        "needs a tuple of texts for the attribute 'status'",
+        "needs texts in a tuple, a list or a set for the attribute 'status'",
+    ),
+    'mapping-instead-of-values': (
+        replace(record(), attributes=cast('Any', {'status': {'live': False}})),
+        "needs texts in a tuple, a list or a set for the attribute 'status'",
     ),
     'fields-without-a-comma': (
         replace(record(), fields=cast('Any', ('name', 'alpha'))),

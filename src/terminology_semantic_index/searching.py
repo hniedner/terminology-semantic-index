@@ -32,6 +32,7 @@ from .results import Record
 from .store import Filter
 from .store import RecordId
 from .vectors import vector_bytes
+from .words import is_blank
 from .words import is_storable
 from .words import name_key
 from .words import own_texts
@@ -75,7 +76,7 @@ class Query:
         object.__setattr__(self, 'offset', offset)
         if not isinstance(cast('object', self.mode), str) or self.mode not in MODES:
             raise IndexQueryError(f'The search mode must be one of: {", ".join(MODES)}')
-        object.__setattr__(self, 'text', _own_text(self.text))
+        object.__setattr__(self, 'text', _own_text(self.text, self.mode))
         object.__setattr__(self, 'condition', _own_condition(self.condition))
 
     @property
@@ -91,7 +92,7 @@ def _whole(number: SupportsIndex) -> int:
         return -1
 
 
-def _own_text(text: str) -> str:
+def _own_text(text: str, mode: Mode) -> str:
     """The content of the text, which its class could hide from a check."""
     if not isinstance(cast('object', text), str):
         raise IndexQueryError('A query must be a text')
@@ -99,7 +100,14 @@ def _own_text(text: str) -> str:
     if len(content) > MAX_QUERY_LENGTH:
         raise IndexQueryError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
     _require_storable(content)
-    return content
+    return _own_blank(mode) if is_blank(content) else content
+
+
+def _own_blank(mode: Mode) -> str:
+    """By words it finds nothing, not even one of the letters that do not show."""
+    if mode != 'lexical':  # a model gives a vector for it too, and with that any records
+        raise IndexQueryError('A query in vector or hybrid mode cannot be blank')
+    return ''
 
 
 def _require_storable(text: str) -> None:
@@ -133,7 +141,7 @@ def _own(conditions: Mapping[str, tuple[str, ...]]) -> dict[str, tuple[str, ...]
 def _own_values(name: str, values: object) -> tuple[str, ...]:
     texts = own_texts(values)
     if texts is None:
-        raise IndexQueryError(f'The values of the attribute {shown(name)} must be a tuple of texts')
+        raise IndexQueryError(f'The values of the attribute {shown(name)} must be texts in a tuple, a list or a set')
     for text in texts:
         _require_storable(text)
     return tuple(dict.fromkeys(texts))  # each value once, because a store compares it with every record

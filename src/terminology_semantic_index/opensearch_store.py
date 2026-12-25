@@ -24,6 +24,7 @@ from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import SemanticIndexError
+from .errors import StoreTimeoutError
 from .errors import located
 from .opensearch_compact import compact
 from .opensearch_requests import BLOCKED
@@ -520,6 +521,8 @@ class OpenSearchStore:
         try:
             with self._answers():
                 yield
+        except StoreTimeoutError:
+            raise  # which says nothing about the index, and the next question could take as long
         except IndexStorageError:
             if self._exists(name):
                 raise
@@ -555,7 +558,7 @@ class OpenSearchStore:
         path = f'/{name}/_search?preference={name}&allow_partial_search_results=false'
         found = self._requests.ask('POST', path, {'track_total_hits': False, '_source': False, **body})
         if part(found, 'timed_out'):
-            raise IndexStorageError('The server stopped a search before its end', location=self.location)
+            raise StoreTimeoutError('The server stopped a search before its end', location=self.location)
         self._requests.require_shards(found)
         return found
 

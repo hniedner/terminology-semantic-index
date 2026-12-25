@@ -1660,6 +1660,7 @@ SENDERS = {
     'text-returned': (sending('return 200, "{}"'), 4, 'operator_function', STATED),
     'no-answer': (sending(UNLUCKY), 3, 'storage', 'gave no answer: ConnectionResetError'),
     'refusal': (sending(f'return 401, b"password={SENTINEL}"'), 3, 'storage', '401'),
+    'time-out': (sending(f'raise TimeoutError("password={SENTINEL}")'), 3, 'store_timeout', 'TimeoutError'),
 }
 
 
@@ -1850,7 +1851,7 @@ SHOWN = {
         'connect',
         connecting(connect=SECRET.replace('RuntimeError', 'TimeoutError')),
         3,
-        'storage',
+        'store_timeout',
         'TimeoutError',
     ),
     'send': ('send', sending(SECRET), 4, 'operator_function', 'RuntimeError'),

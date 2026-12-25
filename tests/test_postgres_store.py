@@ -40,6 +40,7 @@ import pytest
 
 from postgres_client import connect
 from postgres_subject import Server
+from postgres_subject import WatchedCursor
 from postgres_subject import postgres_subject
 from postgres_subject import process
 from postgres_subject import server
@@ -62,6 +63,7 @@ from store_contract import pack
 from store_contract import record
 from store_contract import rid
 from store_contract import table
+from terminology_semantic_index import errors
 from terminology_semantic_index import postgres_store
 from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.errors import IndexCapabilityError
@@ -313,7 +315,7 @@ def test_an_iterator_that_is_closed_early_closes_its_connection(made: Server, st
 
 
 def test_one_connection_can_serve_every_operation(made: Server) -> None:
-    """As a pool lends it: with the transaction of its last user still open, and with the strictest isolation."""
+    """As a pool lends it: the same one again and again, with the strictest isolation."""
     schema = made.schema()
     with closing(connect(made.address, default_transaction_isolation='serializable')) as connection:
 
@@ -326,6 +328,7 @@ def test_one_connection_can_serve_every_operation(made: Server) -> None:
         cursor = connection.cursor()
         cursor.execute(f'SELECT document FROM {schema}.catalog')  # noqa: S608
         assert cursor.fetchone()[0] == 'first'
+        connection.rollback()  # as a user of the pool must end what it began
 
         second = other.replace_catalog('second', first)
 
@@ -1276,28 +1279,207 @@ def held_catalog(setting: str) -> Failing:
     return failing
 
 
+def example_of_the_page() -> str:
+    """The function ``connect`` that the page for adopters shows."""
+    page = (Path(__file__).parent.parent / 'docs' / 'adopting.md').read_text(encoding='utf-8')
+    [example] = [one for one in re.findall(r'```python\n(.*?)```', page, re.DOTALL) if 'statement_timeout' in one]
+    return textwrap.dedent(example)
+
+
+def run_as_the_page(example: str, made: Server, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
+    monkeypatch.setitem(sys.modules, 'psycopg', SimpleNamespace(connect=lambda _address: made.connect()))
+    names: dict[str, Any] = {}
+    exec(compile(example, 'docs/adopting.md', 'exec'), names)  # noqa: S102 - our own page
+    return names['connect']
+
+
 def test_the_connect_of_the_page_for_adopters_has_its_settings_in_every_transaction(
     made: Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The store rolls back before it begins, which would undo a setting that was not committed."""
-    page = (Path(__file__).parent.parent / 'docs' / 'adopting.md').read_text(encoding='utf-8')
-    [example] = [one for one in re.findall(r'```python\n(.*?)```', page, re.DOTALL) if 'statement_timeout' in one]
-    monkeypatch.setitem(sys.modules, 'psycopg', SimpleNamespace(connect=lambda _address: made.connect()))
-    names: dict[str, Any] = {}
-    exec(compile(textwrap.dedent(example), 'docs/adopting.md', 'exec'), names)  # noqa: S102 - our own page
+    """A setting that was committed stays after a rollback."""
+    connecting = run_as_the_page(example_of_the_page(), made, monkeypatch)
     shown: list[object] = []
 
     def watched() -> Any:
-        connection = names['connect']()
+        connection = connecting()
         connection.rollback()
         cursor = connection.cursor()
         for setting in ('statement_timeout', 'search_path'):
             cursor.execute(f'SHOW {setting}')
             shown.extend(cursor.fetchone())
+        connection.rollback()
         return connection
 
     assert PostgresStore(watched, made.schema()).read_catalog() is None
     assert shown[:2] == ['5s', 'vectors']
+
+
+def test_the_connect_of_the_page_for_adopters_without_its_commit_is_refused(
+    made: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    example = example_of_the_page()
+    without = example.replace('connection.commit()', 'pass')
+    assert without != example
+
+    store = PostgresStore(run_as_the_page(without, made, monkeypatch), made.schema())
+
+    refused_in_a_transaction(store.read_catalog)
+
+
+def refused_in_a_transaction(operation: Callable[[], object]) -> None:
+    with pytest.raises(IndexStorageError) as refused:
+        _ = operation()
+
+    said = str(refused.value).lower()
+    assert (type(refused.value), refused.value.code) == (IndexStorageError, 'storage'), said
+    assert 'transaction' in said and 'commit' in said and re.search('roll(s|ed)?( it)? ?back', said), said
+    assert 'autocommit' not in said, said  # which the store refuses too
+
+
+class Observed:
+    """A connection that notes what is sent over it, and the value of a setting when its transaction is committed."""
+
+    def __init__(self, connection: Any, setting: str = '') -> None:
+        self._connection = connection
+        self._setting = setting
+        self.sent: list[str] = []
+        self.in_force: list[str] = []
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+    def cursor(self) -> Any:
+        return WatchedCursor(self._connection.cursor(), self.sent.append)
+
+    def rollback(self) -> None:
+        self.sent.append('ROLLBACK')
+        self._connection.rollback()
+
+    def commit(self) -> None:
+        self.sent.append('COMMIT')
+        if self._setting:
+            cursor = self._connection.cursor()
+            cursor.execute(f'SHOW {self._setting}')
+            self.in_force.extend(cursor.fetchone())
+        self._connection.commit()
+
+
+@pytest.fixture
+def reader(made: Server) -> Iterator[tuple[PostgresStore, str]]:
+    """A collection, and a role that may read it."""
+    handle = new_collection(made)
+    role = made.schemas[0]
+    _ = made.execute(f'CREATE ROLE {role}')
+    try:
+        _ = sql(made, f'GRANT USAGE ON SCHEMA {{schema}} TO {role}')
+        _ = sql(made, f'GRANT SELECT ON ALL TABLES IN SCHEMA {{schema}} TO {role}')
+        yield handle, role
+    finally:
+        _ = made.execute(f'DROP OWNED BY {role}')
+        _ = made.execute(f'DROP ROLE {role}')
+
+
+# What an application sets for safety. ``app.tenant`` is a setting of its own, as for row-level security.
+SAFETY = {'statement_timeout': '5s', 'lock_timeout': '7s', 'role': '{role}', 'app.tenant': 'acme'}
+
+
+@pytest.mark.parametrize('then', ['committed', 'left-open', 'failed'])
+@pytest.mark.parametrize('setting', SAFETY)
+def test_a_safety_setting_is_never_lost_in_silence(
+    made: Server, reader: tuple[PostgresStore, str], setting: str, then: str
+) -> None:
+    """What ``connect`` set is in force in the transaction of the store, or the call is refused."""
+    handle, role = reader
+    value = SAFETY[setting].format(role=role)
+    given: list[Observed] = []
+
+    def connecting() -> Any:
+        connection = made.connect()
+        cursor = connection.cursor()
+        cursor.execute('SELECT set_config(%s, %s, false)', (setting, value))
+        if then == 'committed':
+            connection.commit()
+        if then == 'failed':
+            with suppress(pg8000.dbapi.DatabaseError):
+                cursor.execute('SELECT 1 / 0')
+        given.append(Observed(connection, setting))
+        return given[-1]
+
+    store = PostgresStore(connecting, made.schemas[0])
+
+    if then == 'committed':
+        assert store.read_catalog() == handle.read_catalog() is not None
+        assert [one.in_force for one in given] == [[value]]
+    else:
+        refused_in_a_transaction(store.read_catalog)
+        assert [one.sent for one in given] == [[]]
+
+
+def test_a_setting_of_the_connection_options_stays_in_force(made: Server, reader: tuple[PostgresStore, str]) -> None:
+    """That such a time limit still ends a statement is told by the case ``time-limit`` of the errors of the store."""
+    handle, _ = reader
+    given: list[Observed] = []
+
+    def connecting() -> Any:
+        given.append(Observed(connect(made.address, statement_timeout='5s'), 'statement_timeout'))
+        return given[-1]
+
+    assert PostgresStore(connecting, made.schemas[0]).read_catalog() == handle.read_catalog() is not None
+    assert [one.in_force for one in given] == [['5s']]
+
+
+@pytest.mark.parametrize('operation', OPERATIONS)
+def test_no_operation_sends_anything_over_a_connection_in_a_transaction(made: Server, operation: str) -> None:
+    """As a pool lends it that ran ``SELECT 1`` to see whether it is alive, and did not end the transaction."""
+    handle = new_collection(made)
+    given: list[Observed] = []
+
+    def stored() -> object:
+        return handle.read_catalog(), made.execute(
+            'SELECT tablename FROM pg_tables WHERE schemaname = %s', tuple(made.schemas)
+        )
+
+    def connecting() -> Any:
+        connection = made.connect()
+        connection.cursor().execute('SELECT 1')
+        given.append(Observed(connection))
+        return given[-1]
+
+    before = stored()
+
+    refused_in_a_transaction(lambda: OPERATIONS[operation](PostgresStore(connecting, made.schemas[0])))
+
+    assert given and all(one.sent == [] for one in given)
+    assert stored() == before
+
+
+class Pooled:
+    """As ``raw_connection()`` of SQLAlchemy lends one: its own ``info`` is a dictionary of the application."""
+
+    def __init__(self, connection: Any) -> None:
+        self.info: dict[object, object] = {}
+        self.driver_connection = connection
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.driver_connection, name)
+
+
+@pytest.mark.parametrize('open_transaction', [False, True], ids=['fresh', 'left-open'])
+def test_a_wrapped_connection_of_pg8000_tells_its_transaction(made: Server, open_transaction: bool) -> None:
+    handle = new_collection(made)
+
+    def connecting() -> Any:
+        connection = made.connect()
+        if open_transaction:
+            connection.cursor().execute('SELECT 1')
+        return Pooled(connection)
+
+    store = PostgresStore(connecting, made.schemas[0])
+
+    if open_transaction:
+        refused_in_a_transaction(store.read_catalog)
+    else:
+        assert store.read_catalog() == handle.read_catalog() is not None
 
 
 def missing_right(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
@@ -1377,7 +1559,10 @@ def replica(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
 FAILURES: dict[str, tuple[Failing, type[IndexStorageError]]] = {
     'no-connection': (no_connection, IndexStorageError),
     'autocommit': (autocommit, IndexStorageError),
-    'time-limit': (held_catalog('statement_timeout'), IndexStorageError),
+    'time-limit': (
+        held_catalog('statement_timeout'),
+        errors.StoreTimeoutError,
+    ),
     'lock': (held_catalog('lock_timeout'), StoreLockedError),
     'missing-right': (missing_right, IndexStorageError),
     'replica': (replica, IndexStorageError),

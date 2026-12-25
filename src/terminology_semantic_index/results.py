@@ -65,7 +65,11 @@ class Hit(Answer):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Page(Answer):
-    """``total`` counts all records that match. ``window`` is how many of them can be paged, or None for all."""
+    """``total`` counts all records that match. ``window`` is how many of them can be paged, or None for all.
+
+    In vector and hybrid mode every record that passes the filter matches. So ``total`` is no number of relevant hits,
+    and is not to be shown as one. In lexical mode a record also holds a word of the query, or has it as its exact name.
+    """
 
     hits: tuple[Hit, ...]
     total: int
