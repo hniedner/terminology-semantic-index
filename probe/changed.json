@@ -1,1 +1,14 @@
-{"mutmut": {"opensearch": ["opensearch_requests.x\u01c1Requests\u01c1__init__", "opensearch_requests.x\u01c1Requests\u01c1_sent", "opensearch_requests.x\u01c1Requests\u01c1is_of_send", "opensearch_requests.x\u01c1Requests\u01c1_answer"], "plain": ["building.x__own_answers", "decoding.x__require_no_more_than_it_holds", "deployment.x\u01c1_Named\u01c1loaded", "entries.x_prepare", "searching.x__own", "sqlite_store.x\u01c1SqliteStore\u01c1candidates", "vectors.x_vector_bytes"]}, "decorated": {"opensearch": ["opensearch_store.x\u01c1OpenSearchStore\u01c1_answers"]}}
+{
+ "mutmut": {
+  "plain": [
+   "building.xǁ_Writerǁadd",
+   "building.x_of_one_model",
+   "building.x__embed"
+  ]
+ },
+ "decorated": {
+  "plain": [
+   "deployment.xǁ_Providerǁembed"
+  ]
+ }
+}
