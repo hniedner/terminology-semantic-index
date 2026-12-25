@@ -212,6 +212,7 @@ NEVER_WRITTEN: dict[str, Callable[[RecordRow], RecordRow]] = {
     'two texts of a single kind': lambda row: with_texts(row, (0, 'alpha'), (0, 'beta')),
     'a text twice': lambda row: with_texts(row, (1, 'beta'), (1, 'beta')),
     'texts in another order': lambda row: with_texts(row, (1, 'beta'), (0, 'alpha')),
+    'no text of the first required kind': lambda row: with_texts(row, (1, 'alpha'), (2, 'beta')),
     'no embedded text': lambda row: with_texts(row, (3, 'alpha'), (3, 'beta')),
 }
 WITH_CODE = replace(PROFILE, kinds=(*KINDS, TextKind(name='code', embedded=False, exact=True)))
@@ -260,6 +261,19 @@ def test_a_store_that_gives_a_record_twice_is_damaged_and_the_caller_is_not_blam
     monkeypatch.setattr(store, 'scan', twice)
 
     with pytest.raises(IndexStorageError, match='A stored record is there twice'):
+        _ = index.rebuild(build_id)
+
+
+def test_a_later_required_kind_without_a_text_is_damage_if_no_earlier_text_has_all_its_uses() -> None:
+    kinds = (TextKind(name='name'), TextKind(name='label', required=True, exact=True))
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    given = SourceRecord('C1', (('name', 'alpha'), ('name', 'beta'), ('label', 'alpha')))
+    build_id = index.build([given], [RELEASE], replace(PROFILE, kinds=kinds), kind='sample').build_id
+    rows = database.builds[build_id].rows
+    rows[RecordId('C1', SOURCE)] = with_texts(rows[RecordId('C1', SOURCE)], (0, 'alpha'), (0, 'beta'), (0, 'gamma'))
+
+    with pytest.raises(IndexStorageError, match='is not as a build writes it'):
         _ = index.rebuild(build_id)
 
 

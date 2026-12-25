@@ -69,10 +69,7 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
 
 
 def is_prepared(entry: Entry, profile: Profile) -> bool:
-    """Whether ``prepare`` gives an entry with these texts and attributes. All its kinds are in the profile.
-
-    A required kind can be without a text, because one that an earlier kind has too is stored only there.
-    """
+    """Whether ``prepare`` gives an entry with these texts and attributes. All its kinds are in the profile."""
     kinds = tuple(replace(kind, required=False) for kind in profile.kinds)
     fields = tuple((kinds[number].name, text) for number, text in entry.texts)
     record = SourceRecord(entry.id.key, fields, source=entry.id.source, attributes=entry.attributes)
@@ -80,7 +77,22 @@ def is_prepared(entry: Entry, profile: Profile) -> bool:
         again = prepare(record, replace(profile, kinds=kinds))
     except IndexBuildError:
         return False
-    return again.texts == entry.texts
+    return again.texts == entry.texts and _has_required(entry, profile)
+
+
+def _has_required(entry: Entry, profile: Profile) -> bool:
+    return all(_is_served(entry, profile, number) for number, kind in enumerate(profile.kinds) if kind.required)
+
+
+def _is_served(entry: Entry, profile: Profile, wanted: int) -> bool:
+    """Whether a kind has a text, or a text of the kinds before it has all its uses, so that its own was not stored."""
+    served: dict[str, set[str]] = {}
+    for number, text in entry.texts:
+        if number == wanted:
+            return True
+        if number < wanted:
+            served.setdefault(text, set()).update(_uses(profile.kinds[number]))
+    return any(_uses(profile.kinds[wanted]) <= uses for uses in served.values())
 
 
 def _attributes(record: SourceRecord, profile: Profile) -> dict[str, tuple[str, ...]]:
