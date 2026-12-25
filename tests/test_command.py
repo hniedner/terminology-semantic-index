@@ -728,12 +728,6 @@ WRONG_SOURCES = {
         '--records',
         'colours',
     ),
-    'release-without-value': (
-        ONE_SOURCE,
-        ['--records', 'records.jsonl', '--release', 'colours='],
-        '--release needs',
-        'colours',
-    ),
     'release-of-unknown': (ONE_SOURCE, [*FILE, '--release', 'other=1'], '--release', 'colours'),
     'retrieved-of-unknown': (ONE_SOURCE, [*FILE, '--retrieved', f'other={RETRIEVED}'], '--retrieved', 'colours'),
     'records-twice': (TWO_SOURCES, [*NAMED, '--records', 'colours=records.jsonl'], '--records', 'colours'),

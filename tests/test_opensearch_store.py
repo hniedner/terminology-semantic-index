@@ -626,9 +626,13 @@ DIMENSIONS = 256
 
 
 def size_and_segments(made: Server, index: str) -> tuple[int, int]:
-    """Of the primary copy: the bytes of its files and the number of its segments."""
-    found = made.ask('GET', f'/{index}/_stats/store,segments')['_all']['primaries']
-    return found['store']['size_in_bytes'], found['segments']['count']
+    """Of the primary copy: the bytes of its segments and their number.
+
+    The server counts the segments anew each time. The size of the whole store it keeps for 10 seconds.
+    """
+    [copies] = made.ask('GET', f'/{index}/_segments')['indices'][index]['shards'].values()
+    [segments] = [copy['segments'].values() for copy in copies if copy['routing']['primary']]
+    return sum(one['size_in_bytes'] for one in segments), len(segments)
 
 
 def built_in_segments(made: Server, prefix: str, store: OpenSearchStore) -> Callable[[], tuple[object, ...]]:
@@ -676,22 +680,11 @@ def test_compacting_a_build_of_several_segments_takes_less_than_half_the_space_a
 ) -> None:
     answers = built_in_segments(made, prefix, store)
     before = answers()
-    # The server keeps the size of an index for 10 seconds, at first that of an empty one.
     size, _ = size_and_segments(made, f'{prefix}-{BUILD}')
-    for _ in range(15):
-        if size > 10_000:
-            break
-        time.sleep(1)
-        size, _ = size_and_segments(made, f'{prefix}-{BUILD}')
 
     store.compact(BUILD)
 
     smaller, segments = size_and_segments(made, f'{prefix}-{BUILD}')
-    for _ in range(15):
-        if smaller < size / 2:
-            break
-        time.sleep(1)
-        smaller, segments = size_and_segments(made, f'{prefix}-{BUILD}')
     assert segments == 1
     assert smaller < size / 2, (size, smaller)
     assert answers() == before

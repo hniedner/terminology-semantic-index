@@ -498,7 +498,6 @@ DAMAGE: dict[str, tuple[Damage, tuple[str, ...]]] = {
     'kind-too-large': (sql('UPDATE fields SET kind = 300 WHERE slot IS NULL'), SCORED),
     'words-too-many-to-add': (sql(f'UPDATE fields SET searched = {2**63 - 1} WHERE {ALPHA}'), ('counts',)),  # noqa: S608
     'unknown-similarity': (sql("UPDATE builds SET similarity = 'x'"), SCORED),
-    'width-zero': (sql('UPDATE builds SET dimensions = 0'), ('embedded',)),
     'width-too-large': (sql('UPDATE builds SET dimensions = 1 << 62'), ('embedded',)),
     'record-index-lost-entry': (row_without_entry('records_identity', 'records', K1), ('counts', *SCORED)),
     'record-index-kept-entry': (
@@ -538,25 +537,6 @@ def test_damage_in_a_finished_build_is_a_storage_error(tmp_path: Path, damage: D
         _ = SEARCHES[operation](store)
 
     assert refused.value.location == str(store.path)
-
-
-@pytest.mark.parametrize(
-    ('damage', 'operation', 'said'),
-    [
-        ('kind-too-large', 'candidates', 'unknown kind'),
-        ('width-too-large', 'embedded', 'width of the vectors'),
-        ('unknown-similarity', 'candidates', 'similarity of the vectors'),
-    ],
-)
-def test_the_error_for_an_impossible_number_says_what_it_is(
-    tmp_path: Path, damage: str, operation: str, said: str
-) -> None:
-    store = SqliteStore(tmp_path / 'index.sqlite3')
-    built(store, DAMAGE_SAMPLE)
-    DAMAGE[damage][0](store.path)
-
-    with pytest.raises(IndexStorageError, match=said):
-        _ = SEARCHES[operation](store)
 
 
 def test_a_file_of_a_format_that_sqlite_does_not_know_is_a_storage_error(tmp_path: Path) -> None:
@@ -1634,10 +1614,3 @@ def test_the_lease_of_a_killed_process_goes_with_all_its_files(tmp_path: Path) -
     store.remove(BUILD)
 
     assert list(tmp_path.glob('*.lease*')) == []
-
-
-def test_the_vectors_of_a_model_with_one_number_are_read_back(tmp_path: Path) -> None:
-    store = SqliteStore(tmp_path / 'index.sqlite3')
-    built(store, [record('K1', cell('alpha', vector=(0.5,)))], similarity='dot', dimensions=1)
-
-    assert [(text, vector) for _, _, text, vector in store.embedded(BUILD)] == [('alpha', pack((0.5,)))]

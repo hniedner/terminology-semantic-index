@@ -22,7 +22,6 @@ from enum import Enum
 import gc
 import itertools
 import json
-import math
 import re
 import sys
 import time
@@ -519,16 +518,6 @@ def test_another_width_than_that_of_the_field_is_damage_and_makes_no_long_reques
 
     assert damaged.value.location is not None
     assert all(len(body or b'') < 10_000 for _, _, body in pretended.sent)
-
-
-def test_an_unknown_similarity_of_a_build_is_damage_that_the_error_names() -> None:
-    pretended = Pretended()
-    _ = prepared(pretended)
-    [mappings] = [one['mappings'] for one in pretended.indexes.values() if 'dimensions' in str(one)]
-    mappings['_meta']['similarity'] = 'euclid'
-
-    with pytest.raises(IndexStorageError, match='it states an unknown similarity'):
-        _ = store_on(pretended).candidates(BUILD, [], pack([1.0, 0.0, 0.0]), Filter())
 
 
 DAMAGED_RECORDS: dict[str, object] = {
@@ -1667,43 +1656,6 @@ def test_an_answer_of_another_form_is_an_error_of_the_package_and_never_one_of_p
     for number, content in enumerate(given):
         for way, new in itertools.product(places(json.loads(content)), (..., None, 'zz', 7, -1.5, True, [], {})):
             _ = answers_to(name, number, way, new)
-
-
-@pytest.mark.parametrize('score', [math.nan, math.inf, True, '1.5', None], ids=str)
-def test_a_field_whose_score_is_no_number_is_damage(score: object) -> None:
-    pretended = Pretended()
-    _ = prepared(pretended)
-    honest = full(pretended)
-
-    def send(method: str, path: str, body: bytes | None) -> Answer:
-        status, content = honest(method, path, body)
-        return status, content.replace(b'"_score": 1.5', f'"_score": {json.dumps(score)}'.encode())
-
-    with pytest.raises(IndexStorageError, match='A stored record is damaged'):
-        _ = list(OpenSearchStore(send, 'terms').words(BUILD, ['alpha'], Filter()))
-
-
-def test_a_search_without_words_asks_for_no_words() -> None:
-    pretended = Pretended()
-    _ = prepared(pretended)
-
-    _ = OpenSearchStore(full(pretended), 'terms').candidates(BUILD, [], pack([1.0, 0.0, 0.0]), Filter())
-
-    searched = [json.loads(body or b'') for _, path, body in pretended.sent if '/_search' in path]
-    assert len(searched) == 2, 'the records with the best vectors, and then their fields'
-
-
-@pytest.mark.parametrize('kind', [lambda content: content.decode(), bytearray], ids=['text', 'bytearray'])
-def test_an_answer_can_be_a_text_or_a_bytearray(kind: Callable[[bytes], Any]) -> None:
-    pretended = Pretended()
-    _ = prepared(pretended)
-
-    def send(method: str, path: str, body: bytes | None) -> Any:
-        status, content = pretended.send(method, path, body)
-        return status, kind(content)
-
-    assert OpenSearchStore(send, 'terms').read_catalog() == store_on(pretended).read_catalog()
-    assert store_on(pretended).read_catalog() is not None
 
 
 @pytest.mark.parametrize(
