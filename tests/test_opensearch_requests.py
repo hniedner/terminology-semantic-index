@@ -705,6 +705,46 @@ def test_a_server_that_does_not_answer_is_a_storage_error_by_the_type_alone(oper
     assert 'ConnectionRefusedError' in text and 'terms-*' in text
     assert 'hunter2' not in text and 'search.example' not in text, text
     names_its_place_once(failed.value)
+    assert failed.value.code == 'storage'
+
+
+def is_timeout(error: IndexStorageError) -> bool:
+    """The class is told by its name, so that the other tests of this file run while it is missing."""
+    named = 'StoreTimeoutError' in [kind.__name__ for kind in type(error).__mro__]
+    return named and error.code == 'store_timeout'
+
+
+@pytest.mark.parametrize('operation', OPERATIONS)
+def test_a_request_that_times_out_is_told_as_a_timeout(operation: str) -> None:
+    late = TimeoutError('https://someone:hunter2@search.example:9200 timed out')
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = OPERATIONS[operation](answering(late))
+
+    assert is_timeout(failed.value), (type(failed.value).__name__, failed.value.code)
+    text = shown(failed.value)
+    assert 'hunter2' not in text and 'search.example' not in text, text
+    names_its_place_once(failed.value)
+
+
+@pytest.mark.parametrize('name', ['scan', 'exact', 'words', 'candidates', 'total'])
+def test_a_search_that_the_server_says_it_stopped_is_told_as_a_timeout(name: str) -> None:
+    pretended, late = Pretended(), list[str]()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = pretended.send(method, path, body)
+        if '/_search' not in path:
+            return status, content
+        late.append(path)
+        return status, json.dumps(json.loads(content) | {'timed_out': True}).encode()
+
+    with pytest.raises(IndexStorageError, match='stopped a search before its end') as failed:
+        _ = READS[name][0](OpenSearchStore(send, 'terms'), BUILD)
+
+    assert late
+    assert is_timeout(failed.value), (type(failed.value).__name__, failed.value.code)
+    names_its_place_once(failed.value)
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)

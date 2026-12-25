@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
@@ -11,11 +12,15 @@ from functools import partial
 import json
 import math
 from pathlib import Path
+import re
 import sqlite3
+import sys
+from types import MappingProxyType
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
 from typing import override
+import unicodedata
 
 import numpy as np
 import pytest
@@ -43,6 +48,7 @@ from terminology_semantic_index.catalog import Pin
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
+from terminology_semantic_index.errors import IndexCursorError
 from terminology_semantic_index.errors import IndexEvaluationError
 from terminology_semantic_index.errors import IndexModelRevisionError
 from terminology_semantic_index.errors import IndexQueryError
@@ -276,6 +282,13 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
     'number for a text': ({'condition': Filter(any_of={'status': cast('Any', (1,))})}, "'status'"),
     'none for a tuple': ({'condition': Filter(none_of={'status': cast('Any', None)})}, "'status'"),
     'bytes for a tuple': ({'condition': Filter(none_of={'status': cast('Any', b'Active')})}, "'status'"),
+    'dictionary for a tuple': ({'condition': Filter(any_of={'status': cast('Any', {'Active': 1})})}, "'status'"),
+    'empty dictionary for a tuple': ({'condition': Filter(none_of={'status': cast('Any', {})})}, "'status'"),
+    'read-only mapping for a tuple': (
+        {'condition': Filter(any_of={'status': cast('Any', MappingProxyType({'Active': 1}))})},
+        "'status'",
+    ),
+    'counter for a tuple': ({'condition': Filter(none_of={'status': cast('Any', Counter(['Active']))})}, "'status'"),
     'NUL in a value': ({'condition': Filter(none_of={'status': ('a\0b',)})}, 'NUL'),
     'surrogate in a value': ({'condition': Filter(any_of={'status': ('\ud800',)})}, 'surrogate'),
     'nothing as query': ({'query': None}, 'text'),
@@ -381,7 +394,7 @@ def test_a_long_name_of_an_attribute_is_shown_in_part() -> None:
 SEVERAL: dict[str, Callable[[tuple[str, ...]], Any]] = {
     'list': list,
     'set': set,
-    'keys': dict.fromkeys,
+    'keys': lambda values: dict.fromkeys(values).keys(),
     'array': np.array,
 }
 
@@ -411,8 +424,147 @@ def test_values_that_could_be_gone_at_the_next_search_are_refused(
     condition = Filter(**{kind: {'status': given(('Active',))}})
 
     for _ in range(2):
-        with pytest.raises(IndexQueryError, match="'status' must be a tuple of texts"):
+        with pytest.raises(IndexQueryError, match="values of the attribute 'status'"):
             _ = index.search_page('alpha', condition=condition)
+
+
+def test_a_bare_text_in_place_of_values_is_not_told_that_only_a_tuple_is_accepted() -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    with pytest.raises(IndexQueryError, match="'status'") as refused:
+        _ = index.search_page('alpha', condition=Filter(any_of={'status': cast('Any', 'Active')}))
+
+    said = str(refused.value)
+    assert 'must be a tuple of texts' not in said
+    assert re.search('list|collection|several', said), said
+
+
+@pytest.mark.parametrize('kind', ['any_of', 'none_of'])
+def test_a_mapping_in_place_of_values_is_told_what_is_accepted(kind: str) -> None:
+    """Its keys would be taken as the values, also the key of a value that is mapped to false."""
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    with pytest.raises(IndexQueryError, match="'status'") as refused:
+        _ = index.search_page('alpha', condition=Filter(**{kind: {'status': cast('Any', {'Active': False})}}))
+
+    assert refused.value.code == 'invalid_query'
+    assert re.search('list|collection|several', str(refused.value)), str(refused.value)
+
+
+# White space, and the characters of the Unicode categories Cc and Cf. NUL has a refusal of its own.
+UNSEEN = ''.join(
+    one for one in map(chr, range(1, sys.maxunicode + 1)) if one.isspace() or unicodedata.category(one) in {'Cc', 'Cf'}
+)
+BLANK = {
+    'empty': '',
+    'spaces': '   ',
+    'tab-and-line-end': '\t\n',
+    'no-break-space': '\u00a0',
+    'ideographic-space': '\u3000',
+    'zero-width-space': '\u200b',
+    'word-joiner': '\u2060',
+    'byte-order-mark': '\ufeff',
+    'soft-hyphen': '\u00ad',
+    'control': '\x01',
+    'delete': '\x7f',
+    'mixed': ' \u200b\n\u200e ',
+    'every-such-character': UNSEEN,
+}
+# Signs, and texts with a character that is neither white space nor in Cc or Cf.
+NOT_BLANK = {
+    'signs': '+++',
+    'one-sign': '?',
+    'zero-width-space-after': 'alpha\u200b',
+    'zero-width-space-before': '\u200ba',
+    'combining-mark': '\u0301',
+    'private-use': '\ue000',
+}
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+@pytest.mark.parametrize('query', BLANK.values(), ids=BLANK)
+def test_a_blank_query_by_vector_is_refused_before_the_model_is_asked(query: str, mode: Mode) -> None:
+    model = Model()
+    index = opened(MemoryStore(Database('m')), model)
+    _ = served(index)
+    asked = model.calls
+
+    with pytest.raises(IndexQueryError) as refused:
+        _ = index.search_page(query, mode=mode)
+
+    assert refused.value.code == 'invalid_query'
+    assert model.calls == asked
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+def test_a_blank_query_of_one_build_is_refused_before_the_model_is_asked(mode: Mode) -> None:
+    model = Model()
+    index = opened(MemoryStore(Database('m')), model)
+    build_id = built(index).build_id
+    asked = model.calls
+
+    with pytest.raises(IndexQueryError) as refused:
+        _ = index.search_build(build_id, '\u200b', mode=mode)
+
+    assert refused.value.code == 'invalid_query'
+    assert model.calls == asked
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+@pytest.mark.parametrize('query', NOT_BLANK.values(), ids=NOT_BLANK)
+def test_a_query_of_signs_or_with_one_visible_character_is_answered(query: str, mode: Mode) -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    assert index.search_page(query, mode=mode).total == 4
+
+
+@pytest.mark.parametrize('query', BLANK.values(), ids=BLANK)
+def test_a_blank_query_by_words_finds_nothing(query: str) -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    page = index.search_page(query, mode='lexical')
+
+    assert (page.total, page.hits) == (0, ())
+
+
+# --- a pin -----------------------------------------------------------------------------------------------------------
+
+
+def never_existed(index: SemanticIndex) -> str:
+    _ = served(index)
+    return '0' * 32
+
+
+def removed(index: SemanticIndex) -> str:
+    first = served(index).build_id
+    for _ in range(2):  # of which the second one supersedes the first build
+        _ = served(index)
+    return first
+
+
+def never_activated(index: SemanticIndex) -> str:
+    _ = served(index)
+    return built(index).build_id
+
+
+@pytest.mark.parametrize('unserved', [never_existed, removed, never_activated])
+def test_a_pin_on_a_build_that_is_not_served_is_told_why_it_can_be(
+    unserved: Callable[[SemanticIndex], str],
+) -> None:
+    index = opened(MemoryStore(Database('m')))
+    build_id = unserved(index)
+
+    with pytest.raises(IndexCursorError) as refused:
+        _ = index.search_page('alpha', pin=Pin(build_id=build_id))
+
+    assert (refused.value.code, refused.value.details['build_id']) == ('build_replaced', build_id)
+    said = str(refused.value)
+    for reason in ('not served', 'removed', 'never( been)? activated', 'never existed'):
+        assert re.search(reason, said), (reason, said)
 
 
 def test_a_value_that_a_filter_repeats_is_compared_once() -> None:

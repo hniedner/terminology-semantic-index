@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import asdict
 import json
 from typing import Any
+import unicodedata
 
 from hypothesis import given
 from hypothesis import strategies as st
@@ -19,6 +20,8 @@ from terminology_semantic_index.evaluation_sets import read_set
 
 _CHARACTERS = st.characters(codec='utf-8', exclude_characters='\0')
 _TEXT = st.text(_CHARACTERS, min_size=1, max_size=8).filter(lambda text: bool(text.strip()))
+# A query needs a sign that shows.
+_QUERY = _TEXT.filter(lambda text: any(unicodedata.category(sign)[0] not in 'CZ' for sign in text))
 # A floor of 0 is only allowed in a set for tests.
 _FRACTION = st.floats(0, 1, exclude_min=True) | st.just(1)
 _FLOOR = st.fixed_dictionaries({'hit_at_5': _FRACTION, 'mrr_at_10': _FRACTION})
@@ -43,7 +46,7 @@ def _documents(draw: st.DrawFn) -> dict[str, Any]:
         return (sources[0], item) if isinstance(item, str) else (item['source'], item['key'])
 
     query = st.fixed_dictionaries(
-        {'query': _TEXT, 'category': _TEXT, 'expected': st.lists(record, min_size=1, max_size=3, unique_by=identity)}
+        {'query': _QUERY, 'category': _TEXT, 'expected': st.lists(record, min_size=1, max_size=3, unique_by=identity)}
     )
     return draw(
         st.fixed_dictionaries(

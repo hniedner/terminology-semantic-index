@@ -246,6 +246,19 @@ def test_the_longest_query_of_a_search_is_allowed_with_blanks_around_it() -> Non
     assert read_set(changed(('queries', 0, 'query'), query)).judgments[0].query == query
 
 
+@pytest.mark.parametrize('query', ['', ' \n', '\u200b', '\u2060 \ufeff'])
+def test_a_query_in_which_nothing_shows_is_refused_when_the_set_is_read(query: str) -> None:
+    """A search refuses it, so the evaluation would end in the middle."""
+    with pytest.raises(EvaluationSetError, match='must be a text that is not blank'):
+        _ = read_set(changed(('queries', 0, 'query'), query))
+
+
+def test_a_key_in_which_nothing_shows_is_allowed_as_in_a_build() -> None:
+    judgments = read_set(changed(('queries', 0, 'expected', 0), '\x1b')).judgments
+
+    assert '\x1b' in {record.key for record in judgments[0].expected}
+
+
 _TEXT = json.dumps(DOCUMENT)
 
 

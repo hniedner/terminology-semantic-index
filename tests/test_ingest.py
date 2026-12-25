@@ -198,8 +198,10 @@ def test_a_failed_final_page_exposes_no_partial_records(
     assert rejected.value.code == code
 
 
-def test_a_text_in_place_of_the_values_of_an_attribute_is_refused_and_not_split() -> None:
-    attributes = cast('dict[str, tuple[str, ...]]', {'status': 'live'})
+@pytest.mark.parametrize('values', ['live', {'live': False}], ids=['text', 'mapping'])
+def test_a_text_or_a_mapping_in_place_of_the_values_of_an_attribute_is_refused(values: object) -> None:
+    """A text would be split, and of a mapping only the keys would be kept."""
+    attributes = cast('dict[str, tuple[str, ...]]', {'status': values})
     page = SourcePage(RELEASE, (replace(FIRST, attributes=attributes),), 1)
 
     with pytest.raises(IngestError, match='status') as refusal, reconcile_pages(RELEASE, lambda _: page):

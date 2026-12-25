@@ -217,7 +217,7 @@ def _entries(value: object, name: str) -> list[object]:
 
 
 def _text(value: object, name: str) -> str:
-    if not isinstance(value, str) or is_blank(value) or not is_storable(value):
+    if not isinstance(value, str) or not value.strip() or not is_storable(value):
         raise EvaluationSetError(f'{name} must be a text that is not blank')
     return value
 
@@ -293,11 +293,18 @@ def _judgments(value: object, sources: Collection[str]) -> tuple[Judgment, ...]:
     return judgments
 
 
+def _query(value: object, name: str) -> str:
+    text = _text(value, name)
+    if is_blank(text):  # which a search refuses
+        raise EvaluationSetError(f'{name} must be a text that is not blank')
+    if len(text.strip()) > MAX_QUERY_LENGTH:
+        raise EvaluationSetError(f'{name} has more than {MAX_QUERY_LENGTH} characters')
+    return text
+
+
 def _judgment(value: object, name: str, sources: Collection[str]) -> Judgment:
     query, category, expected = _part(value, name, 'query', 'category', 'expected')
-    text = _text(query, f'{name}.query')
-    if len(text.strip()) > MAX_QUERY_LENGTH:
-        raise EvaluationSetError(f'{name}.query has more than {MAX_QUERY_LENGTH} characters')
+    text = _query(query, f'{name}.query')
     records = tuple(_record(record, f'{name}.expected', sources) for record in _entries(expected, f'{name}.expected'))
     if len(set(records)) != len(records):
         raise EvaluationSetError(f'{name}.expected holds one record twice')

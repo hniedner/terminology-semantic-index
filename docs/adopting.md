@@ -23,7 +23,7 @@ This page lists what an application must supply, what stays the same after versi
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md#search) gives measured
    times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
-   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `StoreTimeoutError` with the code `store_timeout`. Use a `connect` without this limit to build, because it ends long statements of a build too. 
+   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `StoreTimeoutError` with the code `store_timeout`. Use a `connect` without this limit to build, because it ends long statements of a build too.
 
    **The safest way is an option of the connection,** which no rollback undoes: `psycopg.connect(address, options='-c statement_timeout=5s')`, also with psycopg2. **If you use `SET`, commit it.** This holds for a time limit and
    even more for `SET ROLE` or a setting for row-level security. The store refuses a connection in the middle of a transaction, because it would have to undo what was set there, and the search could run with more rights than you meant:
