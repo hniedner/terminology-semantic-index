@@ -435,7 +435,8 @@ provider, and activate the result.
 Embedding a terminology takes long, so another program can take the vectors of a build instead of making them again:
 
 - **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
-  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end.
+  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end. It does not notice a text
+  that somebody changed in the database.
 - **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, whose files appear all at once:
 
 | File | Holds |
