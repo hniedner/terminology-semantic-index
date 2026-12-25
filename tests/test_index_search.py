@@ -491,7 +491,17 @@ def test_a_filter_that_is_changed_during_a_search_does_not_change_the_answer(mod
             assert page.to_dict() == right.to_dict()
 
 
-@pytest.mark.parametrize('pin', [None, Pin(releases=cast('Any', None)), {'releases': {}}], ids=str)
+@pytest.mark.parametrize(
+    'pin',
+    [
+        None,
+        Pin(releases=cast('Any', None)),
+        {'releases': {}},
+        Pin(releases={SOURCE: cast('Any', object())}),
+        Pin(releases={cast('Any', 1): '1'}),
+    ],
+    ids=['none', 'no-releases', 'dictionary', 'version-no-text', 'source-no-text'],
+)
 def test_a_pin_of_another_type_is_refused_and_does_not_count_as_none(pin: Any) -> None:
     index = opened(MemoryStore(Database('m')))
     _ = served(index)

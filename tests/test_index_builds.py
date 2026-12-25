@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Generator
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC
@@ -292,6 +293,68 @@ def test_a_rebuild_of_a_build_that_lost_a_text_is_refused_and_leaves_no_build() 
 def test_what_is_no_release_is_refused(wrong: Any) -> None:
     with pytest.raises(IndexBuildError, match='must be a SourceRelease'):
         _ = opened(MemoryStore(Database('m'))).build([record('C1', 'alpha')], [wrong], PROFILE, kind='sample')
+
+
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+@pytest.mark.parametrize(
+    ('records', 'profile', 'told'),
+    [
+        (None, PROFILE, 'The records of a build must be a list, or another collection, of SourceRecord'),
+        (5, PROFILE, 'The records of a build must be a list, or another collection, of SourceRecord'),
+        ([], None, 'The profile of a build must be a Profile'),
+        ([], {'kinds': []}, 'The profile of a build must be a Profile'),
+    ],
+)
+def test_records_and_a_profile_of_another_type_are_refused_by_name(
+    operation: str, records: Any, profile: Any, told: str
+) -> None:
+    index = opened(MemoryStore(Database('m')))
+
+    with pytest.raises(IndexBuildError, match=told):
+        _ = getattr(index, operation)(records, [RELEASE], profile)
+
+
+class ByPosition:
+    """What Python can go through although it only has positions."""
+
+    def __init__(self, *held: object) -> None:
+        self.held: tuple[object, ...] = held
+
+    def __getitem__(self, position: int) -> object:
+        return self.held[position]
+
+
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+def test_records_releases_and_kinds_can_be_collections_that_only_have_positions(operation: str) -> None:
+    index = opened(MemoryStore(Database('m')))
+    profile = replace(PROFILE, kinds=cast('Any', ByPosition(*PROFILE.kinds)))
+
+    made = getattr(index, operation)(ByPosition(record('C1', 'alpha')), ByPosition(RELEASE), profile)
+
+    assert (made.counts.records, made.releases, made.profile) == (1, (RELEASE,), PROFILE)
+
+
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+def test_records_that_are_handed_out_only_at_the_first_request_are_all_built(operation: str) -> None:
+    class HandedOut:
+        """As the rows of a database can be."""
+
+        def __init__(self) -> None:
+            self.held: list[SourceRecord] = [record('C1', 'alpha'), record('C2', 'beta')]
+
+        def __iter__(self) -> Iterator[SourceRecord]:
+            held, self.held = self.held, []
+            return iter(held)
+
+    made = getattr(opened(MemoryStore(Database('m'))), operation)(HandedOut(), [RELEASE], PROFILE)
+
+    assert made.counts.records == 2
+
+
+@pytest.mark.parametrize('ranking', ['x', None, 0.5])
+def test_a_ranking_of_another_type_is_refused_before_anything_is_asked(ranking: Any) -> None:
+    with pytest.raises(ValueError, match='The ranking of an index must be a Ranking'):
+        _ = SemanticIndex(MemoryStore(Database('m')), ranking=ranking)
 
 
 class ReadOnce(list[Any]):
