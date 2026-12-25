@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 import json
 import sys
 from typing import TYPE_CHECKING
@@ -20,6 +21,7 @@ from index_subject import record
 from index_subject import served
 from memory_store import Database
 from memory_store import MemoryStore
+from terminology_semantic_index import decoding
 from terminology_semantic_index.catalog import Manifest
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.results import Hit
@@ -232,6 +234,23 @@ def test_a_long_text_that_is_there_very_often_is_refused(place: str, monkeypatch
         _ = Page.from_dict({'hits': many})
 
     assert refused.value.code == 'unreadable_answer'
+
+
+def test_an_answer_counts_as_large_as_it_is_and_what_it_holds_twice_counts_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no room beside what the objects hold: an answer from JSON always passes, and one object more does not."""
+    monkeypatch.setattr(decoding, '_MOST_CHARACTERS', 0)
+    monkeypatch.setattr(decoding, '_MOST_TIMES', 1)
+    long = {'long': 'x' * 5_000, 'x' * 2_000: ['y' * 1_000, 'z' * 1_001, 1, None, [], {}]}
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index, [replace(record('C1', 'alpha'), payload=long), record('C2', 'alpha')])
+    sent = json.loads(json.dumps(index.search_page('alpha').to_dict()))
+
+    assert Page.from_dict(sent).to_dict() == sent
+    for twice in (sent['hits'][0], sent['hits'][0]['record']['payload']['long']):
+        with pytest.raises(IndexCompatibilityError):
+            _ = Page.from_dict(sent | {'news': [twice, twice]})
 
 
 def test_hits_can_share_one_object_and_a_list_that_holds_itself_is_refused() -> None:

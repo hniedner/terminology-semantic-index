@@ -498,6 +498,7 @@ DAMAGE: dict[str, tuple[Damage, tuple[str, ...]]] = {
     'kind-too-large': (sql('UPDATE fields SET kind = 300 WHERE slot IS NULL'), SCORED),
     'words-too-many-to-add': (sql(f'UPDATE fields SET searched = {2**63 - 1} WHERE {ALPHA}'), ('counts',)),  # noqa: S608
     'unknown-similarity': (sql("UPDATE builds SET similarity = 'x'"), SCORED),
+    'width-zero': (sql('UPDATE builds SET dimensions = 0'), ('embedded',)),
     'width-too-large': (sql('UPDATE builds SET dimensions = 1 << 62'), ('embedded',)),
     'record-index-lost-entry': (row_without_entry('records_identity', 'records', K1), ('counts', *SCORED)),
     'record-index-kept-entry': (
@@ -1629,3 +1630,10 @@ def test_the_lease_of_a_killed_process_goes_with_all_its_files(tmp_path: Path) -
     store.remove(BUILD)
 
     assert list(tmp_path.glob('*.lease*')) == []
+
+
+def test_the_vectors_of_a_model_with_one_number_are_read_back(tmp_path: Path) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, [record('K1', cell('alpha', vector=(0.5,)))], similarity='dot', dimensions=1)
+
+    assert [(text, vector) for _, _, text, vector in store.embedded(BUILD)] == [('alpha', pack((0.5,)))]
