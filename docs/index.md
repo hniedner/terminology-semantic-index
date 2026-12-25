@@ -326,7 +326,7 @@ second = index.search_page(
 - **A blank query** is refused in vector and hybrid mode, because a model would give any records for it. So do not search while a field is empty. In lexical mode it finds nothing. Blank is what holds only white space, control characters,
   signs of format (the Unicode categories Cc and Cf), such as a zero-width space, and what else shows nothing, such as the fillers of Hangul, the empty pattern of Braille and signs that choose a variation. A text of a record that is blank in this sense is dropped. A query only of signs, such as `+++`, is answered, because a record can have that name; its hits by meaning can be without sense.
 - **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but `lutes` and `lut` do not find `lute`. There are no stems, no prefixes and no phrases, and a record that holds one of several words is found. What is no
-  letter or digit separates words, so `tam tam` finds `tam-tam`, and `tamtam` does not.
+  letter or digit separates words, so `tam tam` finds `tam-tam`, and `tamtam` does not. This also holds for signs that do not show, such as a soft hyphen or a zero-width space inside a word: they come with copied text, and `colour` does not find such a word. Remove them from your texts before you build.
 - **Condition:** a `Filter` with values of which a record needs one (`any_of`) and values that it must not have (`none_of`), for
   each attribute. The values are texts in a tuple, a list or a set. A dictionary is refused.
 - **Pin:** `Pin(build_id=...)` keeps the next pages on the build of the first one. `Pin(releases={'source': 'version'})` asks for
@@ -334,7 +334,7 @@ second = index.search_page(
   not break off. An application that accepts only the active build searches without a pin and compares the `manifest` of the page with
   the build that it expects. If the build is gone, the search raises instead of answering from another one.
 - **`get_record_snapshot`** gives one record. **`verify_active`** checks the build that serves without computing a vector, with a search by words each time, for
-  a readiness probe, and names the modes that can be served. `vector` and `hybrid` are missing there without a provider or NumPy, and if the store cannot compare vectors: with PostgreSQL if the connection does not
+  [a readiness probe](operations.md#probe-a-service), and names the modes that can be served. `vector` and `hybrid` are missing there without a provider or NumPy, and if the store cannot compare vectors: with PostgreSQL if the connection does not
   find the type `vector`, and with OpenSearch if the server refuses scripts. The search then raises `IndexCapabilityError`, whose message says what to do. So the role of a probe needs the rights of a search. A service that searches only by words is ready without them if its index has no provider.
 - **Score:** a number from 0 to 1 that orders the hits of one query. It is not a probability, and not comparable between two queries: the
   scores by words and by meaning, `lexical` and `vector`, are scaled in each search, so that the best text that was found has 1 and the weakest one 0; if all are

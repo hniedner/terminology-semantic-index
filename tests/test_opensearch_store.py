@@ -184,6 +184,11 @@ def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
         **changing,
         'max_result_window': 50,
         'max_terms_count': 5,
+        'max_script_fields': 0,
+        'mapping.total_fields.limit': 5,
+        'mapping.depth.limit': 1,
+        'mapping.field_name_length.limit': 3,
+        'translog.durability': 'async',
     }
     template = {'index_patterns': [f'{prefix}-*'], 'priority': 500, 'template': {'settings': settings}}
     _ = made.ask('PUT', f'/_index_template/{prefix}', template)
@@ -197,6 +202,8 @@ def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
         [score] = [score for _, _, score in hits(store, 'gamma')]
         assert 0 < score != 1  # what the similarity `boolean` would give
         assert (settled['max_result_window'], settled['max_terms_count']) == ('10000', '65536')
+        assert settled['translog']['durability'] == 'request'
+        assert len(list(store.embedded(BUILD))) == COMPLETE.vectors
         _ = made.ask('PUT', f'/{index}/_settings', {'index': {'max_result_window': 5000}})
         with pytest.raises(IndexStorageError, match=r'index\.max_result_window'):
             _ = list(store.words(BUILD, ['absent'], ALL))

@@ -32,8 +32,8 @@ This page lists what an application must supply, what stays the same after versi
 
    **If you use `SET`, commit it.** The store refuses a connection in the middle of a transaction, because it would have to undo what was set there. Every query in `connect` opens a transaction, also a check whether the connection is alive, or `register_vector` of pgvector with psycopg2.
 
-   **Row-level security must not hide rows of a build.** The store counts the rows of a build and reads its tables together, so a policy that hides a record makes the build look damaged: `IndexStorageError`, that it has lost rows. Some searches by words can still answer, with the visible records only. Who may see what
-   belongs into your service, as a [filter](index.md#search) that it sets itself, or into one collection for each group.
+   **Row-level security must not hide rows of a build.** The store counts the rows of a build and reads its tables together, so a policy that hides a record makes the build look damaged: `IndexStorageError`, that it has lost rows. **Do not rely on this error:** the rows are counted once for each build while an index is open. After that, results and their totals can simply lack the hidden records. Who may see what
+   belongs in your service, as a [filter](index.md#search) that it sets itself, or in one collection for each group.
 
    **Rights: a role that `connect` sets can still be lost without a sign, and the search then runs with more rights than you meant.** The safest way is a login of its own that has only these rights. Otherwise:
 
@@ -250,6 +250,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | A word of more than 255 characters is not found by words. The manifest counts them | As above | |
 | No text holds a NUL character or half of a surrogate pair. A record with one is refused | PostgreSQL cannot store them | |
 | The different words of one text have about 1 MB together in PostgreSQL, such as 100,000 words. A build with more in one text is refused there | PostgreSQL's type for words (`tsvector`) has this limit | |
+| The texts of one record are not limited, and a search reads all texts of a candidate. The window of OpenSearch bounds the records (1,000 by words and 1,000 by vector), not their texts: with 200 records of 2,000 texts each, a search for one word took 6 s and 71 MB, and a hybrid one 14 s and 142 MB, also for a page of one | A record has the score of its best text, and the scale of the scores comes from all of them | |
 | A query has at most 10,000 characters, and its first 64 words are searched | Bounds the work of a search | |
 | A filter has at most 500 attributes | SQLite and OpenSearch cannot take a condition of about 1,000 parts | |
 | Stores that `nci-sip-mcp` wrote before are refused. Build again from the source | | |

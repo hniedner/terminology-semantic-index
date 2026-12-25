@@ -193,14 +193,16 @@ class SemanticIndex:
         build = self._serving(pin)
         self._require_served(build)
         with self._reading(build):
-            self._require_words(build.manifest.build_id)
+            self._require_words(build.manifest)
             modes = self._modes(build.manifest.build_id)
         return Readiness(manifest=deepcopy(build.manifest), modes=modes)
 
-    def _require_words(self, build_id: str) -> None:
+    def _require_words(self, manifest: Manifest) -> None:
         """Search for a word that no text should hold. The rows are only counted once, and can be gone since then."""
+        build_id = manifest.build_id
+        filtered = Filter(any_of=dict.fromkeys(manifest.profile.attributes[:1], (_NOWHERE,)))
         _ = self.store.exact(build_id, _NOWHERE, _ANY, 1)
-        with closing(self.store.words(build_id, (_NOWHERE,), _ANY)) as fields:
+        with closing(self.store.words(build_id, (_NOWHERE,), filtered)) as fields:
             _ = next(fields, None)
 
     def _modes(self, build_id: str) -> tuple[Mode, ...]:

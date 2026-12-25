@@ -800,6 +800,13 @@ CATALOGS: dict[str, tuple[Answer, bool]] = {
     'never-written': (writes_of(-1, -1), False),
     'written': (writes_of(-1, 0), True),
     'no-right-to-ask': (failure(403, 'security_exception'), False),
+    'not-signed-in': (failure(401, 'security_exception'), False),
+    'no-index': (failure(404, 'index_not_found_exception'), False),
+    'no-shard-yet': (answer(200, {'_shards': SHARDS, 'indices': {}}), False),
+    'copy-is-starting': (
+        answer(200, {'indices': {'terms-catalog': {'shards': {'0': [{'seq_no': {'max_seq_no': -1}}, {}]}}}}),
+        False,
+    ),
 }
 
 
@@ -816,6 +823,17 @@ def test_a_catalog_that_was_there_is_lost_and_not_absent(stats: Answer, lost: bo
         return
     with pytest.raises(IndexStorageError, match='has lost its catalog'):
         _ = store.read_catalog()
+
+
+@pytest.mark.parametrize('status', [429, 500, 503, 504])
+def test_a_server_in_trouble_is_no_empty_collection(status: int) -> None:
+    """The next build would begin a new collection beside the old one."""
+
+    def send(_method: str, path: str, _body: bytes | None) -> Answer:
+        return failure(status, 'es_rejected') if '/_stats' in path else answer(404, {'found': False})
+
+    with pytest.raises(IndexStorageError, match=str(status)):
+        _ = OpenSearchStore(send, 'terms').read_catalog()
 
 
 def test_a_catalog_that_another_process_writes_at_this_moment_is_read() -> None:

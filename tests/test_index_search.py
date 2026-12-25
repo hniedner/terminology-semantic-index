@@ -1020,8 +1020,25 @@ def test_a_name_that_very_many_records_share_costs_no_more_of_them_than_the_page
     assert [len(page.hits) for page in pages] == [1, 5, 20, 20]
 
 
-def test_a_limit_beyond_what_a_database_can_count_to_is_answered() -> None:
-    index = opened(MemoryStore(Database('m')))
+def test_a_page_that_a_shared_name_fills_reads_no_field_by_words() -> None:
+    """The name holds a word here, and another record holds it too, which only the total tells."""
+
+    class Unread(MemoryStore):
+        @override
+        def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Any:
+            pytest.fail('the page needs no field')
+
+    index = opened(Unread(Database('m')))
+    supplied = [record(f'C{at:02}', name='alpha') for at in range(20)] + [record('A', name='alpha beta')]
+    index.activate(built(index, supplied).build_id)
+
+    page = index.search_page('alpha', mode='lexical', limit=3, offset=2)
+
+    assert (page.total, [hit.record.key for hit in page.hits]) == (21, ['C02', 'C03', 'C04'])
+
+
+def test_a_limit_beyond_what_a_database_can_count_to_is_answered(tmp_path: Path) -> None:
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
     _ = served(index)
 
     assert (

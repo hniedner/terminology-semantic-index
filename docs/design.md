@@ -458,7 +458,7 @@ the index is opened:
   index, a client of a remote service and a stub that is switched off can take each other's place. The stub is the
   application's own; it raises `IndexCapabilityError` with the code `switched_off`.
 - **`verify_active`** is the check for readiness. It reads the catalog, compares the counts (once for each build while
-  the index is open), searches for a word that no text should hold, looks whether vectors can be compared, and checks the identity of the provider, without embedding anything. So it notices each time that a table or an index is gone, but not that rows were lost after the count. Its result says which modes this index can serve, so it does not fail
+  the index is open), searches for a word that no text should hold, looks whether vectors can be compared, and checks the identity of the provider, without embedding anything. So it notices each time that a table or an index that a search needs is gone, but not that rows were lost after the count. Its result says which modes this index can serve, so it does not fail
   for an index without a provider.
 - **`build`** takes the records, their releases and a `Profile` with the text kinds and attribute names.
   `load_source(path)` reads a configuration, which contains a profile. `discard_build` is new.
@@ -719,7 +719,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   inline scripts in Painless or without expensive queries (`search.allow_expensive_queries`), and one that copies indexes by segment
   replication, as the OR1, OR2, OM2 and OI2 instances of Amazon do. Amazon OpenSearch Serverless is not supported.
 - **Index templates** of an operator can set replicas and other things. The store sets what decides documents and scores itself: the shards,
-  the way of replication, BM25, that no pipeline runs, and how much one search may ask for (`max_result_window`, `max_terms_count`).
+  the way of replication, BM25, that no pipeline runs, how much one request may ask for (`max_result_window`, `max_terms_count`, `max_script_fields`), the limits of a mapping, and that a write is on the disk before it is confirmed (`translog.durability`). About 50 other settings and mappings of a template were tried on 3.10.1: each changed nothing, or was refused at the start of the build, before a record was stored.
 - **A lost catalog:** if the document of the catalog is gone while its index is there, the statistics of the index still tell that something was written. The store then says that the catalog is lost, and begins no new collection beside the old indexes. A role that may not read the statistics gets `no_collection`.
   If the whole index `<prefix>-catalog` is gone, nothing tells of the old builds: delete the indexes `<prefix>-` with 32 hexadecimal digits before you build again.
 - **Replicas** are not set, so the default of the cluster or an index template decides. A replica that is missing at the end of a

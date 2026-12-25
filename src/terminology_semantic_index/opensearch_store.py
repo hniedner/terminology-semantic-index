@@ -89,7 +89,10 @@ _READ = 500
 _EMBEDDED = 100
 # The vectors are not in `_source`, and only a script gives them back on every supported version.
 _VECTOR = {'vector': {'script': {'lang': 'painless', 'source': "doc['vector'].value"}}}
+# The statistics of each index: what each copy of each shard says.
+type _Shards = dict[str, dict[str, dict[str, list[dict[str, dict[str, int]]]]]]
 _CONFLICT = 409
+_FORBIDDEN = {401, 403}
 # How the server refuses a search with a script, by a setting for scripts or for expensive queries.
 _NO_SCRIPT = 400
 
@@ -102,9 +105,15 @@ _INDEX = {
     'default_pipeline': '_none',
     'final_pipeline': '_none',
     'search.default_pipeline': '_none',
-    # The defaults, which a template of an operator could lower below what a search asks for.
+    # The defaults, which a template of an operator could lower below what the store asks for.
     'max_result_window': _FOUND,
     'max_terms_count': 65_536,
+    'max_script_fields': 32,
+    'mapping.total_fields.limit': 1000,
+    'mapping.depth.limit': 20,
+    'mapping.field_name_length.limit': 1000,
+    # What the server confirms is on the disk.
+    'translog.durability': 'request',
 }
 _CATALOG: Json = {
     'dynamic': 'strict',
@@ -314,10 +323,14 @@ class OpenSearchStore:
         """Whether anything was ever written to its index. False if there is none, or if a reader may not ask."""
         try:
             stats = self._requests.ask('GET', f'/{self._prefix}-catalog/_stats?level=shards')
-        except RefusedRequestError:
-            return False
-        copies = cast('list[object]', part(stats, 'indices', f'{self._prefix}-catalog', 'shards', '0'))
-        return any(cast('int', part(copy, 'seq_no', 'max_seq_no')) >= 0 for copy in copies)
+        except RefusedRequestError as error:
+            if error.missing or error.status in _FORBIDDEN:
+                return False
+            raise  # such as a server in trouble, whose silence would let the next build begin a new collection
+        # A copy that is just starting, for an index that another process creates at this moment, says nothing yet.
+        indexes = cast('_Shards', part(stats, 'indices'))
+        copies = indexes.get(f'{self._prefix}-catalog', {}).get('shards', {}).get('0', [])
+        return any(copy.get('seq_no', {}).get('max_seq_no', -1) >= 0 for copy in copies)
 
     def replace_catalog(self, document: str, expected: str | None) -> str:
         with self._answers():
@@ -359,7 +372,8 @@ class OpenSearchStore:
         except RefusedRequestError as error:
             if error.kind == 'mapper_parsing_exception':
                 raise IndexCapabilityError(
-                    'The server has no field type knn_vector: it lacks the k-NN plugin'
+                    'The server refuses the field type knn_vector: it lacks the k-NN plugin, or a template of an '
+                    'operator changes the index'
                 ) from None
             raise
 

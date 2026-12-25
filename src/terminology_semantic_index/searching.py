@@ -195,9 +195,10 @@ class Search:
     def by_words(self) -> tuple[list[Ranked], int]:
         words, build_id, condition = self._words(), self.manifest.build_id, self.query.condition
         exact = self.exact()  # before the fields, because a store is asked nothing while it is read
-        page, total = self._ranked_by_words(words, exact)
-        # Neither a store with a window nor the exact matches of a full page are all that there are.
-        if len(exact) == self._end or (words and self.store.window is not None):
+        # Very many records can share a name. If they fill the page, no field is read for it.
+        is_full = len(exact) == self._end
+        page, total = self._ranked_by_words(() if is_full else words, exact)
+        if is_full or (words and self.store.window is not None):  # which do not give all that there are
             total = self.store.total(build_id, words, name_key(self.query.text), condition)
         return page, total
 

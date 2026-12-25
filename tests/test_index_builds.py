@@ -1052,7 +1052,7 @@ def test_a_wrong_kind_of_build_is_refused_before_anything_is_stored_or_embedded(
     assert (model.calls, MemoryStore(database).read_catalog()) == (0, None)
 
 
-@pytest.mark.parametrize('lost', ['words', 'vectors'])
+@pytest.mark.parametrize('lost', ['words', 'vectors', 'attributes'])
 def test_a_probe_notices_that_a_table_of_an_sqlite_file_is_gone(tmp_path: Path, lost: str) -> None:
     """Also of a build whose rows this index has counted before."""
     path = tmp_path / 'index.sqlite3'
