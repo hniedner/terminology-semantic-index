@@ -48,6 +48,7 @@ from store_contract import ALIGNED
 from store_contract import ALL
 from store_contract import BUILD
 from store_contract import CHECKS
+from store_contract import EVERY
 from store_contract import NOT_BUILT
 from store_contract import OTHER_BUILD
 from store_contract import READS
@@ -273,7 +274,7 @@ PLANS = {
 }
 SOME = Filter(any_of={'status': ('active',)}, none_of={'type': ('old',)})
 PLANNED: dict[str, Operation] = BUILD_READS | {
-    'exact with filter': lambda store: store.exact(BUILD, 'alpha', SOME),
+    'exact with filter': lambda store: store.exact(BUILD, 'alpha', SOME, EVERY),
     'words with filter': lambda store: hits(store, 'alpha', condition=SOME),
     'candidates with filter': lambda store: table(store, ['alpha'], condition=SOME),
     'total with filter': lambda store: store.total(BUILD, ['alpha'], 'alpha', SOME),
@@ -629,7 +630,7 @@ def test_a_query_for_a_text_that_postgresql_cannot_hold_finds_nothing(store: Pos
     built(store, [record('K1', cell('a', name='a'), attributes={'status': ('a',)})])
     wanted, unwanted = Filter(any_of={'status': (text,)}), Filter(none_of={'status': (text,)})
 
-    assert dict(store.exact(BUILD, text, ALL)) == {}
+    assert dict(store.exact(BUILD, text, ALL, EVERY)) == {}
     assert dict(store.read(BUILD, [rid(text), rid('K1', text)])) == {}
     assert store.total(BUILD, None, text, ALL) == 0
     assert (store.total(BUILD, None, None, wanted), store.total(BUILD, None, None, unwanted)) == (0, 1)
@@ -662,8 +663,8 @@ def test_long_names_and_values_are_found(store: PostgresStore) -> None:
     long = random_text(10_000)
     built(store, [record('K1', cell(name=long), attributes={'status': (long,)}), record('K2')])
 
-    assert dict(store.exact(BUILD, long, Filter(any_of={'status': (long,)}))) == {rid('K1'): 0}
-    assert dict(store.exact(BUILD, long[:-1], ALL)) == {}
+    assert dict(store.exact(BUILD, long, Filter(any_of={'status': (long,)}), EVERY)) == {rid('K1'): 0}
+    assert dict(store.exact(BUILD, long[:-1], ALL, EVERY)) == {}
 
 
 def test_a_large_write_is_stored_whole(store: PostgresStore) -> None:
@@ -675,7 +676,7 @@ def test_a_large_write_is_stored_whole(store: PostgresStore) -> None:
     assert store.counts(BUILD) == Counts(records=count, fields=2 * count, vectors=2 * count)
     for at in (0, 1, count - 2, count - 1):
         assert [(one.key, kind) for one, kind, _ in hits(store, f'v{at}')] == [(f'K{at:05}', 1)]
-        assert dict(store.exact(BUILD, f'n{at}', ALL)) == {rid(f'K{at:05}'): 0}
+        assert dict(store.exact(BUILD, f'n{at}', ALL, EVERY)) == {rid(f'K{at:05}'): 0}
 
 
 def test_remove_leaves_no_table(made: Server, store: PostgresStore) -> None:

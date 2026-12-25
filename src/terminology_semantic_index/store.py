@@ -275,10 +275,12 @@ class Store(Protocol):
         """
         ...
 
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         """The records with a field of this name, and the first kind in the order of priority that has it.
 
-        All of them, also in a store with a window.
+        Only the first ``limit`` of them, because very many records can share a name: in the order of the key and then
+        the source, by code point and not by the collation of a database. The last record that is given has its first
+        kind too. ``limit`` is from 1 to ``sys.maxsize``. The window of a store does not count here.
         """
         ...
 

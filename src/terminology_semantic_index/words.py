@@ -33,15 +33,17 @@ _MANY_SIGNS = re.compile(r'[^\w\s\x00-\u02ff]{32,}')
 
 
 # Letters, marks and one symbol that show nothing: a joiner, fillers of Hangul, two vowels of Khmer, the empty pattern
-# of Braille, and the signs that choose a variation of the sign before them.
+# of Braille, a note without a head, the signs that choose a variation of the sign before them, and the numbers that
+# Unicode keeps free for more of this kind.
 _UNSEEN = frozenset(
     map(
         chr,
         itertools.chain(
-            (0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0),
+            (0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2065, 0x2800, 0x3164, 0xFFA0, 0x16FE4, 0x1D159),
             range(0x180B, 0x1810),
             range(0xFE00, 0xFE10),
-            range(0xE0100, 0xE01F0),
+            range(0xFFF0, 0xFFF9),
+            range(0xE0000, 0xE1000),
         ),
     )
 )
@@ -133,7 +135,7 @@ def own_texts(values: object) -> tuple[str, ...] | None:
     What a caller gave can change while it is used, so only the copy is checked and used. What can be read only once is
     none: the caller could use it again, and then it would be empty. So is a mapping, whose values would be ignored.
     """
-    if isinstance(values, (str, Mapping)) or not isinstance(values, Collection):
+    if isinstance(values, (str, Mapping)) or not isinstance(values, Collection) or getattr(values, 'ndim', 1) == 0:
         return None
     return _all_texts(list(values))
 

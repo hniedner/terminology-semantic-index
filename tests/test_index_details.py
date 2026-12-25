@@ -471,9 +471,9 @@ class OneCursor(MemoryStore):
             yield field
 
     @override
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         self.reading = False
-        return super().exact(build_id, name, condition)
+        return super().exact(build_id, name, condition, limit)
 
 
 def test_word_search_asks_nothing_else_while_it_reads_the_fields() -> None:
@@ -628,9 +628,9 @@ class PlainOnly(MemoryStore):
         super().write(build_id, rows)
 
     @override
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         self._note(name, condition)
-        return super().exact(build_id, name, condition)
+        return super().exact(build_id, name, condition, limit)
 
     @override
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Any:

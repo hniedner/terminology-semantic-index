@@ -211,10 +211,13 @@ class PostgresStore:
         return transaction(self._connect, mode, names, self.location)
 
     def require_vectors(self, build_id: str) -> None:
-        """The type ``vector`` belongs to the connection and not to a build: it has to be on its search path."""
-        require_build_id(build_id)
-        with self._transaction(READ) as run:
+        """The type ``vector`` belongs to the connection and not to a build: it has to be on its search path.
+
+        The column can be missing too, because dropping the extension with everything that uses it takes it along.
+        """
+        with self._read(build_id) as run:
             _ = _require_vector(run)
+            _ = run.row('SELECT EXISTS (SELECT embedding FROM {vectors})')
 
     @contextmanager
     def _comparing(self) -> Generator[None]:
@@ -461,14 +464,15 @@ class PostgresStore:
                 for key, source, kind, text, vector in cast('list[tuple[str, str, int, str, str]]', rows):
                     yield RecordId(key, source), kind, text, _packed(vector)
 
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         passes = _condition(condition)
         with self._read(build_id) as run:
             rows = run.rows(
                 'SELECT r.key, r.source, min(f.kind) FROM {fields} f JOIN {records} r ON r.number = f.record '  # noqa: S608
-                f'WHERE f.name = %s AND {passes.text} GROUP BY r.number',
+                f'WHERE f.name = %s AND {passes.text} GROUP BY r.number ORDER BY r.key, r.source LIMIT %s',
                 _name(name),
                 *passes.values,
+                limit,
             )
         return {RecordId(key, source): kind for key, source, kind in cast('list[tuple[str, str, int]]', rows)}
 

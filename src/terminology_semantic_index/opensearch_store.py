@@ -89,7 +89,10 @@ _READ = 500
 _EMBEDDED = 100
 # The vectors are not in `_source`, and only a script gives them back on every supported version.
 _VECTOR = {'vector': {'script': {'lang': 'painless', 'source': "doc['vector'].value"}}}
+# The statistics of each index: what each copy of each shard says.
+type _Shards = dict[str, dict[str, dict[str, list[dict[str, dict[str, int]]]]]]
 _CONFLICT = 409
+_FORBIDDEN = {401, 403}
 # How the server refuses a search with a script, by a setting for scripts or for expensive queries.
 _NO_SCRIPT = 400
 
@@ -102,6 +105,15 @@ _INDEX = {
     'default_pipeline': '_none',
     'final_pipeline': '_none',
     'search.default_pipeline': '_none',
+    # The defaults, which a template of an operator could lower below what the store asks for.
+    'max_result_window': _FOUND,
+    'max_terms_count': 65_536,
+    'max_script_fields': 32,
+    'mapping.total_fields.limit': 1000,
+    'mapping.depth.limit': 20,
+    'mapping.field_name_length.limit': 1000,
+    # What the server confirms is on the disk.
+    'translog.durability': 'request',
 }
 _CATALOG: Json = {
     'dynamic': 'strict',
@@ -288,10 +300,16 @@ class OpenSearchStore:
             return StoredCatalog(version, document)
 
     def _catalog(self, chosen: str = '') -> Json | None:
-        """The document from the primary shard, which has every write, without waiting for a refresh.
+        """The document, or None for a collection that nobody finished to create."""
+        stored = self._stored_catalog(chosen)
+        if stored is None and self._had_catalog():
+            stored = self._stored_catalog(chosen)  # which another process may have written between the two requests
+            if stored is None:
+                raise IndexStorageError('The collection has lost its catalog', location=self.location)
+        return stored
 
-        An index without the document is a collection that nobody finished to create.
-        """
+    def _stored_catalog(self, chosen: str) -> Json | None:
+        """From the primary shard, which has every write, without waiting for a refresh."""
         try:
             stored = self._requests.ask('GET', f'/{self._prefix}-catalog/_doc/catalog?preference=_primary{chosen}')
         except RefusedRequestError as error:
@@ -300,6 +318,18 @@ class OpenSearchStore:
             raise
         _require_format(self.location, part(stored, '_source', 'format'))
         return stored
+
+    def _had_catalog(self) -> bool:
+        """Whether anything was ever written to its index. False if there is none, or if a reader may not ask."""
+        try:
+            stats = self._requests.ask('GET', f'/{self._prefix}-catalog/_stats?level=shards')
+        except RefusedRequestError as error:
+            if error.missing or error.status in _FORBIDDEN:
+                return False
+            raise  # such as a server in trouble, whose silence would let the next build begin a new collection
+        if part(stats, '_shards', 'failed') != 0:
+            raise IndexStorageError('The statistics of the catalog failed on a copy', location=self.location)
+        return _was_written(stats, f'{self._prefix}-catalog')
 
     def replace_catalog(self, document: str, expected: str | None) -> str:
         with self._answers():
@@ -341,7 +371,8 @@ class OpenSearchStore:
         except RefusedRequestError as error:
             if error.kind == 'mapper_parsing_exception':
                 raise IndexCapabilityError(
-                    'The server has no field type knn_vector: it lacks the k-NN plugin'
+                    'The server refuses the field type knn_vector: it lacks the k-NN plugin, or a template of an '
+                    'operator changes the index'
                 ) from None
             raise
 
@@ -604,14 +635,20 @@ class OpenSearchStore:
                 for hit in self._hits(name, asked, _READ):
                     yield _embedded(hit, rows)
 
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         clauses: list[Json] = [{'term': {'name': digest(name)}}, *passing(condition)]
         body: Json = {'query': all_of(clauses), 'sort': [*SCORED]}
         kinds = dict[RecordId, int]()
         with self._build(build_id):
-            for hit in self._hits(self._name(build_id), body, _FOUND):
-                record, _, kind, _ = _place(hit)
-                kinds[record_id(record)] = min(kind, kinds.get(record_id(record), kind))
+            # In the order of the records. The first field of one more record shows that the last one is complete. No
+            # fewer than some hundred at once, because one record can have very many fields of this name.
+            size = min(max(limit + 1, _READ), _FOUND)
+            for hit in self._hits(self._name(build_id), body, size):
+                place, _, kind, _ = _place(hit)
+                record = record_id(place)
+                if record not in kinds and len(kinds) == limit:
+                    break
+                kinds[record] = min(kind, kinds.get(record, kind))
         return kinds
 
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
@@ -676,6 +713,12 @@ def _require_format(location: str, found: object) -> None:
         raise IndexCompatibilityError(
             f'{location} has format {found}, and this version of the package reads {FORMAT}', code='unsupported_format'
         )
+
+
+def _was_written(stats: Json, name: str) -> bool:
+    """A copy that is just starting, for an index that another process creates at this moment, says nothing yet."""
+    copies = cast('_Shards', part(stats, 'indices')).get(name, {}).get('shards', {}).get('0', [])
+    return any(copy.get('seq_no', {}).get('max_seq_no', -1) >= 0 for copy in copies)
 
 
 def _hits(found: Json) -> list[Json]:

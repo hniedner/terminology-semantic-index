@@ -37,6 +37,13 @@ _CREATED, _MISSING, _EXISTS, _BUSY = 201, 404, 409, 429
 BLOCKED = 'cluster_block_exception'
 # The way to the first cause of a failure.
 _FIRST = ('error', 'root_cause', 0)
+# What the server says of a limit that an operator set, and what to look at.
+_ADVICE = {
+    'shards open': 'the cluster has as many shards as its setting cluster.max_shards_per_node allows',
+    'Result window is too large': 'the setting index.max_result_window of the index is too small for the store',
+    'Time exceeded': 'the time limit search.default_search_timeout of the cluster ended the search',
+    'Cancellation timeout': 'the time limit search.cancel_after_time_interval of the cluster ended the search',
+}
 
 
 class NoAnswerError(IndexStorageError):
@@ -45,6 +52,12 @@ class NoAnswerError(IndexStorageError):
 
 class LateAnswerError(NoAnswerError, StoreTimeoutError):
     """The function of the caller stopped waiting."""
+
+
+def _advice(answer: Json | None) -> str:
+    """What an operator can do, for reasons that the kind does not tell. The reason itself can quote stored text."""
+    reason = str(_found(answer, *_FIRST, 'reason'))
+    return next((f' ({advice})' for said, advice in _ADVICE.items() if said in reason), '')
 
 
 def _is_busy(status: int, kind: str) -> bool:
@@ -61,7 +74,8 @@ class RefusedRequestError(IndexStorageError):
     def __init__(self, what: str, status: int, answer: Json | None) -> None:
         kind = kind_of(answer)
         busy = _is_busy(status, kind)
-        super().__init__(f'{what}: {status} {kind}'.rstrip(), code='store_overloaded' if busy else None)
+        told = f'{what}: {status} {kind}'.rstrip() + _advice(answer)
+        super().__init__(told, code='store_overloaded' if busy else None)
         self.status: int = status
         self.kind: str = kind
         self.missing: bool = status == _MISSING and (
