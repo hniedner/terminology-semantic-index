@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Mapping
-from collections.abc import Sized
 from contextlib import closing
 from contextlib import contextmanager
 from copy import deepcopy
@@ -80,7 +81,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from collections.abc import Container
     from collections.abc import Generator
-    from collections.abc import Iterable
     from collections.abc import Sequence
     from pathlib import Path
 
@@ -570,14 +570,15 @@ def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
 def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: BuildKind) -> Manifest:
     if kind not in BUILD_KINDS:
         raise ValueError(f'The kind of a build is one of: {", ".join(BUILD_KINDS)}')
-    if not isinstance(cast('object', releases), Sized):
+    if not isinstance(cast('object', releases), Iterable) or isinstance(releases, Iterator):  # read once
         raise IndexBuildError('The releases of a build must be a list of SourceRelease')
-    for release in releases:
+    named = tuple(releases)
+    for release in named:
         require_release(release)
     return Manifest(
         build_id=uuid4().hex,
         kind=kind,
-        releases=tuple(releases),
+        releases=named,
         started_at=utc_now(),
         profile=deepcopy(profile),
     )

@@ -294,10 +294,32 @@ def test_what_is_no_release_is_refused(wrong: Any) -> None:
         _ = opened(MemoryStore(Database('m'))).build([record('C1', 'alpha')], [wrong], PROFILE, kind='sample')
 
 
-@pytest.mark.parametrize('releases', [iter([RELEASE]), RELEASE, None], ids=['read once', 'a single one', 'none'])
-def test_releases_that_are_no_list_are_refused_and_the_error_says_so(releases: Any) -> None:
+class ReadOnce(list[Any]):
+    """It has a length, and gives what it holds only once."""
+
+    def __next__(self) -> Any:
+        if not self:
+            raise StopIteration
+        return self.pop()
+
+    @override
+    def __iter__(self) -> Any:
+        return self
+
+
+class OnlyALength:
+    def __len__(self) -> int:
+        return 1
+
+
+@pytest.mark.parametrize(
+    'releases',
+    [lambda: iter([RELEASE]), lambda: ReadOnce([RELEASE]), OnlyALength, lambda: RELEASE, lambda: None],
+    ids=['read once', 'read once with a length', 'only a length', 'a single one', 'none'],
+)
+def test_releases_that_are_no_list_are_refused_and_the_error_says_so(releases: Callable[[], Any]) -> None:
     with pytest.raises(IndexBuildError, match='The releases of a build must be a list of SourceRelease'):
-        _ = opened(MemoryStore(Database('m'))).build([record('C1', 'alpha')], releases, PROFILE, kind='sample')
+        _ = opened(MemoryStore(Database('m'))).build([record('C1', 'alpha')], releases(), PROFILE, kind='sample')
 
 
 def test_a_rebuild_with_another_model_holds_the_same_records_under_a_new_id(tmp_path: Path) -> None:
