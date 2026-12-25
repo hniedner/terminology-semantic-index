@@ -412,7 +412,7 @@ class SqliteStore:
             if not 0 < dimensions < _NO_WIDTH:
                 raise IndexStorageError('The stored width of the vectors is impossible')
             rows = cast(
-                'Iterable[tuple[str, str, int, str, bytes]]',
+                'Iterable[tuple[str, str, int, str, bytes | None]]',
                 conn.execute(
                     'SELECT r.key, r.source, f.kind, f.text, substr(v.vector, f.slot * :size + 1, :size) '
                     'FROM records r CROSS JOIN vectors v ON v.record = r.id '
@@ -422,7 +422,7 @@ class SqliteStore:
                 ),
             )
             for key, source, kind, text, vector in rows:
-                yield RecordId(key, source), kind, text, vector
+                yield RecordId(key, source), kind, text, vector or b''  # `substr` gives None for a part of nothing
 
     def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
         with self._read(build_id) as (conn, build):

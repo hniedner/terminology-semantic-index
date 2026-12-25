@@ -10,7 +10,7 @@ A search index for versioned records of any terminology, ontology or registry, w
 words, by meaning, or by both, and every answer names the release that it comes from.
 
 - **Stores:** one SQLite file, a schema in PostgreSQL with pgvector, or indexes in OpenSearch.
-- **Your model:** the package loads none. You pass a function that turns texts into vectors.
+- **Your model:** the package loads none. You pass an object of a small class that turns texts into vectors.
 - **Safe releases:** a build is complete or not visible. A production build is served only after it passed an evaluation, and
   one call goes back to the build before it.
 - **Exact and repeatable:** all vectors are compared, and the same query on the same build gives the same pages.
@@ -30,7 +30,7 @@ How a release of your data gets to its users:
 pip install 'terminology-semantic-index[index]==1.0.0rc2'
 ```
 
-This is a candidate for tests. Version 1.0.0 follows.
+This is a candidate for tests. Version 1.0.0 follows. **If you come from 1.0.0rc1,** read [what changed and what to do](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc2/CHANGELOG.md) first: more is refused, and some searches give other results.
 
 [What stays the same in 1.x](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc2/docs/adopting.md#what-stays-the-same-after-100) and [what the package does not do](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc2/docs/adopting.md#what-fits-and-what-does-not) are on the
 page for adopters, with the size and speed of each store.

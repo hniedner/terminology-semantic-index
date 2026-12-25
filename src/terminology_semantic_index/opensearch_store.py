@@ -574,9 +574,7 @@ class OpenSearchStore:
         """Each id that a document has, with what it stores."""
         for some in batched(ids, _READ):
             found = self._requests.ask('POST', f'/{name}/_mget?preference={name}', {'ids': some})
-            for document in cast('list[Json]', part(found, 'docs')):
-                if 'error' in document:
-                    raise IndexStorageError(f'OpenSearch could not read a document: {kind_of(document)}')
+            for document in _all_documents(found, len(some)):
                 if part(document, 'found'):
                     yield cast('str', document['_id']), cast('Json', part(document, '_source', 'stored'))
 
@@ -753,6 +751,17 @@ def _embedded(hit: Json, rows: Mapping[RecordId, RecordRow]) -> tuple[RecordId, 
         [numbers] = cast('list[list[float]]', part(hit, 'fields', 'vector'))
         vector = struct.pack(f'<{len(numbers)}f', *numbers)
         return record_id(text), kind, rows[record_id(text)].fields[position].text, vector
+
+
+def _all_documents(found: Json, asked: int) -> list[Json]:
+    """One for each id that was asked for, also for one that has no document."""
+    documents = cast('list[Json]', part(found, 'docs'))
+    for document in documents:
+        if 'error' in document:
+            raise IndexStorageError(f'OpenSearch could not read a document: {kind_of(document)}')
+    if len(documents) != asked:
+        raise IndexStorageError(f'OpenSearch answered for {len(documents)} of {asked} documents')
+    return documents
 
 
 @contextmanager

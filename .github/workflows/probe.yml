@@ -157,4 +157,5 @@ jobs:
         env: { ONLY: '${{ matrix.only }}', GROUP: '${{ matrix.group }}', PART: '${{ matrix.part }}', PARTS: '${{ matrix.parts }}' }
         run: |
           pip install -q uv; export CI=
+          ulimit -v 6000000
           uv run --frozen --with mutmut==3.10.0 python probe/decorated.py run "$GROUP" "$PART" "$PARTS"

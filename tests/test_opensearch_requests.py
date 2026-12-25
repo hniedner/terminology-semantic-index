@@ -1630,6 +1630,17 @@ def test_a_stored_record_is_read_as_it_was_written() -> None:
     ]
 
 
+def test_an_answer_for_fewer_documents_than_asked_does_not_say_that_a_record_is_missing() -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return answer(200, {'docs': []}) if '/_mget' in path else pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError, match='answered for 0 of 2 documents'):
+        _ = OpenSearchStore(send, 'terms').read(BUILD, [RecordId('K1', 's')])
+
+
 def answers_to(name: str, number: int = -1, way: tuple[str | int, ...] = (), new: object = None) -> list[bytes]:
     """What the server says while an operation runs. One value of the answer with this number is another one."""
     pretended = Pretended()

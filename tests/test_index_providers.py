@@ -855,6 +855,30 @@ def test_a_model_that_learns_its_revision_and_changes_between_the_vectors_of_one
     assert index.list_builds() == ()
 
 
+def test_a_provider_may_change_the_list_of_texts_that_it_gets() -> None:
+    class Cutting(Limited):
+        @override
+        def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+            given = cast('list[str]', texts)
+            vectors = super().embed(list(given))
+            given.clear()
+            return vectors
+
+        @override
+        def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:
+            answers = super().shortened(list(texts))
+            cast('list[str]', texts).clear()
+            return answers
+
+    supplied = [record('C1', 'alpha beta gamma delta epsilon', 'one two three four five')]
+    counts = [
+        built(opened(MemoryStore(Database('m')), model), supplied).shortened for model in (Limited(9), Cutting(9))
+    ]
+
+    assert counts[0] is not None and sum(counts[0].kinds.values())
+    assert counts[0] == counts[1]
+
+
 class Replaced(Model):
     """Another model is there from one reading of its revision on. A late one says it only once it has embedded."""
 

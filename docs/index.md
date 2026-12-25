@@ -492,6 +492,9 @@ def send(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
 Each call has to return the answer to its own request and never that of another one, for example from a cache or from a connection that several threads share. The store
 cannot notice every exchange, and then a page can be wrong.
 
+The example opens a connection for each request, which is simple and safe. A busy service keeps one connection for each thread, or a
+pool that gives a connection to one thread at a time: otherwise its computer can run out of ports.
+
 `authorization` is yours, and so is a signature that AWS needs instead. An `OSError` means that no
 complete answer came, and every other error counts as a defect of the function.
 

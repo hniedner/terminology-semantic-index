@@ -676,11 +676,16 @@ def test_compacting_a_build_of_several_segments_takes_less_than_half_the_space_a
 ) -> None:
     answers = built_in_segments(made, prefix, store)
     before = answers()
+    # The server keeps the size of an index for 10 seconds, at first that of an empty one.
     size, _ = size_and_segments(made, f'{prefix}-{BUILD}')
+    for _ in range(15):
+        if size > 10_000:
+            break
+        time.sleep(1)
+        size, _ = size_and_segments(made, f'{prefix}-{BUILD}')
 
     store.compact(BUILD)
 
-    # The server keeps the size of an index for 10 seconds.
     smaller, segments = size_and_segments(made, f'{prefix}-{BUILD}')
     for _ in range(15):
         if smaller < size / 2:

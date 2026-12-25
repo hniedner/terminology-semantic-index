@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import re
+from typing import SupportsIndex
 from typing import cast
 
 from .decoding import read_flag
@@ -101,6 +102,11 @@ def _own_policies(given: object) -> dict[str, TextPolicy]:
     if not all(isinstance(policy, TextPolicy) for policy in policies.values()):
         raise ValueError('The policies of a profile must be a mapping of sources to a TextPolicy')
     return cast('dict[str, TextPolicy]', policies)
+
+
+def has_kind(profile: Profile, number: object) -> bool:
+    """Whether a stored number is the place of a kind. A changed table can hold a text there."""
+    return isinstance(number, SupportsIndex) and 0 <= int(number) < len(profile.kinds)
 
 
 def _is_attribute(name: object) -> bool:

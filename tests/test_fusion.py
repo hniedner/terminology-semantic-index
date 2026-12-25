@@ -96,6 +96,7 @@ def test_the_weights_of_a_ranking_can_be_numbers_of_any_type(kind: Callable[[Any
         ('0.3', '0.7'),
         (None, 1.0),
         ([0.3], [0.7]),
+        (10**400, 0.0),
     ],
 )
 def test_weights_that_are_no_numbers_or_only_nearly_right_are_refused(lexical: Any, vector: Any) -> None:

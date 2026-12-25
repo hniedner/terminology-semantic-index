@@ -179,56 +179,112 @@ def test_vectors_that_do_not_fit_the_texts_end_the_build(
     assert index.list_builds() == ()
 
 
-def test_a_field_of_a_kind_that_the_build_does_not_have_is_damage() -> None:
+@pytest.mark.parametrize('kind', [len(KINDS), -1, 'name'])
+def test_a_field_of_a_kind_that_the_build_does_not_have_is_damage(kind: Any) -> None:
     database = Database('m')
     index = opened(MemoryStore(database))
     build_id = served(index, [record('C1', 'alpha')]).build_id
     rows = database.builds[build_id].rows
     rows[RecordId('C1', SOURCE)] = replace(
-        rows[RecordId('C1', SOURCE)], fields=(replace(rows[RecordId('C1', SOURCE)].fields[0], kind=len(KINDS)),)
+        rows[RecordId('C1', SOURCE)], fields=(replace(rows[RecordId('C1', SOURCE)].fields[0], kind=kind),)
     )
 
     for operation in (lambda: index.search_page('alpha', mode='lexical'), lambda: index.rebuild(build_id)):
         with pytest.raises(IndexStorageError, match=r'^Stored fields have an unknown kind \(memory://m\)$'):
             _ = operation()
+    with pytest.raises(IndexStorageError, match='A stored vector is damaged'):
+        _ = list(index.read_vectors(build_id))
 
 
-NUL_IN: dict[str, Callable[[RecordRow], RecordRow]] = {
-    'text': lambda row: replace(row, fields=(replace(row.fields[0], text='al\0pha'),)),
-    'key': lambda row: replace(row, id=RecordId('C\0', SOURCE)),
-    'value-of-an-attribute': lambda row: replace(row, attributes={'status': ('live', 'o\0ld')}),
+def with_texts(row: RecordRow, *texts: tuple[int, str]) -> RecordRow:
+    """The row with these kinds and texts in place of its own."""
+    return replace(row, fields=tuple(replace(row.fields[0], kind=kind, text=text) for kind, text in texts))
+
+
+NEVER_WRITTEN: dict[str, Callable[[RecordRow], RecordRow]] = {
+    'a NUL in a text': lambda row: with_texts(row, (0, 'al\0pha'), (1, 'beta')),
+    'a NUL in a key': lambda row: replace(row, id=RecordId('C\0', SOURCE)),
+    'a NUL in a value': lambda row: replace(row, attributes={'status': ('live', 'o\0ld')}),
+    'another name of an attribute': lambda row: replace(row, attributes={'statos': ('live',)}),
+    'a blank text': lambda row: with_texts(row, (0, 'alpha'), (1, '  ')),
+    'a blank key': lambda row: replace(row, id=RecordId(' ', SOURCE)),
+    'a long key': lambda row: replace(row, id=RecordId('C' * 3_000, SOURCE)),
+    'two texts of a single kind': lambda row: with_texts(row, (0, 'alpha'), (0, 'beta')),
+    'a text twice': lambda row: with_texts(row, (1, 'beta'), (1, 'beta')),
+    'texts in another order': lambda row: with_texts(row, (1, 'beta'), (0, 'alpha')),
+    'no text of the first required kind': lambda row: with_texts(row, (1, 'alpha'), (2, 'beta')),
+    'no embedded text': lambda row: with_texts(row, (3, 'alpha'), (3, 'beta')),
 }
+WITH_CODE = replace(PROFILE, kinds=(*KINDS, TextKind(name='code', embedded=False, exact=True)))
 
 
-@pytest.mark.parametrize('damaged', NUL_IN.values(), ids=NUL_IN)
-def test_a_stored_text_that_no_build_writes_is_damage_and_reaches_no_other_build(
+@pytest.mark.parametrize('damaged', NEVER_WRITTEN.values(), ids=NEVER_WRITTEN)
+def test_a_stored_record_that_no_build_writes_is_damage_and_reaches_no_other_build(
     damaged: Callable[[RecordRow], RecordRow],
 ) -> None:
+    """Such a record could be missing from the searches of the other build, or pass a filter that excludes it."""
     database = Database('m')
     index = opened(MemoryStore(database))
-    build_id = served(index, [record('C1', 'alpha')]).build_id
+    build_id = index.build([record('C1', 'alpha', 'beta')], [RELEASE], WITH_CODE, kind='sample').build_id
     rows = database.builds[build_id].rows
     rows[RecordId('C1', SOURCE)] = damaged(rows[RecordId('C1', SOURCE)])
 
-    with pytest.raises(IndexStorageError, match=r'^A stored text holds .* that no build writes \(memory://m\)$'):
+    with pytest.raises(IndexStorageError, match=r'^A stored record is not as a build writes it \(memory://m\)$'):
         _ = index.rebuild(build_id)
 
     assert [one.manifest.build_id for one in index.list_builds()] == [build_id]
 
 
-@pytest.mark.parametrize('name', ['statos', 'status\0'])
-def test_a_stored_attribute_that_the_build_does_not_have_is_damage(name: str) -> None:
-    """Without the name, a rebuild would give a build in which a filter on it finds nothing to refuse."""
+def test_a_rebuild_counts_the_texts_that_need_a_vector() -> None:
     database = Database('m')
     index = opened(MemoryStore(database))
-    build_id = served(index, [record('C1', 'alpha')]).build_id
+    build_id = index.build([record('C1', 'alpha', 'beta')], [RELEASE], WITH_CODE, kind='sample').build_id
     rows = database.builds[build_id].rows
-    rows[RecordId('C1', SOURCE)] = replace(rows[RecordId('C1', SOURCE)], attributes={name: ('retired',)})
+    rows[RecordId('C1', SOURCE)] = with_texts(rows[RecordId('C1', SOURCE)], (0, 'alpha'), (3, 'beta'))
 
-    with pytest.raises(IndexStorageError, match=r'^Stored attributes have an unknown name \(memory://m\)$'):
+    with pytest.raises(IndexStorageError, match='has lost records or texts'):
         _ = index.rebuild(build_id)
 
-    assert [one.manifest.build_id for one in index.list_builds()] == [build_id]
+
+def test_a_store_that_gives_a_record_twice_is_damaged_and_the_caller_is_not_blamed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = MemoryStore(Database('m'))
+    index = opened(store)
+    build_id = served(index, [record('C1', 'alpha'), record('C2', 'beta')]).build_id
+    [first, _] = store.scan(build_id)
+
+    def twice(_build_id: str) -> Iterator[RecordRow]:
+        yield first
+        yield first
+
+    monkeypatch.setattr(store, 'scan', twice)
+
+    with pytest.raises(IndexStorageError, match='A stored record is there twice'):
+        _ = index.rebuild(build_id)
+
+
+def test_a_later_required_kind_without_a_text_is_damage_if_no_earlier_text_has_all_its_uses() -> None:
+    kinds = (TextKind(name='name'), TextKind(name='label', required=True, exact=True))
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    given = SourceRecord('C1', (('name', 'alpha'), ('name', 'beta'), ('label', 'alpha')))
+    build_id = index.build([given], [RELEASE], replace(PROFILE, kinds=kinds), kind='sample').build_id
+    rows = database.builds[build_id].rows
+    rows[RecordId('C1', SOURCE)] = with_texts(rows[RecordId('C1', SOURCE)], (0, 'alpha'), (0, 'beta'), (0, 'gamma'))
+
+    with pytest.raises(IndexStorageError, match='is not as a build writes it'):
+        _ = index.rebuild(build_id)
+
+
+def test_a_text_that_a_later_required_kind_shares_is_no_damage() -> None:
+    """It is stored once, under the first of its kinds, so the required kind can have none of its own."""
+    kinds = (TextKind(name='name', exact=True), TextKind(name='label', required=True))
+    index = opened(MemoryStore(Database('m')))
+    given = SourceRecord('C1', (('name', 'alpha'), ('label', 'alpha')))
+    first = index.build([given], [RELEASE], replace(PROFILE, kinds=kinds), kind='sample')
+
+    assert index.rebuild(first.build_id).counts == first.counts
 
 
 def test_a_payload_that_is_no_object_is_damage_and_its_text_is_not_shown() -> None:
