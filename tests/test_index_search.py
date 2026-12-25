@@ -1124,6 +1124,11 @@ def test_a_key_that_no_record_can_have_is_not_sent_to_the_store() -> None:
 class Watched(MemoryStore):
     """Notes what it is asked for by name, and for a total."""
 
+    def __init__(self, database: Database, *, window: int | None) -> None:
+        super().__init__(database, window=window)
+        self.named: list[tuple[str, int]] = []
+        self.totals: int = 0
+
     @override
     def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         self.named.append((name, limit))
@@ -1134,14 +1139,10 @@ class Watched(MemoryStore):
         self.totals += 1
         return super().total(build_id, words, name, condition)
 
-    named: list[tuple[str, int]]
-    totals: int = 0
-
 
 def watched(*, window: int | None = None) -> tuple[SemanticIndex, Watched]:
     """An index with five records that hold the word `alpha`, of which one has it as its name."""
     store = Watched(Database('m'), window=window)
-    store.named = []
     index = opened(store)
     _ = served(index, [record('C0', name='alpha'), *(record(f'C{at}', name=f'alpha {at}') for at in range(1, 5))])
     store.named.clear()
