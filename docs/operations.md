@@ -159,6 +159,6 @@ Not tested: network file systems, also for the read-only copy, and Windows.
 `verify_active()` says whether the active build can be searched now. It reads the catalog, searches for a word that no text should hold, and looks whether vectors can be compared.
 
 - **Use it for readiness, not for liveness.** It also fails while the store is slow, locked or overloaded. Whoever restarts all instances then makes that worse.
-- **`store_timeout`, `store_locked` and `store_overloaded` mean "not now".** Ask again later. Every other error needs somebody to look.
+- **`store_timeout`, `store_locked`, `store_overloaded` and `build_state` mean "not now".** Ask again later. `build_state` comes if the build was replaced and removed during the call. If one of them stays, or another error comes, somebody has to look.
 - **Do not ask every second, and use a pool.** On a laptop with 10,000 records one call took about 5 ms in SQLite, 95 ms in PostgreSQL with a new connection for each of 7 calls of `connect`, and 27 ms in OpenSearch with 9 requests.
-- **It does not notice everything:** the rows of a build are counted once while an index is open, so rows that are lost later show only when a search meets the gap.
+- **It does not notice everything:** the rows of a build are counted once while an index is open, so rows that are lost later show only when a search meets the gap. The same holds for a column, or an index of an SQLite file, that somebody drops by hand.

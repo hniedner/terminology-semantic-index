@@ -231,12 +231,98 @@ def test_a_long_name_of_an_attribute_is_shown_in_part() -> None:
     record = SourceRecord('C1', (), attributes=cast('Any', {'n' * 5_000: 'live'}))
 
     with (
-        pytest.raises(IngestError, match='tuple of texts') as refusal,
+        pytest.raises(IngestError, match='needs texts in a tuple, a list or a set') as refusal,
         reconcile_pages(RELEASE, lambda _: SourcePage(RELEASE, (record,), 1)),
     ):
         pytest.fail('records were given')
 
     assert len(str(refusal.value)) < 400
+
+
+@pytest.mark.parametrize(
+    'values',
+    [('live',), ['live'], {'live'}, frozenset({'live'}), {'live': 1}.keys()],
+    ids=['tuple', 'list', 'set', 'frozenset', 'keys'],
+)
+def test_the_values_of_an_attribute_are_taken_as_in_a_build(values: object) -> None:
+    record = SourceRecord('C1', (('name', 'alpha'),), attributes=cast('Any', {'status': values}))
+
+    with reconcile_pages(RELEASE, lambda _: SourcePage(RELEASE, (record,), 1)) as records:
+        assert [one.attributes for one in records] == [{'status': ('live',)}]
+
+
+def of_record(record: object) -> object:
+    return SourcePage(RELEASE, cast('Any', (record,)), 1)
+
+
+ODD_PAGES: dict[str, tuple[object, str, str]] = {
+    'no-page': (None, 'invalid_page', 'must return a SourcePage'),
+    'records-none': (SourcePage(RELEASE, cast('Any', None), 1), 'invalid_page', 'must return a SourcePage'),
+    'release-none': (SourcePage(cast('Any', None), (), 1), 'invalid_page', 'must return a SourcePage'),
+    'record-none': (of_record(None), 'invalid_record', 'must be a SourceRecord'),
+    'key-no-text': (of_record(SourceRecord(cast('Any', ['C1']), ())), 'invalid_record', 'key that is no text'),
+    'attributes-none': (
+        of_record(SourceRecord('C1', (), attributes=cast('Any', None))),
+        'invalid_record',
+        "'C1' needs a mapping",
+    ),
+    'value-no-text': (
+        of_record(SourceRecord('C1', (), attributes=cast('Any', {'status': (1,)}))),
+        'invalid_record',
+        "the attribute 'status' of a record",
+    ),
+    'fields-none': (of_record(SourceRecord('C1', cast('Any', None))), 'invalid_record', "'C1' needs pairs"),
+    'field-of-three': (
+        of_record(SourceRecord('C1', cast('Any', (('name', 'a', 'b'),)))),
+        'invalid_record',
+        "'C1' needs pairs",
+    ),
+    'field-a-set': (
+        of_record(SourceRecord('C1', cast('Any', ({'name', 'alpha'},)))),
+        'invalid_record',
+        "'C1' needs pairs",
+    ),
+    'field-a-text': (of_record(SourceRecord('C1', cast('Any', ('ab',)))), 'invalid_record', "'C1' needs pairs"),
+    'field-a-dictionary': (
+        of_record(SourceRecord('C1', cast('Any', ({'kind': 'name', 'text': 'alpha'},)))),
+        'invalid_record',
+        "'C1' needs pairs",
+    ),
+    'text-no-text': (
+        of_record(SourceRecord('C1', cast('Any', (('name', {1}),)))),
+        'invalid_record',
+        "'C1' needs pairs",
+    ),
+}
+
+
+@pytest.mark.parametrize(('page', 'code', 'told'), ODD_PAGES.values(), ids=ODD_PAGES)
+def test_a_page_with_something_of_another_type_is_refused_by_name(page: object, code: str, told: str) -> None:
+    with pytest.raises(IngestError, match=told) as refusal, reconcile_pages(RELEASE, lambda _: cast('Any', page)):
+        pytest.fail('records were given')
+
+    assert refusal.value.code == code
+
+
+def test_records_that_are_only_read_by_their_number_are_taken() -> None:
+    """Such as a page that a client reads from its source one record after the other."""
+
+    class Lazy:
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, at: int) -> SourceRecord:
+            return (SourceRecord('C1', (('name', 'a'),)), SourceRecord('C2', (['name', 'b'],)))[at]  # pyright: ignore[reportArgumentType]
+
+    with reconcile_pages(RELEASE, lambda _: SourcePage(RELEASE, cast('Any', Lazy()), 2)) as records:
+        assert [(one.key, one.fields) for one in records] == [('C1', (('name', 'a'),)), ('C2', (('name', 'b'),))]
+
+
+def test_a_release_of_another_type_is_refused() -> None:
+    with pytest.raises(IngestError) as refusal, reconcile_pages(cast('Any', None), lambda _: pytest.fail('was read')):
+        pytest.fail('records were given')
+
+    assert refusal.value.code == 'invalid_release'
 
 
 def test_a_payload_that_is_no_json_is_refused_without_its_content() -> None:
