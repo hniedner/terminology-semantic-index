@@ -16,9 +16,6 @@ from typing import NamedTuple
 from typing import cast
 from typing import override
 
-from .building import embedding_of
-from .building import of_one_model
-from .building import require_kept_model
 from .embeddings import EmbeddingProvider
 from .engine import SemanticIndex
 from .errors import ConfigurationError
@@ -249,12 +246,10 @@ class _Provider(EmbeddingProvider):
     @override
     def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
         def call() -> Sequence[Sequence[float]]:
-            given, before = list(texts), embedding_of(self._inner, 0)
+            given = list(texts)
             # Now, because a generator would run after this call, and one more, because it could have no end.
-            found = islice(self._inner.embed(given), len(given) + 1)
-            vectors, model = of_one_model(self._inner, before, found, _own_row)
+            vectors = list(map(_own_row, islice(self._inner.embed(given), len(given) + 1)))
             self._identify()
-            _ = require_kept_model(self, model)
             return vectors
 
         return self._named.guarded(call)()

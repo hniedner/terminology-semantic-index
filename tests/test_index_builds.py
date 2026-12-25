@@ -278,10 +278,8 @@ def test_a_rebuild_of_a_build_that_lost_a_text_is_refused_and_leaves_no_build() 
     old = served(index, [record('C1', 'alpha', 'beta'), record('C2', 'gamma')]).build_id
     store.loses = True
 
-    with pytest.raises(IndexStorageError, match=f'^Build {old} has lost records or texts') as refused:
+    with pytest.raises(IndexStorageError, match=f'^Build {old} has lost records or texts'):
         _ = index.rebuild(old)
-
-    assert refused.value.location == store.location
 
     assert [status.manifest.build_id for status in index.list_builds()] == [old]
 

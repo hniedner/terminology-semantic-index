@@ -5,62 +5,28 @@ on:
 permissions:
   contents: read
 jobs:
-  plain:
+  hand:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Mutants
-        env: { PART: '${{ matrix.part }}' }
-        run: |
-          set +e
-          pip install -q uv
-          true
-          cat probe/plain.toml >> pyproject.toml
-          export CI=
-          ulimit -v 6000000
-          M="uv run --frozen --with mutmut==3.10.0 mutmut"
-          date
-          timeout 9000 $M run --max-children 4 $(python3 probe/names7.py plain "$PART" 1) > run.txt 2>&1; echo "exit $?"; date
-          tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
-          $M results --all true > results.txt 2>&1
-          for name in $(python3 probe/names7.py plain "$PART" 1); do grep -F "${name%%\**}" results.txt; done > mine.txt
-          sed 's/.*: //' mine.txt | sort | uniq -c
-          if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
-          grep -vE ': killed' mine.txt | sed 's/: .*//; s/^ *//' | while read -r m; do echo "@@ $m"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
-          true
-  decorated:
-    name: ${{ matrix.group }} ${{ matrix.part }} of ${{ matrix.parts }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { group: plain, part: 1, parts: 1, only: 'deployment.embed@' }
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - name: Servers
-        env: { GROUP: '${{ matrix.group }}' }
-        run: |
-          if [ "$GROUP" = opensearch ]; then
-            docker run -d --name os -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms3g -Xmx3g' docker.io/opensearchproject/opensearch:3.10.1
-            timeout 180 bash -c 'until curl -sf http://127.0.0.1:9200/_cluster/health; do sleep 3; done'
-            echo TSI_TEST_OPENSEARCH=http://tsi:only-for-the-tests@127.0.0.1:9200 >> "$GITHUB_ENV"
-          else
-            docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=tsi -e POSTGRES_PASSWORD=only-for-the-tests docker.io/pgvector/pgvector:1.0.0-pg19
-            timeout 90 bash -c 'until docker exec pg pg_isready -h 127.0.0.1 -U tsi; do sleep 2; done'
-            echo TSI_TEST_POSTGRES=postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi >> "$GITHUB_ENV"
-          fi
-      - name: Mutants
-        env: { ONLY: '${{ matrix.only }}', GROUP: '${{ matrix.group }}', PART: '${{ matrix.part }}', PARTS: '${{ matrix.parts }}' }
-        run: |
-          pip install -q uv; export CI=
-          uv run --frozen --with mutmut==3.10.0 python probe/decorated.py run "$GROUP" "$PART" "$PARTS"
+      - run: |
+          pip install -q uv; python3 probe/hand.py
+  tool:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: |
+          set +e; pip install -q uv; cat probe/plain.toml >> pyproject.toml; export CI=
+          M="uv run --frozen --with mutmut==3.10.0 mutmut"; P=terminology_semantic_index.decoding
+          timeout 1800 $M run --max-children 4 "$P.x_read_answer__*" "$P.x__parts__*" "$P.xǁ_Sizesǁ*" "$P.x__require_no_more*" "terminology_semantic_index.building.x__embed__*" > run.txt 2>&1; echo "exit $?"
+          $M results --all true | grep -E 'decoding|x__embed__' | grep -vE 'not checked|: killed'
+          for m in x_read_answer__mutmut_1 xǁ_Sizesǁof__mutmut_3; do echo "== tests for $m"; $M tests-for-mutant "$P.$m" | grep -E 'often|large|twice|Error' ; $M tests-for-mutant "$P.$m" | wc -l; done
+          python3 -c "
+          import json;d=json.load(open('mutants/src/terminology_semantic_index/decoding.py.meta'))
+          for k,v in d.items():
+              if isinstance(v,dict): print(k,{a.split('.')[-1]:b for a,b in v.items() if any(n in a for n in ('read_answer','_parts','_Sizes'))})"
+          echo "== one alone"; cd mutants; MUTANT_UNDER_TEST="$P.x_read_answer__mutmut_1" timeout 100 uv run --frozen --with mutmut==3.10.0 python -m pytest -q -p no:cacheprovider tests/test_results.py 2>&1 | tail -30

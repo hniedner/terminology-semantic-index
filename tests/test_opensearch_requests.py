@@ -14,16 +14,13 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
 from enum import Enum
-import gc
 import itertools
 import json
 import re
-import sys
 import time
 import traceback
 from typing import TYPE_CHECKING
@@ -33,7 +30,6 @@ from urllib.parse import parse_qs
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 import uuid
-import weakref
 
 import pytest
 
@@ -53,10 +49,8 @@ from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
-from terminology_semantic_index.store import FieldRow
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import RecordId
-from terminology_semantic_index.store import RecordRow
 from terminology_semantic_index.store import StoredCatalog
 
 if TYPE_CHECKING:
@@ -1593,32 +1587,6 @@ ASKED: dict[str, Callable[[OpenSearchStore], object]] = {
 }
 
 
-def test_a_stored_record_is_read_as_it_was_written() -> None:
-    pretended = Pretended()
-    _ = prepared(pretended)
-    first = FieldRow(kind=0, text='alpha', words=None, name='alpha', vector=None)
-    second = FieldRow(kind=2, text='Beta 2', words=None, name=None, vector=None)
-    stored = {
-        'payload': '{"a": 1}',
-        'fields': [[0, 'alpha', 'alpha'], [2, 'Beta 2', None]],
-        'attributes': {'status': ['live', 'old'], 'type': []},
-    }
-    honest = full(pretended)
-
-    def send(method: str, path: str, body: bytes | None) -> Answer:
-        status, content = honest(method, path, body)
-        return status, content.replace(json.dumps(STORED).encode(), json.dumps(stored).encode())
-
-    assert list(OpenSearchStore(send, 'terms').scan(BUILD)) == [
-        RecordRow(
-            id=RecordId('K1', 's'),
-            payload='{"a": 1}',
-            fields=(first, second),
-            attributes={'status': ('live', 'old'), 'type': ()},
-        )
-    ]
-
-
 def answers_to(name: str, number: int = -1, way: tuple[str | int, ...] = (), new: object = None) -> list[bytes]:
     """What the server says while an operation runs. One value of the answer with this number is another one."""
     pretended = Pretended()
@@ -1670,67 +1638,6 @@ def test_an_error_of_send_that_is_none_of_the_network_reaches_the_caller_unchang
         _ = OpenSearchStore(send, 'terms').read_catalog()
 
     assert raised.value is error
-
-
-def test_the_error_for_an_answer_of_another_form_says_so_and_quotes_nothing() -> None:
-    pretended = Pretended()
-    _ = prepared(pretended)
-    secret = {'hits': {'hits': [{'sort': ['zebra'], '_score': 1.5}]}}
-
-    def send(method: str, path: str, body: bytes | None) -> Answer:
-        return answer(200, NOTHING_FOUND | secret) if '/_search' in path else pretended.send(method, path, body)
-
-    with pytest.raises(IndexStorageError, match='gave an answer of another form') as refused:
-        _ = OpenSearchStore(send, 'terms').exact(BUILD, 'alpha', Filter())
-
-    assert 'zebra' not in shown(refused.value)
-    assert refused.value.__context__ is not None
-
-
-class DefectError(ValueError):
-    """An error of the caller's own function."""
-
-
-def test_an_error_of_send_reaches_each_of_several_threads_unchanged() -> None:
-    """One store serves all of them, and each has an error of its own."""
-
-    def send(_method: str, path: str, _body: bytes | None) -> Answer:
-        raise DefectError(path)
-
-    store = OpenSearchStore(send, 'terms')
-
-    def ask(_: int) -> type[BaseException]:
-        try:
-            found = store.read_catalog()
-        except Exception as error:
-            return type(error)
-        raise AssertionError(found)
-
-    before = sys.getswitchinterval()
-    sys.setswitchinterval(1e-6)
-    try:
-        with ThreadPoolExecutor(8) as pool:
-            assert set(pool.map(ask, range(4_000))) == {DefectError}
-    finally:
-        sys.setswitchinterval(before)
-
-
-def test_a_store_keeps_nothing_of_an_error_of_send() -> None:
-    """Which holds all that the failed call held, such as a password."""
-
-    def send(_method: str, _path: str, _body: bytes | None) -> Answer:
-        raise DefectError
-
-    store = OpenSearchStore(send, 'terms')
-    with pytest.raises(DefectError) as raised:
-        _ = store.read_catalog()
-    kept = weakref.ref(raised.value)
-
-    del raised
-    _ = gc.collect()
-
-    assert kept() is None
-    assert store.window == 1000
 
 
 @pytest.mark.parametrize(

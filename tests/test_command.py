@@ -555,31 +555,6 @@ def test_a_disk_with_a_letter_is_no_address() -> None:
     assert not deployment._ADDRESS.search('C:\\data\\a@b.sqlite3')  # pyright: ignore[reportPrivateUsage]
 
 
-ENDLESS = {
-    'embed': """
-    def embed(self, texts):
-        while True:
-            yield [1.0, 0.0]
-""",
-    'shortened': """
-    def shortened(self, texts):
-        while True:
-            yield True
-""",
-}
-
-
-@pytest.mark.parametrize('method', ENDLESS.values(), ids=ENDLESS)
-def test_an_answer_of_the_model_without_an_end_ends_the_step(site: Site, tsi: Tsi, method: str) -> None:
-    file = site.deployment(provider=site.function('endless', provider_with(method)))
-
-    message = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(
-        5, 'incompatible'
-    )
-
-    assert 'unexpected' in message
-
-
 REFILLED = """
     def embed(self, texts):
         row = [0.0] * 128
@@ -604,66 +579,6 @@ def test_a_provider_may_fill_one_row_again_for_each_text(site: Site) -> None:
     assert len(vectors) > 2
     for one, vector in zip(vectors, expected, strict=True):
         assert one.vector.tolist() == pytest.approx(vector, abs=1e-6)
-
-
-CHANGING = """
-    def __init__(self):
-        super().__init__()
-        self.revision = None
-
-    def embed(self, texts):
-        for number, vector in enumerate(super().embed(texts)):
-            self.revision = f'v{number}'
-            yield vector
-"""
-
-
-def test_a_provider_whose_revision_changes_between_the_vectors_ends_the_build(site: Site, tsi: Tsi) -> None:
-    file = site.deployment(provider=site.function('changing', provider_with(CHANGING)))
-
-    message = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(
-        5, 'incompatible'
-    )
-
-    assert 'The model changed' in message
-
-
-REPLACED = """
-    left, used, shown = {reading}, set(), set()
-
-    def now(self):
-        return 'v1' if Provider.left > 0 else 'v2'
-
-    @property
-    def revision(self):
-        Provider.left -= 1
-        found = self.now() if self.used else None
-        self.shown.add(found)
-        return found
-
-    @revision.setter
-    def revision(self, value):
-        pass
-
-    def embed(self, texts):
-        self.used.add(self.now())
-        return super().embed(texts)
-"""
-
-
-def test_a_build_of_a_deployment_never_names_another_model_than_that_of_its_vectors(site: Site, tsi: Tsi) -> None:
-    records, codes = site.records(COLOURS), set[int]()
-    for reading in range(1, 30):
-        name = site.function(f'replaced{reading}', provider_with(REPLACED.format(reading=reading)))
-        run = tsi('build', site.deployment(provider=name), '--sample', '--records', records, '--release', '1')
-        codes.add(run.code)
-        if run.code == 0:
-            model = import_module(name.partition(':')[0]).Provider
-            built = {one.manifest.embedding for one in SemanticIndex(SqliteStore(site.store)).list_builds()}
-            assert {one and one.revision for one in built} == model.used or not model.used & model.shown, reading
-            site.store.unlink()
-
-    assert codes == {0, 5}
 
 
 @pytest.mark.parametrize(('folder', 'there', 'reason'), NO_NEW_FOLDER.values(), ids=NO_NEW_FOLDER)

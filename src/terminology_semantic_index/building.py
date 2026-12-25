@@ -31,7 +31,6 @@ from .store import Layout
 from .vectors import vector_bytes
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
     from collections.abc import Generator
     from collections.abc import Sequence
 
@@ -44,7 +43,6 @@ if TYPE_CHECKING:
 
 __all__ = [
     'embedding_of',
-    'of_one_model',
     'require_kept_model',
     'require_known_similarity',
     'require_same_model',
@@ -148,7 +146,9 @@ class _Writer:
         texts = [embedded_texts(entry, self.manifest.profile) for entry in batch]
         _require_identity(self.provider)
         flat = list(chain.from_iterable(texts))
-        vectors, used = _embed(self.provider, flat)
+        before = embedding_of(self.provider, 0)
+        vectors = _embed(self.provider, flat)
+        used = require_kept_model(self.provider, before)
         self._count_shortened(batch, _asked(self.provider, flat))
         kept = require_kept_model(self.provider, used)  # again, because the provider was asked something else
         self._begin(replace(kept, dimensions=len(vectors[0]) // 4))
@@ -284,33 +284,18 @@ def require_kept_model(provider: EmbeddingProvider, before: Embedding) -> Embedd
     return after
 
 
-def of_one_model[Row](
-    provider: EmbeddingProvider, before: Embedding, vectors: Iterable[Sequence[float]], own: Callable[..., Row]
-) -> tuple[list[Row], Embedding]:
-    """An own copy of each vector, and the one model that gave them all. It may say its revision only while it embeds.
-
-    Go on from this model, because ``before`` with an unknown revision would accept every later one.
-    """
-    model, rows = before, list[Row]()
-    for vector in vectors:
-        model = require_kept_model(provider, model)
-        # Now, because a library can fill one array again for each text.
-        rows.append(own(vector))
-    return rows, require_kept_model(provider, model)
-
-
-def _embed(provider: EmbeddingProvider, texts: list[str]) -> tuple[list[bytes], Embedding]:
-    before = embedding_of(provider, 0)
+def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[bytes]:
     given = provider.embed(texts)
     try:
         found = iter(given)
     except TypeError as error:  # a provider can break its type
         raise IndexCompatibilityError('Embedding provider returned no vectors') from error
-    vectors, model = of_one_model(provider, before, islice(found, len(texts) + 1), vector_bytes)  # it could have no end
+    # Packed one after the other, because a library can fill one array again for each text.
+    vectors = list(map(vector_bytes, islice(found, len(texts) + 1)))  # it could have no end
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
     _require_one_width(set(map(len, vectors)))
-    return vectors, model
+    return vectors
 
 
 def _require_one_width(widths: set[int]) -> None:

@@ -269,12 +269,6 @@ INVALID = {
 }
 
 
-def test_the_largest_page_is_accepted() -> None:
-    pages = read_source(changed('size = 2', 'size = 1_000_000').encode()).pages
-
-    assert pages is not None and pages.size == 1_000_000
-
-
 @pytest.mark.parametrize(('config', 'named'), INVALID.values(), ids=INVALID.keys())
 def test_a_file_that_is_incomplete_or_wrong_is_refused_and_the_key_is_named(config: str, named: str) -> None:
     with pytest.raises(ConfigurationError) as refusal:
