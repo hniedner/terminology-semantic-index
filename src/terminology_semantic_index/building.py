@@ -234,7 +234,7 @@ def _tell_empty(collection: Collection, finished: Manifest) -> None:
 
 def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:
     """Which of the texts the model shortened, if the provider can say it."""
-    answers = provider.shortened(texts)
+    answers = provider.shortened(list(texts))  # its own list, which it may change
     answers = None if answers is None else _own_answers(texts, answers)
     _require_identity(provider)  # again, because a provider may load its tokenizer only for this question
     if answers is None:
@@ -301,7 +301,7 @@ def of_one_model[Row](
 
 def _embed(provider: EmbeddingProvider, texts: list[str]) -> tuple[list[bytes], Embedding]:
     before = embedding_of(provider, 0)
-    given = provider.embed(texts)
+    given = provider.embed(list(texts))  # its own list, which it may change
     try:
         found = iter(given)
     except TypeError as error:  # a provider can break its type

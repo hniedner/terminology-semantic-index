@@ -26,6 +26,7 @@ from .fusion import MODES
 from .fusion import Span
 from .fusion import rank_candidates
 from .fusion import rank_matches
+from .profile import has_kind
 from .results import Hit
 from .results import Record
 from .store import Filter
@@ -247,7 +248,7 @@ def _hits(store: Store, manifest: Manifest, ranked: list[Ranked], offset: int) -
 
 
 def _kind(store: Store, manifest: Manifest, number: int) -> str:
-    if not 0 <= number < len(manifest.profile.kinds):
+    if not has_kind(manifest.profile, number):
         raise IndexStorageError('Stored fields have an unknown kind', location=store.location)
     return manifest.profile.kinds[number].name
 

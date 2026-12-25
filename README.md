@@ -10,7 +10,7 @@ A search index for versioned records of any terminology, ontology or registry, w
 words, by meaning, or by both, and every answer names the release that it comes from.
 
 - **Stores:** one SQLite file, a schema in PostgreSQL with pgvector, or indexes in OpenSearch.
-- **Your model:** the package loads none. You pass a function that turns texts into vectors.
+- **Your model:** the package loads none. You pass an object of a small class that turns texts into vectors.
 - **Safe releases:** a build is complete or not visible. A production build is served only after it passed an evaluation, and
   one call goes back to the build before it.
 - **Exact and repeatable:** all vectors are compared, and the same query on the same build gives the same pages.

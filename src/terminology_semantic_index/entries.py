@@ -6,6 +6,7 @@ from collections.abc import Collection
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Set
+from dataclasses import replace
 import json
 from typing import TYPE_CHECKING
 from typing import NamedTuple
@@ -65,6 +66,21 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
         raise _refused(record, 'names a source that the build does not have')
     _require_short(record, record_id)
     return Entry(record_id, _payload(record), _texts(record, profile), _attributes(record, profile))
+
+
+def is_prepared(entry: Entry, profile: Profile) -> bool:
+    """Whether ``prepare`` gives an entry with these texts and attributes. All its kinds are in the profile.
+
+    A required kind can be without a text, because one that an earlier kind has too is stored only there.
+    """
+    kinds = tuple(replace(kind, required=False) for kind in profile.kinds)
+    fields = tuple((kinds[number].name, text) for number, text in entry.texts)
+    record = SourceRecord(entry.id.key, fields, source=entry.id.source, attributes=entry.attributes)
+    try:
+        again = prepare(record, replace(profile, kinds=kinds))
+    except IndexBuildError:
+        return False
+    return again.texts == entry.texts
 
 
 def _attributes(record: SourceRecord, profile: Profile) -> dict[str, tuple[str, ...]]:

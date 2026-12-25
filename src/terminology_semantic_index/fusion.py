@@ -74,7 +74,10 @@ class Ranking:
 
 def _float(weight: object) -> float:
     """A number of any type with 64 bits, or NaN for what is none."""
-    return float(cast('float', weight)) if hasattr(weight, '__float__') else math.nan
+    try:
+        return float(cast('float', weight)) if hasattr(weight, '__float__') else math.nan
+    except OverflowError:  # a whole number of more than 308 digits
+        return math.nan
 
 
 class Span(NamedTuple):

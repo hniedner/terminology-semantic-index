@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from collections.abc import Sized
 from contextlib import closing
 from contextlib import contextmanager
 from copy import deepcopy
@@ -569,6 +570,8 @@ def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
 def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: BuildKind) -> Manifest:
     if kind not in BUILD_KINDS:
         raise ValueError(f'The kind of a build is one of: {", ".join(BUILD_KINDS)}')
+    if not isinstance(cast('object', releases), Sized):
+        raise IndexBuildError('The releases of a build must be a list of SourceRelease')
     for release in releases:
         require_release(release)
     return Manifest(
