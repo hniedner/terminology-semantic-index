@@ -13,15 +13,13 @@ records by words, by meaning, or by both, and every answer names the release tha
 
 Search by words needs no other package. Search by meaning needs NumPy, which the extra `index` installs.
 
-> **Not finished:** this is the state on the way to version 1.0.0. The [design](design.md) says what 1.0.0 will be.
-
 ## Installation
 
 ```bash
-pip install 'terminology-semantic-index[index]==1.0.0rc2'
+pip install 'terminology-semantic-index[index]'
 ```
 
-Leave out `[index]` if you only search by words. Python 3.12 or later is needed, and NumPy 2.5 or later for `[index]`. This installs the candidate, until 1.0.0 is on PyPI. A driver for PostgreSQL, an HTTP
+Leave out `[index]` if you only search by words. Python 3.12 or later is needed, and NumPy 2.5 or later for `[index]`. A driver for PostgreSQL, an HTTP
 client and the library that runs your model are yours to choose and to install.
 
 ## Example
@@ -468,6 +466,9 @@ made for read-only storage: see [Run a store safely](operations.md).
 **PostgreSQL:** the primary server, not a replica. The extension `vector` must be installed, and the database must use UTF8,
 as well as the connection (`client_encoding`). The
 [design page](design.md#postgresql-format-1) lists the rights that a reader and a builder need.
+
+**Do not drop the extension `vector` with `CASCADE`:** PostgreSQL then deletes the vectors of every build. Installing it again does not bring them back, so build again from the source, and restart the programs that have the index open: until then
+`verify_active()` can still name search by meaning there, and such a search fails with the code `storage`.
 
 **OpenSearch:** tested on single servers of versions 2.19.0 and 3.10.1, and on two nodes of 3.10.1 with the security plugin.
 Amazon OpenSearch Service has not been tested yet. Its instances that use segment replication (OR1, OR2, OM2, OI2) are refused, and

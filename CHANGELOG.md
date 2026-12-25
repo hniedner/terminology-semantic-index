@@ -7,6 +7,44 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-27
+
+The first release: a search index for versioned records of any terminology, ontology or registry, with any embedding model. It
+finds records by words, by meaning or by both, and every answer names the release that it comes from.
+
+**Upgrade impact:** nothing for a new user. What changes for you depends on where you come from:
+
+| You come from | What changes for you | What to do |
+| --- | --- | --- |
+| **Nothing,** this is your first version | | Read [before you rely on it](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/README.md#before-you-rely-on-it) and the page [for adopters](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md) |
+| **1.0.0rc2** | Nothing in the code. What a candidate wrote is not covered by the promises for 1.x | Build your indexes again, so plan the time to embed. Pin 1.0.0 |
+| **1.0.0rc1** | More is refused, and some searches give other results | Read the table of [1.0.0rc2](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/CHANGELOG.md#100rc2---2026-12-25), and build your indexes again |
+| **The repository,** before there was a version | Most calls have other names. SQLite files of schema 6 and lower, and those with a number above 1000, are refused. The default weights are 0.3 for words and 0.7 for the vector, where they were 0.55 and 0.45 | Follow the comments on [issue 53](https://github.com/hniedner/terminology-semantic-index/issues/53), and build again from the source |
+
+**Known limits:**
+
+- The package knows no users. A filter is a condition of a search and no protection, and a pin reaches every older build that is kept. [Who can send what](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/trust.md) says what your service has to do.
+- Each search compares every vector that passes the filter, so its time grows with the index. See [size and time](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#size-and-time).
+- A build is made whole. A record cannot be added, changed or removed later, except in a sample, which is written anew for that.
+- A value that somebody changed in the database while the rows stayed is not noticed.
+- The size of a page, the number of values in a filter and the number of searches at once are not limited. Your service limits them.
+- OpenSearch: only the first 1,000 records of a search compete and can be paged.
+- All known limits are on the page for adopters: [what fits, and what does not](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-fits-and-what-does-not).
+
+**What you can count on:** [what stays the same in 1.x](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-stays-the-same-after-100) names the public calls, codes, formats and rules that no 1.x changes. A later 1.x can write a newer format, so upgrade first what reads, then what builds.
+
+**Security:** none; this release fixes no known vulnerability. The [design](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/design.md) names the rights that each store needs, and what belongs on the search path of PostgreSQL.
+
+### Added
+
+- **Three stores:** one SQLite file, a schema in PostgreSQL 15 or later with pgvector 0.8 or later, or indexes in OpenSearch 2.19.0 or later. One conformance suite holds all of them.
+- **Your model:** a provider of yours turns texts into vectors. A build stores the identity of the model, and a search with another one is refused.
+- **Safe releases:** a build is complete or not visible. A production build is served only after an evaluation, and `rollback` goes back to the build before.
+- **Search** by words, by meaning or both, with filters, pages and pins to a build or release. All vectors are compared, and the same query on the same build gives the same page.
+- **Evaluation and comparison:** floors that a build has to reach, and `compare` for other weights with questions of your own.
+- **Source files and the command `tsi`,** which read, build, evaluate, activate, compare and export without a program of your own.
+- **Export** of the vectors for NumPy.
+
 ## [1.0.0rc2] - 2026-12-25
 
 A second candidate for 1.0.0, with repairs of what the tests of 1.0.0rc1 found. **Do not stay on 1.0.0rc1:** it can give wrong answers in the cases below. Pin 1.0.0 in an application as soon as it is there. The documentation site comes with 1.0.0; until then the
