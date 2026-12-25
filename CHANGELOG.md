@@ -41,7 +41,7 @@ Everything that is refused now, where it passed before or failed later with an u
 - **Files of `tsi`:** a `pages.size` above 1,000,000, a source address with a blank, a line break or a placeholder in its host, and an address in place of a path (`store.path`, `sources`, `evaluation`), unless a file of this name is there.
 - **PostgreSQL:** a connection that does not give its rows as sequences, and one whose `client_encoding` is not UTF8.
 - **Pages of a source:** a release with the name `.` or `..`, which would change the address.
-- **Wrong types, now refused where they are given:** a single `TextKind` as `kinds`, such as with a forgotten comma, a flag of a `TextKind` that is not `True` or `False`, a digest that is no text, records that are no collection, a `profile` that is no `Profile`, a `ranking` that is no `Ranking`, and a pin whose sources or versions are no texts.
+- **Wrong types, now refused where they are given:** a single `TextKind` as `kinds`, such as with a forgotten comma, a flag of a `TextKind` that is not `True` or `False`, a digest of a `TextPolicy` that is neither a text nor `None`, records that are no collection, a `profile` that is no `Profile`, a `ranking` that is no `Ranking`, and a pin whose sources or versions are no texts.
 - **Others:** releases that are no list, a `keep` that is no whole number, weights of a `Ranking` that are no numbers, and a `fetch` that returns no bytes.
 - **Damage:** `rebuild`, `upsert_records` and `compare` refuse a build that loses records or texts while it is read, that holds a record twice, or one that no build writes. An emptied vector in SQLite and a kind that is no number are damage too.
 
