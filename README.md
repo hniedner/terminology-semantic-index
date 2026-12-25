@@ -32,11 +32,13 @@ pip install 'terminology-semantic-index[index]==1.0.0rc3'
 
 The extra `index` installs NumPy, which search by vectors and the evaluation need. Leave out `[index]` if you only search by words.
 
-This is a candidate for tests. Version 1.0.0 follows. An index that a candidate wrote has to be built again for 1.0.0. **If you come from an earlier candidate,** read [what changed and what to do](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc3/CHANGELOG.md) first. Coming from 1.0.0rc2, look above all at three things:
+This is a candidate for tests. Version 1.0.0 follows. An index that a candidate wrote has to be built again for 1.0.0. **If you come from an earlier candidate,** read [what changed and what to do](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc3/CHANGELOG.md) first. Coming from 1.0.0rc2, look above all at these things:
 
 - **An empty search field:** a blank query is refused in vector and hybrid mode, and hybrid is the default.
-- **Your `connect` for PostgreSQL:** it must not return a connection in the middle of a transaction. If it sets a role or a setting for row-level security, read [how these can be lost](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc3/docs/adopting.md#what-the-application-supplies).
+- **Your `connect` for PostgreSQL:** it must not return a connection in the middle of a transaction. If it sets a role, read [how that can be lost](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc3/docs/adopting.md#what-the-application-supplies). Row-level security must not hide rows of a build.
 - **Errors by their code:** a time limit has the code `store_timeout` and no longer `storage`.
+- **A probe with `verify_active()`:** it searches the build each time now, so [use it for readiness and not every second](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc3/docs/operations.md#probe-a-service).
+- **A store that you wrote yourself:** `exact` has one more argument, `limit`.
 
 **`total` is not a number of hits in vector and hybrid mode:** it counts every record that passes the filter. Only a search by words counts what holds a word of the query.
 

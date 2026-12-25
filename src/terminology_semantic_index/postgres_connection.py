@@ -79,8 +79,8 @@ def _element(value: object) -> str:
 _UNKNOWN = frozenset({'42704', '42883'})
 # A lock that was not given in time, and a deadlock.
 _LOCKED = frozenset({'55P03', '40P01'})
-# A statement that a time limit or a person ended, and the limits of a transaction and of a pause in it.
-_STOPPED = frozenset({'57014', '25P04', '25P03'})
+# A statement that a time limit or a person ended, and the limits of a transaction, of a pause in it and of a session.
+_STOPPED = frozenset({'57014', '25P04', '25P03', '57P05'})
 # The errors without such a state: of Python and SQLAlchemy, of psycopg, and of psycopg_pool.
 _LATE = frozenset({'TimeoutError', 'ConnectionTimeout', 'PoolTimeout'})
 # How psycopg and psycopg2 number an open and a failed transaction.
@@ -236,6 +236,16 @@ def _is_unfinished(connection: Connection) -> bool:
     return status in _UNFINISHED or getattr(driven, '_in_transaction', None) is True  # the latter in pg8000
 
 
+def _discard(connection: Connection) -> None:
+    """Tell the pool of SQLAlchemy to forget the connection.
+
+    It would undo the transaction and lend it again: the settings are gone then, and it looks as if none was ever made.
+    """
+    forget = cast('Callable[[], object] | None', getattr(connection, 'invalidate', None))
+    if forget is not None:
+        _ = forget()
+
+
 @contextmanager
 def transaction(connect: Connect, mode: str, names: dict[str, str], location: str) -> Generator[Statements]:
     """One transaction on a connection of its own, which is closed at the end. Closing without a commit undoes it."""
@@ -250,6 +260,7 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
             if getattr(connection, 'autocommit', False):
                 raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
             if _is_unfinished(connection):
+                _discard(connection)
                 raise IndexStorageError(
                     'The connection is in the middle of a transaction. The store would undo it, with every setting '
                     'that was made there. So let `connect` commit it if it set something, or else roll back, before it '
