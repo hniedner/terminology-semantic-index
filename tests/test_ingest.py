@@ -277,6 +277,17 @@ ODD_PAGES: dict[str, tuple[object, str, str]] = {
         'invalid_record',
         "'C1' needs pairs",
     ),
+    'field-a-set': (
+        of_record(SourceRecord('C1', cast('Any', ({'name', 'alpha'},)))),
+        'invalid_record',
+        "'C1' needs pairs",
+    ),
+    'field-a-text': (of_record(SourceRecord('C1', cast('Any', ('ab',)))), 'invalid_record', "'C1' needs pairs"),
+    'field-a-dictionary': (
+        of_record(SourceRecord('C1', cast('Any', ({'kind': 'name', 'text': 'alpha'},)))),
+        'invalid_record',
+        "'C1' needs pairs",
+    ),
     'text-no-text': (
         of_record(SourceRecord('C1', cast('Any', (('name', {1}),)))),
         'invalid_record',
@@ -291,6 +302,20 @@ def test_a_page_with_something_of_another_type_is_refused_by_name(page: object, 
         pytest.fail('records were given')
 
     assert refusal.value.code == code
+
+
+def test_records_that_are_only_read_by_their_number_are_taken() -> None:
+    """Such as a page that a client reads from its source one record after the other."""
+
+    class Lazy:
+        def __len__(self) -> int:
+            return 2
+
+        def __getitem__(self, at: int) -> SourceRecord:
+            return (SourceRecord('C1', (('name', 'a'),)), SourceRecord('C2', (['name', 'b'],)))[at]  # pyright: ignore[reportArgumentType]
+
+    with reconcile_pages(RELEASE, lambda _: SourcePage(RELEASE, cast('Any', Lazy()), 2)) as records:
+        assert [(one.key, one.fields) for one in records] == [('C1', (('name', 'a'),)), ('C2', (('name', 'b'),))]
 
 
 def test_a_release_of_another_type_is_refused() -> None:

@@ -209,6 +209,24 @@ def test_what_is_no_connection_of_the_db_api_is_refused_with_what_is_needed(give
     assert 'postgresql://' not in text
 
 
+@pytest.mark.parametrize('fails', [False, True], ids=['closes', 'close-fails'])
+def test_what_is_refused_as_no_connection_is_closed(fails: bool) -> None:
+    """``engine.connect()`` of SQLAlchemy would keep its place in the pool."""
+    closed = list[int]()
+
+    def close() -> None:
+        closed.append(1)
+        if fails:
+            raise DatabaseError('gone away')
+
+    given: Any = SimpleNamespace(commit=print, rollback=print, close=close)
+
+    with pytest.raises(IndexStorageError, match='connection of the Python DB-API'):
+        _ = PostgresStore(lambda: given, 'terms').read_catalog()
+
+    assert closed == [1]
+
+
 def test_the_check_of_a_pool_that_leaves_a_transaction_open_is_named() -> None:
     """The one setup of a common pool that is refused although nobody forgot anything."""
     lent: Any = sqlalchemy(pg8000_shape(server(), True))

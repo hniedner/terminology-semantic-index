@@ -76,7 +76,7 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 | A value of the file is shown in an error, except its paths, the schema or prefix, and the names of its functions, so no key takes a password | `test_command.py`: `test_an_unknown_key_is_refused_by_name_and_its_value_never_appears` |
 | A source file, an evaluation set or a file of questions names a function to run | `test_operator_files_run_nothing.py`: `test_a_function_that_a_file_names_as_a_value_is_not_loaded`, `test_a_key_for_a_function_is_refused`. The part "ranking" of an evaluation set takes any key, and is only compared |
 
-**Not noticed:** a `connect` that rolls back what it set, a setting that a function for a pool of SQLAlchemy made without a commit, a wrapper of your own that hides the state of its connection, what was set only for one transaction (`SET LOCAL`), what a pooler for transactions loses, a pool other than that of SQLAlchemy that lends a refused connection again, and a driver that does not show its state. See [time limits, roles and pools](adopting.md#what-the-application-supplies)
+**Not noticed:** a `connect` that rolls back what it set, a setting that the `creator` of a pool of SQLAlchemy made without a commit, a wrapper of your own that hides the state of its connection, what was set only for one transaction (`SET LOCAL`), what a pooler for transactions loses, a pool other than that of SQLAlchemy that lends a refused connection again, and a driver that does not show its state. See [time limits, roles and pools](adopting.md#what-the-application-supplies)
 
 ## The model, and a service that sends JSON
 

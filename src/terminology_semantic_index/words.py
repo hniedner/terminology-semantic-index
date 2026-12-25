@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from collections.abc import Mapping
+from collections.abc import Set
 import itertools
 import re
 from typing import cast
@@ -14,6 +15,7 @@ __all__ = [
     'LONGEST_WORD',
     'find_words',
     'is_blank',
+    'is_pair',
     'is_storable',
     'name_key',
     'own_texts',
@@ -26,6 +28,7 @@ ANALYSER = 'words-1'
 
 # In characters, so at most 1,020 bytes. PostgreSQL refuses a word of more than 2,046 bytes.
 LONGEST_WORD = 255
+_PAIR = 2
 
 _WORD = re.compile(r'[^\W_]+')
 # Every accent and other mark is among these signs, which are no letters, digits or blanks.
@@ -129,6 +132,13 @@ def _is_unseen(sign: str) -> bool:
     if sign.isspace() or sign in _UNSEEN:
         return True
     return unicodedata.category(sign) in {'Cc', 'Cf'} and sign not in _SHOWN
+
+
+def is_pair(value: object) -> bool:
+    """A tuple, a list or a row of a table. A text of two letters and a set of two texts could be taken apart too."""
+    if not isinstance(value, Collection) or isinstance(value, str | bytes | Set | Mapping):
+        return False
+    return getattr(value, 'ndim', 1) == 1 and len(value) == _PAIR
 
 
 def plain(text: str) -> str:

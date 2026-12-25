@@ -23,6 +23,7 @@ from typing import override
 
 from .errors import SemanticIndexError
 from .errors import shown
+from .words import is_pair
 from .words import own_texts
 
 __all__ = [
@@ -85,7 +86,8 @@ class IngestError(SemanticIndexError, ValueError):  # pyright: ignore[reportUnsa
     """The supplied pages do not establish a complete, single-source release.
 
     ``incomplete_release``: the pages do not add up, so read them again. ``invalid_record``: a record is refused as
-    it is. ``invalid_release``: the release that was asked for is blank or of another source.
+    it is. ``invalid_release``: the release that was asked for is blank, of another
+    source or no ``SourceRelease``. ``invalid_page``: the answer is not what the source file says, or no ``SourcePage``.
     """
 
     code: str = 'incomplete_release'
@@ -152,16 +154,15 @@ def _wrong(record: SourceRecord, reason: str) -> IngestError:
 
 
 def _own_fields(record: SourceRecord) -> list[tuple[str, str]]:
-    try:
-        return [_own_pair(kind, text) for kind, text in record.fields]
-    except (TypeError, ValueError):  # what cannot be read, or cannot be taken apart into two
-        raise _wrong(record, 'needs pairs of a kind and a text as its fields') from None
+    given = cast('object', record.fields)
+    pairs = list(record.fields) if isinstance(given, Iterable) else [None]
+    if not all(map(_is_pair_of_texts, pairs)):
+        raise _wrong(record, 'needs pairs of a kind and a text as its fields')
+    return [(kind, text) for kind, text in cast('list[tuple[str, str]]', pairs)]
 
 
-def _own_pair(*pair: str) -> tuple[str, str]:
-    if not all(isinstance(cast('object', one), str) for one in pair):
-        raise TypeError
-    return cast('tuple[str, str]', pair)
+def _is_pair_of_texts(pair: object) -> bool:
+    return is_pair(pair) and all(isinstance(one, str) for one in cast('Iterable[object]', pair))
 
 
 def _own_attributes(record: SourceRecord) -> dict[str, tuple[str, ...]]:
@@ -230,7 +231,7 @@ def _page(read_page: Callable[[str | None], SourcePage], cursor: str | None) -> 
     if not (
         isinstance(given, SourcePage)
         and isinstance(cast('object', given.release), SourceRelease)
-        and isinstance(cast('object', given.records), Iterable)
+        and any(hasattr(given.records, way) for way in ('__iter__', '__getitem__'))
     ):
         raise IngestError('read_page must return a SourcePage with its release and its records', code='invalid_page')
     return page

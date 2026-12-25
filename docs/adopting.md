@@ -39,7 +39,7 @@ This page lists what an application must supply, what stays the same after versi
 
    **Rights: a role that `connect` sets can still be lost without a sign, and the search then runs with more rights than you meant.** The safest way is a login of its own that has only these rights. Otherwise:
 
-   - **Commit in the same function that sets,** also if a pool calls it: the `creator` of `create_engine`, a listener for the event `connect` of SQLAlchemy, or `configure` of psycopg_pool. SQLAlchemy uses its first connection itself and rolls back, so what was not committed there is gone before the store sees the connection, and nothing is refused.
+   - **Commit in the same function that sets,** also if a pool calls it: the `creator` of `create_engine`, a listener for the event `connect` of SQLAlchemy, or `configure` of psycopg_pool. SQLAlchemy uses the first connection of a `creator` itself and rolls back, so what was not committed there is gone before the store sees the connection, **and nothing is refused.** A listener is refused each time, unless something else has used the connection before; and psycopg_pool never lends a connection that `configure` left open, so the store waits for one in vain.
    - **A wrapper of your own around a connection must show its state:** pass on `info` of psycopg and psycopg2, or `_in_transaction` of pg8000. Otherwise the store cannot see an open transaction, and undoes it.
    - **Use `SET` and not `SET LOCAL`,** and `set_config(..., false)` and not `set_config(..., true)`. The local ones end with the commit, and the store cannot see that they were there.
    - **Do not rely on `SET` behind a pooler that lends a server connection for one transaction,** such as PgBouncer in transaction mode. There a committed `SET` can be missing in the next transaction, or stay for somebody else.
@@ -177,8 +177,8 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `invalid_evaluation_set` | `EvaluationSetError` | The file of a set or of questions is wrong. `tsi` says `invalid_configuration` instead |
 | `invalid_configuration` | `ConfigurationError` | A source file or deployment file is wrong or lacks something; in `tsi` also an evaluation set or a file of questions |
 | `invalid_record` | `IngestError` | A record of the source is refused as it is. Reading it again does not help |
-| `invalid_page` | `IngestError` | An answer of the source is not what the source file says |
-| `invalid_release` | `IngestError` | The release that was asked for is blank, or of another source |
+| `invalid_page` | `IngestError` | An answer of the source is not what the source file says, or `read_page` returned no `SourcePage` |
+| `invalid_release` | `IngestError` | The release that was asked for is blank, of another source, or no `SourceRelease` |
 | `duplicate_key` | `DuplicateKeyError` | The pages of a source have two records with one key. `build` says `invalid_build` for a record that it gets twice |
 | `incomplete_release` | `IngestError` | The pages do not add up to one release. Read it again |
 | `storage` | `IndexStorageError` | The store cannot be read or written |

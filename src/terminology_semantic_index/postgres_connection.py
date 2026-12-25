@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from contextlib import closing
 from contextlib import contextmanager
+from contextlib import suppress
 from inspect import iscoroutinefunction
 import sys
 from typing import TYPE_CHECKING
@@ -230,14 +231,22 @@ def _require_utf8(run: Statements) -> None:
 
 
 def _require_usable(connection: Connection) -> None:
-    given = [cast('object', getattr(connection, name, None)) for name in ('cursor', 'commit', 'rollback', 'close')]
-    if not all(map(callable, given)) or any(map(iscoroutinefunction, given)):
-        kind = type(connection)
-        raise IndexStorageError(
-            '`connect` must return a connection of the Python DB-API, such as of psycopg, psycopg2 or pg8000, and it '
-            f'returned one of the type {kind.__module__}.{kind.__qualname__}. asyncpg and other asynchronous ones do '
-            'not fit, and with SQLAlchemy it is `engine.raw_connection()`'
-        )
+    if all(_is_plain(getattr(connection, name, None)) for name in ('cursor', 'commit', 'rollback', 'close')):
+        return
+    if _is_plain(getattr(connection, 'close', None)):  # such as that of SQLAlchemy, which a pool waits for
+        with suppress(Exception):  # which would hide what is wrong
+            _ = connection.close()
+    kind = type(connection)
+    raise IndexStorageError(
+        '`connect` must return a connection of the Python DB-API, such as of psycopg, psycopg2 or pg8000, and it '
+        f'returned one of the type {kind.__module__}.{kind.__qualname__}. asyncpg and other asynchronous ones do not '
+        'fit, and with SQLAlchemy it is `engine.raw_connection()`'
+    )
+
+
+def _is_plain(method: object) -> bool:
+    """Whether a call does something, and not only promises to."""
+    return callable(method) and not iscoroutinefunction(method)
 
 
 def _of_driver(connection: Connection) -> object:
