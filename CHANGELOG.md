@@ -15,28 +15,43 @@ A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is
 | --- | --- | --- | --- |
 | **Blank query** in `vector` or `hybrid` mode | Any records came, as if they fitted | `IndexQueryError`, code `invalid_query` | **`hybrid` is the default mode.** So do not search while the field is empty, such as in a search that runs with each key. In `lexical` mode a blank query still finds nothing |
 | **Dictionary as values** of a filter or of an attribute of a record | Its keys counted. The notes of 1.0.0rc2 said so, which holds no more | Refused: `IndexQueryError` in a search, `IndexBuildError` in a build, `IngestError` in the pages of a source | Give the texts in a tuple, a list or a set. `values.keys()` works too |
-| **PostgreSQL: `connect` returns a connection in the middle of a transaction** | The store undid the transaction. A `SET statement_timeout`, a `SET ROLE` or a setting for row-level security that was not committed was lost without a sign, so a search could run without its time limit, or with more rights | `IndexStorageError` | Commit or roll back in `connect`, after everything that it does: every query opens a transaction, also a check whether the connection is alive, or `register_vector` of pgvector with psycopg2. Use `SET` and not `SET LOCAL`, which ends with the commit, and do neither on a connection of a pool that others use too, because the setting stays there. **This also hits SQLAlchemy with pg8000 and `pool_pre_ping=True`,** which lends such connections: call `rollback()` on the connection before you return it |
+| **PostgreSQL: `connect` returns a connection in the middle of a transaction** | The store undid the transaction. A `SET statement_timeout` or a `SET ROLE` that was not committed was lost without a sign, so a search could run without its time limit, or with more rights | `IndexStorageError` | **If `connect` set something, commit it. Roll back only if it set nothing,** because a rollback loses the setting without a sign. Every query opens a transaction, also a check whether the connection is alive, or `register_vector` of pgvector with psycopg2. Use `SET` and not `SET LOCAL`, which ends with the commit, and do neither on a connection of a pool that others use too, because the setting stays there. **This also hits SQLAlchemy with pg8000 and `pool_pre_ping=True`,** which lends such connections: call `rollback()` on the connection before you return it |
 | **Time limit** that ends a statement in PostgreSQL, a request in your `send`, or a search in OpenSearch itself | `IndexStorageError` with the code `storage` | `StoreTimeoutError` with the code `store_timeout`, also for a `TimeoutError` while `connect` runs. It is an `IndexStorageError` too | If you compare the code with `storage`, add this one. `except IndexStorageError` still works |
 | **Text of a record in which nothing shows,** such as a zero-width space | Stored | Dropped, like a blank text. A record without another text that is embedded is refused | An index of a candidate that holds such a text can be searched, but `rebuild`, `upsert_records` and `compare` refuse it as damaged: build it again from the source |
+| **`verify_active()`** and `tsi check` | Said ready after the tables or the index of a build were gone, if this index had counted the build before, or without a provider on OpenSearch | Search the build each time, and raise what is wrong | Use it for readiness and not for liveness, and [do not ask every second](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/operations.md#probe-a-service): a call takes a few more requests to the database |
+| **A store of your own** | `exact(build_id, name, condition)` gave every record with the name | `exact(build_id, name, condition, limit)` gives the first `limit` in the order of `RecordId` | Add the argument, and order before you cut |
+| **OpenSearch without the document of its catalog** | `no_collection`, and the next build left the indexes of the others behind | `IndexStorageError`: the collection has lost its catalog. A role that may not read the statistics of the index (`indices:monitor/stats*`) still gets `no_collection` | Restore the index `<prefix>-catalog` from a snapshot, or delete the indexes of the collection and build again |
 | **Pin of a build that is not served** | The message said that the active build changed | The same code `build_replaced`. The message says that the build was removed, was never activated, or never existed | Nothing, unless you compare the message |
 
 **Known limits**, which stay in 1.0.0, beside those of 1.0.0rc2:
 
 - In `vector` and `hybrid` mode `total` is the number of records that pass the filter, not of relevant ones. **Do not show it as a number of hits.** Its name and meaning now belong to the promises for 1.x.
+- **A search reads all texts of a candidate, and their number is not limited.** 200 records with 2,000 texts each took 6 to 14 seconds for one word on OpenSearch, and 1,000 records with 20 texts each 0.3 to 0.5 seconds. Check a source that you do not control for records with very many texts.
+- A soft hyphen or a zero-width space inside a word splits it, so a search by words does not find it. Remove these two before you build. [The guide](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/index.md#search) says which others to leave.
 - A query only of signs, such as `+++`, is not blank, because a record can have that name. Its hits by meaning can be without sense.
 - The store can only refuse an unfinished transaction if the driver shows it, as psycopg, psycopg2 and pg8000 do, also through SQLAlchemy. With another driver it is undone, as before.
 
-**Security:** see the row on PostgreSQL above. If your `connect` sets a role or a setting for row-level security, check that it uses `SET` and commits it. **What was set with `SET LOCAL` or `set_config(..., true)` ends with the commit, and the store cannot notice that:** the search then runs with the rights of the login. The same can happen behind a pooler that lends a server connection for one transaction. The safest way is a login of its own that has only these rights: see [what the application supplies](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/adopting.md#what-the-application-supplies).
+**Security:** see the row on PostgreSQL above. If your `connect` sets a role, check that it uses `SET` and commits it. **What was set with `SET LOCAL` or `set_config(..., true)` ends with the commit, and the store cannot notice that:** the search then runs with the rights of the login. The same can happen behind a pooler that lends a server connection for one transaction. The safest way is a login of its own that has only these rights: see [what the application supplies](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/adopting.md#what-the-application-supplies).
+
+**Row-level security of PostgreSQL must not hide rows of a build:** the build then looks damaged. That was so before, and the documentation says it now. Let your service set a filter, or give each group a collection of its own.
 
 ### Added
 
 - `StoreTimeoutError`, with the code `store_timeout`.
 - The source distribution holds this changelog.
 
+### Fixed
+
+- A query that equals the name of very many records gets only as many of them from the store as the page needs. Before, it got all of them, also for a page of one.
+- OpenSearch: an index template with smaller limits, such as `max_result_window`, no longer makes a build that cannot be searched. The store sets every limit that it needs.
+- OpenSearch: an error names the setting if `cluster.max_shards_per_node`, `index.max_result_window`, `search.default_search_timeout` or `search.cancel_after_time_interval` is the reason. Before, it only gave the status.
+- A character that no database can hold in the value of a filter is told of the attribute, and no longer of the query.
+
 ### Changed
 
 - An evaluation set refuses a query in which nothing shows, such as a zero-width space.
 - After a time limit the store asks the server nothing more, so the error stays a `StoreTimeoutError` also if the server is gone meanwhile.
+- An array of NumPy without a length, given as the values of a filter or an attribute, is refused like every other wrong value. Before, it ended with a `TypeError`.
 - The documentation says how to set a time limit that cannot be lost, what to do after a time limit, and what `total` counts.
 
 ## [1.0.0rc2] - 2026-12-25

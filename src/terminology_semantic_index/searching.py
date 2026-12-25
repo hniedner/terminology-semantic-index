@@ -7,6 +7,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from itertools import chain
 from operator import index
+import sys
 from typing import TYPE_CHECKING
 from typing import Literal
 from typing import SupportsIndex
@@ -99,7 +100,7 @@ def _own_text(text: str, mode: Mode) -> str:
     content = plain(text)
     if len(content) > MAX_QUERY_LENGTH:
         raise IndexQueryError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
-    _require_storable(content)
+    _require_storable(content, 'A query')
     return _own_blank(mode) if is_blank(content) else content
 
 
@@ -110,9 +111,9 @@ def _own_blank(mode: Mode) -> str:
     return ''
 
 
-def _require_storable(text: str) -> None:
+def _require_storable(text: str, what: str) -> None:
     if not is_storable(text):
-        raise IndexQueryError('A query cannot contain a NUL character or a lone surrogate')
+        raise IndexQueryError(f'{what} cannot contain a NUL character or a lone surrogate')
 
 
 def _own_condition(condition: Filter) -> Filter:
@@ -143,7 +144,7 @@ def _own_values(name: str, values: object) -> tuple[str, ...]:
     if texts is None:
         raise IndexQueryError(f'The values of the attribute {shown(name)} must be texts in a tuple, a list or a set')
     for text in texts:
-        _require_storable(text)
+        _require_storable(text, f'A value of the attribute {shown(name)}')
     return tuple(dict.fromkeys(texts))  # each value once, because a store compares it with every record
 
 
@@ -180,8 +181,13 @@ class Search:
     query: Query
 
     def exact(self) -> Mapping[RecordId, int]:
+        """As many as can be on the page or before it."""
         name = name_key(self.query.text)
-        return self.store.exact(self.manifest.build_id, name, self.query.condition) if name else {}
+        return self.store.exact(self.manifest.build_id, name, self.query.condition, self._end) if name else {}
+
+    @property
+    def _end(self) -> int:
+        return min(self.query.offset + self.query.limit, sys.maxsize)  # more than a database can count to
 
     def _words(self) -> tuple[str, ...]:
         return split_words(self.query.text)[:_MOST_WORDS]
@@ -189,13 +195,18 @@ class Search:
     def by_words(self) -> tuple[list[Ranked], int]:
         words, build_id, condition = self._words(), self.manifest.build_id, self.query.condition
         exact = self.exact()  # before the fields, because a store is asked nothing while it is read
-        if not words:
-            return rank_matches((), exact, self.query.span)
-        with closing(self.store.words(build_id, words, condition)) as fields:
-            page, total = rank_matches(fields, exact, self.query.span)
-        if self.store.window is not None:
+        # Very many records can share a name. If they fill the page, no field is read for it.
+        is_full = len(exact) == self._end
+        page, total = self._ranked_by_words(() if is_full else words, exact)
+        if is_full or (words and self.store.window is not None):  # which do not give all that there are
             total = self.store.total(build_id, words, name_key(self.query.text), condition)
         return page, total
+
+    def _ranked_by_words(self, words: tuple[str, ...], exact: Mapping[RecordId, int]) -> tuple[list[Ranked], int]:
+        if not words:
+            return rank_matches((), exact, self.query.span)
+        with closing(self.store.words(self.manifest.build_id, words, self.query.condition)) as fields:
+            return rank_matches(fields, exact, self.query.span)
 
     def by_vector(self, provider: EmbeddingProvider, ranking: Ranking) -> tuple[list[Ranked], int]:
         _ = load_numpy()  # before the model computes anything for a search that cannot be answered

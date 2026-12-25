@@ -20,6 +20,7 @@ This can be anybody on the internet, through your service. Nothing here is trust
 | Marks of a text in a wrong order, such as thousands of accents on one letter, take a time that grows with the square of their number. This holds for the texts of records too | `test_words.py`: `test_many_marks_in_disorder_are_put_in_order_before_python_does_it` |
 | A character of a query or a filter value has a meaning for the database | checks `a_filter_value_is_compared_as_text`, `a_filter_value_is_compared_character_by_character`; `test_postgres_store.py`: `test_a_word_with_a_quote_or_a_backslash_is_stored_and_found_as_it_is`, `test_a_percent_sign_in_a_statement_only_marks_a_parameter`; `test_opensearch_requests.py`: `test_words_and_values_that_look_like_query_syntax_stay_values` |
 | A condition that the build cannot answer is ignored, such as an attribute that it does not have, or a limit that is no whole number is taken for one | `test_index_search.py`: `test_a_search_that_cannot_be_answered_as_asked_is_refused` |
+| For a page of a few records, the application gets every record that has the query as its name from the store | `test_index_search.py`: `test_a_name_that_very_many_records_share_costs_no_more_of_them_than_the_page`, `test_a_page_that_a_shared_name_fills_reads_no_field_by_words`; check `exact_gives_only_the_first_records_in_their_order` |
 | A long query makes more work than the longest one that is allowed: 10,000 characters, of which 64 words are searched | `test_index_search.py`: `test_a_query_of_the_longest_length_is_answered`, `test_only_the_first_64_words_of_a_query_are_searched`, `test_a_search_that_cannot_be_answered_as_asked_is_refused` |
 
 **Not limited here:** how many records a page has, how far one can page, how many values a filter has and how long they are, and how many searches run at once. On SQLite, a few searches in several threads can take far longer than the same ones one after the other. A search compares every vector that passes the filter, so each one is work for the server. In PostgreSQL the work for a filter grows with the number of its values times the number of values that a record has. Your service sets these limits, and a
@@ -49,7 +50,7 @@ The publisher of a terminology, and whoever can change its files or answers on t
 - A file of JSON lines that was cut off at the end of a line. It has no total, so compare the number of records yourself.
 - A number with more digits than Python's `float` has. It is rounded when the JSON is read, before a store sees it.
 
-**Not limited here:** the size of a release, a text or a payload. A build takes as much time and disk as the source is large. Your `fetch` limits what one answer may have.
+**Not limited here:** the size of a release, a text or a payload, or how many texts a record has. **Many texts in one record make every search that finds it slow** ([figures](adopting.md#what-fits-and-what-does-not)). Check this before you activate a build of a source that you do not control: an evaluation shows it only if one of its queries finds such a record. A build takes as much time and disk as the source is large. Your `fetch` limits what one answer may have.
 
 ## Who can write into the database or the file
 
@@ -71,9 +72,11 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 
 | Must never happen | Held by |
 | --- | --- |
-| The store undoes a time limit, a role or a setting for row-level security that `connect` set and did not commit, so a search runs without the limit or with more rights | `test_postgres_store.py`: `test_a_safety_setting_is_never_lost_in_silence`; `test_postgres_statements.py`: `test_a_connection_in_a_transaction_is_refused_before_anything_is_sent`. **Not noticed:** what was set only for one transaction (`SET LOCAL`), what a pooler for transactions loses, and a driver that does not show its state. See [time limits, roles and pools](adopting.md#what-the-application-supplies) |
+| The store undoes a time limit, a role or another setting that `connect` set and did not commit, so a search runs without the limit or with more rights | `test_postgres_store.py`: `test_a_safety_setting_is_never_lost_in_silence`; `test_postgres_statements.py`: `test_a_connection_in_a_transaction_is_refused_before_anything_is_sent`, `test_a_pool_does_not_lend_a_refused_connection_again`. |
 | A value of the file is shown in an error, except its paths, the schema or prefix, and the names of its functions, so no key takes a password | `test_command.py`: `test_an_unknown_key_is_refused_by_name_and_its_value_never_appears` |
 | A source file, an evaluation set or a file of questions names a function to run | `test_operator_files_run_nothing.py`: `test_a_function_that_a_file_names_as_a_value_is_not_loaded`, `test_a_key_for_a_function_is_refused`. The part "ranking" of an evaluation set takes any key, and is only compared |
+
+**Not noticed:** a `connect` that rolls back what it set, what was set only for one transaction (`SET LOCAL`), what a pooler for transactions loses, a pool other than that of SQLAlchemy that lends a refused connection again, and a driver that does not show its state. See [time limits, roles and pools](adopting.md#what-the-application-supplies)
 
 ## The model, and a service that sends JSON
 

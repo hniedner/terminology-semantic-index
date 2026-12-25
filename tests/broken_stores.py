@@ -523,7 +523,7 @@ class MatchesTheStartOfAName(MemoryStore):
 @breaks('exact_gives_the_first_kind_in_the_order_of_priority')
 class GivesTheLastKind(MemoryStore):
     @override
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         rows = self._passing(build_id, condition)
         kinds = {row.id: [one.kind for one in row.fields if self._is_named(one, name)] for row in rows}
         return {record: max(found) for record, found in kinds.items() if found}
@@ -1035,9 +1035,9 @@ class Aimed(MemoryStore):
     _read = ''
 
     @override
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         self._read = 'exact'
-        return super().exact(build_id, name, condition)
+        return super().exact(build_id, name, condition, limit)
 
     @override
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
@@ -1065,8 +1065,8 @@ class Cuts(MemoryStore):
         return self._limit if name == self._cut_read else None
 
     @override
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
-        found = super().exact(build_id, name, condition)
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
+        found = super().exact(build_id, name, condition, limit)
         return dict(itertools.islice(found.items(), self._end('exact')))
 
     @override
@@ -1234,6 +1234,20 @@ for _name, _fold in {
     'nordic': lambda word: word.replace('ø', 'o'),
 }.items():
     add(f'folds_{_name}', Broken('words_are_compared_by_code_point', lambda fold=_fold: folding(fold)))
+
+
+@breaks('exact_gives_only_the_first_records_in_their_order')
+class GivesEveryRecordOfAName(MemoryStore):
+    @override
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
+        return super().exact(build_id, name, condition, 1_000_000)
+
+
+@breaks('exact_gives_only_the_first_records_in_their_order')
+class GivesTheLastRecordsOfAName(MemoryStore):
+    @override
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
+        return dict(sorted(super().exact(build_id, name, condition, 1_000_000).items())[-limit:])
 
 
 @breaks('the_longest_word_is_compared_whole')

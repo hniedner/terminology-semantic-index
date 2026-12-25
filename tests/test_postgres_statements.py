@@ -181,6 +181,18 @@ SHAPES: dict[str, tuple[Callable[[Any], Any], bool]] = {
 }
 
 
+def test_a_pool_does_not_lend_a_refused_connection_again() -> None:
+    """A pool cleans what it gets back. What it set when it connected is gone then, and the next loan looks well."""
+    said = list[str]()
+    inside: Any = sqlalchemy(psycopg(server(), 2))
+    inside.__dict__.update(invalidate=lambda: said.append('invalidate'), close=lambda: said.append('close'))
+
+    with pytest.raises(IndexStorageError, match='in the middle of a transaction'):
+        _ = PostgresStore(lambda: inside, 'terms').read_catalog()
+
+    assert said == ['invalidate', 'close']
+
+
 @pytest.mark.parametrize(('shape', 'busy'), SHAPES.values(), ids=SHAPES)
 def test_a_connection_in_a_transaction_is_refused_before_anything_is_sent(
     shape: Callable[[Any], Any], busy: bool
@@ -534,8 +546,17 @@ def failed(state: str, driver: str) -> DatabaseError:
         ('57014', 'store_timeout'),
         ('25P04', 'store_timeout'),
         ('25P03', 'store_timeout'),
+        ('57P05', 'store_timeout'),
     ],
-    ids=['lock-not-available', 'deadlock', 'disk-full', 'cancelled', 'transaction-limit', 'idle-limit'],
+    ids=[
+        'lock-not-available',
+        'deadlock',
+        'disk-full',
+        'cancelled',
+        'transaction-limit',
+        'idle-limit',
+        'session-limit',
+    ],
 )
 def test_a_lock_and_a_timeout_have_codes_of_their_own(driver: str, state: str, code: str) -> None:
     pretended = server(to_regclass=[[failed(state, driver)]])

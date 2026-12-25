@@ -70,6 +70,8 @@ ATTRIBUTES = (*NAMES, 'type')
 ALIGNED = (1.0, 0.0, 0.0)
 ACROSS = (0.0, 1.0, 0.0)
 ALL = Filter()
+# More records than any test stores.
+EVERY = 1_000_000
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -265,7 +267,7 @@ READS: dict[str, tuple[Read, object]] = {
     'counts': (lambda store, build: store.counts(build), Counts(records=0, fields=0, vectors=0)),
     'read': (lambda store, build: dict(store.read(build, [rid('K1'), rid('K2')])), {}),
     'scan': (lambda store, build: list(store.scan(build)), []),
-    'exact': (lambda store, build: dict(store.exact(build, 'alpha', ALL)), {}),
+    'exact': (lambda store, build: dict(store.exact(build, 'alpha', ALL, EVERY)), {}),
     'words': (lambda store, build: hits(store, 'alpha', build=build), []),
     'candidates': (lambda store, build: table(store, ['alpha'], build=build), []),
     'total': (lambda store, build: store.total(build, None, None, ALL), 0),
@@ -645,7 +647,7 @@ def a_stored_value_is_never_run(subject: Subject) -> None:
         assert {row.id.key for row in store.scan(build)} == set(texts)
         for text in texts:
             only = Filter(any_of={'status': (text,)})
-            assert [found.key for found in store.exact(build, text, only)] == [text]
+            assert [found.key for found in store.exact(build, text, only, EVERY)] == [text]
         return [read(store, build) for read, _ in READS.values()]
 
     _ = everything(OTHER_BUILD, ['harmless'])  # which imports what the store needs
@@ -724,7 +726,7 @@ def keys_with_any_characters_stay_apart(subject: Subject) -> None:
     assert [row.id for row in store.scan(BUILD)] == sorted(ids)
     for row in rows:
         [name] = [one.name for one in row.fields]
-        assert dict(store.exact(BUILD, name or '', ALL)) == {row.id: 0}, row.id
+        assert dict(store.exact(BUILD, name or '', ALL, EVERY)) == {row.id: 0}, row.id
 
 
 @check
@@ -817,7 +819,7 @@ def no_result_is_cut_without_a_word(subject: Subject) -> None:
     store = filled(subject, *(record(f'K{one:05}', cell('apple', name='n')) for one in range(CUT)))
     taken = CUT if store.window is None else min(store.window, CUT)
 
-    assert len(store.exact(BUILD, 'n', ALL)) == CUT
+    assert len(store.exact(BUILD, 'n', ALL, EVERY)) == CUT
     assert len(list(store.scan(BUILD))) == CUT
     assert [one[0] for one in store.embedded(BUILD)] == [rid(f'K{one:05}') for one in range(CUT)]
     assert store.counts(BUILD) == Counts(records=CUT, fields=CUT, vectors=CUT)
@@ -1168,9 +1170,9 @@ def exact_finds_only_a_field_with_that_whole_name(subject: Subject) -> None:
     names = ('alpha', 'Alpha', 'alpha ', 'alpha beta', 'alph', None, 'a%', 'a_pha')
     store = filled(subject, *(record(f'K{at}', cell('alpha', name=name)) for at, name in enumerate(names, 1)))
 
-    assert dict(store.exact(BUILD, 'alpha', ALL)) == {rid('K1'): 0}
-    assert dict(store.exact(BUILD, 'a%', ALL)) == {rid('K7'): 0}
-    assert dict(store.exact(BUILD, 'omega', ALL)) == {}
+    assert dict(store.exact(BUILD, 'alpha', ALL, EVERY)) == {rid('K1'): 0}
+    assert dict(store.exact(BUILD, 'a%', ALL, EVERY)) == {rid('K7'): 0}
+    assert dict(store.exact(BUILD, 'omega', ALL, EVERY)) == {}
 
 
 ODD_NAMES = ("x' or '1'='1", "it's", '%', '_', 'e\u0301', '\u00e9', 'n' * 1000, 'n' * 999 + 'm')
@@ -1181,7 +1183,7 @@ def a_name_is_compared_as_text_character_by_character(subject: Subject) -> None:
     store = filled(subject, *(record(f'K{at}', cell(name=name)) for at, name in enumerate(ODD_NAMES)))
 
     for at, name in enumerate(ODD_NAMES):
-        assert dict(store.exact(BUILD, name, ALL)) == {rid(f'K{at}'): 0}, ascii(name[:20])
+        assert dict(store.exact(BUILD, name, ALL, EVERY)) == {rid(f'K{at}'): 0}, ascii(name[:20])
         assert store.total(BUILD, None, name, ALL) == 1, ascii(name[:20])
         assert store.total(BUILD, ['omega'], name, ALL) == 1, ascii(name[:20])
 
@@ -1192,15 +1194,26 @@ def exact_gives_the_first_kind_in_the_order_of_priority(subject: Subject) -> Non
 
     store = filled(subject, record('K1', *fields))
 
-    assert dict(store.exact(BUILD, 'n', ALL)) == {rid('K1'): 1}
+    assert dict(store.exact(BUILD, 'n', ALL, EVERY)) == {rid('K1'): 1}
+
+
+@check
+def exact_gives_only_the_first_records_in_their_order(subject: Subject) -> None:
+    """Very many records can share a name. The last record that is given still has the first of its kinds."""
+    ids = [rid(key, source) for key in ('K2', 'K10', '\u00e9', 'a', 'B', 'K1') for source in ('t', 's')]
+    rows = [record(key, cell(kind=2, name='n'), cell(kind=1, name='n'), source=source) for key, source in ids]
+    store = filled(subject, *rows, record('A', cell(name='other')))
+
+    for limit in range(1, len(ids) + 2):
+        assert list(store.exact(BUILD, 'n', ALL, limit).items()) == [(one, 1) for one in sorted(ids)[:limit]], limit
 
 
 @check
 def exact_does_not_depend_on_the_word_index(subject: Subject) -> None:
     store = filled(subject, record('K1', cell('other text', searched=False, name='alpha', vector=None), cell(kind=1)))
 
-    assert dict(store.exact(BUILD, 'alpha', ALL)) == {rid('K1'): 0}
-    assert dict(store.exact(BUILD, 'other', ALL)) == {}
+    assert dict(store.exact(BUILD, 'alpha', ALL, EVERY)) == {rid('K1'): 0}
+    assert dict(store.exact(BUILD, 'other', ALL, EVERY)) == {}
 
 
 NULLS = ('null', 'Null', 'NULL')  # an array of PostgreSQL without quotes reads each as no value
@@ -1223,7 +1236,7 @@ def the_text_null_is_a_text_like_any_other(subject: Subject) -> None:
     }
     for one in NULLS:
         condition = Filter(any_of={'status': (one,)})
-        assert dict(store.exact(BUILD, one, ALL)) == {rid(one, one): 0}, one
+        assert dict(store.exact(BUILD, one, ALL, EVERY)) == {rid(one, one): 0}, one
         assert {one} <= finds(store, one) <= set(NULLS), one
         assert [found.key for found in store.candidates(BUILD, [], pack(ALIGNED), condition).records] == [one]
         assert store.total(BUILD, None, None, Filter(none_of={'status': (one,)})) == len(NULLS), one
@@ -1522,7 +1535,7 @@ def selections(store: Store, condition: Filter) -> dict[str, list[str]]:
     """The records that each search selects with this filter."""
     return {
         'words': sorted(found.key for found, _, _ in hits(store, 'alpha', condition=condition)),
-        'exact': sorted(found.key for found in store.exact(BUILD, 'alpha', condition)),
+        'exact': sorted(found.key for found in store.exact(BUILD, 'alpha', condition, EVERY)),
         'candidates': sorted(found.key for found in store.candidates(BUILD, [], pack(ALIGNED), condition).records),
     }
 
@@ -1692,7 +1705,7 @@ def total_is_filtered_like_every_search(subject: Subject) -> None:
     store = filtered(subject)
 
     for condition in (Filter(any_of={'type': ('a',)}), Filter(none_of={'status': ('active',)})):
-        expected = len(store.exact(BUILD, 'alpha', condition))
+        expected = len(store.exact(BUILD, 'alpha', condition, EVERY))
         assert expected == 2
         assert store.total(BUILD, ['alpha'], None, condition) == expected
         assert store.total(BUILD, None, 'alpha', condition) == expected

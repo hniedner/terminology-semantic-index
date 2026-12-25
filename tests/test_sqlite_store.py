@@ -39,6 +39,7 @@ from index_subject import records
 from index_subject import served
 from store_contract import ALL
 from store_contract import BUILD
+from store_contract import EVERY
 from store_contract import OTHER_BUILD
 from store_contract import READS
 from store_contract import SAMPLE
@@ -388,7 +389,7 @@ SEARCHES: dict[str, Operation] = {
     'counts': lambda store: store.counts(BUILD),
     'read': lambda store: store.read(BUILD, [RecordId('K1', 's')]),
     'scan': lambda store: list(store.scan(BUILD)),
-    'exact': lambda store: store.exact(BUILD, 'alpha', ALL),
+    'exact': lambda store: store.exact(BUILD, 'alpha', ALL, EVERY),
     'words': lambda store: hits(store, *WORDS),
     'total': lambda store: store.total(BUILD, WORDS, None, ALL),
     'candidates': lambda store: table(store, WORDS),
@@ -1619,7 +1620,7 @@ def test_a_filter_can_have_as_many_attributes_as_the_index_allows(tmp_path: Path
     condition = Filter(none_of=dict.fromkeys(names, ('x',)))
 
     assert store.total(BUILD, ['alpha'], 'alpha', condition) == 2
-    assert len(store.exact(BUILD, 'alpha', condition)) == 2
+    assert len(store.exact(BUILD, 'alpha', condition, EVERY)) == 2
     assert len(hits(store, 'alpha', condition=condition)) == 2
     assert len(table(store, ['alpha'], condition=condition)) == 3
 
