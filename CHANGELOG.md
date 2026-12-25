@@ -16,7 +16,7 @@ A second candidate for 1.0.0, with repairs of what the tests of 1.0.0rc1 found. 
 
 | | Before, in 1.0.0rc1 | Now | What to do |
 | --- | --- | --- | --- |
-| **Damaged store** | `rebuild`, `upsert_records` and `compare` could take over a build that had lost records or texts, or held a text or a name of an attribute that no build writes | `IndexStorageError` with the `location` | Restore the store from a copy, or build again from the source |
+| **Damaged store** | `rebuild`, `upsert_records` and `compare` could take over a build that had lost records or texts, or held a record that no build writes, such as one with a blank text, a NUL character or no embedded text | `IndexStorageError` with the `location` | Restore the store from a copy, or build again from the source |
 | **Model that changes** | A provider that learns its `revision` only while it embeds could change it within a batch, and the build named the last one | `IndexCompatibilityError`: the model changed while it was used | Load the model before the first call, and keep one model for a build. Then repeat the call |
 | **Encoding of PostgreSQL** | A connection with any `client_encoding` was accepted | Only UTF8 is accepted | Set `client_encoding` to UTF8 in `connect`, and commit it |
 | **Limits of size** | No limit of its own | At most 500 attributes in a filter, 65,536 numbers in a vector, and 1,000,000 for `pages.size`. The length of a vector is 0 or from 1e-15 to 1e+15 | Split the filter; bring the vectors to the length 1 |
@@ -41,8 +41,8 @@ Everything that is refused now, where it passed before or failed later with an u
 - **Files of `tsi`:** a `pages.size` above 1,000,000, a source address with a blank, a line break or a placeholder in its host, and an address in place of a path (`store.path`, `sources`, `evaluation`), unless a file of this name is there.
 - **PostgreSQL:** a connection that does not give its rows as sequences, and one whose `client_encoding` is not UTF8.
 - **Pages of a source:** a release with the name `.` or `..`, which would change the address.
-- **Others:** a `keep` that is no whole number, weights of a `Ranking` that are no numbers, and a `fetch` that returns no bytes.
-- **Damage:** `rebuild`, `upsert_records` and `compare` refuse a build that lost records or texts, or that holds a text or the name of an attribute that no build writes.
+- **Others:** releases that are no list, a `keep` that is no whole number, weights of a `Ranking` that are no numbers, and a `fetch` that returns no bytes.
+- **Damage:** `rebuild`, `upsert_records` and `compare` refuse a build that lost records or texts, that holds a record twice, or one that no build writes. An emptied vector in SQLite and a kind that is no number are damage too.
 
 A program that handles errors by their code: vectors that the server cannot compare now have the code `missing_capability` and no longer `storage`, and a search that OpenSearch refuses because it has too much to do has `store_overloaded`.
 
@@ -54,9 +54,10 @@ A program that handles errors by their code: vectors that the server cannot comp
 - Damage in a store is an `IndexStorageError` in every case that the tests found, takes no memory beyond the size of the store, and says in `location` which store it is. A time limit while the driver connects is one too.
 - OpenSearch: with `dot`, records whose vectors are much shorter than 1 are ranked in the right order. Before, small products became equal or lost their last digits. Scores of longer vectors change by rounding only.
 - PostgreSQL: a search works, and gives the same scores, whatever `bytea_output` and `extra_float_digits` of the connection are.
-- OpenSearch: an answer in another form, such as that of a proxy, is always an `IndexStorageError`, and so is a `send` that returns no status and bytes.
+- OpenSearch: an answer in another form, such as that of a proxy, is always an `IndexStorageError`, and so are a `send` that returns no status and bytes, and an answer for fewer documents than were asked for.
 - SQLite: a read or a change of the catalog no longer fails when many processes open and close the file at the same moment.
 - A dictionary as the values of an attribute in a filter counts with its keys. Before, `any_of` found nothing with it, and `none_of` let the records through that it names.
+- A provider may change the list of texts that it gets. The count of shortened texts stays right.
 - An error about a refused record shows at most 200 characters of a name or key.
 - `tsi`: a provider that fills one row again for each text gives each text its own vector.
 - `tsi` keeps its result and its exit code if nobody reads standard error, and does not end with 0 if standard output is closed.
