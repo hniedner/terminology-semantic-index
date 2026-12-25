@@ -383,6 +383,19 @@ def test_a_postgresql_store_says_whether_it_can_compare_vectors(elsewhere: Elsew
         cast('Any', PostgresStore(refuse, 'terms')).require_vectors(build_id)
 
 
+@pytest.mark.parametrize('lost', ['records', 'fields', 'vectors'])
+def test_a_probe_notices_that_a_table_of_the_build_is_gone(database: Server, store: PostgresStore, lost: str) -> None:
+    """Also of a build whose rows this index has counted before."""
+    index = opened(store)
+    build_id = served(index).build_id
+    assert index.verify_active().modes == MODES
+
+    _ = database.execute(f'DROP TABLE "{database.schemas[0]}".{lost}_{build_id} CASCADE')
+
+    with pytest.raises(IndexStorageError):
+        _ = index.verify_active()
+
+
 def test_another_failure_of_the_database_in_a_search_by_vector_stays_a_storage_error(
     database: Server, store: PostgresStore
 ) -> None:

@@ -18,6 +18,9 @@ A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is
 | **PostgreSQL: `connect` returns a connection in the middle of a transaction** | The store undid the transaction. A `SET statement_timeout`, a `SET ROLE` or a setting for row-level security that was not committed was lost without a sign, so a search could run without its time limit, or with more rights | `IndexStorageError` | Commit or roll back in `connect`, after everything that it does: every query opens a transaction, also a check whether the connection is alive, or `register_vector` of pgvector with psycopg2. Use `SET` and not `SET LOCAL`, which ends with the commit, and do neither on a connection of a pool that others use too, because the setting stays there. **This also hits SQLAlchemy with pg8000 and `pool_pre_ping=True`,** which lends such connections: call `rollback()` on the connection before you return it |
 | **Time limit** that ends a statement in PostgreSQL, a request in your `send`, or a search in OpenSearch itself | `IndexStorageError` with the code `storage` | `StoreTimeoutError` with the code `store_timeout`, also for a `TimeoutError` while `connect` runs. It is an `IndexStorageError` too | If you compare the code with `storage`, add this one. `except IndexStorageError` still works |
 | **Text of a record in which nothing shows,** such as a zero-width space | Stored | Dropped, like a blank text. A record without another text that is embedded is refused | An index of a candidate that holds such a text can be searched, but `rebuild`, `upsert_records` and `compare` refuse it as damaged: build it again from the source |
+| **`verify_active()`** and `tsi check` | Said ready after the tables or the index of a build were gone, if this index had counted the build before, or without a provider on OpenSearch | Search the build each time, and raise what is wrong | Nothing. A probe takes a few more requests to the database |
+| **A store of your own** | `exact(build_id, name, condition)` gave every record with the name | `exact(build_id, name, condition, limit)` gives the first `limit` in the order of `RecordId` | Add the argument, and order before you cut |
+| **OpenSearch without the document of its catalog** | `no_collection`, and the next build left the indexes of the others behind | `IndexStorageError`: the collection has lost its catalog | Restore the index `<prefix>-catalog` from a snapshot, or delete the indexes of the collection and build again |
 | **Pin of a build that is not served** | The message said that the active build changed | The same code `build_replaced`. The message says that the build was removed, was never activated, or never existed | Nothing, unless you compare the message |
 
 **Known limits**, which stay in 1.0.0, beside those of 1.0.0rc2:
@@ -32,6 +35,13 @@ A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is
 
 - `StoreTimeoutError`, with the code `store_timeout`.
 - The source distribution holds this changelog.
+
+### Fixed
+
+- A query that equals the name of very many records reads only as many of them as the page needs. Before, it read all of them, also for a page of one.
+- OpenSearch: an index template with a smaller `max_result_window` or `max_terms_count` no longer makes a build that cannot be searched. The store sets both.
+- OpenSearch: an error names the setting if `cluster.max_shards_per_node`, `index.max_result_window`, `search.default_search_timeout` or `search.cancel_after_time_interval` is the reason. Before, it only gave the status.
+- A character that no database can hold in the value of a filter is told of the attribute, and no longer of the query.
 
 ### Changed
 

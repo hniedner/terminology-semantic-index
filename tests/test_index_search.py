@@ -992,6 +992,81 @@ def test_the_weakest_match_gets_the_score_0_among_those_that_pass_the_filter(tmp
     assert [(hit.record.key, hit.score) for hit in page.hits][::2] == [('A1', 1.0), ('A3', 0.0)]
 
 
+@pytest.mark.parametrize('window', [None, 1000], ids=['all', 'window'])
+@pytest.mark.parametrize('mode', MODES)
+def test_a_name_that_very_many_records_share_costs_no_more_of_them_than_the_page(
+    mode: Mode, window: int | None
+) -> None:
+    """The name holds no word, so that the total cannot come from the search by words."""
+    asked = list[int]()
+
+    class Asked(MemoryStore):
+        @override
+        def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
+            asked.append(limit)
+            return super().exact(build_id, name, condition, limit)
+
+    index = opened(Asked(Database('m'), window=window))
+    build_id = built(index, [record(f'C{at:02}', name='+++') for at in range(20)]).build_id
+
+    pages = [index.search_build(build_id, '+++', mode=mode, limit=limit) for limit in (1, 5, 20, 50)]
+
+    assert asked == [1, 5, 20, 50]
+    assert [page.total for page in pages] == [20] * 4
+    assert [hit.record.key for hit in pages[1].hits] == ['C00', 'C01', 'C02', 'C03', 'C04']
+    assert [len(page.hits) for page in pages] == [1, 5, 20, 20]
+
+
+def test_a_limit_beyond_what_a_database_can_count_to_is_answered() -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    assert (
+        index.search_page('alpha', limit=10**30, mode='lexical').hits == index.search_page('alpha', mode='lexical').hits
+    )
+
+
+@pytest.mark.parametrize('with_provider', [True, False], ids=['provider', 'no-provider'])
+@pytest.mark.parametrize('read', ['exact', 'words'])
+def test_a_probe_searches_each_time_also_when_the_rows_were_counted(read: str, with_provider: bool) -> None:
+    lost = list[str]()
+
+    class Losing(MemoryStore):
+        @override
+        def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
+            self._look('exact')
+            return super().exact(build_id, name, condition, limit)
+
+        @override
+        def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Any:
+            self._look('words')
+            return super().words(build_id, words, condition)
+
+        def _look(self, what: str) -> None:
+            if what in lost:
+                raise IndexStorageError('no such table')
+
+    database = Database('m')
+    _ = served(opened(MemoryStore(database)))
+    index = SemanticIndex(Losing(database), Model() if with_provider else None)
+    assert index.verify_active().modes == (MODES if with_provider else ('lexical',))
+
+    lost.append(read)
+
+    with pytest.raises(IndexStorageError, match='no such table'):
+        _ = index.verify_active()
+
+
+def test_a_wrong_character_in_a_filter_is_told_of_the_filter() -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+
+    with pytest.raises(IndexQueryError, match=r"^A value of the attribute 'status' cannot contain a NUL character"):
+        _ = index.search_page('alpha', condition=Filter(any_of={'status': ('\0',)}))
+    with pytest.raises(IndexQueryError, match=r'^A query cannot contain a NUL character'):
+        _ = index.search_page('\0')
+
+
 class OwnStore(MemoryStore):
     """A store of somebody else that says whether it can compare vectors: it raises ``refusal``, if it has one."""
 

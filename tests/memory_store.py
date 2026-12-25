@@ -238,13 +238,13 @@ class MemoryStore:
             (row.id, one.kind, one.text, one.vector) for row in rows for one in row.fields if one.vector is not None
         )
 
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         found: dict[RecordId, int] = {}
         for row in self._passing(build_id, condition):
             kinds = [one.kind for one in row.fields if self._is_named(one, name)]
             if kinds:
                 found[row.id] = min(kinds)
-        return found
+        return dict(sorted(found.items())[:limit])
 
     def _is_named(self, one: FieldRow, name: str) -> bool:
         return one.name == name

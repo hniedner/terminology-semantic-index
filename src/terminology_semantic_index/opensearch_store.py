@@ -102,6 +102,9 @@ _INDEX = {
     'default_pipeline': '_none',
     'final_pipeline': '_none',
     'search.default_pipeline': '_none',
+    # The defaults, which a template of an operator could lower below what a search asks for.
+    'max_result_window': _FOUND,
+    'max_terms_count': 65_536,
 }
 _CATALOG: Json = {
     'dynamic': 'strict',
@@ -288,10 +291,16 @@ class OpenSearchStore:
             return StoredCatalog(version, document)
 
     def _catalog(self, chosen: str = '') -> Json | None:
-        """The document from the primary shard, which has every write, without waiting for a refresh.
+        """The document, or None for a collection that nobody finished to create."""
+        stored = self._stored_catalog(chosen)
+        if stored is None and self._had_catalog():
+            stored = self._stored_catalog(chosen)  # which another process may have written between the two requests
+            if stored is None:
+                raise IndexStorageError('The collection has lost its catalog', location=self.location)
+        return stored
 
-        An index without the document is a collection that nobody finished to create.
-        """
+    def _stored_catalog(self, chosen: str) -> Json | None:
+        """From the primary shard, which has every write, without waiting for a refresh."""
         try:
             stored = self._requests.ask('GET', f'/{self._prefix}-catalog/_doc/catalog?preference=_primary{chosen}')
         except RefusedRequestError as error:
@@ -300,6 +309,15 @@ class OpenSearchStore:
             raise
         _require_format(self.location, part(stored, '_source', 'format'))
         return stored
+
+    def _had_catalog(self) -> bool:
+        """Whether anything was ever written to its index. False if there is none, or if a reader may not ask."""
+        try:
+            stats = self._requests.ask('GET', f'/{self._prefix}-catalog/_stats?level=shards')
+        except RefusedRequestError:
+            return False
+        copies = cast('list[object]', part(stats, 'indices', f'{self._prefix}-catalog', 'shards', '0'))
+        return any(cast('int', part(copy, 'seq_no', 'max_seq_no')) >= 0 for copy in copies)
 
     def replace_catalog(self, document: str, expected: str | None) -> str:
         with self._answers():
@@ -604,14 +622,18 @@ class OpenSearchStore:
                 for hit in self._hits(name, asked, _READ):
                     yield _embedded(hit, rows)
 
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         clauses: list[Json] = [{'term': {'name': digest(name)}}, *passing(condition)]
         body: Json = {'query': all_of(clauses), 'sort': [*SCORED]}
         kinds = dict[RecordId, int]()
         with self._build(build_id):
-            for hit in self._hits(self._name(build_id), body, _FOUND):
-                record, _, kind, _ = _place(hit)
-                kinds[record_id(record)] = min(kind, kinds.get(record_id(record), kind))
+            # In the order of the records. The first field of one more record shows that the last one is complete.
+            for hit in self._hits(self._name(build_id), body, min(limit + 1, _FOUND)):
+                place, _, kind, _ = _place(hit)
+                record = record_id(place)
+                if record not in kinds and len(kinds) == limit:
+                    break
+                kinds[record] = min(kind, kinds.get(record, kind))
         return kinds
 
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:

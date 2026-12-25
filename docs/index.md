@@ -333,7 +333,7 @@ second = index.search_page(
   a release that is still kept. An earlier build that is kept for a rollback answers both, so that pages which a user has begun do
   not break off. An application that accepts only the active build searches without a pin and compares the `manifest` of the page with
   the build that it expects. If the build is gone, the search raises instead of answering from another one.
-- **`get_record_snapshot`** gives one record. **`verify_active`** checks the build that serves without computing a vector, for
+- **`get_record_snapshot`** gives one record. **`verify_active`** checks the build that serves without computing a vector, with a search by words each time, for
   a readiness probe, and names the modes that can be served. `vector` and `hybrid` are missing there without a provider or NumPy, and if the store cannot compare vectors: with PostgreSQL if the connection does not
   find the type `vector`, and with OpenSearch if the server refuses scripts. The search then raises `IndexCapabilityError`, whose message says what to do. So the role of a probe needs the rights of a search. A service that searches only by words is ready without them if its index has no provider.
 - **Score:** a number from 0 to 1 that orders the hits of one query. It is not a probability, and not comparable between two queries: the

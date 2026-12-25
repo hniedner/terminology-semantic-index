@@ -48,6 +48,7 @@ from terminology_semantic_index.errors import IndexEvaluationError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
+from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import Profile
@@ -1049,3 +1050,19 @@ def test_a_wrong_kind_of_build_is_refused_before_anything_is_stored_or_embedded(
 
     assert 'production' in str(refused.value) and 'sample' in str(refused.value)
     assert (model.calls, MemoryStore(database).read_catalog()) == (0, None)
+
+
+@pytest.mark.parametrize('lost', ['words', 'vectors'])
+def test_a_probe_notices_that_a_table_of_an_sqlite_file_is_gone(tmp_path: Path, lost: str) -> None:
+    """Also of a build whose rows this index has counted before."""
+    path = tmp_path / 'index.sqlite3'
+    index = opened(SqliteStore(path))
+    build_id = served(index).build_id
+    assert index.verify_active().modes == MODES
+    table = f'fts_{build_id}' if lost == 'words' else lost
+
+    with closing(sqlite3.connect(path)) as conn, conn:
+        _ = conn.execute(f'DROP TABLE {table}')
+
+    with pytest.raises(IndexStorageError):
+        _ = index.verify_active()

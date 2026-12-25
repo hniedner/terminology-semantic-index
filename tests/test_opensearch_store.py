@@ -182,6 +182,8 @@ def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
         'similarity.default.type': 'boolean',
         'analysis.analyzer.words': analyzer,
         **changing,
+        'max_result_window': 50,
+        'max_terms_count': 5,
     }
     template = {'index_patterns': [f'{prefix}-*'], 'priority': 500, 'template': {'settings': settings}}
     _ = made.ask('PUT', f'/_index_template/{prefix}', template)
@@ -194,6 +196,10 @@ def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
         assert store.counts(BUILD) == COMPLETE
         [score] = [score for _, _, score in hits(store, 'gamma')]
         assert 0 < score != 1  # what the similarity `boolean` would give
+        assert (settled['max_result_window'], settled['max_terms_count']) == ('10000', '65536')
+        _ = made.ask('PUT', f'/{index}/_settings', {'index': {'max_result_window': 5000}})
+        with pytest.raises(IndexStorageError, match=r'index\.max_result_window'):
+            _ = list(store.words(BUILD, ['absent'], ALL))
     finally:
         _ = made.ask('DELETE', f'/_index_template/{prefix}')
 
@@ -719,3 +725,15 @@ def test_a_merge_whose_answer_does_not_come_in_time_or_that_is_asked_twice_still
     assert met, 'the merge was answered in time, or was not asked for'
     assert size_and_segments(made, f'{prefix}-{BUILD}')[1] == 1
     assert answers() == before
+
+
+def test_a_collection_that_lost_its_catalog_is_not_begun_anew(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    """The next build would otherwise leave the indexes of the others behind without a word."""
+    built(store, SAMPLE)
+    _ = made.ask('DELETE', f'/{prefix}-catalog/_doc/catalog')
+
+    for operation in (store.read_catalog, store.catalog_version):
+        with pytest.raises(IndexStorageError, match='has lost its catalog'):
+            _ = operation()

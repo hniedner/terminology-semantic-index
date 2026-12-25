@@ -424,15 +424,20 @@ class SqliteStore:
             for key, source, kind, text, vector in rows:
                 yield RecordId(key, source), kind, text, vector or b''  # `substr` gives None for a part of nothing
 
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def require_vectors(self, build_id: str) -> None:
+        """Every version of SQLite can do what the comparison needs, so only the table can be missing."""
+        with self._read(build_id) as (conn, build):
+            _ = _row(conn, 'SELECT EXISTS (SELECT vector FROM vectors WHERE build = ?)', (build,))
+
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         with self._read(build_id) as (conn, build):
             passes, values = _condition(build, condition)
             rows = cast(
                 'Iterable[tuple[str, str, int]]',
                 conn.execute(
                     'SELECT r.key, r.source, min(f.kind) FROM fields f CROSS JOIN records r ON r.id = f.record '  # noqa: S608
-                    f'WHERE f.build = ? AND f.name = ? AND {passes} GROUP BY r.id',
-                    (build, name, *values),
+                    f'WHERE f.build = ? AND f.name = ? AND {passes} GROUP BY r.id ORDER BY r.key, r.source LIMIT ?',
+                    (build, name, *values, limit),
                 ),
             )
             return {RecordId(key, source): kind for key, source, kind in rows}

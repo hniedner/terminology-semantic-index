@@ -40,6 +40,7 @@ import pytest
 
 from store_contract import ALIGNED
 from store_contract import BUILD
+from store_contract import EVERY
 from store_contract import OTHER_BUILD
 from store_contract import READS
 from store_contract import SAMPLE
@@ -179,7 +180,14 @@ class Pretended:
             return self._whole(method, name, query)
         if rest[0] == '_alias' and method == 'PUT':
             self.aliases[rest[1]] = name
+        if rest[0] == '_stats':
+            return self._stats(name)
         return self._searched(rest, body)
+
+    def _stats(self, name: str) -> Answer:
+        last = max((number for (index, _), (number, _) in self.documents.items() if index == name), default=-1)
+        shards = {'0': [{'seq_no': {'max_seq_no': last}}]}
+        return answer(200, {**DONE, '_shards': SHARDS, 'indices': {name: {'shards': shards}}})
 
     def _searched(self, rest: list[str], body: bytes | None) -> Answer:
         if rest[0] == '_search':
@@ -610,7 +618,7 @@ FIELD_SEARCHES: dict[str, Callable[[OpenSearchStore], object]] = {
     'vector': vector_search,
     'hybrid': lambda store: store.candidates(BUILD, ['alpha'], pack([1.0, 0.0, 0.0]), Filter()),
     'words': lambda store: list(store.words(BUILD, ['alpha'], Filter())),
-    'exact': lambda store: store.exact(BUILD, 'alpha', Filter()),
+    'exact': lambda store: store.exact(BUILD, 'alpha', Filter(), EVERY),
 }
 
 
@@ -744,6 +752,74 @@ def test_a_search_that_a_limit_of_the_server_ends_is_told_as_a_timeout(name: str
 
     assert is_timeout(failed.value), (type(failed.value).__name__, failed.value.code)
     names_its_place_once(failed.value)
+
+
+ADVICE = {
+    'shards': (
+        'validation_exception',
+        'Validation Failed: 1: this action would add [2] total shards, but this cluster currently has [1]/[1] '
+        'maximum shards open;',
+        'cluster.max_shards_per_node',
+    ),
+    'window': (
+        'illegal_argument_exception',
+        'Result window is too large, from + size must be less than or equal to: [50] but was [1000].',
+        'index.max_result_window',
+    ),
+    'search-timeout': ('query_phase_execution_exception', 'Time exceeded', 'search.default_search_timeout'),
+    'cancelled': (
+        'task_cancelled_exception',
+        'cancelled task with reason: Cancellation timeout of 1ms is expired',
+        'search.cancel_after_time_interval',
+    ),
+}
+
+
+@pytest.mark.parametrize(('kind', 'reason', 'setting'), ADVICE.values(), ids=ADVICE)
+def test_a_limit_of_an_operator_is_named_with_its_setting(kind: str, reason: str, setting: str) -> None:
+    with pytest.raises(IndexStorageError, match=setting) as failed:
+        _ = answering(limit_of_the_server(kind, reason)).read_catalog()
+
+    assert kind in str(failed.value)
+    assert reason not in str(failed.value)
+
+
+def writes_of(*sequences: int) -> Answer:
+    """The statistics of the index of the catalog, with the last number of a write for each copy."""
+    copies = [{'seq_no': {'max_seq_no': number}} for number in sequences]
+    return answer(200, {'_shards': SHARDS, 'indices': {'terms-catalog': {'shards': {'0': copies}}}})
+
+
+CATALOGS: dict[str, tuple[Answer, bool]] = {
+    'never-written': (writes_of(-1, -1), False),
+    'written': (writes_of(-1, 0), True),
+    'no-right-to-ask': (failure(403, 'security_exception'), False),
+}
+
+
+@pytest.mark.parametrize(('stats', 'lost'), CATALOGS.values(), ids=CATALOGS)
+def test_a_catalog_that_was_there_is_lost_and_not_absent(stats: Answer, lost: bool) -> None:
+    def send(_method: str, path: str, _body: bytes | None) -> Answer:
+        return stats if '/_stats' in path else answer(404, {'_id': 'catalog', 'found': False})
+
+    store = OpenSearchStore(send, 'terms')
+
+    if not lost:
+        assert store.read_catalog() is None
+        assert store.catalog_version() is None
+        return
+    with pytest.raises(IndexStorageError, match='has lost its catalog'):
+        _ = store.read_catalog()
+
+
+def test_a_catalog_that_another_process_writes_at_this_moment_is_read() -> None:
+    written = {'found': True, '_source': {'format': 1, 'version': 'v', 'document': '{}'}}
+    documents = iter([answer(404, {'found': False}), answer(200, written)])
+
+    def send(_method: str, path: str, _body: bytes | None) -> Answer:
+        return writes_of(0) if '/_stats' in path else next(documents)
+
+    assert OpenSearchStore(send, 'terms').catalog_version() == 'v'
 
 
 def test_after_a_timeout_the_server_is_asked_nothing_more() -> None:
@@ -1232,7 +1308,7 @@ def use_every_operation(store: OpenSearchStore) -> None:
         lambda: store.counts(BUILD),
         lambda: store.read(BUILD, [row.id]),
         lambda: list(store.scan(BUILD)),
-        lambda: store.exact(BUILD, ODD[7], condition),
+        lambda: store.exact(BUILD, ODD[7], condition, EVERY),
         lambda: list(store.words(BUILD, ODD, condition)),
         lambda: store.candidates(BUILD, ODD, pack(ALIGNED), condition),
         lambda: store.total(BUILD, ODD, ODD[8], condition),
@@ -1849,7 +1925,7 @@ def test_the_error_for_an_answer_of_another_form_says_so_and_quotes_nothing() ->
         return answer(200, NOTHING_FOUND | secret) if '/_search' in path else pretended.send(method, path, body)
 
     with pytest.raises(IndexStorageError, match='gave an answer of another form') as refused:
-        _ = OpenSearchStore(send, 'terms').exact(BUILD, 'alpha', Filter())
+        _ = OpenSearchStore(send, 'terms').exact(BUILD, 'alpha', Filter(), EVERY)
 
     assert 'zebra' not in shown(refused.value)
     assert refused.value.__context__ is not None
