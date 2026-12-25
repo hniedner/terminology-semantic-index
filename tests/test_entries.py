@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 from dataclasses import replace
 import json
 import traceback
@@ -104,18 +105,17 @@ class Apart(str):
         return 1
 
 
-@pytest.mark.parametrize(
-    'pairs',
-    [
-        np.array([['name', 'alpha'], ['synonym', 'beta']], dtype=object),  # as a table of pandas gives its rows
-        np.array([['name', 'alpha'], ['synonym', 'beta']]),
-        (deque(('name', 'alpha')), ['synonym', 'beta']),
-        iter([('name', 'alpha'), ('synonym', 'beta')]),
-    ],
-    ids=['objects', 'texts', 'deque', 'iterator'],
-)
-def test_the_pairs_of_a_record_can_be_rows_of_any_kind(pairs: Any) -> None:
-    assert prepare(replace(record(), fields=pairs), PROFILE).texts == ((0, 'alpha'), (1, 'beta'))
+PAIRS: dict[str, Callable[[], Any]] = {
+    'objects': lambda: np.array([['name', 'alpha'], ['synonym', 'beta']], dtype=object),  # as pandas gives its rows
+    'texts': lambda: np.array([['name', 'alpha'], ['synonym', 'beta']]),
+    'deque': lambda: (deque(('name', 'alpha')), ['synonym', 'beta']),
+    'iterator': lambda: iter([('name', 'alpha'), ('synonym', 'beta')]),
+}
+
+
+@pytest.mark.parametrize('pairs', PAIRS.values(), ids=PAIRS)
+def test_the_pairs_of_a_record_can_be_rows_of_any_kind(pairs: Callable[[], Any]) -> None:
+    assert prepare(replace(record(), fields=pairs()), PROFILE).texts == ((0, 'alpha'), (1, 'beta'))
 
 
 @pytest.mark.parametrize('wrong', [None, 'C1', {'key': 'C1'}], ids=str)
@@ -247,6 +247,10 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
     ),
     'fields-a-set': (
         replace(record(), fields=cast('Any', ({'name', 'alpha'},))),
+        'needs pairs of a kind and a text as its fields',
+    ),
+    'fields-a-number-of-numpy': (
+        replace(record(), fields=cast('Any', (np.array(5),))),
         'needs pairs of a kind and a text as its fields',
     ),
     'attributes-nothing': (

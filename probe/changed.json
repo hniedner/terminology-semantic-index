@@ -66,7 +66,9 @@
    "sqlite_store.xǁSqliteStoreǁcandidates",
    "sqlite_store.x__delete",
    "store.x_stored_fields",
+   "store.x__stored_field",
    "store.x_stored_attributes",
+   "store.x__stored_text",
    "vectors.xǁ_ArrayRowǁtolist",
    "vectors.x_vector_bytes",
    "vectors.x__holds_no_numbers",
@@ -79,16 +81,29 @@
    "words.x__all_texts"
   ],
   "opensearch": [
+   "opensearch_requests.xǁRequestsǁ__init__",
+   "opensearch_requests.xǁRequestsǁ_answer",
+   "opensearch_requests.x__status_and_bytes",
    "opensearch_search.x_asked_of",
    "opensearch_search.x_assembled",
    "opensearch_search.x__kinds",
    "opensearch_search.x__products",
+   "opensearch_store.xǁOpenSearchStoreǁcatalog_version",
+   "opensearch_store.xǁOpenSearchStoreǁread_catalog",
+   "opensearch_store.xǁOpenSearchStoreǁreplace_catalog",
+   "opensearch_store.xǁOpenSearchStoreǁ_if_still",
+   "opensearch_store.xǁOpenSearchStoreǁcreate",
+   "opensearch_store.xǁOpenSearchStoreǁremove",
    "opensearch_store.xǁOpenSearchStoreǁ_layout",
    "opensearch_store.xǁOpenSearchStoreǁ_best",
+   "opensearch_store.xǁOpenSearchStoreǁ_scored",
    "opensearch_store.xǁOpenSearchStoreǁcandidates",
+   "opensearch_store.xǁOpenSearchStoreǁtotal",
    "opensearch_store.x__place",
+   "opensearch_store.x__score",
    "opensearch_store.x__named",
    "opensearch_store.x__damaged",
+   "opensearch_store.x__payload",
    "opensearch_store.x__record"
   ],
   "postgres": [
@@ -110,6 +125,9 @@
    "deployment.xǁ_Providerǁembed_query"
   ],
   "opensearch": [
+   "opensearch_store.xǁOpenSearchStoreǁranking",
+   "opensearch_store.xǁOpenSearchStoreǁ_answers",
+   "opensearch_store.xǁOpenSearchStoreǁ_build",
    "opensearch_store.x__as_stored"
   ],
   "postgres": [

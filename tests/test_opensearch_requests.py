@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -48,6 +50,7 @@ from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
+from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import StoredCatalog
 
 if TYPE_CHECKING:
@@ -1509,3 +1512,152 @@ def test_a_build_that_is_not_finished_is_not_compacted(clock: list[float]) -> No
 def test_compacting_a_build_that_is_gone_says_so(clock: list[float]) -> None:
     with pytest.raises(BuildGoneError):
         store_on(Pretended()).compact(BUILD)
+
+
+# Answers of another form, such as those of a proxy or of a service that only looks like OpenSearch.
+
+
+STORED = {'payload': '{}', 'fields': [[0, 'alpha', 'alpha']], 'attributes': {'status': ['live']}}
+
+
+def full(pretended: Pretended) -> Callable[..., Answer]:
+    """Every search finds the one field or the one record, and every document that is asked for is there."""
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = pretended.send(method, path, body)
+        if '/_mget' in path:
+            held = [
+                {'_id': one, 'found': True, '_source': {'stored': STORED}} for one in json.loads(body or b'')['ids']
+            ]
+            return answer(200, {'docs': held})
+        if '/_search' not in path or '"aggs"' in (body or b'').decode():
+            return status, content
+        sort = json.loads(body or b'{}').get('sort', [])
+        placed = {1: ['K1\0s'], 2: [1.5, 'K1\0s']}.get(len(sort), ['K1\0s', 0, 0, 1])
+        hit = {
+            '_id': 'x',
+            '_score': 1.5,
+            'sort': placed,
+            '_source': {'stored': STORED},
+            'fields': {'vector': [[1.0, 0, 0]]},
+        }
+        return answer(200, NOTHING_FOUND | {'hits': {'total': {'value': 1}, 'hits': [hit]}})
+
+    return send
+
+
+def places(value: object, way: tuple[str | int, ...] = ()) -> Iterator[tuple[str | int, ...]]:
+    """The way to each part of an answer, but only to the first ones of a list."""
+    if way:
+        yield way
+    parts = value.items() if isinstance(value, dict) else enumerate(value[:4]) if isinstance(value, list) else ()
+    for name, part in cast('Iterable[tuple[str | int, object]]', parts):
+        yield from places(part, (*way, name))
+
+
+def changed(content: bytes, way: tuple[str | int, ...], new: object) -> bytes:
+    document = json.loads(content)
+    holder = document
+    for name in way[:-1]:
+        holder = holder[name]
+    if new is ...:
+        del holder[way[-1]]
+    else:
+        holder[way[-1]] = new
+    return json.dumps(document).encode()
+
+
+ASKED: dict[str, Callable[[OpenSearchStore], object]] = {
+    **FIELD_SEARCHES,
+    'ranking': lambda store: store.ranking,
+    'catalog_version': lambda store: store.catalog_version(),
+    'read_catalog': lambda store: store.read_catalog(),
+    'replace_catalog': lambda store: store.replace_catalog('{"a": 1}', store.catalog_version()),
+    'create': lambda store: store.create('1' * 32, layout()),
+    'write': lambda store: store.write(BUILD, SAMPLE),
+    'finish': lambda store: store.finish(BUILD),
+    'compact': lambda store: store.compact(BUILD),
+    'remove': lambda store: store.remove(BUILD),
+    'counts': lambda store: store.counts(BUILD),
+    'read': lambda store: store.read(BUILD, [RecordId('K1', 's')]),
+    'scan': lambda store: list(store.scan(BUILD)),
+    'embedded': lambda store: list(store.embedded(BUILD)),
+    'total': lambda store: store.total(BUILD, ['alpha'], 'alpha', Filter()),
+    'require_vectors': lambda store: store.require_vectors(BUILD),
+}
+
+
+def answers_to(name: str, number: int = -1, way: tuple[str | int, ...] = (), new: object = None) -> list[bytes]:
+    """What the server says while an operation runs. One value of the answer with this number is another one."""
+    pretended = Pretended()
+    _ = prepared(pretended)
+    honest, answers = full(pretended), list[bytes]()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = honest(method, path, body)
+        answers.append(content)
+        return status, changed(content, way, new) if len(answers) == number + 1 else content
+
+    with suppress(SemanticIndexError):
+        _ = ASKED[name](OpenSearchStore(send, 'terms'))
+    return answers
+
+
+@pytest.mark.usefixtures('naps')
+@pytest.mark.parametrize('name', ASKED)
+def test_an_answer_of_another_form_is_an_error_of_the_package_and_never_one_of_python(name: str) -> None:
+    """Each value of each answer is taken away once, and once replaced by one of each other type."""
+    given = answers_to(name)
+
+    assert given
+    for number, content in enumerate(given):
+        for way, new in itertools.product(places(json.loads(content)), (..., None, 'zz', 7, -1.5, True, [], {})):
+            _ = answers_to(name, number, way, new)
+
+
+@pytest.mark.parametrize(
+    'wrong', [None, 200, (200,), (200, None), ('200', b'{}'), (200, {}), (200, b'{}', 1), [None, b'{}']], ids=str
+)
+def test_what_send_returns_must_be_a_status_and_bytes(wrong: Any) -> None:
+    store = OpenSearchStore(lambda _method, _path, _body: wrong, 'terms')
+
+    with pytest.raises(IndexStorageError, match='send must return a status and the bytes') as refused:
+        _ = store.read_catalog()
+
+    assert refused.value.location is not None
+
+
+@pytest.mark.parametrize('kind', [ValueError, TypeError, KeyError, RuntimeError])
+def test_an_error_of_send_that_is_none_of_the_network_reaches_the_caller_unchanged(kind: type[Exception]) -> None:
+    error = kind('a bug of the function')
+
+    def send(_method: str, _path: str, _body: bytes | None) -> Answer:
+        raise error
+
+    with pytest.raises(kind) as raised:
+        _ = OpenSearchStore(send, 'terms').read_catalog()
+
+    assert raised.value is error
+
+
+@pytest.mark.parametrize(
+    'stored',
+    [
+        STORED | {'fields': [[0, 'a\ud800', None]]},
+        STORED | {'fields': [[0, 'alpha', 'a\0']]},
+        STORED | {'attributes': {'status': ['\udc00']}},
+        STORED | {'payload': '"\ud800"'},
+    ],
+    ids=['text', 'name', 'attribute', 'payload'],
+)
+def test_a_stored_text_that_no_build_accepts_is_damage(stored: object) -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    honest = full(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = honest(method, path, body)
+        return status, content.replace(json.dumps(STORED).encode(), json.dumps(stored).encode())
+
+    with pytest.raises(IndexStorageError, match='damaged'):
+        _ = list(OpenSearchStore(send, 'terms').scan(BUILD))

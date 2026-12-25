@@ -116,9 +116,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { group: plain, part: 1, parts: 1, only: 'deployment.embed,deployment.embed_query,deployment.shortened' }
-          - { group: opensearch, part: 1, parts: 1, only: 'opensearch_store._as_stored' }
-          - { group: postgres, part: 1, parts: 1, only: 'postgres_connection.transaction,postgres_store._read' }
+          - { group: plain, part: 1, parts: 2, only: 'deployment.embed,deployment.embed_query,deployment.shortened' }
+          - { group: plain, part: 2, parts: 2, only: 'deployment.embed,deployment.embed_query,deployment.shortened' }
+          - { group: opensearch, part: 1, parts: 2, only: 'opensearch_store._answers,opensearch_store._build,opensearch_store.ranking' }
+          - { group: opensearch, part: 2, parts: 2, only: 'opensearch_store._answers,opensearch_store._build,opensearch_store.ranking' }
+          - { group: postgres, part: 1, parts: 2, only: 'postgres_connection.transaction,postgres_store._read' }
+          - { group: postgres, part: 2, parts: 2, only: 'postgres_connection.transaction,postgres_store._read' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }

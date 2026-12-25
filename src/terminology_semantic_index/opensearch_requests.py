@@ -66,6 +66,8 @@ class Requests:
     def __init__(self, send: Send, location: str) -> None:
         self._send: Send = send
         self._location: str = location
+        # An error of the caller's function, which is not one of the answers.
+        self.raised: BaseException | None = None
 
     def ask(self, method: str, path: str, body: object = None) -> Json:
         """The JSON of a successful answer. ``RefusedRequestError`` for every other one."""
@@ -78,10 +80,14 @@ class Requests:
 
     def _answer(self, method: str, path: str, body: bytes | None) -> Json:
         try:
-            status, content = self._send(method, path, body)
+            answered = self._send(method, path, body)
         except OSError as error:
             # Not the cause, whose text can hold the address with a password.
             raise NoAnswerError(f'The server gave no answer: {type(error).__name__}', location=self._location) from None
+        except BaseException as error:
+            self.raised = error
+            raise
+        status, content = _status_and_bytes(answered)
         answer = _parsed(content)
         if status not in _DONE:
             # The path holds nothing but names of the store and of the operation.
@@ -154,6 +160,14 @@ def _found(answer: object, *way: str | int) -> object:
         except (KeyError, IndexError, TypeError):  # another name, a shorter list, or no container at all
             return None
     return answer
+
+
+def _status_and_bytes(answered: object) -> tuple[int, bytes]:
+    match answered:
+        case (int(status), str() | bytes() | bytearray() as content):
+            return status, content.encode() if isinstance(content, str) else bytes(content)
+        case _:
+            raise IndexStorageError('The function send must return a status and the bytes of the answer')
 
 
 def part(answer: object, *way: str | int) -> object:

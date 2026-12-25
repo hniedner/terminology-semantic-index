@@ -76,6 +76,15 @@ def test_the_longest_and_the_shortest_vector_are_accepted(kind: type[list[float]
     assert vector_bytes(kind([0.0, value])) == struct.pack('<ff', 0.0, value)
 
 
+@pytest.mark.parametrize('length', [1e-15, 1e15])
+@pytest.mark.parametrize('shape', [(0.6, 0.8), (0.8, 0.6), (1 / 3, 2 / 3, 2 / 3), (0.28, 0.96)], ids=str)
+def test_a_vector_at_a_limit_is_accepted_and_its_rounded_copy_too(shape: tuple[float, ...], length: float) -> None:
+    """The command checks a copy with 32 bits, whose length can be a little beyond the limit."""
+    packed = vector_bytes([part * length for part in shape])
+
+    assert vector_bytes(struct.unpack(f'<{len(shape)}f', packed)) == packed
+
+
 def test_the_length_counts_and_not_each_number() -> None:
     with pytest.raises(IndexCompatibilityError, match='length of an embedding'):
         _ = vector_bytes([9e14, 9e14])
