@@ -12,8 +12,9 @@
    "fusion.x__float",
    "profile.xǁTextKindǁ__post_init__",
    "profile.xǁTextPolicyǁ__post_init__",
-   "profile.x_is_iterable",
-   "profile.x__require_ordered"
+   "profile.xǁProfileǁ__post_init__",
+   "profile.x_iterator_of",
+   "profile.x__ordered"
   ]
  },
  "decorated": {}

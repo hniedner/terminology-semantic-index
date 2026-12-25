@@ -61,7 +61,7 @@ from .fusion import Ranking
 from .ingest import SourceRelease
 from .ingest import utc_now
 from .profile import Profile
-from .profile import is_iterable
+from .profile import iterator_of
 from .results import Activation
 from .results import BuildStatus
 from .results import Page
@@ -571,9 +571,10 @@ def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
 
 
 def _prepared(records: Iterable[SourceRecord], profile: Profile) -> Iterable[Entry]:
-    if not is_iterable(records):
+    found = iterator_of(records)
+    if found is None:
         raise IndexBuildError('The records of a build must be a list, or another collection, of SourceRecord')
-    return _nonempty(prepare(record, profile) for record in records)
+    return _nonempty(prepare(record, profile) for record in cast('Iterator[SourceRecord]', found))
 
 
 def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: BuildKind) -> Manifest:
@@ -591,9 +592,10 @@ def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: Bui
 
 
 def _own_releases(given: object) -> tuple[SourceRelease, ...]:
-    if not is_iterable(given) or isinstance(given, Iterator):  # which gives them once
+    found = None if isinstance(given, Iterator) else iterator_of(given)
+    if found is None:
         raise IndexBuildError('The releases of a build must be a list of SourceRelease')
-    releases = tuple(cast('Iterable[SourceRelease]', given))
+    releases = tuple(cast('Iterator[SourceRelease]', found))
     for release in releases:
         require_release(release)
     return releases

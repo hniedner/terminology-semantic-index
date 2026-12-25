@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Generator
+from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC
@@ -331,6 +332,23 @@ def test_records_releases_and_kinds_can_be_collections_that_only_have_positions(
     made = getattr(index, operation)(ByPosition(record('C1', 'alpha')), ByPosition(RELEASE), profile)
 
     assert (made.counts.records, made.releases, made.profile) == (1, (RELEASE,), PROFILE)
+
+
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+def test_records_that_are_handed_out_only_at_the_first_request_are_all_built(operation: str) -> None:
+    class HandedOut:
+        """As the rows of a database can be."""
+
+        def __init__(self) -> None:
+            self.held: list[SourceRecord] = [record('C1', 'alpha'), record('C2', 'beta')]
+
+        def __iter__(self) -> Iterator[SourceRecord]:
+            held, self.held = self.held, []
+            return iter(held)
+
+    made = getattr(opened(MemoryStore(Database('m'))), operation)(HandedOut(), [RELEASE], PROFILE)
+
+    assert made.counts.records == 2
 
 
 @pytest.mark.parametrize('ranking', ['x', None, 0.5])
