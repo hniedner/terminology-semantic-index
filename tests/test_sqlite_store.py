@@ -542,7 +542,11 @@ def test_damage_in_a_finished_build_is_a_storage_error(tmp_path: Path, damage: D
 
 @pytest.mark.parametrize(
     ('damage', 'operation', 'said'),
-    [('kind-too-large', 'candidates', 'unknown kind'), ('width-too-large', 'embedded', 'width of the vectors')],
+    [
+        ('kind-too-large', 'candidates', 'unknown kind'),
+        ('width-too-large', 'embedded', 'width of the vectors'),
+        ('unknown-similarity', 'candidates', 'similarity of the vectors'),
+    ],
 )
 def test_the_error_for_an_impossible_number_says_what_it_is(
     tmp_path: Path, damage: str, operation: str, said: str
