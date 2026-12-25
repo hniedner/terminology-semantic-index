@@ -279,7 +279,7 @@ def find_record(store: Store, manifest: Manifest, key: str, source: str | None) 
         raise IndexQueryError('The key of a record must be a text')
     record = RecordId(plain(key), plain(_source(manifest, source)))
     # No record has a longer key, also not in bytes, and a store would have to look for all of it.
-    is_possible = len(key) <= LONGEST_ID and is_storable(key)
+    is_possible = len(record.key) <= LONGEST_ID and is_storable(record.key)
     return _records(store, manifest, [record]).get(record) if is_possible else None
 
 

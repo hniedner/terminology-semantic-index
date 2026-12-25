@@ -512,7 +512,7 @@ def test_a_blank_query_by_vector_is_refused_before_the_model_is_asked(query: str
     _ = served(index)
     asked = model.calls
 
-    with pytest.raises(IndexQueryError) as refused:
+    with pytest.raises(IndexQueryError, match='cannot be blank') as refused:
         _ = index.search_page(query, mode=mode)
 
     assert refused.value.code == 'invalid_query'
@@ -1119,6 +1119,76 @@ def test_a_key_that_no_record_can_have_is_not_sent_to_the_store() -> None:
     assert index.get_record_snapshot('k' * 2_049).record is None
     assert index.get_record_snapshot('k' * 2_048).record is None
     assert asked == [2_048]
+
+
+class Watched(MemoryStore):
+    """Notes what it is asked for by name, and for a total."""
+
+    @override
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
+        self.named.append((name, limit))
+        return super().exact(build_id, name, condition, limit)
+
+    @override
+    def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
+        self.totals += 1
+        return super().total(build_id, words, name, condition)
+
+    named: list[tuple[str, int]]
+    totals: int = 0
+
+
+def watched(*, window: int | None = None) -> tuple[SemanticIndex, Watched]:
+    """An index with five records that hold the word `alpha`, of which one has it as its name."""
+    store = Watched(Database('m'), window=window)
+    store.named = []
+    index = opened(store)
+    _ = served(index, [record('C0', name='alpha'), *(record(f'C{at}', name=f'alpha {at}') for at in range(1, 5))])
+    store.named.clear()
+    return index, store
+
+
+def test_a_store_that_gives_all_records_is_asked_for_no_total() -> None:
+    """The total would search by words once more."""
+    index, store = watched()
+
+    assert index.search_page('alpha', mode='lexical').total == 5
+    assert store.totals == 0
+
+
+def test_the_total_by_words_counts_beyond_the_window() -> None:
+    index, _ = watched(window=2)
+
+    assert index.search_page('alpha', mode='lexical', limit=2).total == 5
+
+
+def test_a_blank_query_by_words_looks_for_no_name() -> None:
+    index, store = watched()
+
+    assert index.search_page(' ', mode='lexical').total == 0
+    assert store.named == []
+
+
+def test_a_probe_looks_for_one_record_of_one_name() -> None:
+    index, store = watched()
+
+    _ = index.verify_active()
+
+    [(name, limit)] = store.named
+    assert name and limit == 1
+
+
+def test_a_key_whose_class_tells_another_length_is_found() -> None:
+    class Odd(str):
+        __slots__ = ()
+
+        @override
+        def __len__(self) -> int:
+            return 5_000
+
+    index, _ = watched()
+
+    assert index.get_record_snapshot(Odd('C1')).record is not None
 
 
 class OwnStore(MemoryStore):
