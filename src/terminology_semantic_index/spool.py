@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from contextlib import contextmanager
+from itertools import chain
 import json
 from tempfile import TemporaryFile
 from typing import TYPE_CHECKING
@@ -13,6 +14,7 @@ from .entries import Entry
 from .errors import IndexStorageError
 from .searching import read_payload
 from .store import RecordId
+from .words import is_storable
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -46,8 +48,15 @@ def _entry(store: Store, manifest: Manifest, row: RecordRow) -> Entry:
         raise IndexStorageError('Stored records have an unknown source', location=store.location)
     if not all(0 <= kind < len(manifest.profile.kinds) for kind, _ in texts):
         raise IndexStorageError('Stored fields have an unknown kind', location=store.location)
+    _require_storable(store, row)
     _ = read_payload(store, row.payload)
     return Entry(row.id, row.payload, texts, row.attributes)
+
+
+def _require_storable(store: Store, row: RecordRow) -> None:
+    texts = chain(row.id, (field.text for field in row.fields), *row.attributes.values())
+    if not all(map(is_storable, texts)):
+        raise IndexStorageError('A stored text holds a character that no build writes', location=store.location)
 
 
 @contextmanager

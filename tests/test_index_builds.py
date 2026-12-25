@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Generator
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
+import sqlite3
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
@@ -658,6 +660,28 @@ def detailed(key: str, source: str, name: str) -> SourceRecord:
         source=source,
         attributes={'semantic_type': ('y', 'x'), 'status': ('live',)},
     )
+
+
+@pytest.mark.parametrize(
+    'statement',
+    [
+        "UPDATE fields SET text = 'al' || char(0) || 'pha'",
+        "UPDATE attributes SET value = 'li' || char(0) || 've'",
+    ],
+    ids=['text', 'attribute'],
+)
+def test_a_rebuild_takes_no_damaged_text_from_a_file(tmp_path: Path, statement: str) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    index = opened(store)
+    build_id = served(index, [replace(record('C1', 'alpha'), attributes={'status': ['live']})]).build_id
+    with closing(sqlite3.connect(store.path)) as connection, connection:
+        assert connection.execute(statement).rowcount
+
+    with pytest.raises(IndexStorageError) as damaged:
+        _ = index.rebuild(build_id)
+
+    assert damaged.value.location == store.location
+    assert [one.manifest.build_id for one in index.list_builds()] == [build_id]
 
 
 def held_rows(store: SqliteStore, build: str) -> list[RecordRow]:

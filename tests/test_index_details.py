@@ -193,6 +193,29 @@ def test_a_field_of_a_kind_that_the_build_does_not_have_is_damage() -> None:
             _ = operation()
 
 
+NUL_IN: dict[str, Callable[[RecordRow], RecordRow]] = {
+    'text': lambda row: replace(row, fields=(replace(row.fields[0], text='al\0pha'),)),
+    'key': lambda row: replace(row, id=RecordId('C\0', SOURCE)),
+    'value-of-an-attribute': lambda row: replace(row, attributes={'status': ('live', 'o\0ld')}),
+}
+
+
+@pytest.mark.parametrize('damaged', NUL_IN.values(), ids=NUL_IN)
+def test_a_stored_text_that_no_build_writes_is_damage_and_reaches_no_other_build(
+    damaged: Callable[[RecordRow], RecordRow],
+) -> None:
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    build_id = served(index, [record('C1', 'alpha')]).build_id
+    rows = database.builds[build_id].rows
+    rows[RecordId('C1', SOURCE)] = damaged(rows[RecordId('C1', SOURCE)])
+
+    with pytest.raises(IndexStorageError, match=r'^A stored text holds .* that no build writes \(memory://m\)$'):
+        _ = index.rebuild(build_id)
+
+    assert [one.manifest.build_id for one in index.list_builds()] == [build_id]
+
+
 def test_a_payload_that_is_no_object_is_damage_and_its_text_is_not_shown() -> None:
     database = Database('m')
     index = opened(MemoryStore(database))
