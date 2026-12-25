@@ -1,61 +1,36 @@
 {
  "mutmut": {
   "plain": [
-   "building.x__asked",
-   "building.x__own_answers",
-   "building.x__embed",
+   "decoding.xǁ_Sizesǁ__init__",
+   "decoding.xǁ_Sizesǁof",
+   "decoding.x__own_size",
    "decoding.x__require_no_more_than_it_holds",
    "decoding.x__parts",
-   "decoding.x_read_answer",
-   "deployment.xǁ_Namedǁloaded",
-   "deployment.xǁ_Namedǁconnecting",
+   "deployment.x__own_row",
    "deployment.x__deployment",
-   "deployment.x__require_path",
-   "deployment.x__files",
+   "deployment.x__path",
+   "deployment.x__names",
    "deployment.x__store",
-   "deployment.x__postgres",
-   "deployment.x__opensearch",
-   "engine.x__require_a_release",
-   "engine.x_require_release",
-   "entries.x_prepare",
-   "entries.x__attributes",
-   "entries.x__pairs",
-   "fusion.xǁRankingǁ__post_init__",
-   "fusion.x__float",
-   "fusion.x_rank_candidates",
-   "profile.xǁProfileǁ__post_init__",
-   "profile.x__own_policies",
-   "profile.x__is_attribute",
-   "profile.x__require_name",
-   "profile.x__require_only_kinds",
-   "reading.x__answer",
-   "searching.x__own_values",
-   "spool.x_stored_entries",
-   "sqlite_store.xǁSqliteStoreǁcandidates",
-   "sqlite_store.x__delete",
-   "vectors.x_vector_bytes",
-   "vectors.x__require_length",
-   "vectors.x__array_bytes"
+   "store.x_stored_fields",
+   "store.x_stored_attributes"
   ],
   "opensearch": [
-   "opensearch_store.xǁOpenSearchStoreǁ_layout"
+   "opensearch_store.x__record"
   ],
   "postgres": [
-   "postgres_connection.x__require_sequence",
    "postgres_connection.x__require_utf8",
-   "postgres_scan.x__columns",
    "postgres_store.xǁPostgresStoreǁcandidates",
-   "postgres_store.x__searched",
-   "postgres_store.x__hits"
+   "postgres_store.x__rarity",
+   "postgres_store.x__record"
   ]
  },
  "decorated": {
   "plain": [
    "deployment.xǁ_Providerǁembed",
-   "deployment.xǁ_Providerǁshortened"
+   "deployment.xǁ_Providerǁembed_query"
   ],
   "postgres": [
-   "postgres_connection.x_transaction"
+   "postgres_store.xǁPostgresStoreǁ_read"
   ]
  }
 }

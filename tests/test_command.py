@@ -32,6 +32,7 @@ from operator_site import PROVIDER
 from operator_site import Operator
 from operator_site import installed
 from terminology_semantic_index import command
+from terminology_semantic_index import deployment
 from terminology_semantic_index import evaluation_sets
 from terminology_semantic_index.command import main
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
@@ -540,6 +541,46 @@ NO_NEW_FOLDER = {
 }
 
 
+@pytest.mark.parametrize('name', ['v1:2@home.sqlite3', '2026-12-24T10:15@host.sqlite3', 'my password = x.sqlite3'])
+def test_a_file_that_is_there_is_no_address_whatever_its_name_is(site: Site, tsi: Tsi, name: str) -> None:
+    _ = site.built()
+    _ = site.store.rename(site.etc / name)
+    file = site.etc / 'odd.toml'
+    _ = file.write_text(f'format = 1\n[store]\nkind = "sqlite"\npath = "{name}"\n')
+
+    assert len(tsi('list', str(file)).succeeded()) == 1
+
+
+def test_a_disk_with_a_letter_is_no_address() -> None:
+    assert not deployment._ADDRESS.search('C:\\data\\a@b.sqlite3')  # pyright: ignore[reportPrivateUsage]
+
+
+REFILLED = """
+    def embed(self, texts):
+        row = [0.0] * 128
+        for vector in super().embed(texts):
+            row[:] = vector
+            yield row
+"""
+
+
+def test_a_provider_may_fill_one_row_again_for_each_text(site: Site) -> None:
+    provider = site.function('refills', provider_with(REFILLED))
+
+    code = main(
+        ['build', site.deployment(provider=provider), '--sample', '--records', site.records(COLOURS), '--release', '1']
+    )
+
+    assert code == 0
+    index = SemanticIndex(SqliteStore(site.store))
+    [status] = index.list_builds()
+    vectors = list(index.read_vectors(status.manifest.build_id))
+    [*expected] = HashingEmbeddingProvider().embed([one.text for one in vectors])
+    assert len(vectors) > 2
+    for one, vector in zip(vectors, expected, strict=True):
+        assert one.vector.tolist() == pytest.approx(vector, abs=1e-6)
+
+
 @pytest.mark.parametrize(('folder', 'there', 'reason'), NO_NEW_FOLDER.values(), ids=NO_NEW_FOLDER)
 def test_export_to_a_folder_that_cannot_be_made_ends_with_2_and_says_why(
     site: Site, tsi: Tsi, folder: str, there: str | None, reason: str
@@ -854,6 +895,9 @@ def test_a_wrong_deployment_file_is_refused_and_named(site: Site, tsi: Tsi, cont
         ('format = 1\n[store]\nkind = "sqlite"\npath = "me:word@db.test/x"\n', 'store.path'),
         ('format = 1\n[store]\nkind = "sqlite"\npath = "host=db.test password=word"\n', 'store.path'),
         (with_top('sources = ["a.toml", "https://me:word@db.test/x"]'), 'sources[1]'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "me:wo/rd@db.test/x"\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "PGPASSWORD=word"\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "server=x;pwd=word"\n', 'store.path'),
         (with_top('evaluation = "https://me:word@db.test/x"'), 'evaluation'),
         (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"terms"', '"no name"'), 'store.schema'),
         ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = 1\n', 'store.connect'),
@@ -1814,7 +1858,7 @@ def test_an_interrupted_build_ends_with_130_and_leaves_no_complete_build(site: S
     assert site.complete() == {kept}
 
 
-def test_an_unexpected_exception_ends_with_1(site: Site, tsi: Tsi) -> None:
+def test_a_number_of_the_model_that_fails_is_a_failure_of_its_function(site: Site, tsi: Tsi) -> None:
     method = """
     def embed(self, texts):
         class Odd:
@@ -1825,7 +1869,22 @@ def test_an_unexpected_exception_ends_with_1(site: Site, tsi: Tsi) -> None:
 """
     file = site.deployment(provider=site.function('odd', provider_with(method)))
 
-    _ = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(1, 'unexpected')
+    _ = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(
+        4, 'operator_function'
+    )
+
+
+def test_an_unexpected_exception_ends_with_1(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(_path: object) -> object:
+        raise RuntimeError('a bug')
+
+    monkeypatch.setattr(command, 'load_deployment', broken)
+
+    assert main(['list', site.deployment(provider=None)]) == 1
+
+    assert json.loads(capsys.readouterr().err.splitlines()[-1])['code'] == 'unexpected'
 
 
 # The installed command

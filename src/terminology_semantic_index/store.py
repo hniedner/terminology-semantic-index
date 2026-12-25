@@ -36,6 +36,11 @@ from typing import Protocol
 from typing import runtime_checkable
 
 from .decoding import read_build_id
+from .decoding import read_list
+from .decoding import read_number
+from .decoding import read_object
+from .decoding import read_optional
+from .decoding import read_text
 from .errors import IndexStateError
 
 if TYPE_CHECKING:
@@ -322,3 +327,17 @@ class Compacting(Protocol):
         ``IndexStorageError`` if that fails: the build still serves. ``BuildGoneError`` if it is not there.
         """
         ...
+
+
+def stored_fields(value: object) -> tuple[FieldRow, ...]:
+    """The fields of a record from JSON: kind, text and name of each. A damaged one raises ``TypeError`` or the like."""
+    return tuple(
+        FieldRow(
+            kind=read_number(kind), text=read_text(text), words=None, name=read_optional(read_text, name), vector=None
+        )
+        for kind, text, name in map(read_list, read_list(value))
+    )
+
+
+def stored_attributes(value: object) -> dict[str, tuple[str, ...]]:
+    return {name: tuple(map(read_text, read_list(each))) for name, each in read_object(value).items()}

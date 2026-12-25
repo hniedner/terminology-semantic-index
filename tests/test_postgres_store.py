@@ -693,11 +693,34 @@ def test_remove_in_a_missing_collection_is_no_error(store: PostgresStore) -> Non
     assert store.read_catalog() is None
 
 
+def test_scores_do_not_depend_on_how_many_digits_the_connection_asks_for(made: Server) -> None:
+    schema = made.schema()
+    built(PostgresStore(made.connect, schema), [record(f'K{one}', cell('alpha' + ' beta' * one)) for one in range(9)])
+
+    few = PostgresStore(lambda: connect(made.address, extra_float_digits='-15'), schema)
+
+    assert table(few, ['alpha']) == table(PostgresStore(made.connect, schema), ['alpha'])
+    assert hits(few, 'alpha') == hits(PostgresStore(made.connect, schema), 'alpha')
+
+
 def test_vectors_are_compared_also_if_the_server_sends_binary_data_in_another_form(made: Server) -> None:
     usual = new_collection(made)
     other = PostgresStore(lambda: connect(made.address, bytea_output='escape'), made.schemas[0])
 
     assert table(other, ['alpha']) == table(usual, ['alpha'])
+
+
+@pytest.mark.parametrize('name', ['UTF8', 'utf-8', 'Unicode', 'UNICODE'])
+def test_every_name_of_utf_8_is_accepted_for_the_connection(made: Server, store: PostgresStore, name: str) -> None:
+    built(store, SAMPLE)
+
+    def named() -> Any:
+        connection = made.connect()
+        connection.cursor().execute(f"SET client_encoding = '{name}'")
+        connection.commit()
+        return connection
+
+    assert len(table(PostgresStore(named, made.schemas[0]), ['alpha'])) == len(table(store, ['alpha']))
 
 
 # A removal while a read runs.

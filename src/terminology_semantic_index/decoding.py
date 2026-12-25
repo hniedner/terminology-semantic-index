@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from collections.abc import Collection
+from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import Field
 from dataclasses import asdict
+from itertools import chain
 import json
 import math
 import re
@@ -17,8 +18,10 @@ from .errors import IndexCompatibilityError
 
 EACH = '*'
 
-# How many parts an answer can have, and how many times as many as it has objects and lists of its own.
-_MOST_PARTS, _MOST_TIMES = 1_000_000, 1_000
+# How long an answer can be as JSON, beside a multiple of what its objects hold if each is counted once.
+_MOST_CHARACTERS, _MOST_TIMES = 100_000_000, 100
+# What a number or an empty list counts, and from which length on a text is remembered.
+_SMALL, _LONG = 32, 1_000
 
 
 def read_json(document: str) -> object:
@@ -71,25 +74,40 @@ def _known_part(value: dict[str, object], known: Mapping[str, object]) -> dict[s
     return {key: _without_news(part, inner[key]) for key, part in value.items() if key in inner}
 
 
+class _Sizes:
+    """About how many characters a value has as JSON: ``of`` counts what is there several times as often as it is."""
+
+    def __init__(self) -> None:
+        self._known: dict[int, int] = {}
+        self.once: int = 0  # the same, but with each object only once
+
+    def of(self, value: object) -> int:
+        own, parts = _own_size(value), _parts(value)
+        if parts is None and own <= _LONG:
+            self.once += own
+            return own
+        if id(value) not in self._known:
+            self.once += own
+            self._known[id(value)] = own  # for one that holds itself, which JSON refuses
+            self._known[id(value)] += sum(map(self.of, parts or ()))
+        return self._known[id(value)]
+
+
+def _own_size(value: object) -> int:
+    return len(value) if isinstance(value, str) else _SMALL
+
+
 def _require_no_more_than_it_holds(value: object) -> None:
-    """Refuse containers that hold each other several times, because written out they can be many times as long."""
-    sizes = dict[int, int]()
-
-    def size(one: object) -> int:
-        parts = _parts(one)
-        if parts is not None and id(one) not in sizes:
-            sizes[id(one)] = 0  # one that holds itself is refused by JSON
-            sizes[id(one)] = 1 + sum(map(size, parts))
-        return sizes.get(id(one), 1)
-
-    if size(value) > _MOST_PARTS + _MOST_TIMES * len(sizes):
+    """Refuse what holds the same objects so often that it would be many times as long when it is written out."""
+    sizes = _Sizes()
+    if sizes.of(value) > _MOST_CHARACTERS + _MOST_TIMES * sizes.once:
         raise ValueError
 
 
-def _parts(value: object) -> Collection[object] | None:
+def _parts(value: object) -> Iterable[object] | None:
     if isinstance(value, dict):
-        return cast('dict[object, object]', value).values()
-    return cast('Collection[object]', value) if isinstance(value, list | tuple) else None
+        return chain.from_iterable(cast('dict[object, object]', value).items())
+    return cast('Iterable[object]', value) if isinstance(value, list | tuple) else None
 
 
 def read_answer[Kind](name: str, read: Callable[[object], Kind], known: Mapping[str, object], value: object) -> Kind:
