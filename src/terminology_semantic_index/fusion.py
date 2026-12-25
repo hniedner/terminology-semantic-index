@@ -76,7 +76,7 @@ def _float(weight: object) -> float:
     """A number of any type with 64 bits, or NaN for what is none."""
     try:
         return float(cast('float', weight)) if hasattr(weight, '__float__') else math.nan
-    except OverflowError:  # a whole number of more than 308 digits
+    except (TypeError, ValueError, OverflowError):  # such as an array, or a whole number of more than 308 digits
         return math.nan
 
 

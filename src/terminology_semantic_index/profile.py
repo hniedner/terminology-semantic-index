@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -25,6 +27,7 @@ __all__ = ['Profile', 'TextKind', 'TextPolicy', 'read_profile']
 ATTRIBUTE = re.compile(r'[A-Za-z0-9_-]{1,64}')
 # A store keeps the position of a kind in one signed byte.
 _MOST_KINDS = 127
+_FLAGS = ('required', 'single', 'embedded', 'words', 'exact')
 _KINDS = 'The kinds of a profile must be a tuple of TextKind, because their order counts'
 
 
@@ -46,6 +49,9 @@ class TextKind:
 
     def __post_init__(self) -> None:
         _require_name(self.name, 'kind of text')
+        for flag in _FLAGS:
+            if not isinstance(getattr(self, flag), bool):
+                raise ValueError(f'{flag} of the kind {self.name} must be True or False')
         if not any((self.embedded, self.words, self.exact)):
             raise ValueError(f'Texts of the kind {self.name} have no use')
 
@@ -59,6 +65,8 @@ class TextPolicy:
 
     def __post_init__(self) -> None:
         _require_name(self.name, 'text policy')
+        if not isinstance(cast('object', self.digest), str | None):
+            raise ValueError('The digest of a text policy must be a text or None')
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -74,12 +82,12 @@ class Profile:
     attributes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        _require_ordered(self.attributes, 'The attributes of a profile must be a tuple of names')
-        _require_ordered(self.kinds, _KINDS)
         # Copies in the types that a stored profile has, so that an equal one is equal.
-        object.__setattr__(self, 'kinds', tuple(self.kinds))
+        object.__setattr__(
+            self, 'attributes', _ordered(self.attributes, 'The attributes of a profile must be a tuple of names')
+        )
+        object.__setattr__(self, 'kinds', _ordered(self.kinds, _KINDS))
         object.__setattr__(self, 'policies', _own_policies(self.policies))
-        object.__setattr__(self, 'attributes', tuple(self.attributes))
         _require_only_kinds(self.kinds)
         _require_kinds(self.kinds)
         if not self.policies:
@@ -113,10 +121,23 @@ def _is_attribute(name: object) -> bool:
     return isinstance(name, str) and ATTRIBUTE.fullmatch(name) is not None
 
 
-def _require_ordered(given: object, message: str) -> None:
+def iterator_of(value: object) -> Iterator[object] | None:
+    """What Python goes through, or None. Use only this one, because some hand out what they hold only once.
+
+    ``Iterable`` does not count a collection that has positions only.
+    """
+    try:
+        return iter(cast('Iterable[object]', value))
+    except TypeError:
+        return None
+
+
+def _ordered(given: object, message: str) -> tuple[object, ...]:
     """A text is a sequence of its characters, as far as the type goes. A set has another order in each process."""
-    if isinstance(given, str | set | frozenset):
+    found = None if isinstance(given, str | set | frozenset) else iterator_of(given)
+    if found is None:
         raise ValueError(message)
+    return tuple(found)
 
 
 def _require_name(name: str, what: str) -> None:

@@ -10,6 +10,7 @@ import sys
 from typing import Any
 from typing import cast
 
+import numpy as np
 import pytest
 
 from terminology_semantic_index.profile import Profile
@@ -33,6 +34,18 @@ def many(number: int) -> tuple[TextKind, ...]:
 
 REFUSED: dict[str, tuple[Callable[[], object], str]] = {
     'no-kind': (lambda: one(()), 'embedded$'),
+    'one-kind-without-a-tuple': (lambda: one(cast('Any', NAME)), '^The kinds of a profile must be a tuple of TextKind'),
+    'kinds-none': (lambda: one(cast('Any', None)), '^The kinds of a profile must be a tuple of TextKind'),
+    'attributes-a-number': (lambda: one(attributes=5), '^The attributes of a profile must be a tuple of names$'),
+    'flag-a-number': (lambda: TextKind(name='x', exact=cast('Any', 1)), '^exact of the kind x must be True or False$'),
+    'flag-of-numpy': (
+        lambda: TextKind(name='x', words=cast('Any', np.bool_(True))),
+        '^words of the kind x must be True or False$',
+    ),
+    'digest-of-bytes': (
+        lambda: TextPolicy(name='p', digest=cast('Any', b'5')),
+        '^The digest of a text policy must be a text or None$',
+    ),
     'no-embedded-kind': (lambda: one((TextKind(name='code', embedded=False),)), 'embedded$'),
     'kind-without-a-use': (lambda: one((NAME, TextKind(name='x', embedded=False, words=False))), 'kind x have no use$'),
     'no-source': (lambda: one(policies={}), '^A profile needs a text policy for each source$'),
