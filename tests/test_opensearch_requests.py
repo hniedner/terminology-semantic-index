@@ -804,7 +804,10 @@ CATALOGS: dict[str, tuple[Answer, bool]] = {
     'no-index': (failure(404, 'index_not_found_exception'), False),
     'no-shard-yet': (answer(200, {'_shards': SHARDS, 'indices': {}}), False),
     'copy-is-starting': (
-        answer(200, {'indices': {'terms-catalog': {'shards': {'0': [{'seq_no': {'max_seq_no': -1}}, {}]}}}}),
+        answer(
+            200,
+            {'_shards': SHARDS, 'indices': {'terms-catalog': {'shards': {'0': [{'seq_no': {'max_seq_no': -1}}, {}]}}}},
+        ),
         False,
     ),
 }
@@ -834,6 +837,32 @@ def test_a_server_in_trouble_is_no_empty_collection(status: int) -> None:
 
     with pytest.raises(IndexStorageError, match=str(status)):
         _ = OpenSearchStore(send, 'terms').read_catalog()
+
+
+def test_statistics_that_a_copy_failed_to_give_are_no_empty_collection() -> None:
+    failed = answer(200, {'_shards': SHARDS | {'failed': 1, 'successful': 0}, 'indices': {}})
+
+    def send(_method: str, path: str, _body: bytes | None) -> Answer:
+        return failed if '/_stats' in path else answer(404, {'found': False})
+
+    with pytest.raises(IndexStorageError, match='failed'):
+        _ = OpenSearchStore(send, 'terms').read_catalog()
+
+
+def test_a_record_with_very_many_fields_of_one_name_takes_few_requests() -> None:
+    """All of them are read, because any could have the first kind. The next record ends it."""
+    fields = [['K1\0s', at, 5 if at < 1999 else 1, 2000] for at in range(2000)] + [['K2\0s', 0, 0, 1]]
+    searches = list[int]()
+
+    def send(_method: str, _path: str, body: bytes | None) -> Answer:
+        asked = json.loads(body or b'{}')
+        searches.append(asked['size'])
+        begin = fields.index(asked['search_after']) + 1 if 'search_after' in asked else 0
+        hits = [{'_id': str(one[:2]), 'sort': one} for one in fields[begin : begin + asked['size']]]
+        return answer(200, {'timed_out': False, '_shards': SHARDS, 'hits': {'hits': hits}})
+
+    assert dict(OpenSearchStore(send, 'terms').exact(BUILD, 'alpha', Filter(), 1)) == {RecordId('K1', 's'): 1}
+    assert len(searches) <= 5
 
 
 def test_a_catalog_that_another_process_writes_at_this_moment_is_read() -> None:

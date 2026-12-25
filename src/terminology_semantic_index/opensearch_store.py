@@ -327,10 +327,9 @@ class OpenSearchStore:
             if error.missing or error.status in _FORBIDDEN:
                 return False
             raise  # such as a server in trouble, whose silence would let the next build begin a new collection
-        # A copy that is just starting, for an index that another process creates at this moment, says nothing yet.
-        indexes = cast('_Shards', part(stats, 'indices'))
-        copies = indexes.get(f'{self._prefix}-catalog', {}).get('shards', {}).get('0', [])
-        return any(copy.get('seq_no', {}).get('max_seq_no', -1) >= 0 for copy in copies)
+        if part(stats, '_shards', 'failed') != 0:
+            raise IndexStorageError('The statistics of the catalog failed on a copy', location=self.location)
+        return _was_written(stats, f'{self._prefix}-catalog')
 
     def replace_catalog(self, document: str, expected: str | None) -> str:
         with self._answers():
@@ -641,8 +640,10 @@ class OpenSearchStore:
         body: Json = {'query': all_of(clauses), 'sort': [*SCORED]}
         kinds = dict[RecordId, int]()
         with self._build(build_id):
-            # In the order of the records. The first field of one more record shows that the last one is complete.
-            for hit in self._hits(self._name(build_id), body, min(limit + 1, _FOUND)):
+            # In the order of the records. The first field of one more record shows that the last one is complete. No
+            # fewer than some hundred at once, because one record can have very many fields of this name.
+            size = min(max(limit + 1, _READ), _FOUND)
+            for hit in self._hits(self._name(build_id), body, size):
                 place, _, kind, _ = _place(hit)
                 record = record_id(place)
                 if record not in kinds and len(kinds) == limit:
@@ -712,6 +713,12 @@ def _require_format(location: str, found: object) -> None:
         raise IndexCompatibilityError(
             f'{location} has format {found}, and this version of the package reads {FORMAT}', code='unsupported_format'
         )
+
+
+def _was_written(stats: Json, name: str) -> bool:
+    """A copy that is just starting, for an index that another process creates at this moment, says nothing yet."""
+    copies = cast('_Shards', part(stats, 'indices')).get(name, {}).get('shards', {}).get('0', [])
+    return any(copy.get('seq_no', {}).get('max_seq_no', -1) >= 0 for copy in copies)
 
 
 def _hits(found: Json) -> list[Json]:
