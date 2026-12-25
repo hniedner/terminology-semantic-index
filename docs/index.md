@@ -18,7 +18,7 @@ Search by words needs no other package. Search by meaning needs NumPy, which the
 ## Installation
 
 ```bash
-pip install 'terminology-semantic-index[index]==1.0.0rc1'
+pip install 'terminology-semantic-index[index]==1.0.0rc2'
 ```
 
 Leave out `[index]` if you only search by words. Python 3.12 or later is needed, and NumPy 2.5 or later for `[index]`. This installs the candidate, until 1.0.0 is on PyPI. A driver for PostgreSQL, an HTTP
@@ -427,7 +427,7 @@ neither 0 nor from 1e-15 to 1e+15 is refused, because the databases could not co
 
 A search with another name, model, similarity or revision than the build's is refused in every mode, and so is a
 query vector with another number of dimensions. A build that stores no revision is served, and the index reports
-`index_model_revision_unknown` once. A provider that knows its revision only after it has loaded the model has to load it before the first search. To change the model, build again, or `rebuild` with an index that has the new
+`index_model_revision_unknown` once. `name`, `model` and `revision` are read for every text that is embedded, so compute them once and keep them, for example if the revision is the hash of a file. A provider that knows its revision only after it has loaded the model has to load it before the first search. To change the model, build again, or `rebuild` with an index that has the new
 provider, and activate the result.
 
 ## Vectors for other programs
@@ -435,7 +435,8 @@ provider, and activate the result.
 Embedding a terminology takes long, so another program can take the vectors of a build instead of making them again:
 
 - **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
-  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end.
+  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end. It does not notice a text
+  that somebody changed in the database.
 - **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, whose files appear all at once:
 
 | File | Holds |
