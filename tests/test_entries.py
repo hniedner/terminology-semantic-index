@@ -249,6 +249,10 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
         replace(record(), fields=cast('Any', ({'name', 'alpha'},))),
         'needs pairs of a kind and a text as its fields',
     ),
+    'fields-a-number-of-numpy': (
+        replace(record(), fields=cast('Any', (np.array(5),))),
+        'needs pairs of a kind and a text as its fields',
+    ),
     'attributes-nothing': (
         replace(record(), attributes=cast('Any', None)),
         'needs a mapping of names to tuples of texts as its attributes',

@@ -149,7 +149,9 @@ def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
 
 def _is_pair(value: object) -> bool:
     """A tuple, a list or a row of a table. A text of two letters and a set of two texts could be taken apart too."""
-    return isinstance(value, Collection) and not isinstance(value, str | bytes | Set | Mapping) and len(value) == _PAIR
+    if not isinstance(value, Collection) or isinstance(value, str | bytes | Set | Mapping):
+        return False
+    return getattr(value, 'ndim', 1) == 1 and len(value) == _PAIR
 
 
 def _pairs(record: SourceRecord) -> list[tuple[str, str]]:
