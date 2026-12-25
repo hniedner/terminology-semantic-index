@@ -12,14 +12,14 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 A second candidate for 1.0.0, with repairs of what the tests of 1.0.0rc1 found. **Do not stay on 1.0.0rc1:** it can give wrong answers in the cases below. Pin 1.0.0 in an application as soon as it is there. The documentation site comes with 1.0.0; until then the
 [overview](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc2/docs/index.md) is in the repository.
 
-**Upgrade impact:** an index of 1.0.0rc1 stays readable. More is refused than before, and some searches give other results. If you come from 1.0.0rc1, read this table first:
+**Upgrade impact:** an index of 1.0.0rc1 stays readable in this version. **For 1.0.0 build your indexes again:** what a candidate wrote is not covered by the promises for 1.x, so plan the time to embed. More is refused than before, and some searches give other results. If you come from 1.0.0rc1, read this table first:
 
 | | Before, in 1.0.0rc1 | Now | What to do |
 | --- | --- | --- | --- |
-| **Damaged store** | `rebuild`, `upsert_records` and `compare` could take over a build that had lost records or texts, or held a record that no build writes, such as one with a blank text, a NUL character or no embedded text | `IndexStorageError` with the `location` | Restore the store from a copy, or build again from the source |
-| **Model that changes** | A provider that learns its `revision` only while it embeds could change it within a batch, and the build named the last one | `IndexCompatibilityError`: the model changed while it was used | Load the model before the first call, and keep one model for a build. Then repeat the call |
+| **Damaged store** | `rebuild`, `upsert_records` and `compare` could take over a record that no build writes, such as one with a blank text, a NUL character or no embedded text | `IndexStorageError` with the `location` | Restore the store from a copy, or build again from the source |
+| **Model that changes** | A provider that learns its `revision` only while it embeds could change it within a batch, and the build named the last one | `IndexCompatibilityError`: the model changed while it was used | Load the model before the first call, and keep one model for a build. Then repeat the call. `name`, `model` and `revision` are read for every text now, so compute them once and keep them |
 | **Encoding of PostgreSQL** | A connection with any `client_encoding` was accepted | Only UTF8 is accepted | Set `client_encoding` to UTF8 in `connect`, and commit it |
-| **Limits of size** | No limit of its own | At most 500 attributes in a filter, 65,536 numbers in a vector, and 1,000,000 for `pages.size`. The length of a vector is 0 or from 1e-15 to 1e+15 | Split the filter; bring the vectors to the length 1 |
+| **Limits of size** | No limit of its own | At most 500 attributes in a filter, 65,536 numbers in a vector, and 1,000,000 for `pages.size`. The length of a vector is 0 or from 1e-15 to 1e+15 | Put a combination of many attributes into one attribute of the records, and build again. Do not split the filter: each part finds more records. Bring the vectors to the length 1 |
 | **Values that can be read once** | Accepted in some places | A generator as values of a filter or a record is refused | Give a list, a tuple or a set |
 | **Dictionary as values in a filter** | `any_of` found nothing, and `none_of` let the records through that it names | Its keys count | Check the filters that you give this way: their results change |
 | **Texts of a class, such as `(str, Enum)`** | Could be stored under another text than their content | Their content counts | If you gave such keys or values to 1.0.0rc1, build the index again |
@@ -42,7 +42,7 @@ Everything that is refused now, where it passed before or failed later with an u
 - **PostgreSQL:** a connection that does not give its rows as sequences, and one whose `client_encoding` is not UTF8.
 - **Pages of a source:** a release with the name `.` or `..`, which would change the address.
 - **Others:** releases that are no list, a `keep` that is no whole number, weights of a `Ranking` that are no numbers, and a `fetch` that returns no bytes.
-- **Damage:** `rebuild`, `upsert_records` and `compare` refuse a build that lost records or texts, that holds a record twice, or one that no build writes. An emptied vector in SQLite and a kind that is no number are damage too.
+- **Damage:** `rebuild`, `upsert_records` and `compare` refuse a build that loses records or texts while it is read, that holds a record twice, or one that no build writes. An emptied vector in SQLite and a kind that is no number are damage too.
 
 A program that handles errors by their code: vectors that the server cannot compare now have the code `missing_capability` and no longer `storage`, and a search that OpenSearch refuses because it has too much to do has `store_overloaded`.
 
@@ -53,6 +53,7 @@ A program that handles errors by their code: vectors that the server cannot comp
 - `verify_active()` and `tsi check` name a search mode only if the store can do it now. They named search by meaning although PostgreSQL did not find the type `vector`, or OpenSearch refused scripts.
 - Damage in a store is an `IndexStorageError` in every case that the tests found, takes no memory beyond the size of the store, and says in `location` which store it is. A time limit while the driver connects is one too.
 - OpenSearch: with `dot`, records whose vectors are much shorter than 1 are ranked in the right order. Before, small products became equal or lost their last digits. Scores of longer vectors change by rounding only.
+- In mode `vector`, records whose similarities differ but give the same score are ordered by their similarity in every store. Before, they were ordered by key. It takes similarities of very different sizes to see it.
 - PostgreSQL: a search works, and gives the same scores, whatever `bytea_output` and `extra_float_digits` of the connection are.
 - OpenSearch: an answer in another form, such as that of a proxy, is always an `IndexStorageError`, and so are a `send` that returns no status and bytes, and an answer for fewer documents than were asked for.
 - SQLite: a read or a change of the catalog no longer fails when many processes open and close the file at the same moment.
