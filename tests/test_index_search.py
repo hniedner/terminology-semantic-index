@@ -453,9 +453,13 @@ def test_a_mapping_in_place_of_values_is_told_what_is_accepted(kind: str) -> Non
     assert re.search('list|collection|several', str(refused.value)), str(refused.value)
 
 
-# White space, and the characters of the Unicode categories Cc and Cf. NUL has a refusal of its own.
+# Signs of format that show: they stand around or below the numbers after them (`Prepended_Concatenation_Mark`).
+SHOWN = '\u0600\u0601\u0602\u0603\u0604\u0605\u06dd\u070f\u0890\u0891\u08e2\U000110bd\U000110cd'
+# White space, and the other characters of the Unicode categories Cc and Cf. NUL has a refusal of its own.
 UNSEEN = ''.join(
-    one for one in map(chr, range(1, sys.maxunicode + 1)) if one.isspace() or unicodedata.category(one) in {'Cc', 'Cf'}
+    one
+    for one in map(chr, range(1, sys.maxunicode + 1))
+    if one.isspace() or (unicodedata.category(one) in {'Cc', 'Cf'} and one not in SHOWN)
 )
 BLANK = {
     'empty': '',
@@ -492,6 +496,10 @@ NOT_BLANK = {
     'combining-mark': '\u0301',
     'private-use': '\ue000',
     'braille': '\u2801',
+    'arabic-end-of-verse': '\u06dd',
+    'arabic-number-sign': '\u0600',
+    'syriac-abbreviation': '\u070f',
+    'kaithi-number-sign': '\U000110bd',
     'variation-after-a-sign': '\u2764\ufe0f',
 }
 
@@ -1093,6 +1101,24 @@ def test_a_wrong_character_in_a_filter_is_told_of_the_filter() -> None:
         _ = index.search_page('alpha', condition=Filter(any_of={'status': ('\0',)}))
     with pytest.raises(IndexQueryError, match=r'^A query cannot contain a NUL character'):
         _ = index.search_page('\0')
+
+
+def test_a_key_that_no_record_can_have_is_not_sent_to_the_store() -> None:
+    asked = list[int]()
+
+    class Asked(MemoryStore):
+        @override
+        def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
+            wanted = list(records)
+            asked.extend(len(one.key) for one in wanted)
+            return super().read(build_id, wanted)
+
+    index = opened(Asked(Database('m')))
+    _ = served(index)
+
+    assert index.get_record_snapshot('k' * 2_049).record is None
+    assert index.get_record_snapshot('k' * 2_048).record is None
+    assert asked == [2_048]
 
 
 class OwnStore(MemoryStore):

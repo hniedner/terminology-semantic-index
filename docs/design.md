@@ -458,7 +458,7 @@ the index is opened:
   index, a client of a remote service and a stub that is switched off can take each other's place. The stub is the
   application's own; it raises `IndexCapabilityError` with the code `switched_off`.
 - **`verify_active`** is the check for readiness. It reads the catalog, compares the counts (once for each build while
-  the index is open), searches for a word that no text should hold, looks whether vectors can be compared, and checks the identity of the provider, without embedding anything. So it notices each time that a table or an index that a search needs is gone, but not that rows were lost after the count. Its result says which modes this index can serve, so it does not fail
+  the index is open), searches for a word that no text should hold, looks whether vectors can be compared, and checks the identity of the provider, without embedding anything. So it notices each time that a table of the build or its index in OpenSearch is gone. It does not notice, once the rows were counted, that rows were lost, or what somebody changed by hand inside the database: a dropped column in PostgreSQL, or an index or an inner table of the search by words in SQLite. A new handle notices these, because it counts. Its result says which modes this index can serve, so it does not fail
   for an index without a provider.
 - **`build`** takes the records, their releases and a `Profile` with the text kinds and attribute names.
   `load_source(path)` reads a configuration, which contains a profile. `discard_build` is new.

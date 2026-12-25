@@ -30,6 +30,7 @@ from .fusion import rank_matches
 from .profile import has_kind
 from .results import Hit
 from .results import Record
+from .store import LONGEST_ID
 from .store import Filter
 from .store import RecordId
 from .vectors import vector_bytes
@@ -277,7 +278,9 @@ def find_record(store: Store, manifest: Manifest, key: str, source: str | None) 
     if not isinstance(cast('object', key), str):
         raise IndexQueryError('The key of a record must be a text')
     record = RecordId(plain(key), plain(_source(manifest, source)))
-    return _records(store, manifest, [record]).get(record) if is_storable(key) else None
+    # No record has a longer key, and a store would have to look for all of it.
+    is_possible = len(key) <= LONGEST_ID and is_storable(key)
+    return _records(store, manifest, [record]).get(record) if is_possible else None
 
 
 def _source(manifest: Manifest, named: str | None) -> str:

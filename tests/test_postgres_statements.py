@@ -19,6 +19,7 @@ import traceback
 from types import ModuleType
 from types import SimpleNamespace
 from typing import Any
+from typing import cast
 from typing import override
 
 import numpy as np
@@ -179,6 +180,47 @@ SHAPES: dict[str, tuple[Callable[[Any], Any], bool]] = {
     'sqlalchemy-pg8000-idle': (lambda inside: sqlalchemy(pg8000_shape(inside, False)), False),
     'sqlalchemy-pg8000-in-transaction': (lambda inside: sqlalchemy(pg8000_shape(inside, True)), True),
 }
+
+
+class OfAsyncpg:
+    """Has a cursor and transactions, but no way to commit or roll back on the connection."""
+
+    def cursor(self) -> None: ...
+    async def close(self) -> None: ...
+
+
+class Awaited(OfAsyncpg):
+    """The asynchronous connection of psycopg has every name, and each only promises to do it."""
+
+    async def commit(self) -> None: ...
+    async def rollback(self) -> None: ...
+
+
+@pytest.mark.parametrize(
+    'given', [None, 'postgresql://', OfAsyncpg(), Awaited()], ids=['none', 'text', 'asyncpg', 'async']
+)
+def test_what_is_no_connection_of_the_db_api_is_refused_with_what_is_needed(given: object) -> None:
+    with pytest.raises(IndexStorageError, match='connection of the Python DB-API, such as of psycopg') as refused:
+        _ = PostgresStore(lambda: cast('Any', given), 'terms').read_catalog()
+
+    text = str(refused.value)
+    assert type(given).__name__ in text
+    assert 'asyncpg' in text and 'raw_connection' in text
+    assert 'postgresql://' not in text
+
+
+def test_the_check_of_a_pool_that_leaves_a_transaction_open_is_named() -> None:
+    """The one setup of a common pool that is refused although nobody forgot anything."""
+    lent: Any = sqlalchemy(pg8000_shape(server(), True))
+    lent.__dict__['invalidate'] = lambda: lent.__dict__.update(driver_connection=None)  # as SQLAlchemy does
+    own: Any = pg8000_shape(server(), True)
+
+    with pytest.raises(IndexStorageError, match='pool_pre_ping'):
+        _ = PostgresStore(lambda: lent, 'terms').read_catalog()
+    with pytest.raises(IndexStorageError) as refused:
+        _ = PostgresStore(lambda: own, 'terms').read_catalog()
+
+    assert 'pool_pre_ping' not in str(refused.value)
 
 
 def test_a_pool_does_not_lend_a_refused_connection_again() -> None:

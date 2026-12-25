@@ -8,6 +8,7 @@ from collections.abc import Mapping
 from contextlib import AbstractContextManager
 from contextlib import closing
 from contextlib import contextmanager
+from inspect import iscoroutinefunction
 import sys
 from typing import TYPE_CHECKING
 from typing import Protocol
@@ -228,12 +229,37 @@ def _require_utf8(run: Statements) -> None:
         raise IndexStorageError('The connection must send text as UTF8, so set its client_encoding to that')
 
 
+def _require_usable(connection: Connection) -> None:
+    given = [cast('object', getattr(connection, name, None)) for name in ('cursor', 'commit', 'rollback', 'close')]
+    if not all(map(callable, given)) or any(map(iscoroutinefunction, given)):
+        kind = type(connection)
+        raise IndexStorageError(
+            '`connect` must return a connection of the Python DB-API, such as of psycopg, psycopg2 or pg8000, and it '
+            f'returned one of the type {kind.__module__}.{kind.__qualname__}. asyncpg and other asynchronous ones do '
+            'not fit, and with SQLAlchemy it is `engine.raw_connection()`'
+        )
+
+
+def _of_driver(connection: Connection) -> object:
+    """The one that SQLAlchemy lends hides the ``info`` of psycopg behind its own."""
+    return cast('object', getattr(connection, 'driver_connection', None) or connection)
+
+
 def _is_unfinished(connection: Connection) -> bool:
     """Whether the connection says that a transaction is open or failed. False if it does not show its state."""
-    # The one that SQLAlchemy lends hides the ``info`` of psycopg behind its own.
-    driven = cast('object', getattr(connection, 'driver_connection', None) or connection)
+    driven = _of_driver(connection)
     status = cast('object', getattr(getattr(driven, 'info', None), 'transaction_status', None))
     return status in _UNFINISHED or getattr(driven, '_in_transaction', None) is True  # the latter in pg8000
+
+
+def _unfinished(connection: Connection) -> IndexStorageError:
+    driven = _of_driver(connection)
+    is_pooled = driven is not connection and hasattr(driven, '_in_transaction')
+    return IndexStorageError(
+        'The connection is in the middle of a transaction. The store would undo it, with every setting that was made '
+        'there. So let `connect` commit it if it set something, or else roll back, before it returns the connection'
+        + ('. With SQLAlchemy and pg8000, `pool_pre_ping=True` leaves a transaction open' if is_pooled else '')
+    )
 
 
 def _discard(connection: Connection) -> None:
@@ -253,6 +279,7 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
     connecting = _StorageErrors('No connection', quoted=False)
     with located(location), connecting:
         connection = connect()
+        _require_usable(connection)
     failed = _StorageErrors('The database failed', quoted=True)
     # Once more inside, so that an error of closing does not show that of a statement as it was.
     with located(location), failed, closing(connection), failed:
@@ -260,12 +287,9 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
             if getattr(connection, 'autocommit', False):
                 raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
             if _is_unfinished(connection):
+                error = _unfinished(connection)  # before it is forgotten, which hides the driver
                 _discard(connection)
-                raise IndexStorageError(
-                    'The connection is in the middle of a transaction. The store would undo it, with every setting '
-                    'that was made there. So let `connect` commit it if it set something, or else roll back, before it '
-                    'returns the connection'
-                )
+                raise error
             # One that does not show its state can still be in the middle of a transaction, which has an old snapshot.
             _ = connection.rollback()
             statements = Statements(connection.cursor(), names)

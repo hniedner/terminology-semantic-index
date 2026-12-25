@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Generator
+from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
@@ -22,6 +23,7 @@ from typing import override
 
 from .errors import SemanticIndexError
 from .errors import shown
+from .words import own_texts
 
 __all__ = [
     'DuplicateKeyError',
@@ -104,13 +106,20 @@ def _validate_page(page: SourcePage, release: SourceRelease) -> None:
 
 def _append(records: tuple[SourceRecord, ...], seen: set[str], spool: TextIO) -> None:
     for record in records:
+        _require_record(record)
         if not record.key:
             raise IngestError('index page contains a missing record key', code='invalid_record')
         if record.key in seen:
             raise DuplicateKeyError('index pages contain a duplicate record key')
-        _require_tuples(record)
         seen.add(record.key)
         _ = spool.write(_line(record) + '\n')
+
+
+def _require_record(record: SourceRecord) -> None:
+    if not isinstance(cast('object', record), SourceRecord):
+        raise IngestError('A record of a page must be a SourceRecord', code='invalid_record')
+    if not isinstance(cast('object', record.key), str):
+        raise IngestError('A record of a page has a key that is no text', code='invalid_record')
 
 
 def _line(record: SourceRecord) -> str:
@@ -138,10 +147,37 @@ def has_text_keys(value: object) -> bool:
     return not isinstance(value, list | tuple) or all(map(has_text_keys, cast('Sequence[object]', value)))
 
 
-def _require_tuples(record: SourceRecord) -> None:
-    for name, values in record.attributes.items():
-        if isinstance(values, (str, Mapping)):  # JSON would give back the characters of one, and the keys of the other
-            raise IngestError(f'the attribute {shown(name)} of a record needs a tuple of texts', code='invalid_record')
+def _wrong(record: SourceRecord, reason: str) -> IngestError:
+    return IngestError(f'Record {shown(record.key)} {reason}', code='invalid_record')
+
+
+def _own_fields(record: SourceRecord) -> list[tuple[str, str]]:
+    try:
+        return [_own_pair(kind, text) for kind, text in record.fields]
+    except (TypeError, ValueError):  # what cannot be read, or cannot be taken apart into two
+        raise _wrong(record, 'needs pairs of a kind and a text as its fields') from None
+
+
+def _own_pair(*pair: str) -> tuple[str, str]:
+    if not all(isinstance(cast('object', one), str) for one in pair):
+        raise TypeError
+    return cast('tuple[str, str]', pair)
+
+
+def _own_attributes(record: SourceRecord) -> dict[str, tuple[str, ...]]:
+    """The values as a build takes them, because JSON knows no set and would give a text back as its characters."""
+    if not isinstance(cast('object', record.attributes), Mapping):
+        raise _wrong(record, 'needs a mapping of names to texts as its attributes')
+    return {name: _own_values(name, values) for name, values in record.attributes.items()}
+
+
+def _own_values(name: str, values: object) -> tuple[str, ...]:
+    texts = own_texts(values)
+    if texts is None:
+        raise IngestError(
+            f'the attribute {shown(name)} of a record needs texts in a tuple, a list or a set', code='invalid_record'
+        )
+    return texts
 
 
 def _check_end(page: SourcePage, size: int, cursors: set[str]) -> None:
@@ -172,7 +208,7 @@ def _reconcile(
 ) -> None:
     seen: set[str] = set()
     cursors: set[str] = set()
-    page = read_page(None)
+    page = _page(read_page, None)
     total = page.total
     pages = 0
     while True:
@@ -185,7 +221,19 @@ def _reconcile(
         if page.continuation is None:
             return
         cursors.add(page.continuation)
-        page = read_page(page.continuation)
+        page = _page(read_page, page.continuation)
+
+
+def _page(read_page: Callable[[str | None], SourcePage], cursor: str | None) -> SourcePage:
+    page = read_page(cursor)
+    given = cast('object', page)
+    if not (
+        isinstance(given, SourcePage)
+        and isinstance(cast('object', given.release), SourceRelease)
+        and isinstance(cast('object', given.records), Iterable)
+    ):
+        raise IngestError('read_page must return a SourcePage with its release and its records', code='invalid_page')
+    return page
 
 
 def _progress(callback: Callable[[int, int, int], None] | None, pages: int, size: int, total: int) -> None:
@@ -204,10 +252,10 @@ class _RecordFields(TypedDict):
 def _record_fields(record: SourceRecord) -> _RecordFields:
     return {
         'key': record.key,
-        'fields': record.fields,
+        'fields': _own_fields(record),
         'payload': record.payload,
         'source': record.source,
-        'attributes': dict(record.attributes),
+        'attributes': _own_attributes(record),
     }
 
 
@@ -231,6 +279,8 @@ def reconcile_pages(
     progress: Callable[[int, int, int], None] | None = None,
 ) -> Generator[Iterator[SourceRecord]]:
     """Expose records only after every page reconciles, without opening an index."""
+    if not isinstance(cast('object', release), SourceRelease):
+        raise IngestError('The release must be a SourceRelease', code='invalid_release')
     if not release.source.strip() or not release.version.strip():
         raise IngestError('index source and release version must be pinned', code='invalid_release')
     with TemporaryFile(mode='w+t', encoding='utf-8') as spool:

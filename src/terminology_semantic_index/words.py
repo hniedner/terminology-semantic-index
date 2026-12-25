@@ -49,6 +49,10 @@ _UNSEEN = frozenset(
 )
 
 
+# Signs of format that do show, such as the one that stands around the number of a verse in Arabic.
+_SHOWN = frozenset('\u0600\u0601\u0602\u0603\u0604\u0605\u06dd\u070f\u0890\u0891\u08e2\U000110bd\U000110cd')
+
+
 def _form(letter: str) -> str:
     """The usual form of a letter in lower case, such as the first of the two small sigmas."""
     folded = letter.casefold()
@@ -118,7 +122,13 @@ def is_storable(text: str) -> bool:
 
 def is_blank(text: str) -> bool:
     """Whether nothing in the text shows: only white space, control characters, signs of format and ``_UNSEEN``."""
-    return all(sign.isspace() or unicodedata.category(sign) in {'Cc', 'Cf'} or sign in _UNSEEN for sign in text)
+    return all(map(_is_unseen, text))
+
+
+def _is_unseen(sign: str) -> bool:
+    if sign.isspace() or sign in _UNSEEN:
+        return True
+    return unicodedata.category(sign) in {'Cc', 'Cf'} and sign not in _SHOWN
 
 
 def plain(text: str) -> str:

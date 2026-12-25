@@ -25,6 +25,8 @@ This page lists what an application must supply, what stays the same after versi
    times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
    function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `StoreTimeoutError` with the code `store_timeout`. Use a `connect` without this limit to build, because it ends long statements of a build too.
 
+   **`connect` returns a connection of the Python DB-API,** such as of psycopg 3, psycopg2 or pg8000, or `engine.raw_connection()` of SQLAlchemy. The connections of asyncpg and the asynchronous ones of psycopg do not fit.
+
    **The safest way is an option of the connection,** which no rollback undoes. pgvector often has a schema of its own, which the connection then has to name too, here `vectors`:
 
    - psycopg and psycopg2: `connect(address, options='-c statement_timeout=5s -c search_path=vectors')`
@@ -37,9 +39,13 @@ This page lists what an application must supply, what stays the same after versi
 
    **Rights: a role that `connect` sets can still be lost without a sign, and the search then runs with more rights than you meant.** The safest way is a login of its own that has only these rights. Otherwise:
 
+   - **Commit in the same function that sets,** also if a pool calls it: the `creator` of `create_engine`, a listener for the event `connect` of SQLAlchemy, or `configure` of psycopg_pool. SQLAlchemy uses its first connection itself and rolls back, so what was not committed there is gone before the store sees the connection, and nothing is refused.
+   - **A wrapper of your own around a connection must show its state:** pass on `info` of psycopg and psycopg2, or `_in_transaction` of pg8000. Otherwise the store cannot see an open transaction, and undoes it.
    - **Use `SET` and not `SET LOCAL`,** and `set_config(..., false)` and not `set_config(..., true)`. The local ones end with the commit, and the store cannot see that they were there.
    - **Do not rely on `SET` behind a pooler that lends a server connection for one transaction,** such as PgBouncer in transaction mode. There a committed `SET` can be missing in the next transaction, or stay for somebody else.
    - **Do not `SET` a role or a tenant on a connection of a pool that others use too.** What was committed stays on the connection for its next user, who then has these rights and limits. Give the store a pool of its own, with the options of the connection or a login of its own.
+
+   **Check it once with the finished `connect`,** as the store would find it: call `connect()`, then `rollback()`, and ask `SHOW statement_timeout` and `SHOW role`. Do this on a second connection of a pool too.
 
    An example with a time limit, for connections that nobody else uses:
 
@@ -162,7 +168,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `unknown_similarity` | `IndexCompatibilityError` | The similarity of the provider is neither `cosine` nor `dot` |
 | `model_revision_mismatch` | `IndexModelRevisionError` | Another revision of the same model |
 | `invalid_build` | `IndexBuildError` | A record or a release that cannot be built |
-| `build_state` | `IndexStateError` | The build does not allow the step |
+| `build_state` | `IndexStateError` | The build does not allow the step. From a search or `verify_active`: the build was replaced and removed during the call, so repeat it |
 | `build_gone` | `BuildGoneError` | The build was removed meanwhile |
 | `catalog_conflict` | `CatalogConflictError` | Others kept changing the collection meanwhile |
 | `evaluation_required` | `IndexEvaluationError` | The build is not admitted, or a sample would replace a production build |
