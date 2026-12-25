@@ -539,6 +539,21 @@ def test_damage_in_a_finished_build_is_a_storage_error(tmp_path: Path, damage: D
     assert refused.value.location == str(store.path)
 
 
+@pytest.mark.parametrize(
+    ('damage', 'operation', 'said'),
+    [('kind-too-large', 'candidates', 'unknown kind'), ('width-too-large', 'embedded', 'width of the vectors')],
+)
+def test_the_error_for_an_impossible_number_says_what_it_is(
+    tmp_path: Path, damage: str, operation: str, said: str
+) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+    DAMAGE[damage][0](store.path)
+
+    with pytest.raises(IndexStorageError, match=said):
+        _ = SEARCHES[operation](store)
+
+
 def test_a_file_of_a_format_that_sqlite_does_not_know_is_a_storage_error(tmp_path: Path) -> None:
     store = SqliteStore(tmp_path / 'index.sqlite3')
     built(store, DAMAGE_SAMPLE)
