@@ -555,6 +555,31 @@ def test_a_disk_with_a_letter_is_no_address() -> None:
     assert not deployment._ADDRESS.search('C:\\data\\a@b.sqlite3')  # pyright: ignore[reportPrivateUsage]
 
 
+ENDLESS = {
+    'embed': """
+    def embed(self, texts):
+        while True:
+            yield [1.0, 0.0]
+""",
+    'shortened': """
+    def shortened(self, texts):
+        while True:
+            yield True
+""",
+}
+
+
+@pytest.mark.parametrize('method', ENDLESS.values(), ids=ENDLESS)
+def test_an_answer_of_the_model_without_an_end_ends_the_step(site: Site, tsi: Tsi, method: str) -> None:
+    file = site.deployment(provider=site.function('endless', provider_with(method)))
+
+    message = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(
+        5, 'incompatible'
+    )
+
+    assert 'unexpected' in message
+
+
 REFILLED = """
     def embed(self, texts):
         row = [0.0] * 128

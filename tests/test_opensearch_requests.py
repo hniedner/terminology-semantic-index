@@ -1672,6 +1672,21 @@ def test_an_error_of_send_that_is_none_of_the_network_reaches_the_caller_unchang
     assert raised.value is error
 
 
+def test_the_error_for_an_answer_of_another_form_says_so_and_quotes_nothing() -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    secret = {'hits': {'hits': [{'sort': ['zebra'], '_score': 1.5}]}}
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return answer(200, NOTHING_FOUND | secret) if '/_search' in path else pretended.send(method, path, body)
+
+    with pytest.raises(IndexStorageError, match='gave an answer of another form') as refused:
+        _ = OpenSearchStore(send, 'terms').exact(BUILD, 'alpha', Filter())
+
+    assert 'zebra' not in shown(refused.value)
+    assert refused.value.__context__ is not None
+
+
 class DefectError(ValueError):
     """An error of the caller's own function."""
 
