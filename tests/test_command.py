@@ -2075,11 +2075,12 @@ def test_a_closed_standard_output_is_an_error_and_not_a_success(
 def test_a_function_that_closes_standard_output_does_not_hide_that_the_step_was_done(
     site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    closing = PROVIDER.replace('def make():', 'import sys\n\ndef make():\n    sys.__stdout__.close()')
+    closing = PROVIDER.replace('def make():', 'import sys\n\ndef make():\n    sys.output_of_this_test.close()')
     file = site.deployment(provider=site.function('closes_output', closing))
     output = StringIO()
     monkeypatch.setattr(sys, 'stdout', output)
-    monkeypatch.setattr(sys, '__stdout__', output)
+    # Not `sys.__stdout__` itself, which also belongs to whatever runs the tests.
+    monkeypatch.setattr(sys, 'output_of_this_test', output, raising=False)
 
     assert main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1']) == 1
 

@@ -1027,13 +1027,12 @@ def test_a_failed_start_of_a_write_is_remembered_by_the_handle(made: Server, sto
 
 def test_an_error_does_not_show_stored_text(made: Server, store: PostgresStore) -> None:
     collection(store).create(BUILD, layout())
-    stored = record('K1', cell('zebra words'), attributes={'status': ('zebra value',)})
+    stored = record('zebra key', cell('zebra words'), attributes={'status': ('zebra value',)})
 
     text = error_text(lambda: store.write(BUILD, [stored, stored]))
 
     assert 'duplicate key' in text, 'the reason helps an operator'
     assert 'zebra' not in text
-    assert 'K1' not in text
 
 
 def test_an_error_names_the_reason_that_a_driver_gives_on_its_first_line(made: Server, store: PostgresStore) -> None:

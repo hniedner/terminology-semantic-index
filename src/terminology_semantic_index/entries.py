@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from collections.abc import Iterable
 from collections.abc import Mapping
+from collections.abc import Set
 import json
 from typing import TYPE_CHECKING
 from typing import NamedTuple
@@ -145,11 +147,15 @@ def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
     return texts
 
 
+def _is_pair(value: object) -> bool:
+    """A tuple, a list or a row of a table. A text of two letters and a set of two texts could be taken apart too."""
+    return isinstance(value, Collection) and not isinstance(value, str | bytes | Set | Mapping) and len(value) == _PAIR
+
+
 def _pairs(record: SourceRecord) -> list[tuple[str, str]]:
     given = cast('object', record.fields)
     pairs = list(given) if isinstance(given, Iterable) else [None]
-    # A text of two letters and a set of two texts could be taken apart too.
-    if not all(isinstance(pair, tuple | list) and len(cast('Sequence[object]', pair)) == _PAIR for pair in pairs):
+    if not all(map(_is_pair, pairs)):
         raise _refused(record, 'needs pairs of a kind and a text as its fields')
     return cast('list[tuple[str, str]]', pairs)
 

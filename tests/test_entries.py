@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import replace
 import json
 import traceback
@@ -9,6 +10,7 @@ from typing import Any
 from typing import cast
 from typing import override
 
+import numpy as np
 import pytest
 
 from terminology_semantic_index.entries import embedded_texts
@@ -100,6 +102,20 @@ class Apart(str):
     @override
     def __hash__(self) -> int:
         return 1
+
+
+@pytest.mark.parametrize(
+    'pairs',
+    [
+        np.array([['name', 'alpha'], ['synonym', 'beta']], dtype=object),  # as a table of pandas gives its rows
+        np.array([['name', 'alpha'], ['synonym', 'beta']]),
+        (deque(('name', 'alpha')), ['synonym', 'beta']),
+        iter([('name', 'alpha'), ('synonym', 'beta')]),
+    ],
+    ids=['objects', 'texts', 'deque', 'iterator'],
+)
+def test_the_pairs_of_a_record_can_be_rows_of_any_kind(pairs: Any) -> None:
+    assert prepare(replace(record(), fields=pairs), PROFILE).texts == ((0, 'alpha'), (1, 'beta'))
 
 
 @pytest.mark.parametrize('wrong', [None, 'C1', {'key': 'C1'}], ids=str)
