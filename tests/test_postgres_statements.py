@@ -155,16 +155,44 @@ def test_a_build_that_lacks_a_number_is_damaged(statement: str, row: tuple[objec
         _ = store.candidates(BUILD, ['alpha'], pack(ALIGNED), ALL)
 
 
-@pytest.mark.parametrize('encoding', ['LATIN1', 'SQL_ASCII', b'UTF8'], ids=str)
+@pytest.mark.parametrize('encoding', ['LATIN1', 'SQL_ASCII', b'SQL_ASCII'], ids=str)
 def test_a_connection_that_cannot_send_every_character_is_refused(encoding: object) -> None:
     """Else only the first query with such a character would fail."""
     pretended = server(**{'SHOW client_encoding': [[(encoding,)]]})
-    pretended.answers = {'SHOW client_encoding': [[(encoding,)]]} | pretended.answers
+    # psycopg gives every text as bytes for SQL_ASCII
+    known = b'UTF8' if isinstance(encoding, bytes) else 'UTF8'
+    pretended.answers = {'SHOW client': [[(encoding,)]], 'SHOW server': [[(known,)]]} | pretended.answers
 
     with pytest.raises(IndexStorageError, match='client_encoding'):
         _ = store_on(pretended).read_catalog()
 
     assert not pretended.statements('SELECT format')
+
+
+DAMAGED_ROWS = {
+    'attributes-a-list': ('K1', 's', '{}', '[1]', '[[0, "alpha", null]]'),
+    'attributes-of-numbers': ('K1', 's', '{}', '{"status": [1]}', '[[0, "alpha", null]]'),
+    'attributes-no-json': ('K1', 's', '{}', '{', '[[0, "alpha", null]]'),
+    'field-of-numbers': ('K1', 's', '{}', '{}', '[[0, 1, null]]'),
+    'field-too-short': ('K1', 's', '{}', '{}', '[[0]]'),
+    'fields-an-object': ('K1', 's', '{}', '{}', '{"a": 1}'),
+}
+
+
+@pytest.mark.parametrize('row', DAMAGED_ROWS.values(), ids=DAMAGED_ROWS)
+def test_a_damaged_record_is_a_storage_error(row: tuple[str, ...]) -> None:
+    store = store_on(server(FETCH=[[row], []]))
+
+    with pytest.raises(IndexStorageError, match='A stored record is damaged'):
+        _ = list(store.scan(BUILD))
+
+
+@pytest.mark.parametrize('holders', [-1, -5, 4])
+def test_an_impossible_number_of_fields_with_a_word_is_damage(holders: int) -> None:
+    store = store_on(server(**{'SELECT word, holders': [[('alpha', holders)]]}))
+
+    with pytest.raises(IndexStorageError, match='do not match each other'):
+        _ = list(store.words(BUILD, ['alpha'], ALL))
 
 
 def test_a_read_locks_its_tables_before_its_first_query() -> None:

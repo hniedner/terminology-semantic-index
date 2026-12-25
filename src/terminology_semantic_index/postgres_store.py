@@ -39,6 +39,8 @@ from .store import RecordRow
 from .store import StoredCatalog
 from .store import gone
 from .store import require_build_id
+from .store import stored_attributes
+from .store import stored_fields
 from .words import plain
 
 if TYPE_CHECKING:
@@ -148,6 +150,12 @@ _BM25 = (
     '(h.times + 1.2::float8 * (0.25::float8 + 0.75::float8 * f.length / %s::float8)))) '
     'FROM (SELECT lexeme, cardinality(positions)::float8 AS times FROM unnest(f.words) '
     'WHERE lexeme = ANY(%s::text[])) h)'
+)
+
+# How a read wants its statements planned and its answers written, until the end of its transaction.
+_READING = (
+    "SELECT set_config('plan_cache_mode', 'force_custom_plan', true) AS plans, "
+    "set_config('extra_float_digits', '1', true) AS digits, set_config('bytea_output', 'hex', true) AS bytes"
 )
 
 # A cursor of the server. Without one, a driver keeps the whole answer in memory.
@@ -260,7 +268,9 @@ class PostgresStore:
             _ = run.run('LOCK TABLE {records} IN ACCESS SHARE MODE')
             # If a connection repeats a statement, PostgreSQL can keep one plan for all values. That one normalises the
             # vector of the query again for each row, and does not know how many records pass a filter.
-            _ = run.run('SET LOCAL plan_cache_mode = force_custom_plan')
+            # A connection can also ask for few digits of a number, and for binary data in a form that not every driver
+            # reads.
+            _ = run.row(_READING)
             yield run
 
     # The catalog
@@ -480,7 +490,6 @@ class PostgresStore:
                 raise _damaged(build_id)
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
-            _ = run.run("SET LOCAL bytea_output = 'hex'")  # not every driver reads the other form
             hits = _hits(run, build_id, words, 'f.record, f.position', passes)
             return scan(run, passes, Part(_COMPARED[similarity], (_vector(vector),)), hits)
 
@@ -653,7 +662,7 @@ def _hits(run: Statements, build: str, words: Sequence[str], columns: str, passe
 
 def _rarity(fields: int, holders: int) -> float:
     """The weight of a word. One that more than half of the fields hold keeps a small weight, as in SQLite."""
-    if holders > fields:
+    if not 0 <= holders <= fields:
         raise mismatch()
     weight = math.log((fields - holders + 0.5) / (holders + 0.5))
     return weight if weight > 0 else 1e-6
@@ -711,14 +720,12 @@ def _record(row: tuple[str, str, str, str, str | None]) -> RecordRow:
     key, source, payload, attributes, fields = row
     if fields is None:
         raise IndexStorageError('A record of the build has lost its fields')
-    return RecordRow(
-        id=RecordId(key, source),
-        payload=payload,
-        fields=tuple(
-            FieldRow(kind=kind, text=text, words=None, name=name, vector=None)
-            for kind, text, name in cast('list[tuple[int, str, str | None]]', json.loads(fields))
-        ),
-        attributes={
-            name: tuple(values) for name, values in cast('dict[str, list[str]]', json.loads(attributes)).items()
-        },
-    )
+    try:
+        return RecordRow(
+            id=RecordId(key, source),
+            payload=payload,
+            fields=stored_fields(cast('object', json.loads(fields))),
+            attributes=stored_attributes(cast('object', json.loads(attributes))),
+        )
+    except (TypeError, ValueError, RecursionError):
+        raise IndexStorageError('A stored record is damaged') from None

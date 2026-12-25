@@ -15,10 +15,6 @@ from typing import cast
 import uuid
 
 from .catalog import Counts
-from .decoding import read_list
-from .decoding import read_number
-from .decoding import read_optional
-from .decoding import read_text
 from .embeddings import SIMILARITIES
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
@@ -52,6 +48,8 @@ from .store import RecordRow
 from .store import StoredCatalog
 from .store import gone
 from .store import require_build_id
+from .store import stored_attributes
+from .store import stored_fields
 from .words import plain
 
 if TYPE_CHECKING:
@@ -742,22 +740,9 @@ def _payload(stored: Json) -> str:
     return payload
 
 
-def _field(kind: object, text: object, name: object) -> FieldRow:
-    return FieldRow(
-        kind=read_number(kind), text=read_text(text), words=None, name=read_optional(read_text, name), vector=None
-    )
-
-
 def _record(hit: Json) -> RecordRow:
     with _as_stored():
         [text] = cast('list[str]', hit['sort'])
         stored = cast('Json', part(hit, '_source', 'stored'))
-        fields = tuple(
-            _field(kind, text, name)
-            for kind, text, name in cast('list[tuple[object, object, object]]', stored['fields'])
-        )
-        attributes = {
-            name: tuple(map(read_text, read_list(each)))
-            for name, each in cast('dict[str, object]', stored['attributes']).items()
-        }
+        fields, attributes = stored_fields(stored['fields']), stored_attributes(stored['attributes'])
         return RecordRow(id=record_id(text), payload=_payload(stored), fields=fields, attributes=attributes)

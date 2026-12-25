@@ -8,6 +8,7 @@ from functools import partial
 from importlib import import_module
 from itertools import count
 from itertools import islice
+import os
 import re
 import struct
 from typing import TYPE_CHECKING
@@ -50,7 +51,7 @@ if TYPE_CHECKING:
 __all__ = ['Deployment', 'OperatorFunctionError', 'load_deployment']
 
 # An address of a server, also without its slashes, or the settings of a connection. `C:/` is the disk of a path.
-_ADDRESS = re.compile(r'://|^[a-z][\w+.-]+:/|:[^/\\]*@|\bpassword\s*=', re.IGNORECASE)
+_ADDRESS = re.compile(r'://|^[a-z][\w+.-]+:/|^(?![a-z]:[/\\]).*:.*@|(?:password|pwd)\s*=', re.IGNORECASE)
 _FUNCTION = re.compile(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*', re.ASCII)
 
 
@@ -300,29 +301,23 @@ def _deployment(content: bytes, folder: pathlib.Path) -> Deployment:
     connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'store.')
     _require_own_module(provider, (fetch, connect, send))
     evaluation = _optional_text(table, 'evaluation')
-    _require_path(evaluation or '', 'evaluation')
     return Deployment(
         store=_store(store, connect or send, folder),
         ranking=_ranking(table.get('ranking')),
         keep=_keep(table.get('keep', 1)),
-        sources=tuple(folder / name for name in _files(table.get('sources', []))),
-        evaluation=None if evaluation is None else folder / evaluation,
+        sources=tuple(_path(folder, name, key) for key, name in _names(table.get('sources', [])).items()),
+        evaluation=None if evaluation is None else _path(folder, evaluation, 'evaluation'),
         provider=provider,
         fetch=fetch,
     )
 
 
-def _require_path(path: str, key: str) -> None:
-    """An address can hold a password, and errors name the path."""
-    if _ADDRESS.search(path):
+def _path(folder: pathlib.Path, name: str, key: str) -> pathlib.Path:
+    """An address can hold a password, and errors name the path. A file that is there is none, whatever its name is."""
+    path = folder / name
+    if _ADDRESS.search(name) and not os.path.lexists(path):
         raise ConfigurationError(f'{key} must be the path of a file and no address')
-
-
-def _files(value: object) -> list[str]:
-    names = _names(value)
-    for number, name in enumerate(names):
-        _require_path(name, f'sources[{number}]')
-    return names
+    return path
 
 
 def _optional_text(table: Mapping[str, object], key: str, name: str = '') -> str | None:
@@ -345,11 +340,11 @@ def _require_own_module(provider: str | None, others: Iterable[str | None]) -> N
         raise ConfigurationError('provider needs a module of its own, without another function that the file names')
 
 
-def _names(value: object) -> list[str]:
+def _names(value: object) -> dict[str, str]:
     if not isinstance(value, list):
         raise ConfigurationError('sources must be a list of paths')
     names = {f'sources[{number}]': name for number, name in enumerate(cast('list[object]', value))}
-    return [text_of(names, key) for key in names]
+    return {key: text_of(names, key) for key in names}
 
 
 def _keep(value: object) -> int:
@@ -374,8 +369,7 @@ def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Pa
     kind = text_of(table, 'kind', 'store.')
     if kind == 'sqlite':
         [path] = _exactly(table, 'path')
-        _require_path(path, 'store.path')
-        return partial(SqliteStore, folder / path)
+        return partial(SqliteStore, _path(folder, path, 'store.path'))
     if kind not in _REMOTE:
         raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
     name, key, opened = _REMOTE[kind]

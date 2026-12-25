@@ -211,6 +211,29 @@ def test_lists_that_hold_each_other_twice_are_refused_before_they_are_written_ou
     assert refused.value.code == 'unreadable_answer'
 
 
+def test_a_large_payload_is_read_back() -> None:
+    sent = small_index().get_record_snapshot('C1').to_dict()
+    cast('dict[str, Any]', sent['record'])['payload'] = {'numbers': [0] * 1_100_000}
+
+    read = RecordSnapshot.from_dict(sent)
+
+    assert read.record is not None
+    assert len(cast('list[int]', read.record.payload['numbers'])) == 1_100_000
+
+
+@pytest.mark.parametrize('place', ['text', 'key'])
+def test_a_long_text_that_is_there_very_often_is_refused(place: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each time is a copy in the text that is written out."""
+    long = 'x' * 1_000_000
+    many: list[object] = [long] * 300 if place == 'text' else [{long: 1} for _ in range(300)]
+    monkeypatch.setattr(json, 'dumps', lambda *_, **__: pytest.fail('it was written out'))
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = Page.from_dict({'hits': many})
+
+    assert refused.value.code == 'unreadable_answer'
+
+
 def test_hits_can_share_one_object_and_a_list_that_holds_itself_is_refused() -> None:
     sent = small_index().search_page('alpha').to_dict()
     (hit, *_) = cast('list[object]', sent['hits'])

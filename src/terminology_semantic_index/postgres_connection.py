@@ -196,9 +196,10 @@ def _require_utf8(run: Statements) -> None:
     """Refuse a connection whose text cannot hold every character, which would fail only at the first query with one.
 
     With ``SHOW``, because the first query of a transaction takes its snapshot, and a read locks its tables before that.
-    A database of another encoding is refused as what it is when the collection is created.
+    A database of another encoding is refused as what it is when the collection is created. psycopg gives every text as
+    bytes if the connection has the encoding ``SQL_ASCII``.
     """
-    if run.row('SHOW client_encoding') not in _UTF8 and run.row('SHOW server_encoding') == ('UTF8',):
+    if run.row('SHOW client_encoding') not in _UTF8 and run.row('SHOW server_encoding') in {('UTF8',), (b'UTF8',)}:
         raise IndexStorageError('The connection must send text as UTF8, so set its client_encoding to that')
 
 

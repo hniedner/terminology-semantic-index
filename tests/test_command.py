@@ -32,6 +32,7 @@ from operator_site import PROVIDER
 from operator_site import Operator
 from operator_site import installed
 from terminology_semantic_index import command
+from terminology_semantic_index import deployment
 from terminology_semantic_index import evaluation_sets
 from terminology_semantic_index.command import main
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
@@ -540,6 +541,20 @@ NO_NEW_FOLDER = {
 }
 
 
+@pytest.mark.parametrize('name', ['v1:2@home.sqlite3', '2026-12-24T10:15@host.sqlite3', 'my password = x.sqlite3'])
+def test_a_file_that_is_there_is_no_address_whatever_its_name_is(site: Site, tsi: Tsi, name: str) -> None:
+    _ = site.built()
+    _ = site.store.rename(site.etc / name)
+    file = site.etc / 'odd.toml'
+    _ = file.write_text(f'format = 1\n[store]\nkind = "sqlite"\npath = "{name}"\n')
+
+    assert len(tsi('list', str(file)).succeeded()) == 1
+
+
+def test_a_disk_with_a_letter_is_no_address() -> None:
+    assert not deployment._ADDRESS.search('C:\\data\\a@b.sqlite3')  # pyright: ignore[reportPrivateUsage]
+
+
 REFILLED = """
     def embed(self, texts):
         row = [0.0] * 128
@@ -880,6 +895,9 @@ def test_a_wrong_deployment_file_is_refused_and_named(site: Site, tsi: Tsi, cont
         ('format = 1\n[store]\nkind = "sqlite"\npath = "me:word@db.test/x"\n', 'store.path'),
         ('format = 1\n[store]\nkind = "sqlite"\npath = "host=db.test password=word"\n', 'store.path'),
         (with_top('sources = ["a.toml", "https://me:word@db.test/x"]'), 'sources[1]'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "me:wo/rd@db.test/x"\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "PGPASSWORD=word"\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "server=x;pwd=word"\n', 'store.path'),
         (with_top('evaluation = "https://me:word@db.test/x"'), 'evaluation'),
         (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"terms"', '"no name"'), 'store.schema'),
         ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = 1\n', 'store.connect'),

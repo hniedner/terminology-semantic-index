@@ -39,7 +39,7 @@ vector_weight = 0.7
 
 - **Required** are `format` and `[store]`. Everything else is needed only by the steps that use it, and the ranking shown is the
   default.
-- **Paths** are relative to this file. `sources` are [source files](index.md#source-files), `evaluation` is an
+- **Paths** are relative to this file. A text that looks like the address of a server or has `password=` in it is refused, because errors name the path, unless a file of this name is there. `sources` are [source files](index.md#source-files), `evaluation` is an
   [evaluation set](index.md#evaluation).
 - **PostgreSQL:** `kind = "postgresql"`, `schema = "..."` and `connect = "package.module:function"`, without `path`.
 - **OpenSearch:** `kind = "opensearch"`, `prefix = "..."` and `send = "package.module:function"`, without `path`.
