@@ -651,7 +651,8 @@ def test_without_final_nothing_of_the_part_set_aside_is_computed_or_told() -> No
     assert sorted(model.texts) == sorted(f'name {key}' for key in FIRST)
     assert {*FIRST} <= {*store.searched} and not {*ASIDE} & {*store.searched}
     assert report['final'] is None and report['questions'] == {'chosen_on': 3, 'set_aside': 3}
-    assert 'hidden' not in json.dumps(report) and not any(key in json.dumps(report) for key in ASIDE)
+    told = json.dumps(report).replace(build_id, '')  # which is random and could hold a key by chance
+    assert 'hidden' not in told and not any(key in told for key in ASIDE)
 
 
 def test_each_question_is_embedded_once_without_outer_blanks_and_read_at_most_twice() -> None:

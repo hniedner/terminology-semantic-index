@@ -100,10 +100,14 @@ def _own_text(text: str, mode: Mode) -> str:
     if len(content) > MAX_QUERY_LENGTH:
         raise IndexQueryError(f'A query can have at most {MAX_QUERY_LENGTH} characters')
     _require_storable(content)
-    # A model gives a vector for a blank one too, and with that any records.
-    if mode != 'lexical' and is_blank(content):
+    return _own_blank(mode) if is_blank(content) else content
+
+
+def _own_blank(mode: Mode) -> str:
+    """By words it finds nothing, not even one of the letters that do not show."""
+    if mode != 'lexical':  # a model gives a vector for it too, and with that any records
         raise IndexQueryError('A query in vector or hybrid mode cannot be blank')
-    return content
+    return ''
 
 
 def _require_storable(text: str) -> None:

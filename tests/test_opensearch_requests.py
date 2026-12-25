@@ -746,6 +746,33 @@ def test_a_search_that_a_limit_of_the_server_ends_is_told_as_a_timeout(name: str
     names_its_place_once(failed.value)
 
 
+def test_after_a_timeout_the_server_is_asked_nothing_more() -> None:
+    pretended, after = Pretended(), list[str]()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search' in path:
+            after.append(path)
+            raise TimeoutError
+        if after:
+            after.append(path)
+            return failure(404, 'index_not_found_exception')
+        return pretended.send(method, path, body)
+
+    with pytest.raises(StoreTimeoutError):
+        _ = OpenSearchStore(send, 'terms').total(BUILD, None, None, Filter())
+
+    assert len(after) == 1
+
+
+def test_a_server_that_cancels_because_it_has_too_much_to_do_is_overloaded_and_not_late() -> None:
+    with pytest.raises(IndexStorageError) as failed:
+        _ = answering(failure(429, 'task_cancelled_exception')).read_catalog()
+
+    assert failed.value.code == 'store_overloaded'
+    assert not isinstance(failed.value, StoreTimeoutError)
+
+
 def test_another_failure_of_the_query_phase_is_no_timeout() -> None:
     store = answering(limit_of_the_server('query_phase_execution_exception', 'Result window is too large'))
 

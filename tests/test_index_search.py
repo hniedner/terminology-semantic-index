@@ -541,6 +541,15 @@ def test_a_blank_query_by_words_finds_nothing(query: str) -> None:
     assert (page.total, page.hits) == (0, ())
 
 
+def test_a_blank_query_by_words_finds_no_word_that_does_not_show() -> None:
+    """The filler of Hangul counts as a letter, so between two blanks it is a word."""
+    index = opened(MemoryStore(Database('m')))
+    build_id = built(index, [record('C1', name='alpha \u3164')]).build_id
+
+    assert index.search_build(build_id, 'alpha', mode='lexical').total == 1
+    assert index.search_build(build_id, '\u3164', mode='lexical').total == 0
+
+
 # --- a pin -----------------------------------------------------------------------------------------------------------
 
 

@@ -123,7 +123,8 @@ class Requests:
 
     def _refusal(self, request: str, status: int, answer: Json | None) -> RefusedRequestError:
         """The path in ``request`` holds nothing but names of the store and of the operation."""
-        kind = StoppedRequestError if _is_stopped(status, answer) else RefusedRequestError
+        stopped = status != _BUSY and _is_stopped(status, answer)
+        kind = StoppedRequestError if stopped else RefusedRequestError
         error = kind(f'OpenSearch refused {request}', status, answer)
         error.location = self._location
         return error

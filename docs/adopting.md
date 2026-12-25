@@ -48,7 +48,7 @@ This page lists what an application must supply, what stays the same after versi
        return connection
    ```
 
-   **Pools:** `close()` has to give the connection back, as in SQLAlchemy, or in psycopg_pool with `close_returns=True`. The pools of psycopg2 do not fit. Both lend connections without a transaction, with one exception: **SQLAlchemy with pg8000 and `pool_pre_ping=True`** leaves one open after its check. Call `rollback()` on that connection
+   **Pools:** `close()` has to give the connection back, as in SQLAlchemy, or in psycopg_pool with `close_returns=True`. The pools of psycopg2 do not fit. SQLAlchemy and psycopg_pool lend connections without a transaction, with one exception: **SQLAlchemy with pg8000 and `pool_pre_ping=True`** leaves one open after its check. Call `rollback()` on that connection
    in `connect` before you return it. A driver other than psycopg, psycopg2 and pg8000 may not show its state. Then the store undoes an open transaction without a sign, so commit there with special care.
 
    For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server. Let `send` raise a `TimeoutError` then, so that the error is a `StoreTimeoutError`. `http.client` does so; some other clients have an error of their own for it.

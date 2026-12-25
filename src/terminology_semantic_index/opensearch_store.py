@@ -521,6 +521,8 @@ class OpenSearchStore:
         try:
             with self._answers():
                 yield
+        except StoreTimeoutError:
+            raise  # which says nothing about the index, and the next question could take as long
         except IndexStorageError:
             if self._exists(name):
                 raise
