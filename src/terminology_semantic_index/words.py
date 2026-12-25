@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 import itertools
 import re
+from typing import cast
 import unicodedata
 
-__all__ = ['ANALYSER', 'LONGEST_WORD', 'find_words', 'is_storable', 'name_key', 'split_words']
+__all__ = ['ANALYSER', 'LONGEST_WORD', 'find_words', 'is_storable', 'name_key', 'own_texts', 'plain', 'split_words']
 
 # Part of the identity of a ranking. Raise the number with every change of the words that a text gives.
 ANALYSER = 'words-1'
@@ -15,6 +17,8 @@ ANALYSER = 'words-1'
 LONGEST_WORD = 255
 
 _WORD = re.compile(r'[^\W_]+')
+# Every accent and other mark is among these signs, which are no letters, digits or blanks.
+_MANY_SIGNS = re.compile(r'[^\w\s\x00-\u02ff]{32,}')
 
 
 def _form(letter: str) -> str:
@@ -39,6 +43,19 @@ _ACCENTS = itertools.chain(
 _PLAIN = str.maketrans({letter: _plain(letter) for letter in _LETTERS}) | dict.fromkeys(_ACCENTS)
 
 
+def _composed(text: str) -> str:
+    """The text in composed form. Many marks come in order first, for which some versions of Python need very long."""
+    return unicodedata.normalize('NFC', _MANY_SIGNS.sub(_in_order, text))
+
+
+def _in_order(signs: re.Match[str]) -> str:
+    """The same signs, with the marks behind each in the order that Unicode defines."""
+    parts = (part for sign in signs[0] for part in unicodedata.normalize('NFD', sign))
+    runs = itertools.groupby(parts, key=lambda part: unicodedata.combining(part) > 0)
+    ordered = (sorted(run, key=unicodedata.combining) if marks else run for marks, run in runs)
+    return ''.join(itertools.chain.from_iterable(ordered))
+
+
 def split_words(text: str) -> tuple[str, ...]:
     """The words of a text or of a query, in their order and with repetitions.
 
@@ -51,16 +68,16 @@ def split_words(text: str) -> tuple[str, ...]:
 
 def find_words(text: str) -> tuple[tuple[str, ...], int]:
     """The words as ``split_words`` gives them, and the number of those that were left out."""
-    composed = unicodedata.normalize('NFC', text.lower().translate(_FORMS))
+    composed = _composed(text.lower().translate(_FORMS))
     # A dropped accent can have kept two parts of a letter apart.
-    words: list[str] = _WORD.findall(unicodedata.normalize('NFC', composed.translate(_PLAIN)))
+    words: list[str] = _WORD.findall(_composed(composed.translate(_PLAIN)))
     kept = tuple(word for word in words if len(word) <= LONGEST_WORD)
     return kept, len(words) - len(kept)
 
 
 def name_key(text: str) -> str:
     """The form in which two names are compared: composed characters, without case and with single spaces."""
-    return ' '.join(unicodedata.normalize('NFC', text).casefold().split())
+    return ' '.join(_composed(text).casefold().split())
 
 
 def is_storable(text: str) -> bool:
@@ -69,3 +86,26 @@ def is_storable(text: str) -> bool:
         return b'\0' not in text.encode()
     except UnicodeEncodeError:
         return False
+
+
+def plain(text: str) -> str:
+    """The characters of a text, whatever its class says about itself.
+
+    A member of ``class Status(str, Enum)`` is equal to its value, but ``str()`` and an f-string give its name.
+    """
+    return str.__str__(text)
+
+
+def own_texts(values: object) -> tuple[str, ...] | None:
+    """A copy of several texts, or None if it is something else, such as one text.
+
+    What a caller gave can change while it is used, so only the copy is checked and used. What can be read only once is
+    none: the caller could use it again, and then it would be empty.
+    """
+    if isinstance(values, str) or not isinstance(values, Collection):
+        return None
+    return _all_texts(list(values))
+
+
+def _all_texts(values: list[object]) -> tuple[str, ...] | None:
+    return tuple(map(plain, cast('list[str]', values))) if all(isinstance(one, str) for one in values) else None

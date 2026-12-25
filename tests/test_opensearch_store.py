@@ -491,8 +491,8 @@ def test_a_search_with_a_partial_answer_raises(made: Server, store: OpenSearchSt
     built(store, SAMPLE)
     spoiled = spoiling(made, how)
 
-    said = {'timed_out': 'stopped a search before its end', 'failed_shard': 'a copy of the shard failed'}
-    with pytest.raises(IndexStorageError, match=rf'tsi-test-.*{said[how]}$'):
+    said = {'timed_out': 'stopped a search before its end', 'failed_shard': 'A copy of the shard failed'}
+    with pytest.raises(IndexStorageError, match=rf'{said[how]} \(.*tsi-test-'):
         _ = READS[name][0](store, BUILD)
 
     assert spoiled
@@ -521,7 +521,7 @@ def test_candidates_notice_a_record_that_lost_one_of_its_fields(
     second = {'query': {'term': {'position': 1}}}
     assert made.ask('POST', f'/{index}/_delete_by_query?refresh=true', second)['deleted'] == 1
 
-    with pytest.raises(IndexStorageError, match=r'^A record of the build has lost a field$'):
+    with pytest.raises(IndexStorageError, match=r'^A record of the build has lost a field'):
         _ = store.candidates(BUILD, (), pack(ALIGNED), ALL)
 
 
@@ -530,7 +530,7 @@ def test_a_refresh_with_a_failed_copy_does_not_finish_the_build(made: Server, st
     store.write(BUILD, SAMPLE)
     spoiled = spoiling(made, 'failed_shard', only='_refresh')
 
-    with pytest.raises(IndexStorageError, match=r'tsi-test-.*: a copy of the shard failed'):
+    with pytest.raises(IndexStorageError, match=r'A copy of the shard failed \(.*tsi-test-'):
         store.finish(BUILD)
 
     assert spoiled
@@ -626,9 +626,13 @@ DIMENSIONS = 256
 
 
 def size_and_segments(made: Server, index: str) -> tuple[int, int]:
-    """Of the primary copy: the bytes of its files and the number of its segments."""
-    found = made.ask('GET', f'/{index}/_stats/store,segments')['_all']['primaries']
-    return found['store']['size_in_bytes'], found['segments']['count']
+    """Of the primary copy: the bytes of its segments and their number.
+
+    The server counts the segments anew each time. The size of the whole store it keeps for 10 seconds.
+    """
+    [copies] = made.ask('GET', f'/{index}/_segments')['indices'][index]['shards'].values()
+    [segments] = [copy['segments'].values() for copy in copies if copy['routing']['primary']]
+    return sum(one['size_in_bytes'] for one in segments), len(segments)
 
 
 def built_in_segments(made: Server, prefix: str, store: OpenSearchStore) -> Callable[[], tuple[object, ...]]:
@@ -680,13 +684,7 @@ def test_compacting_a_build_of_several_segments_takes_less_than_half_the_space_a
 
     store.compact(BUILD)
 
-    # The server keeps the size of an index for 10 seconds.
     smaller, segments = size_and_segments(made, f'{prefix}-{BUILD}')
-    for _ in range(15):
-        if smaller < size / 2:
-            break
-        time.sleep(1)
-        smaller, segments = size_and_segments(made, f'{prefix}-{BUILD}')
     assert segments == 1
     assert smaller < size / 2, (size, smaller)
     assert answers() == before

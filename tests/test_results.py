@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 import json
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 
 import pytest
 
@@ -19,6 +21,7 @@ from index_subject import record
 from index_subject import served
 from memory_store import Database
 from memory_store import MemoryStore
+from terminology_semantic_index import decoding
 from terminology_semantic_index.catalog import Manifest
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.results import Hit
@@ -131,11 +134,41 @@ def test_a_document_that_is_no_page_is_refused_without_its_text(change: Callable
     assert refused.value.__cause__ is None and refused.value.__context__ is None
 
 
-def test_a_mode_that_this_version_does_not_have_is_refused() -> None:
+@pytest.mark.parametrize(
+    ('sent_modes', 'read'),
+    [
+        (['SENTINEL', 'lexical', 'vector'], ('lexical', 'vector')),
+        (['lexical', 'SENTINEL', 'hybrid'], ('lexical', 'hybrid')),
+        (['SENTINEL'], ()),
+    ],
+    ids=['at-the-start', 'in-the-middle', 'alone'],
+)
+def test_a_client_leaves_out_a_mode_that_a_later_service_has(sent_modes: list[str], read: tuple[str, ...]) -> None:
+    answer = small_index().verify_active()
+
+    received = Readiness.from_dict(answer.to_dict() | {'modes': sent_modes})
+
+    assert (received.modes, received.manifest) == (read, answer.manifest)
+
+
+UNREADABLE: dict[str, Callable[[dict[str, Any]], dict[str, object]]] = {
+    'a-number-as-a-mode': lambda _: {'modes': ['lexical', 1]},
+    'none-as-a-mode': lambda _: {'modes': [None]},
+    'a-list-as-a-mode': lambda _: {'modes': [['lexical']]},
+    'an-object-as-a-mode': lambda _: {'modes': [{}]},
+    'a-text-for-the-list': lambda _: {'modes': 'lexical'},
+    'unknown-kind-of-manifest': lambda sent: {'manifest': sent['manifest'] | {'kind': 'SENTINEL'}},
+}
+
+
+@pytest.mark.parametrize('change', UNREADABLE.values(), ids=UNREADABLE)
+def test_a_readiness_with_anything_else_unknown_or_wrong_is_refused(
+    change: Callable[[dict[str, Any]], dict[str, object]],
+) -> None:
     sent = small_index().verify_active().to_dict()
 
     with pytest.raises(IndexCompatibilityError, match='Readiness'):
-        _ = Readiness.from_dict(sent | {'modes': ['lexical', 'SENTINEL']})
+        _ = Readiness.from_dict(sent | change(sent))
 
 
 @pytest.mark.parametrize(
@@ -166,3 +199,67 @@ def test_the_largest_number_is_still_a_score() -> None:
     sent: Any = small_index().search_page('alpha').hits[0].to_dict()
 
     assert Hit.from_dict(sent | {'score': sys.float_info.max}).score == sys.float_info.max
+
+
+def test_lists_that_hold_each_other_twice_are_refused_before_they_are_written_out() -> None:
+    """Thirty of them would be a text of gigabytes. JSON never gives such a value, but code can."""
+    twice: list[object] = []
+    for _ in range(30):
+        twice = [twice, twice]
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = Page.from_dict({'hits': twice})
+
+    assert refused.value.code == 'unreadable_answer'
+
+
+def test_a_large_payload_is_read_back() -> None:
+    sent = small_index().get_record_snapshot('C1').to_dict()
+    cast('dict[str, Any]', sent['record'])['payload'] = {'numbers': [0] * 1_100_000}
+
+    read = RecordSnapshot.from_dict(sent)
+
+    assert read.record is not None
+    assert len(cast('list[int]', read.record.payload['numbers'])) == 1_100_000
+
+
+@pytest.mark.parametrize('place', ['text', 'key'])
+def test_a_long_text_that_is_there_very_often_is_refused(place: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each time is a copy in the text that is written out."""
+    long = 'x' * 1_000_000
+    many: list[object] = [long] * 300 if place == 'text' else [{long: 1} for _ in range(300)]
+    monkeypatch.setattr(json, 'dumps', lambda *_, **__: pytest.fail('it was written out'))
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = Page.from_dict({'hits': many})
+
+    assert refused.value.code == 'unreadable_answer'
+
+
+def test_an_answer_counts_as_large_as_it_is_and_what_it_holds_twice_counts_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no room beside what the objects hold: an answer from JSON always passes, and one object more does not."""
+    monkeypatch.setattr(decoding, '_MOST_CHARACTERS', 0)
+    monkeypatch.setattr(decoding, '_MOST_TIMES', 1)
+    long = {'long': 'x' * 5_000, 'x' * 2_000: ['y' * 1_000, 'z' * 1_001, 1, None, [], {}]}
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index, [replace(record('C1', 'alpha'), payload=long), record('C2', 'alpha')])
+    sent = json.loads(json.dumps(index.search_page('alpha').to_dict()))
+
+    assert Page.from_dict(sent).to_dict() == sent
+    for twice in (sent['hits'][0], sent['hits'][0]['record']['payload']['long']):
+        with pytest.raises(IndexCompatibilityError):
+            _ = Page.from_dict(sent | {'news': [twice, twice]})
+
+
+def test_hits_can_share_one_object_and_a_list_that_holds_itself_is_refused() -> None:
+    sent = small_index().search_page('alpha').to_dict()
+    (hit, *_) = cast('list[object]', sent['hits'])
+    many = Page.from_dict(sent | {'hits': [hit] * 5_000})
+    assert len(many.hits) == 5_000
+
+    itself: list[object] = []
+    itself.append(itself)
+    with pytest.raises(IndexCompatibilityError):
+        _ = Page.from_dict(sent | {'hits': itself})

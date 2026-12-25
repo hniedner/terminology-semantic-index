@@ -119,8 +119,8 @@ build is not lost, but searches in the build store can fail too until there is s
 may have to create its `-shm` file. The unfinished build is removed at once if that is possible, and otherwise by the next
 build; an activation may leave it. The event `index_build_removal_pending` says so. Add space and build again.
 
-**A process that is killed** during a build leaves its unfinished build and a file named `index.sqlite3.<build id>.lease`.
-The next build removes both. A process that is killed just before it lists its build can leave an empty file of this kind;
+**A process that is killed** during a build leaves its unfinished build and a file named `index.sqlite3.<build id>.lease`,
+sometimes with a second one that ends with `-journal`. The next build removes them. A process that is killed just before it lists its build can leave an empty file of this kind;
 delete it when no build is running.
 
 **Locks:** a write that finds the store locked by another connection waits 60 seconds, then raises

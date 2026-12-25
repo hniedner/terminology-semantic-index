@@ -6,6 +6,7 @@ from collections.abc import Callable
 from itertools import compress
 import json
 import time
+from traceback import walk_tb
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -37,6 +38,10 @@ class NoAnswerError(IndexStorageError):
     """Nobody knows whether the server did what was asked."""
 
 
+def _is_busy(status: int, kind: str) -> bool:
+    return status == _BUSY and kind != BLOCKED
+
+
 class RefusedRequestError(IndexStorageError):
     """The server answered, but not with success.
 
@@ -46,13 +51,14 @@ class RefusedRequestError(IndexStorageError):
 
     def __init__(self, what: str, status: int, answer: Json | None) -> None:
         kind = kind_of(answer)
-        super().__init__(f'{what}: {status} {kind}'.rstrip())
+        busy = _is_busy(status, kind)
+        super().__init__(f'{what}: {status} {kind}'.rstrip(), code='store_overloaded' if busy else None)
         self.status: int = status
         self.kind: str = kind
         self.missing: bool = status == _MISSING and (
             kind == 'index_not_found_exception' or _found(answer, 'found') is False
         )
-        self.busy: bool = status == _BUSY and kind != BLOCKED
+        self.busy: bool = busy
 
 
 class Requests:
@@ -69,20 +75,31 @@ class Requests:
     def require_shards(self, answer: Json) -> None:
         """Refuse the answer of a part of the shards, which looks like a complete one."""
         if part(answer, '_shards', 'failed') != 0 or part(answer, '_shards', 'successful') == 0:
-            raise IndexStorageError(f'{self._location}: a copy of the shard failed')
+            raise IndexStorageError('A copy of the shard failed', location=self._location)
+
+    def _sent(self, method: str, path: str, body: bytes | None) -> object:
+        """Does nothing else, so that an error that came through here is one of the caller's function."""
+        return self._send(method, path, body)
+
+    def is_of_send(self, error: BaseException) -> bool:
+        """Told by its way. Nothing is noted, because several threads ask at once, and an error holds much."""
+        return any(frame.f_code is type(self)._sent.__code__ for frame, _ in walk_tb(error.__traceback__))
 
     def _answer(self, method: str, path: str, body: bytes | None) -> Json:
         try:
-            status, content = self._send(method, path, body)
+            answered = self._sent(method, path, body)
         except OSError as error:
             # Not the cause, whose text can hold the address with a password.
-            raise NoAnswerError(f'{self._location} gave no answer: {type(error).__name__}') from None
+            raise NoAnswerError(f'The server gave no answer: {type(error).__name__}', location=self._location) from None
+        status, content = _status_and_bytes(answered)
         answer = _parsed(content)
         if status not in _DONE:
             # The path holds nothing but names of the store and of the operation.
-            raise RefusedRequestError(f'OpenSearch refused {method} {path.partition("?")[0]}', status, answer)
+            refused = RefusedRequestError(f'OpenSearch refused {method} {path.partition("?")[0]}', status, answer)
+            refused.location = self._location
+            raise refused
         if answer is None:
-            raise IndexStorageError(f'{self._location} gave an answer that is not JSON')
+            raise IndexStorageError('The server gave an answer that is not JSON', location=self._location)
         return answer
 
     def create_documents(self, alias: str, documents: Iterable[tuple[str, bytes]]) -> None:
@@ -102,7 +119,7 @@ class Requests:
             time.sleep(pause)
         if self._refused(path, chunk):
             raise IndexStorageError(
-                f'{self._location} is overloaded and refuses to store more', code='store_overloaded'
+                'The server is overloaded and refuses to store more', location=self._location, code='store_overloaded'
             )
 
     def _refused(self, path: str, chunk: list[bytes]) -> list[bytes]:
@@ -114,7 +131,9 @@ class Requests:
                 return chunk
             raise
         if len(items) != len(chunk):
-            raise IndexStorageError(f'{self._location} answered for {len(items)} of {len(chunk)} documents')
+            raise IndexStorageError(
+                f'The server answered for {len(items)} of {len(chunk)} documents', location=self._location
+            )
         return list(compress(chunk, map(self._is_refused_for_now, items)))
 
     def _is_refused_for_now(self, item: object) -> bool:
@@ -145,6 +164,14 @@ def _found(answer: object, *way: str | int) -> object:
         except (KeyError, IndexError, TypeError):  # another name, a shorter list, or no container at all
             return None
     return answer
+
+
+def _status_and_bytes(answered: object) -> tuple[int, bytes]:
+    match answered:
+        case (int(status), str() | bytes() | bytearray() as content):
+            return status, content.encode() if isinstance(content, str) else bytes(content)
+        case _:
+            raise IndexStorageError('The function send must return a status and the bytes of the answer')
 
 
 def part(answer: object, *way: str | int) -> object:

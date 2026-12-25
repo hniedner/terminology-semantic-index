@@ -34,3 +34,4 @@ read_pages
 load_source
 profile_of
 __suppress_context__  # read by the traceback module
+writelines  # of standard error in tsi, for the functions of the operator

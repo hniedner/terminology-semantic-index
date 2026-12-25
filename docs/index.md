@@ -19,7 +19,7 @@ Search by words needs no other package. Search by meaning needs NumPy, which the
 pip install 'terminology-semantic-index[index]'
 ```
 
-Leave out `[index]` if you only search by words. Python 3.12 or later is needed. A driver for PostgreSQL, an HTTP
+Leave out `[index]` if you only search by words. Python 3.12 or later is needed, and NumPy 2.5 or later for `[index]`. A driver for PostgreSQL, an HTTP
 client and the library that runs your model are yours to choose and to install.
 
 ## Example
@@ -149,8 +149,8 @@ An operator can do all of this with the command [`tsi`](command.md).
 | `upsert_records` | Adds records to the active sample or replaces them there, and activates the result. If no sample of the same release is active, the given records alone become the new active sample |
 | `activate` | Serves a build from now on and keeps the builds that were active last, one by default |
 | `rollback` | Leaves the active build, which is its argument, and serves the one before it |
-| `discard_build` | Deletes a build that is neither active nor kept |
-| `list_builds` | Every build with its state and evaluations, and whether this index may serve it |
+| `discard_build` | Deletes a build that is neither active nor kept, such as one whose process was killed. In SQLite the next build removes that one. In PostgreSQL and OpenSearch nobody can tell whether its builder still runs, so it stays until you discard it, and every new build reports it with the event `index_build_unfinished` |
+| `list_builds` | Every build with its state and evaluations. `admitted` says whether the build has the evaluation that it needs under the ranking of this index. It does not look at the state or the model. A sample needs none, so it is always admitted, and still never takes the place of a production build |
 
 **An activation deletes every complete build that it does not keep**, also one that was never activated and one that waits for its
 evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one. To activate the
@@ -195,10 +195,12 @@ passes if vector and hybrid search both reach their floors and every expected re
 - **To write one:** build, and take `model`, `profile` and `ranking` from `index.evaluation_binding(build_id)`. Set `test_only` to
   `true` and the floors to 0, and evaluate. That measures and cannot admit a production build. Read `hit_at_5` and `mrr_at_10`
   under `results` for `vector` and `hybrid`, set the floors a little below them, set `test_only` to `false`, and evaluate again.
-- **`releases`:** the versions of each source for which the set is valid, or `null` for any. With `null`, a new release needs no new
+- **`releases`:** for each source the versions for which the set is valid, or `null` for any, as in `{"ncit": null}`. With `null`, a new release needs no new
   set, but it is evaluated like every build. The report names expected records that a release no longer has.
 - **`expected`:** the keys of the records that answer the question; the first one in the ranking counts. If the set has several
   sources, each is an object with `source` and `key`.
+- **The report** that `evaluate` returns says under `passed` whether the build reached every floor and holds every expected record; with a `test_only` set it is always false for a production build. `missing` has the `count` of the records that it lacks and names the first 100. `score` is the smaller of the two `mrr_at_10`. A build that does not pass is no error here: `activate`
+  refuses it.
 - **A set is valid for one ranking.** Another store, other weights or a new major version of PostgreSQL or OpenSearch give other scores, so they
   need a set of their own with floors that were measured there.
 - **`test_only`:** such a set measures every build, but for a production build the report does not pass and is not stored.
@@ -317,7 +319,10 @@ second = index.search_page(
 ```
 
 - **`search_page`** takes the query, a `limit`, an `offset`, a `mode` (`lexical`, `vector` or `hybrid`), a `condition` and a
-  `pin`. The page holds the hits, the exact number of all matches, and the manifest of the build that answered.
+  `pin`. The page holds the hits, the exact number of all matches, and the manifest of the build that answered. In vector and hybrid mode every record that passes the condition is a match, with a more or less similar text. So only the `total` of a
+  search by words counts what fits the query.
+- **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but `lutes` and `lut` do not find `lute`. There are no stems, no prefixes and no phrases, and a record that holds one of several words is found. What is no
+  letter or digit separates words, so `tam tam` finds `tam-tam`, and `tamtam` does not.
 - **Condition:** a `Filter` with values of which a record needs one (`any_of`) and values that it must not have (`none_of`), for
   each attribute.
 - **Pin:** `Pin(build_id=...)` keeps the next pages on the build of the first one. `Pin(releases={'source': 'version'})` asks for
@@ -325,18 +330,19 @@ second = index.search_page(
   not break off. An application that accepts only the active build searches without a pin and compares the `manifest` of the page with
   the build that it expects. If the build is gone, the search raises instead of answering from another one.
 - **`get_record_snapshot`** gives one record. **`verify_active`** checks the build that serves without computing a vector, for
-  a readiness probe, and names the modes that can be served.
+  a readiness probe, and names the modes that can be served. `vector` and `hybrid` are missing there without a provider or NumPy, and if the store cannot compare vectors: with PostgreSQL if the connection does not
+  find the type `vector`, and with OpenSearch if the server refuses scripts. The search then raises `IndexCapabilityError`, whose message says what to do. So the role of a probe needs the rights of a search. A service that searches only by words is ready without them if its index has no provider.
 - **Score:** a number from 0 to 1 that orders the hits of one query. It is not a probability, and not comparable between two queries: the
   scores by words and by meaning, `lexical` and `vector`, are scaled in each search, so that the best text that was found has 1 and the weakest one 0; if all are
   equally good, all have 1. Hybrid search adds the two with their [weights](#default-weights). An exact match has 1. So do not cut a list at a fixed score.
-- **Order:** exact matches come first, then the score, then key and source. The same query on the same build gives the same
+- **Order:** exact matches come first, then the score, then key and source; in vector mode two different similarities that give one score keep their order. The same query on the same build gives the same
   pages.
 - **As JSON:** a page, a hit, a record, a snapshot, a readiness and a manifest have `to_dict`, and `from_dict` on their class reads it back, so
   that a service can send them. A client ignores fields that a later version added. Anything else that does not fit raises
   `IndexCompatibilityError` with the code `unreadable_answer`. An activation and a build status have only `to_dict`.
 - **Limits:** a query has at most 10,000 characters, and its first 64 words are searched. The time grows with the store and
   with how common the words are. With 214,000 records and 932,000 texts, a hybrid search takes 1.4 to 2.9 seconds, depending on the store ([size and time](adopting.md#size-and-time)). In SQLite on a laptop, a search with
-  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` ends each statement that takes longer, but not the ranking after it, and in OpenSearch a
+  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` that your `connect` sets and commits ends each statement that takes longer, but not the ranking after it, and in OpenSearch a
   time limit in `send` ends only the wait ([what the application supplies](adopting.md#what-the-application-supplies)), so a service should
   set a lower limit on the length of a query.
 
@@ -388,11 +394,11 @@ class Encoder(EmbeddingProvider):
     revision = '4f2c81d with mean pooling, 512 tokens'
 
     def __init__(self):
-        self.loaded = SentenceTransformer(self.model, revision='4f2c81d')
-        self.loaded.max_seq_length = 512
+        self._loaded = SentenceTransformer(self.model, revision='4f2c81d')
+        self._loaded.max_seq_length = 512
 
     def embed(self, texts):
-        return self.loaded.encode(list(texts)).tolist()
+        return self._loaded.encode(list(texts)).tolist()
 ```
 
 **Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
@@ -407,18 +413,19 @@ class TellingEncoder(Encoder):
     longest_input = '512 tokens'
 
     def shortened(self, texts):
-        return [len(self.loaded.tokenizer.encode(text)) > 512 for text in texts]
+        return [len(self._loaded.tokenizer.encode(text)) > 512 for text in texts]
 ```
 
 The manifest then says for each embedded kind how many texts were shortened: `{"limit": "512 tokens", "kinds": {"name": 0, "definition": 41}}`. Many shortened names
 are a reason for another model; a few long definitions may not matter. `shortened` is `null` if the provider cannot tell, which does not mean 0. If a text was
 shortened, the index reports `index_texts_shortened` at the end of the build. Queries are not counted, although a model shortens a long one too.
 
-The index changes no vector. A model that needs vectors of the length 1 for `dot` has to give such vectors.
+The index changes no vector. A model that needs vectors of the length 1 for `dot` has to give such vectors. A vector whose length is
+neither 0 nor from 1e-15 to 1e+15 is refused, because the databases could not compare it correctly, and so is one of more than 65,536 numbers.
 
 A search with another name, model, similarity or revision than the build's is refused in every mode, and so is a
 query vector with another number of dimensions. A build that stores no revision is served, and the index reports
-`index_model_revision_unknown` once. To change the model, build again, or `rebuild` with an index that has the new
+`index_model_revision_unknown` once. `name`, `model` and `revision` are read for every text that is embedded, so compute them once and keep them, for example if the revision is the hash of a file. A provider that knows its revision only after it has loaded the model has to load it before the first search. To change the model, build again, or `rebuild` with an index that has the new
 provider, and activate the result.
 
 ## Vectors for other programs
@@ -426,7 +433,8 @@ provider, and activate the result.
 Embedding a terminology takes long, so another program can take the vectors of a build instead of making them again:
 
 - **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
-  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end.
+  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end. It does not notice a text
+  that somebody changed in the database.
 - **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, whose files appear all at once:
 
 | File | Holds |
@@ -455,7 +463,8 @@ them. The process must be able to write to the directory of a store, also if it 
 searches, because SQLite keeps files beside the database. The exception is a copy
 made for read-only storage: see [Run a store safely](operations.md).
 
-**PostgreSQL:** the primary server, not a replica. The extension `vector` must be installed, and the database must use UTF8. The
+**PostgreSQL:** the primary server, not a replica. The extension `vector` must be installed, and the database must use UTF8,
+as well as the connection (`client_encoding`). The
 [design page](design.md#postgresql-format-1) lists the rights that a reader and a builder need.
 
 **OpenSearch:** tested on single servers of versions 2.19.0 and 3.10.1, and on two nodes of 3.10.1 with the security plugin.
@@ -479,6 +488,12 @@ def send(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
         connection.close()
 ```
 
+Each call has to return the answer to its own request and never that of another one, for example from a cache or from a connection that several threads share. The store
+cannot notice every exchange, and then a page can be wrong.
+
+The example opens a connection for each request, which is simple and safe. A busy service keeps one connection for each thread, or a
+pool that gives a connection to one thread at a time: otherwise its computer can run out of ports.
+
 `authorization` is yours, and so is a signature that AWS needs instead. An `OSError` means that no
 complete answer came, and every other error counts as a defect of the function.
 
@@ -489,13 +504,15 @@ written. A build that has lost rows is refused with `IndexStorageError`. **Not f
 stayed, such as a letter of a text. To exclude that in SQLite, [publish a copy](operations.md#publish-a-store) and compare
 its SHA-256.
 
+An `IndexStorageError` shows no password, and neither does its traceback. After the connection was made, it quotes the first line of what PostgreSQL says about a statement. The error of the driver, or of your `send`, or what did not fit in an answer of the server, stays in `__context__`, where a tool that dumps objects can find what they hold.
+
 What the index refuses or cannot do is a `SemanticIndexError` with a `code` that does not change, and `details` as plain
 data:
 
 | Error | Meaning |
 | --- | --- |
 | `IndexQueryError` | The search cannot be answered as it is asked. Also a `ValueError` |
-| `IndexCapabilityError` | Something is missing here: the provider, NumPy, or a newer SQLite |
+| `IndexCapabilityError` | Something is missing here: the provider, NumPy, a newer SQLite, or what the server needs to compare vectors |
 | `NoActiveIndexError` | No build is active. If there is no collection at this place, such as before the first build, it is an `IndexStorageError` with the code `no_collection`. If this index has read the collection before and it is gone now, the code is `storage` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |
@@ -511,7 +528,7 @@ Other errors are not of this class: those of your provider and of your records a
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
 `on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
-`index_build_unfinished`, `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
+`index_build_unfinished` (an earlier build that has not ended: it still runs, or its process was killed), `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
 
 **Give a user of a service only the `code`** and, for an `IndexStorageError`, the `public_message`. Every other message, the `details` and the data of an event are for the operator: they can hold a path, the
 name of a schema, the text of another error, or the name and revision of the model as your provider states them.

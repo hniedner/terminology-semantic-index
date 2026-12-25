@@ -72,7 +72,8 @@ def _explained(state: str, later: str) -> Generator[None]:
         yield
     except IndexStorageError as error:
         raise IndexStorageError(
-            f'{error}. {state}. The build is complete and only takes more space. To free it, send: {later}'
+            f'{error.args[0]}. {state}. The build is complete and only takes more space. To free it, send: {later}',
+            location=error.location,
         ) from None
 
 

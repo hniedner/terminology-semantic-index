@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import replace
 import sys
 from typing import TYPE_CHECKING
+from typing import Any
 from typing import cast
 from typing import override
 
@@ -43,14 +45,18 @@ from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.errors import StoreLockedError
+from terminology_semantic_index.fusion import MODES
+from terminology_semantic_index.fusion import Mode
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import BuildGoneError
+from terminology_semantic_index.store import Candidates
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import RecordId
+from terminology_semantic_index.store import RecordRow
 from terminology_semantic_index.store import StoredCatalog
 from terminology_semantic_index.words import LONGEST_WORD
 
@@ -173,18 +179,132 @@ def test_vectors_that_do_not_fit_the_texts_end_the_build(
     assert index.list_builds() == ()
 
 
-def test_a_field_of_a_kind_that_the_build_does_not_have_is_damage() -> None:
+@pytest.mark.parametrize('kind', [len(KINDS), -1, 'name'])
+def test_a_field_of_a_kind_that_the_build_does_not_have_is_damage(kind: Any) -> None:
     database = Database('m')
     index = opened(MemoryStore(database))
     build_id = served(index, [record('C1', 'alpha')]).build_id
     rows = database.builds[build_id].rows
     rows[RecordId('C1', SOURCE)] = replace(
-        rows[RecordId('C1', SOURCE)], fields=(replace(rows[RecordId('C1', SOURCE)].fields[0], kind=len(KINDS)),)
+        rows[RecordId('C1', SOURCE)], fields=(replace(rows[RecordId('C1', SOURCE)].fields[0], kind=kind),)
     )
 
     for operation in (lambda: index.search_page('alpha', mode='lexical'), lambda: index.rebuild(build_id)):
         with pytest.raises(IndexStorageError, match=r'^Stored fields have an unknown kind \(memory://m\)$'):
             _ = operation()
+    with pytest.raises(IndexStorageError, match='A stored vector is damaged'):
+        _ = list(index.read_vectors(build_id))
+
+
+def with_texts(row: RecordRow, *texts: tuple[int, str]) -> RecordRow:
+    """The row with these kinds and texts in place of its own."""
+    return replace(row, fields=tuple(replace(row.fields[0], kind=kind, text=text) for kind, text in texts))
+
+
+NEVER_WRITTEN: dict[str, Callable[[RecordRow], RecordRow]] = {
+    'a NUL in a text': lambda row: with_texts(row, (0, 'al\0pha'), (1, 'beta')),
+    'a NUL in a key': lambda row: replace(row, id=RecordId('C\0', SOURCE)),
+    'a NUL in a value': lambda row: replace(row, attributes={'status': ('live', 'o\0ld')}),
+    'another name of an attribute': lambda row: replace(row, attributes={'statos': ('live',)}),
+    'a blank text': lambda row: with_texts(row, (0, 'alpha'), (1, '  ')),
+    'a blank key': lambda row: replace(row, id=RecordId(' ', SOURCE)),
+    'a long key': lambda row: replace(row, id=RecordId('C' * 3_000, SOURCE)),
+    'two texts of a single kind': lambda row: with_texts(row, (0, 'alpha'), (0, 'beta')),
+    'a text twice': lambda row: with_texts(row, (1, 'beta'), (1, 'beta')),
+    'texts in another order': lambda row: with_texts(row, (1, 'beta'), (0, 'alpha')),
+    'no text of the first required kind': lambda row: with_texts(row, (1, 'alpha'), (2, 'beta')),
+    'no embedded text': lambda row: with_texts(row, (3, 'alpha'), (3, 'beta')),
+}
+WITH_CODE = replace(PROFILE, kinds=(*KINDS, TextKind(name='code', embedded=False, exact=True)))
+
+
+@pytest.mark.parametrize('damaged', NEVER_WRITTEN.values(), ids=NEVER_WRITTEN)
+def test_a_stored_record_that_no_build_writes_is_damage_and_reaches_no_other_build(
+    damaged: Callable[[RecordRow], RecordRow],
+) -> None:
+    """Such a record could be missing from the searches of the other build, or pass a filter that excludes it."""
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    build_id = index.build([record('C1', 'alpha', 'beta')], [RELEASE], WITH_CODE, kind='sample').build_id
+    rows = database.builds[build_id].rows
+    rows[RecordId('C1', SOURCE)] = damaged(rows[RecordId('C1', SOURCE)])
+
+    with pytest.raises(IndexStorageError, match=r'^A stored record is not as a build writes it \(memory://m\)$'):
+        _ = index.rebuild(build_id)
+
+    assert [one.manifest.build_id for one in index.list_builds()] == [build_id]
+
+
+def test_a_rebuild_counts_the_texts_that_need_a_vector() -> None:
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    build_id = index.build([record('C1', 'alpha', 'beta')], [RELEASE], WITH_CODE, kind='sample').build_id
+    rows = database.builds[build_id].rows
+    rows[RecordId('C1', SOURCE)] = with_texts(rows[RecordId('C1', SOURCE)], (0, 'alpha'), (3, 'beta'))
+
+    with pytest.raises(IndexStorageError, match=r' has lost records or texts \(memory://m\)$'):
+        _ = index.rebuild(build_id)
+
+
+def test_a_store_that_gives_a_record_twice_is_damaged_and_the_caller_is_not_blamed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = MemoryStore(Database('m'))
+    index = opened(store)
+    build_id = served(index, [record('C1', 'alpha'), record('C2', 'beta')]).build_id
+    [first, _] = store.scan(build_id)
+
+    def twice(_build_id: str) -> Iterator[RecordRow]:
+        yield first
+        yield first
+
+    monkeypatch.setattr(store, 'scan', twice)
+
+    with pytest.raises(IndexStorageError, match=r'^A stored record is there twice \(memory://m\)$'):
+        _ = index.rebuild(build_id)
+
+
+def test_two_earlier_texts_with_the_uses_of_a_required_kind_between_them_do_not_explain_that_it_has_none() -> None:
+    kinds = (
+        TextKind(name='name', words=False),
+        TextKind(name='code', embedded=False),
+        TextKind(name='label', required=True),
+    )
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    given = SourceRecord('C1', (('name', 'alpha'), ('code', 'beta'), ('label', 'gamma')))
+    build_id = index.build([given], [RELEASE], replace(PROFILE, kinds=kinds), kind='sample').build_id
+    rows = database.builds[build_id].rows
+    row = with_texts(rows[RecordId('C1', SOURCE)], (0, 'alpha'), (0, 'gamma'), (1, 'beta'))
+    # As many vectors as before, because the build is counted first.
+    rows[RecordId('C1', SOURCE)] = replace(row, fields=(*row.fields[:2], replace(row.fields[2], vector=None)))
+
+    with pytest.raises(IndexStorageError, match='is not as a build writes it'):
+        _ = index.rebuild(build_id)
+
+
+def test_a_later_required_kind_without_a_text_is_damage_if_no_earlier_text_has_all_its_uses() -> None:
+    kinds = (TextKind(name='name'), TextKind(name='label', required=True, exact=True))
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    given = SourceRecord('C1', (('name', 'alpha'), ('name', 'beta'), ('label', 'alpha')))
+    build_id = index.build([given], [RELEASE], replace(PROFILE, kinds=kinds), kind='sample').build_id
+    rows = database.builds[build_id].rows
+    rows[RecordId('C1', SOURCE)] = with_texts(rows[RecordId('C1', SOURCE)], (0, 'alpha'), (0, 'beta'), (0, 'gamma'))
+
+    with pytest.raises(IndexStorageError, match='is not as a build writes it'):
+        _ = index.rebuild(build_id)
+
+
+@pytest.mark.parametrize('exact', [True, False], ids=['more uses', 'the same uses'])
+def test_a_text_that_a_later_required_kind_shares_is_no_damage(exact: bool) -> None:
+    """It is stored once, under the first of its kinds, so the required kind can have none of its own."""
+    kinds = (TextKind(name='name', exact=exact), TextKind(name='label', required=True))
+    index = opened(MemoryStore(Database('m')))
+    given = SourceRecord('C1', (('name', 'alpha'), ('label', 'alpha')))
+    first = index.build([given], [RELEASE], replace(PROFILE, kinds=kinds), kind='sample')
+
+    assert index.rebuild(first.build_id).counts == first.counts
 
 
 def test_a_payload_that_is_no_object_is_damage_and_its_text_is_not_shown() -> None:
@@ -458,6 +578,163 @@ def test_a_complete_build_that_the_store_no_longer_has_is_damage(step: str) -> N
 
     with pytest.raises(IndexStorageError, match=f'The store has lost build {build_id}'):
         _ = getattr(index, step)(build_id)
+
+
+class Shouting(str):
+    """A text that shows itself as another one, as a member of ``class Status(str, Enum)`` does."""
+
+    __slots__ = ()
+
+    @override
+    def __str__(self) -> str:
+        return 'NAME'
+
+    @override
+    def __format__(self, _spec: str) -> str:
+        return 'NAME'
+
+
+def texts_in(value: object) -> Iterator[str]:  # noqa: C901 - one case for each kind of argument
+    match value:
+        case str():
+            yield value
+        case Mapping():
+            yield from texts_in([*value, *value.values()])
+        case Filter():
+            yield from texts_in([value.any_of, value.none_of])
+        case RecordRow():
+            yield from texts_in([value.id, value.payload, value.attributes, value.fields])
+        case tuple() | list():
+            for one in value:
+                yield from texts_in(one)
+        case _:
+            pass
+
+
+class PlainOnly(MemoryStore):
+    """A store that notes each text that it is given and that is not simply a text."""
+
+    def __init__(self, database: Database) -> None:
+        super().__init__(database)
+        self.odd: list[str] = []
+
+    def _note(self, *values: object) -> None:
+        self.odd += [text for value in values for text in texts_in(value) if type(text) is not str]
+
+    @override
+    def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
+        self._note(rows)
+        super().write(build_id, rows)
+
+    @override
+    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+        self._note(name, condition)
+        return super().exact(build_id, name, condition)
+
+    @override
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Any:
+        self._note(words, condition)
+        return super().words(build_id, words, condition)
+
+    @override
+    def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        self._note(words, condition)
+        return super().candidates(build_id, words, vector, condition)
+
+    @override
+    def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
+        asked = list(records)
+        self._note(asked)
+        return super().read(build_id, asked)
+
+
+class Hiding(str):
+    """A text that says nothing of what it holds."""
+
+    __slots__ = ()
+
+    @override
+    def encode(self, encoding: str = '', errors: str = '') -> bytes:
+        return b'x'
+
+    @override
+    def __len__(self) -> int:
+        return 1
+
+    @override
+    def strip(self, *_: Any) -> str:
+        return 'x'
+
+
+@pytest.mark.parametrize('content', ['a\0b', 'a\ud800'])
+def test_a_text_cannot_hide_what_no_store_can_hold(content: str) -> None:
+    index, hidden = opened(MemoryStore(Database('m'))), Hiding(content)
+    good = record('C1', 'alpha')
+
+    for bad in (
+        replace(good, key=hidden),
+        replace(good, source=hidden),
+        replace(good, fields=(('name', hidden),)),
+        replace(good, attributes={'status': (hidden,)}),
+        replace(good, key=Hiding('')),
+    ):
+        with pytest.raises(IndexBuildError):
+            _ = built(index, [bad])
+    _ = served(index)
+    for asked, condition in (
+        (hidden, Filter()),
+        (Hiding('a' * 10_001), Filter()),
+        ('a', Filter(any_of={'status': (hidden,)})),
+    ):
+        with pytest.raises(IndexQueryError):
+            _ = index.search_page(asked, condition=condition)
+
+
+def test_every_text_of_a_caller_reaches_the_store_as_its_content() -> None:
+    odd = Shouting
+    store = PlainOnly(Database('m'))
+    index = opened(store)
+    given = SourceRecord(
+        odd('K1'),
+        ((odd('name'), odd('alpha')),),
+        payload={odd('a'): odd('b')},
+        source=odd(SOURCE),
+        attributes={odd('status'): (odd('Active'),)},
+    )
+    index.activate(index.build([given], [SourceRelease(odd(SOURCE), odd('1'))], PROFILE, kind='sample').build_id)
+    condition = Filter(any_of={odd('status'): (odd('Active'),)}, none_of={odd('status'): (odd('Old'),)})
+
+    for mode in MODES:
+        page = index.search_page(odd('alpha'), mode=mode, condition=condition)
+        assert [hit.record.key for hit in page.hits] == ['K1']
+    found = index.get_record_snapshot(odd('K1'), source=odd(SOURCE)).record
+
+    assert found is not None and found.payload == {'a': 'b'}
+    assert store.odd == []
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+@pytest.mark.parametrize('stored', ['v1', None])
+def test_a_model_that_changes_while_it_embeds_the_query_gives_no_answer(mode: Mode, stored: str | None) -> None:
+    class Reloaded(Model):
+        reloads: bool = False
+
+        @override
+        def embed_query(self, text: str) -> Sequence[float]:
+            if self.reloads:
+                self.revision = 'another'
+            return super().embed_query(text)
+
+    model = Reloaded(revision=stored)
+    index = opened(MemoryStore(Database('m')), model)
+    build_id = built(index).build_id
+    index.activate(build_id)
+    model.revision = 'v1'  # which a build of an unknown revision accepts
+    _ = index.search_page('alpha', mode=mode)
+    model.reloads = True
+
+    with pytest.raises(IndexCompatibilityError, match=f'^Build {build_id} ' if stored else '^The model changed'):
+        _ = index.search_page('alpha', mode=mode)
 
 
 def test_a_sample_of_an_unknown_revision_is_not_embedded_for_an_update_with_a_known_one() -> None:

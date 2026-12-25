@@ -16,6 +16,7 @@ from typing import NamedTuple
 from .arrays import load_numpy
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .profile import has_kind
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -48,7 +49,7 @@ def embedded_texts_of(store: Store, manifest: Manifest) -> Generator[EmbeddedTex
     (vectors, dimensions), found = _shape(manifest), 0
     with closing(store.embedded(manifest.build_id)) as rows:
         for record, kind, text, packed in rows:
-            if not _is_sound(packed, dimensions) or not 0 <= kind < len(manifest.profile.kinds):
+            if not _is_sound(packed, dimensions) or not has_kind(manifest.profile, kind):
                 raise IndexStorageError('A stored vector is damaged', location=store.location)
             found += 1
             yield EmbeddedText(*record, manifest.profile.kinds[kind].name, text, _vector(packed, manifest))

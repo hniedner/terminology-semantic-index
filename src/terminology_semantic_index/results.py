@@ -185,6 +185,8 @@ def _snapshot(value: object) -> RecordSnapshot:
 
 def _readiness(value: object) -> Readiness:
     manifest, modes = read_values(value, 'manifest', 'modes')
+    # A later service can know a mode that this version cannot ask for. Its probe has to stay readable.
+    named = [read_text(mode) for mode in read_list(modes)]
     return Readiness(
-        manifest=read_manifest(manifest), modes=tuple(read_choice(mode, MODES) for mode in read_list(modes))
+        manifest=read_manifest(manifest), modes=tuple(read_choice(mode, MODES) for mode in named if mode in MODES)
     )

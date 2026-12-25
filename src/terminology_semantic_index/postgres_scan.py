@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from .arrays import Array
     from .postgres_connection import Statements
 
-__all__ = ['Part', 'scan']
+__all__ = ['Part', 'mismatch', 'scan']
 
 # The functions of PostgreSQL that give the binary form of a number, most significant byte first.
 _SENT = {'i4': 'int4send', 'i2': 'int2send', 'f4': 'float4send', 'f8': 'float8send'}
@@ -54,14 +54,14 @@ def scan(run: Statements, condition: Part, compared: Part, hits: Part | None) ->
         f'SELECT v.record, v.position, v.kind, {compared.text} AS similarity FROM {{vectors}} v{only}',  # noqa: S608
         (*compared.values, *([selected] if only else ())),
     )
-    places = _places(selected)
+    placed = _Places(selected)
     numbers, positions, kinds, similarities = cast(
         'tuple[Array[np.int32], Array[np.int32], Array[np.int16], Array[np.float32]]',
         _columns(run, fields, record='i4', position='i4', kind='i2', similarity='f4'),
     )
-    record = _placed(places, numbers)
+    record = placed.of(numbers)
     if not numpy.array_equal(numpy.bincount(record, minlength=len(records)), held):
-        raise _mismatch()
+        raise mismatch()
     # The server can read a table at several places at once, so the rows come in any order.
     order = numpy.lexsort((positions, record))
     record = record[order]
@@ -71,7 +71,7 @@ def scan(run: Statements, condition: Part, compared: Part, hits: Part | None) ->
             'tuple[Array[np.int32], Array[np.int32], Array[np.float64]]',
             _columns(run, hits, record='i4', position='i4', score='f8'),
         )
-        lexical[_found(_joined(record, positions[order]), _joined(_placed(places, matched), at))] = scores
+        lexical[_found(_joined(record, positions[order]), _joined(placed.of(matched), at))] = scores
     return Candidates(
         records=records,
         record=record,
@@ -81,7 +81,7 @@ def scan(run: Statements, condition: Part, compared: Part, hits: Part | None) ->
     )
 
 
-def _mismatch() -> IndexStorageError:
+def mismatch() -> IndexStorageError:
     return IndexStorageError('The tables of the build do not match each other')
 
 
@@ -89,30 +89,35 @@ def _records(run: Statements, condition: Part) -> tuple[list[RecordId], list[int
     """The records in order, with the number of each and the number of its fields."""
     rows = cast(
         'list[tuple[int, int, str, str]]',
-        run.run(
+        run.rows(
             f'SELECT r.number, r.fields, r.key, r.source FROM {{records}} r '  # noqa: S608
             f'WHERE {condition.text} ORDER BY r.key, r.source',
             *condition.values,
-        ).fetchall(),
+        ),
     )
     # One text for each source, not one for each record: a large build has very many records.
     records = [RecordId(key, sys.intern(source)) for _, _, key, source in rows]
     return records, [number for number, *_ in rows], [fields for _, fields, *_ in rows]
 
 
-def _places(selected: list[int]) -> Array[np.int32]:
-    """For each number of a record its place in the answer."""
-    numpy = load_numpy()
-    numbers = numpy.array(selected, dtype=numpy.int32)
-    places = numpy.full(numbers.max(initial=_NONE) + 1, _NONE, dtype=numpy.int32)
-    places[numbers] = numpy.arange(len(numbers), dtype=numpy.int32)
-    return places
+class _Places:
+    """The place in the answer of each number of a record. No table by the number, which a damaged row can make huge."""
+
+    def __init__(self, selected: list[int]) -> None:
+        numpy = load_numpy()
+        numbers = numpy.array(selected, dtype=numpy.int32)
+        order = numpy.argsort(numbers)
+        self._places: Array[np.int32] = order.astype(numpy.int32)
+        self._numbers: Array[np.int32] = numbers[order]
+
+    def of(self, numbers: Array[np.int32]) -> Array[np.int32]:
+        return self._places[_found(self._numbers, numbers)]
 
 
 def _columns(run: Statements, rows: Part, **types: str) -> tuple[object, ...]:
     """Each column of a query as an array. All have the same order, because one pass over the rows makes them."""
     numpy = load_numpy()
-    sent = ', '.join(f"string_agg({_SENT[kind]}({name}), '')" for name, kind in types.items())
+    sent = ', '.join(f"string_agg({_SENT[kind]}({name}), '') AS {name}" for name, kind in types.items())
     values = run.row(f'SELECT {sent} FROM ({rows.text}) x', *rows.values) or ()  # noqa: S608
     return tuple(
         numpy.frombuffer(cast('bytes', value or b''), dtype=f'>{kind}')
@@ -120,21 +125,15 @@ def _columns(run: Statements, rows: Part, **types: str) -> tuple[object, ...]:
     )
 
 
-def _placed(places: Array[np.int32], numbers: Array[np.int32]) -> Array[np.int32]:
-    if numbers.max(initial=_NONE) >= len(places) or (found := places[numbers]).min(initial=0) == _NONE:
-        raise _mismatch()
-    return found
-
-
 def _joined(record: Array[np.int32], position: Array[np.int32]) -> Array[np.int64]:
     """Record and position as one number, in their order."""
     return record.astype('i8') << 32 | position
 
 
-def _found(fields: Array[np.int64], wanted: Array[np.int64]) -> Array[np.intp]:
-    """Where these fields are among all, which are sorted."""
+def _found[Number: (np.int32, np.int64)](sorted_: Array[Number], wanted: Array[Number]) -> Array[np.intp]:
+    """Where these numbers are among all, which are sorted."""
     numpy = load_numpy()
-    at = numpy.searchsorted(fields, wanted)
-    if at.max(initial=_NONE) >= len(fields) or not numpy.array_equal(fields[at], wanted):
-        raise _mismatch()
+    at = numpy.searchsorted(sorted_, wanted)
+    if at.max(initial=_NONE) >= len(sorted_) or not numpy.array_equal(sorted_[at], wanted):
+        raise mismatch()
     return at

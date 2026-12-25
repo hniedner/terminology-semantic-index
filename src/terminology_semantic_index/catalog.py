@@ -13,7 +13,9 @@ from dataclasses import field
 from dataclasses import replace
 from functools import partial
 import json
+from operator import index
 from typing import Literal
+from typing import SupportsIndex
 from typing import cast
 
 from .decoding import EACH
@@ -51,7 +53,7 @@ type BuildKind = Literal['sample', 'production']
 type Report = Mapping[str, object]
 
 _STATES: tuple[BuildState, ...] = ('building', 'complete', 'superseded', 'discarded')
-_KINDS: tuple[BuildKind, ...] = ('sample', 'production')
+BUILD_KINDS: tuple[BuildKind, ...] = ('sample', 'production')
 # The keys of a manifest and of the objects in it.
 KNOWN_OF_MANIFEST: Mapping[str, object] = {
     'build_id': None,
@@ -286,7 +288,7 @@ def activate(catalog: Catalog, build_id: str, ranking: str, *, keep: int = 1) ->
 
     What is active after a production build has passed an evaluation too: a sample is refused then.
     """
-    if keep < 1:
+    if isinstance(keep, bool) or not isinstance(cast('object', keep), SupportsIndex) or index(keep) < 1:
         raise ValueError('An activation keeps at least one earlier build')
     return _activated(catalog, _admitted(catalog, build_id, ranking), keep)
 
@@ -460,7 +462,7 @@ def _versions(catalog: Catalog) -> dict[str, str]:
 
 
 def _listed(catalog: Catalog, build_id: str) -> Build:
-    build = catalog.builds.get(build_id)
+    build = catalog.builds.get(build_id) if isinstance(cast('object', build_id), str) else None
     if build is None:
         raise IndexStateError(f'Unknown build {build_id}; list the available builds')
     return build
@@ -592,7 +594,7 @@ def read_manifest(value: object) -> Manifest:
     read = read_profile(profile)
     return Manifest(
         build_id=read_text(build_id),
-        kind=read_choice(kind, _KINDS),
+        kind=read_choice(kind, BUILD_KINDS),
         releases=tuple(_release(release) for release in read_list(releases)),
         started_at=read_text(started_at),
         profile=read,

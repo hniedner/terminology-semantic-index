@@ -18,6 +18,9 @@ type Similarity = Literal['cosine', 'dot']
 SIMILARITIES: tuple[Similarity, ...] = ('cosine', 'dot')
 
 
+_NOT_ONE = 'Embedding provider returned an unexpected query vector count'
+
+
 class EmbeddingProvider(ABC):
     """The caller's model. A build stores this identity, and searches and evaluations must match it.
 
@@ -42,9 +45,13 @@ class EmbeddingProvider(ABC):
     def embed_query(self, text: str) -> Sequence[float]:
         """Return the vector of one search query. Override it for a model that treats queries unlike records."""
         vectors = self.embed([text])
-        if len(vectors) != 1:
-            raise IndexCompatibilityError('Embedding provider returned an unexpected query vector count')
-        return vectors[0]
+        try:
+            number, found = len(vectors), iter(vectors)
+        except TypeError as error:  # a provider can break its type
+            raise IndexCompatibilityError(_NOT_ONE) from error
+        if number != 1:
+            raise IndexCompatibilityError(_NOT_ONE)
+        return next(found)  # apart, because an error of the provider in here is not ours
 
     def shortened(self, texts: Sequence[str]) -> Sequence[bool] | None:  # noqa: ARG002  # pyright: ignore[reportUnusedParameter] - for those who override it
         """For each text whether the model takes only a part of it, or None if that is not known, as by default.

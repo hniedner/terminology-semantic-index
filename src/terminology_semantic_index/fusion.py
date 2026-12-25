@@ -49,9 +49,12 @@ class Ranking:
     vector_weight: float = 0.7
 
     def __post_init__(self) -> None:
-        weights = (self.lexical_weight, self.vector_weight)
+        # The identity is JSON, which has no numbers of NumPy and no decimal ones.
+        weights = _float(self.lexical_weight), _float(self.vector_weight)
         if not all(0 <= weight <= 1 for weight in weights) or not math.isclose(sum(weights), 1):
             raise ValueError('The weights of a ranking must be 0 to 1, and their sum must be 1')
+        for name, weight in zip(('lexical_weight', 'vector_weight'), weights, strict=True):
+            object.__setattr__(self, name, weight)
 
     def identity(self, store: str) -> str:
         """The identity of everything that decides scores and their order, for a store with the ranking ``store``.
@@ -67,6 +70,14 @@ class Ranking:
             'vector_weight': self.vector_weight + 0.0,
         }
         return json.dumps(parts, sort_keys=True, separators=(',', ':'))
+
+
+def _float(weight: object) -> float:
+    """A number of any type with 64 bits, or NaN for what is none."""
+    try:
+        return float(cast('float', weight)) if hasattr(weight, '__float__') else math.nan
+    except (TypeError, ValueError, OverflowError):  # such as an array, or a whole number of more than 308 digits
+        return math.nan
 
 
 class Span(NamedTuple):
@@ -118,10 +129,12 @@ def rank_candidates(
     numpy = load_numpy()
     lexical, vector = _scaled(fields.lexical), _scaled(fields.similarity)
     if mode == 'vector':
-        scores = numpy.where(numpy.isnan(fields.similarity), -numpy.inf, vector)
+        scores = vector
+        # Not the scores: products of very different sizes can be scaled to one number.
+        compared = numpy.where(numpy.isnan(fields.similarity), -numpy.inf, fields.similarity).astype(numpy.float64)
     else:
-        scores = ranking.lexical_weight * lexical + ranking.vector_weight * vector
-    best, winning = _winners(scores, fields)
+        scores = compared = ranking.lexical_weight * lexical + ranking.vector_weight * vector
+    best, winning = _winners(compared, fields)
     best[_positions(fields.records, exact)] = -numpy.inf  # never on the page twice
     first, rest = _split(exact, span)
     page = [Ranked(record, 1.0, float(mode == 'hybrid'), 1.0, exact[record]) for record in first]
@@ -130,7 +143,7 @@ def rank_candidates(
         page.append(
             Ranked(
                 fields.records[index],
-                best.item(index),
+                scores.item(field),
                 lexical.item(field),
                 vector.item(field),
                 fields.kind.item(field),

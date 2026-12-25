@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+from collections import Counter
+from typing import TYPE_CHECKING
+from typing import Any
 import unicodedata
+from unicodedata import combining
 
 import pytest
 
 from terminology_semantic_index.words import LONGEST_WORD
+from terminology_semantic_index.words import name_key
 from terminology_semantic_index.words import split_words
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 @pytest.mark.parametrize(
@@ -58,3 +66,45 @@ def test_repeated_words_stay_in_their_order() -> None:
 def test_a_run_longer_than_the_longest_word_is_left_out() -> None:
     longest = 'a' * LONGEST_WORD
     assert split_words(f'x {longest} {longest}a y') == ('x', longest, 'y')
+
+
+# Marks in another order than Unicode wants. The last two hold characters that are two marks each.
+DISORDER = {
+    'in-turns': '\u0301\u0327' * 200,
+    'one-kind-after-the-other': '\u0301' * 200 + '\u0327' * 200,
+    'after-a-letter-with-an-accent': '\u00e9' + '\u0327\u0301' * 200,
+    'of-two-parts': '\u0344' * 200 + '\u0f81' * 200,
+    'around-a-sign-that-is-left-out': '\u0483' * 200 + '\u034f' + '\u0f81' * 200,
+    'among-other-signs': '\u2260\u0301\u0327' * 200,
+    'of-the-lowest-class': '\u0301\u0338' * 200,
+}
+
+
+def inversions(normalize: Callable[[Any, str], str], text: str) -> int:
+    """How many pairs of marks behind one letter stand in the wrong order: what Python up to 3.12 walks through."""
+    found, seen = 0, Counter[int]()
+    for part in (part for letter in text for part in normalize('NFD', letter)):
+        if place := combining(part):
+            found += sum(times for other, times in seen.items() if other > place)
+            seen[place] += 1
+        else:
+            seen.clear()
+    return found
+
+
+@pytest.mark.parametrize('marks', DISORDER.values(), ids=DISORDER)
+def test_many_marks_in_disorder_are_put_in_order_before_python_does_it(
+    marks: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python up to 3.12 at least takes a time for it that grows with the square of their number."""
+    normalize = unicodedata.normalize
+    text = f'Lute a{marks} b'
+    name, found = normalize('NFC', text).casefold(), split_words(normalize('NFC', text))
+
+    def watched(form: Any, given: str) -> str:
+        assert len(given) == 1 or inversions(normalize, given) <= 2 * len(given), 'Python has to sort'
+        return normalize(form, given)
+
+    monkeypatch.setattr(unicodedata, 'normalize', watched)
+
+    assert (name_key(text), split_words(text)) == (name, found)

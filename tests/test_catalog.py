@@ -873,6 +873,7 @@ def test_a_build_id_pin_on_an_unavailable_build_raises_a_cursor_error(before: Ca
 
     assert {'requested', 'served'} <= set(error.value.details)
     assert '1' in str(error.value.details['served'])
+    assert 'Restart the search' in str(error.value)
 
 
 def test_the_cursor_error_names_the_requested_release_and_the_one_the_active_build_serves() -> None:
@@ -957,7 +958,7 @@ def test_a_release_pin_passes_over_a_withdrawn_build() -> None:
 def test_a_release_pin_that_no_kept_build_holds_raises_a_release_error(
     before: Callable[[], Catalog], releases: dict[str, str]
 ) -> None:
-    with pytest.raises(IndexReleaseError) as error:
+    with pytest.raises(IndexReleaseError, match='Rebuild it') as error:
         _ = choose(before(), Pin(releases=releases))
 
     assert {'requested', 'served'} <= set(error.value.details)

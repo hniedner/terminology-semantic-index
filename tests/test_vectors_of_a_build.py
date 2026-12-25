@@ -51,13 +51,13 @@ if TYPE_CHECKING:
 
 type Numbers = np.ndarray[Any, np.dtype[Any]]
 
-# The vector of the model for each of these texts, and for every other text. No length is 1, and the squares of the
-# numbers of ``huge`` and ``tiny`` do not fit into a float32.
+# The vector of the model for each of these texts, and for every other text. No length is 1, and those of
+# ``huge`` and ``tiny`` are close to the ends of what is accepted.
 VECTORS = {
     'first': (3.0, 4.0, 0.0),
     'zero': (0.0, 0.0, 0.0),
-    'huge': (3e20, 0.0, 4e20),
-    'tiny': (0.0, 3e-25, 4e-25),
+    'huge': (3e14, 0.0, 4e14),
+    'tiny': (0.0, 3e-15, 4e-15),
 }
 OTHER = (1.0, 2.0, 2.0)
 ODD_TEXT = ' line one\r\nline two\n\t"quoted" \'single\' \\n \u2028\u2029\x85 é e\u0301 日本語 עברית \U0001f600 '
@@ -105,7 +105,7 @@ def require_vectors(found: Numbers, similarity: Similarity) -> None:
         length = float(np.linalg.norm(vector))
         expected.append(vector / length if similarity == 'cosine' and length else vector)
     assert found.dtype == np.float32
-    # Relative, so that a number of 1e-25 counts as much as one of 1e20; a zero has to be exactly zero.
+    # Relative, so that a number of 1e-15 counts as much as one of 1e14; a zero has to be exactly zero.
     np.testing.assert_allclose(found, np.array(expected), rtol=1e-6, atol=0)
 
 

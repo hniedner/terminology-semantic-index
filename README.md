@@ -10,7 +10,7 @@ A search index for versioned records of any terminology, ontology or registry, w
 words, by meaning, or by both, and every answer names the release that it comes from.
 
 - **Stores:** one SQLite file, a schema in PostgreSQL with pgvector, or indexes in OpenSearch.
-- **Your model:** the package loads none. You pass a function that turns texts into vectors.
+- **Your model:** the package loads none. You pass an object of a small class that turns texts into vectors.
 - **Safe releases:** a build is complete or not visible. A production build is served only after it passed an evaluation, and
   one call goes back to the build before it.
 - **Exact and repeatable:** all vectors are compared, and the same query on the same build gives the same pages.
@@ -30,8 +30,23 @@ How a release of your data gets to its users:
 pip install 'terminology-semantic-index[index]'
 ```
 
-[What stays the same in 1.x](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-stays-the-same-after-100) and [what the package does not do](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-fits-and-what-does-not) are on the
-page for adopters, with the size and speed of each store.
+Leave out `[index]` if you only search by words. Python 3.12 or later is needed. A driver for PostgreSQL, an HTTP client for OpenSearch and the library that runs your model are yours to choose.
+
+## Before you rely on it
+
+**What the package does not do**
+
+- **It knows no users.** A filter is a condition of a search and no protection: whoever can choose it can leave it out. The page [who can send what, and what must never happen](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/trust.md) says what your service has to do.
+- **Every search compares every vector that passes the filter.** So results are exact, and the time grows with the index: [measured](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#size-and-time) with 214,000 records and 932,000 texts, a hybrid search takes 1.4 to 2.9 seconds, depending on the store.
+- **A build is made whole.** No record of it can be added or changed later; a new release of your data is a new build.
+- **A value that somebody changes in the database is not noticed.** Rows that are lost are.
+- The package brings no model, no HTTP service and no sign-in. Read the [known limits](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-fits-and-what-does-not) before you choose a store.
+
+**What it refuses, so that you are not surprised:** another model than that of the build, a filter with more than 500 attributes or with values that can be read only once, vectors of more than 65,536 numbers, a text with a NUL character, a PostgreSQL connection whose encoding is not UTF8, and a store that is damaged. Each has an error with a [code](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#codes-of-errors).
+
+**What you can count on in 1.x:** the public names, the codes of errors, the formats of files and exports, and the rules of a ranking stay, and a later 1.x reads what an earlier one wrote. The page for adopters says [exactly what stays the same](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-stays-the-same-after-100), and what can change.
+
+**If you used a candidate** (1.0.0rc1 or 1.0.0rc2), build your indexes again, and read the [notes](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/CHANGELOG.md).
 
 ## Develop
 

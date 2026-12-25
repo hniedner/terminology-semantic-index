@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import suppress
 import itertools
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -23,6 +24,7 @@ from index_subject import served
 from opensearch_subject import Server
 from opensearch_subject import server
 from terminology_semantic_index.engine import SemanticIndex
+from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexQueryError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import SemanticIndexError
@@ -221,3 +223,36 @@ def test_a_running_build_of_another_host_is_reported_and_loses_against_a_discard
     assert left.state == 'complete'
     assert reported['build_id'] != left.manifest.build_id
     assert builds_with_indexes(database, prefix) == {left.manifest.build_id}
+
+
+SWITCHED_OFF = {
+    # As 2.19.7 and 3.10.0 answer a search with an inline script that they forbid.
+    'inline-scripts': (400, 'search_phase_execution_exception', 'cannot execute [inline] scripts'),
+    'expensive-queries': (400, 'exception', 'search.allow_expensive_queries is false'),
+}
+
+
+@pytest.mark.parametrize('setting', SWITCHED_OFF)
+def test_after_scripts_are_switched_off_words_are_searched_and_vectors_are_a_missing_capability(
+    database: Server, store: OpenSearchStore, setting: str
+) -> None:
+    """The setting is one of the whole server, so it is not changed: the answers are those of a server that has it."""
+    index = opened(store)
+    _ = served(index)
+    words = index.search_page('alpha', mode='lexical')
+    assert index.verify_active().modes == MODES
+    status, kind, reason = SWITCHED_OFF[setting]
+
+    def refuse(_method: str, _path: str, body: bytes | None, on: Callable[[bytes | None], Answer]) -> Answer:
+        if b'"script"' not in (body or b''):
+            return on(body)
+        error = {'type': kind, 'reason': reason}
+        return status, json.dumps({'error': {'root_cause': [error], **error}, 'status': status}).encode()
+
+    database.instead = refuse
+
+    assert index.verify_active().modes == ('lexical',)
+    assert index.search_page('alpha', mode='lexical') == words
+    for mode in ('vector', 'hybrid'):
+        with pytest.raises(IndexCapabilityError):
+            _ = index.search_page('alpha', mode=mode)
