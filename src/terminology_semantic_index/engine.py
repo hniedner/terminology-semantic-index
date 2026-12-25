@@ -60,6 +60,7 @@ from .fusion import MODES
 from .fusion import Ranking
 from .ingest import SourceRelease
 from .ingest import utc_now
+from .profile import Profile
 from .results import Activation
 from .results import BuildStatus
 from .results import Page
@@ -94,7 +95,6 @@ if TYPE_CHECKING:
     from .exporting import EmbeddedText
     from .fusion import Mode
     from .ingest import SourceRecord
-    from .profile import Profile
     from .store import Store
 
 __all__ = ['IndexReader', 'SemanticIndex']
@@ -159,6 +159,8 @@ class SemanticIndex:
     ) -> None:
         if provider is not None:
             require_known_similarity(provider)
+        if not isinstance(cast('object', ranking), Ranking):
+            raise ValueError('The ranking of an index must be a Ranking')
         self.store: Store = store
         self.provider: EmbeddingProvider | None = provider
         self._ranking: Ranking = ranking
@@ -344,7 +346,7 @@ class SemanticIndex:
         """
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, kind)
-        entries = _nonempty(prepare(record, manifest.profile) for record in records)
+        entries = _prepared(records, manifest.profile)
         _, after = self._build(manifest, entries, complete)
         self._compact(manifest.build_id)
         return deepcopy(after.builds[manifest.build_id].manifest)
@@ -396,7 +398,7 @@ class SemanticIndex:
         """
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, 'sample')
-        supplied = {entry.id: entry for entry in _nonempty(prepare(record, manifest.profile) for record in records)}
+        supplied = {entry.id: entry for entry in _prepared(records, manifest.profile)}
         active = self._active_sample()
         old = _of_same_releases(active, manifest)
         if old is not None:
@@ -567,28 +569,44 @@ def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
     return chain((first,), remaining)
 
 
+def _prepared(records: Iterable[SourceRecord], profile: Profile) -> Iterable[Entry]:
+    if not isinstance(cast('object', records), Iterable):
+        raise IndexBuildError('The records of a build must be a list, or another collection, of SourceRecord')
+    return _nonempty(prepare(record, profile) for record in records)
+
+
 def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: BuildKind) -> Manifest:
     if kind not in BUILD_KINDS:
         raise ValueError(f'The kind of a build is one of: {", ".join(BUILD_KINDS)}')
-    if not isinstance(cast('object', releases), Iterable) or isinstance(releases, Iterator):  # read once
-        raise IndexBuildError('The releases of a build must be a list of SourceRelease')
-    named = tuple(releases)
-    for release in named:
-        require_release(release)
+    if not isinstance(cast('object', profile), Profile):
+        raise IndexBuildError('The profile of a build must be a Profile')
     return Manifest(
         build_id=uuid4().hex,
         kind=kind,
-        releases=named,
+        releases=_own_releases(releases),
         started_at=utc_now(),
         profile=deepcopy(profile),
     )
 
 
+def _own_releases(given: object) -> tuple[SourceRelease, ...]:
+    if not isinstance(given, Iterable) or isinstance(given, Iterator):  # which gives them once
+        raise IndexBuildError('The releases of a build must be a list of SourceRelease')
+    releases = tuple(cast('Iterable[SourceRelease]', given))
+    for release in releases:
+        require_release(release)
+    return releases
+
+
 def _require_pin(pin: object) -> None:
     if not isinstance(pin, Pin) or not isinstance(cast('object', pin.releases), Mapping):
         raise IndexQueryError('A pin must be a Pin, and its releases a mapping of sources to versions')
-    if not isinstance(cast('object', pin.build_id), str | None):
-        raise IndexQueryError('The build id of a pin must be a text')
+    if not all(isinstance(one, str) for one in _named_by(pin)):
+        raise IndexQueryError('The build id, the sources and the versions of a pin must be texts')
+
+
+def _named_by(pin: Pin) -> Iterable[object]:
+    return chain(() if pin.build_id is None else (pin.build_id,), *pin.releases.items())
 
 
 def _require_a_release(release: object) -> None:

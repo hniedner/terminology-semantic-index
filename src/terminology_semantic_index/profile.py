@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -25,6 +26,7 @@ __all__ = ['Profile', 'TextKind', 'TextPolicy', 'read_profile']
 ATTRIBUTE = re.compile(r'[A-Za-z0-9_-]{1,64}')
 # A store keeps the position of a kind in one signed byte.
 _MOST_KINDS = 127
+_FLAGS = ('required', 'single', 'embedded', 'words', 'exact')
 _KINDS = 'The kinds of a profile must be a tuple of TextKind, because their order counts'
 
 
@@ -46,6 +48,9 @@ class TextKind:
 
     def __post_init__(self) -> None:
         _require_name(self.name, 'kind of text')
+        for flag in _FLAGS:
+            if not isinstance(getattr(self, flag), bool):
+                raise ValueError(f'{flag} of the kind {self.name} must be True or False')
         if not any((self.embedded, self.words, self.exact)):
             raise ValueError(f'Texts of the kind {self.name} have no use')
 
@@ -59,6 +64,8 @@ class TextPolicy:
 
     def __post_init__(self) -> None:
         _require_name(self.name, 'text policy')
+        if not isinstance(cast('object', self.digest), str | None):
+            raise ValueError('The digest of a text policy must be a text or None')
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -115,7 +122,7 @@ def _is_attribute(name: object) -> bool:
 
 def _require_ordered(given: object, message: str) -> None:
     """A text is a sequence of its characters, as far as the type goes. A set has another order in each process."""
-    if isinstance(given, str | set | frozenset):
+    if not isinstance(given, Iterable) or isinstance(given, str | set | frozenset):
         raise ValueError(message)
 
 

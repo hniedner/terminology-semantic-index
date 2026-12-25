@@ -294,6 +294,31 @@ def test_what_is_no_release_is_refused(wrong: Any) -> None:
         _ = opened(MemoryStore(Database('m'))).build([record('C1', 'alpha')], [wrong], PROFILE, kind='sample')
 
 
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+@pytest.mark.parametrize(
+    ('records', 'profile', 'told'),
+    [
+        (None, PROFILE, 'The records of a build must be a list, or another collection, of SourceRecord'),
+        (5, PROFILE, 'The records of a build must be a list, or another collection, of SourceRecord'),
+        ([], None, 'The profile of a build must be a Profile'),
+        ([], {'kinds': []}, 'The profile of a build must be a Profile'),
+    ],
+)
+def test_records_and_a_profile_of_another_type_are_refused_by_name(
+    operation: str, records: Any, profile: Any, told: str
+) -> None:
+    index = opened(MemoryStore(Database('m')))
+
+    with pytest.raises(IndexBuildError, match=told):
+        _ = getattr(index, operation)(records, [RELEASE], profile)
+
+
+@pytest.mark.parametrize('ranking', ['x', None, 0.5])
+def test_a_ranking_of_another_type_is_refused_before_anything_is_asked(ranking: Any) -> None:
+    with pytest.raises(ValueError, match='The ranking of an index must be a Ranking'):
+        _ = SemanticIndex(MemoryStore(Database('m')), ranking=ranking)
+
+
 class ReadOnce(list[Any]):
     """It has a length, and gives what it holds only once."""
 
