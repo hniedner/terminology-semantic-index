@@ -1,7 +1,7 @@
 import pathlib,subprocess
 f=pathlib.Path('src/terminology_semantic_index/decoding.py'); s=f.read_text()
 def run():
-    try: r=subprocess.run(['uv','run','--frozen','pytest','-q','-p','no:cacheprovider','tests/test_results.py'],capture_output=True,text=True,timeout=60)
+    try: r=subprocess.run(['timeout','-k','2','45','uv','run','--frozen','pytest','-q','-p','no:cacheprovider','tests/test_results.py'],capture_output=True,text=True,timeout=60)
     except subprocess.TimeoutExpired: return 'TIMEOUT'
     return r.returncode,[l for l in r.stdout.splitlines() if l.startswith('FAILED')][:4],r.stdout.splitlines()[-1]
 print('clean',run(),flush=True)

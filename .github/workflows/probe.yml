@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - run: |
-          pip install -q uv; python3 probe/hand.py
+          pip install -q uv; ulimit -v 5000000; timeout -k 5 400 python3 probe/hand.py
   tool:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -22,11 +22,16 @@ jobs:
       - run: |
           set +e; pip install -q uv; cat probe/plain.toml >> pyproject.toml; export CI=
           M="uv run --frozen --with mutmut==3.10.0 mutmut"; P=terminology_semantic_index.decoding
-          timeout 1800 $M run --max-children 4 "$P.x_read_answer__*" "$P.x__parts__*" "$P.xǁ_Sizesǁ*" "$P.x__require_no_more*" "terminology_semantic_index.building.x__embed__*" > run.txt 2>&1; echo "exit $?"
-          $M results --all true | grep -E 'decoding|x__embed__' | grep -vE 'not checked|: killed'
-          for m in x_read_answer__mutmut_1 xǁ_Sizesǁof__mutmut_3; do echo "== tests for $m"; $M tests-for-mutant "$P.$m" | grep -E 'often|large|twice|Error' ; $M tests-for-mutant "$P.$m" | wc -l; done
+          ulimit -v 5000000
+          Q="$P.x_read_answer__mutmut_1 $P.xǁ_Sizesǁof__mutmut_3 $P.x_read_answer__mutmut_2"
+          timeout -k 5 500 $M run --max-children 1 $Q > run.txt 2>&1; echo "exit $?"
+          tr '\r' '\n' < run.txt | grep -vE '^\s*$' | tail -15 | cut -c1-300
+          $M results --all true | grep decoding | grep -v 'not checked'
+          for m in $Q; do echo "== tests for $m"; $M tests-for-mutant $m > t.txt 2>&1; wc -l < t.txt; grep -E 'test_results' t.txt | head -40; done
           python3 -c "
           import json;d=json.load(open('mutants/src/terminology_semantic_index/decoding.py.meta'))
           for k,v in d.items():
-              if isinstance(v,dict): print(k,{a.split('.')[-1]:b for a,b in v.items() if any(n in a for n in ('read_answer','_parts','_Sizes'))})"
-          echo "== one alone"; cd mutants; MUTANT_UNDER_TEST="$P.x_read_answer__mutmut_1" timeout 100 uv run --frozen --with mutmut==3.10.0 python -m pytest -q -p no:cacheprovider tests/test_results.py 2>&1 | tail -30
+              if isinstance(v,dict): print(k,{a:b for a,b in v.items() if b is not None and 'mutmut' in a})"
+          echo "== one alone"; cd mutants
+          export MUTANT_UNDER_TEST="$P.x_read_answer__mutmut_1"
+          timeout -k 5 100 uv run --frozen --with mutmut==3.10.0 python -m pytest -q -p no:cacheprovider tests/test_results.py -k 'often' 2>&1 | tail -30 | cut -c1-200
