@@ -29,7 +29,7 @@ __all__ = ['LONGEST', 'vector_bytes']
 class _ArrayRow(Protocol):
     def astype(self, _dtype: str, /) -> _ArrayRow: ...
     def tobytes(self) -> bytes: ...
-    def tolist(self) -> list[float]: ...
+    def tolist(self) -> list[float | None]: ...
 
 
 class _FiniteMask(Protocol):
@@ -41,6 +41,8 @@ _MOST_NUMBERS = 65_536
 # Stores multiply in float32. Beyond these lengths a square or a product can become 0 or infinite there, and then the
 # order of the results is wrong without an error.
 _SHORTEST, LONGEST = 1e-15, 1e15
+# More than the rounding to 32 bits can change a length.
+_ROUNDING = 1e-6
 # The kinds of a NumPy array that would become numbers in silence: complex numbers, dates and spans of time.
 _NO_NUMBERS = ('c', 'M', 'm')
 _NO_ROW = 'An embedding is not a row of numbers, such as one that is a list of vectors'
@@ -81,12 +83,13 @@ def _require_real(vector: Sequence[float]) -> None:
         raise IndexCompatibilityError(_NO_ROW)
 
 
-def _require_length(vector: Sequence[float]) -> None:
-    """Of the numbers as they were given: small ones could all become 0 in 32 bits."""
-    if len(vector) > _MOST_NUMBERS:
+def _require_length(given: Sequence[float], packed: bytes) -> None:
+    """The length of the rounded numbers, so that a copy with 32 bits passes if the vector did."""
+    if len(given) > _MOST_NUMBERS:
         raise IndexCompatibilityError(f'An embedding can have at most {_MOST_NUMBERS} numbers')
-    length = math.hypot(*vector)
-    if length and not _SHORTEST <= length <= LONGEST:
+    length = math.hypot(*cast('tuple[float, ...]', struct.unpack(f'<{len(given)}f', packed)))
+    # Small numbers can all become 0, and then the vector is too short and not one of zeros.
+    if any(given) and not _SHORTEST * (1 - _ROUNDING) <= length <= LONGEST * (1 + _ROUNDING):
         raise IndexCompatibilityError(f'The length of an embedding must be 0 or from {_SHORTEST:g} to {LONGEST:g}')
 
 
@@ -100,7 +103,7 @@ def _list_bytes(vector: Sequence[float]) -> bytes:
         raise IndexCompatibilityError(_NO_ROW) from None
     except (OverflowError, struct.error):
         raise IndexCompatibilityError('An embedding value cannot be stored as float32') from None
-    _require_length(vector)
+    _require_length(vector, packed)
     return packed
 
 
@@ -118,8 +121,8 @@ def _array_bytes(vector: _ArrayRow) -> bytes:
         rounded = vector.astype('<f4')
     if not isfinite(rounded).all():
         raise IndexCompatibilityError('An embedding value cannot be stored as float32')
-    try:
-        _require_length(vector.astype('<f8').tolist())
-    except TypeError:  # a masked number, for which the list has None
-        raise IndexCompatibilityError(_NO_ROW) from None
-    return rounded.tobytes()
+    given, packed = vector.tolist(), rounded.tobytes()
+    if None in given:  # a masked number
+        raise IndexCompatibilityError(_NO_ROW)
+    _require_length(cast('list[float]', given), packed)
+    return packed
