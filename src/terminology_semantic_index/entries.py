@@ -21,6 +21,7 @@ from .store import FieldRow
 from .store import RecordId
 from .store import RecordRow
 from .words import find_words
+from .words import is_blank
 from .words import is_storable
 from .words import name_key
 from .words import own_texts
@@ -170,7 +171,7 @@ def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
         if name not in kinds:
             raise _refused(record, f'has a text of the unknown kind {shown(name)}')
         content = _storable(record, 'text', text)
-        if content.strip():
+        if not is_blank(content):
             texts[name].append(content)
     return texts
 
@@ -217,7 +218,7 @@ def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, tup
         raise _refused(record, f'has the attribute {shown(name)}, which the profile does not have')
     values = own_texts(record.attributes[name])
     if values is None:
-        raise _refused(record, f'needs a tuple of texts for the attribute {shown(name)}')
+        raise _refused(record, f'needs texts in a tuple, a list or a set for the attribute {shown(name)}')
     return plain(name), tuple(_storable(record, 'value of an attribute', value) for value in values)
 
 

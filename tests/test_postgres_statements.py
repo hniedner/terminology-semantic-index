@@ -11,11 +11,13 @@ from collections.abc import Callable
 from collections.abc import Sequence
 from dataclasses import dataclass
 from dataclasses import field
+from enum import IntEnum
 import json
 import re
 import sys
 import traceback
 from types import ModuleType
+from types import SimpleNamespace
 from typing import Any
 from typing import override
 
@@ -36,6 +38,7 @@ from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.errors import StoreTimeoutError
 from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Candidates
@@ -116,6 +119,89 @@ def server(**answers: list[list[Any]]) -> Pretended:
 
 def store_on(pretended: Pretended) -> PostgresStore:
     return PostgresStore(pretended.connect, 'terms')
+
+
+class Noting(Pretended):
+    """Notes also the end of a transaction among what is sent."""
+
+    @override
+    def commit(self) -> None:
+        self.sent.append(('COMMIT', ()))
+
+    @override
+    def rollback(self) -> None:
+        self.sent.append(('ROLLBACK', ()))
+
+
+class Status(IntEnum):
+    """``TransactionStatus`` of psycopg 3; psycopg2 gives the plain numbers."""
+
+    IDLE = 0
+    INTRANS = 2
+    INERROR = 3
+
+
+class Stated:
+    """A connection that tells its state: the given attributes, and else those of the connection inside."""
+
+    def __init__(self, inside: Any, **attributes: object) -> None:
+        self._inside = inside
+        self.__dict__.update(attributes)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._inside, name)
+
+
+def psycopg(inside: Any, status: int) -> Stated:
+    return Stated(inside, info=SimpleNamespace(transaction_status=status))
+
+
+def pg8000_shape(inside: Any, in_transaction: bool) -> Stated:
+    return Stated(inside, _in_transaction=in_transaction)
+
+
+def sqlalchemy(driver_connection: Any) -> Stated:
+    """``raw_connection()``: its own ``info`` is a dictionary, and what it lacks it asks the driver's connection."""
+    return Stated(driver_connection, info={}, driver_connection=driver_connection)
+
+
+# The state of a connection in each shape: outside of a transaction, in an open one, and in a failed one.
+SHAPES: dict[str, tuple[Callable[[Any], Any], bool]] = {
+    'psycopg-idle': (lambda inside: psycopg(inside, Status.IDLE), False),
+    'psycopg-open': (lambda inside: psycopg(inside, Status.INTRANS), True),
+    'psycopg-failed': (lambda inside: psycopg(inside, Status.INERROR), True),
+    'psycopg2-idle': (lambda inside: psycopg(inside, 0), False),
+    'psycopg2-open': (lambda inside: psycopg(inside, 2), True),
+    'psycopg2-failed': (lambda inside: psycopg(inside, 3), True),
+    'sqlalchemy-psycopg-idle': (lambda inside: sqlalchemy(psycopg(inside, 0)), False),
+    'sqlalchemy-psycopg-open': (lambda inside: sqlalchemy(psycopg(inside, 2)), True),
+    'sqlalchemy-psycopg-failed': (lambda inside: sqlalchemy(psycopg(inside, 3)), True),
+    'sqlalchemy-pg8000-idle': (lambda inside: sqlalchemy(pg8000_shape(inside, False)), False),
+    'sqlalchemy-pg8000-in-transaction': (lambda inside: sqlalchemy(pg8000_shape(inside, True)), True),
+}
+
+
+@pytest.mark.parametrize(('shape', 'busy'), SHAPES.values(), ids=SHAPES)
+def test_a_connection_in_a_transaction_is_refused_before_anything_is_sent(
+    shape: Callable[[Any], Any], busy: bool
+) -> None:
+    pretended = Noting(server().answers)
+    store = PostgresStore(lambda: shape(pretended), 'terms')
+
+    if busy:
+        with pytest.raises(IndexStorageError, match='transaction') as refused:
+            _ = store.read_catalog()
+        assert (refused.value.code, pretended.sent) == ('storage', [])
+    else:
+        assert store.read_catalog() is not None
+
+
+def test_a_connection_that_tells_no_state_is_rolled_back_before_it_is_used() -> None:
+    pretended = Noting(server().answers)
+
+    assert store_on(pretended).read_catalog() is not None
+
+    assert pretended.sent[0] == ('ROLLBACK', ())
 
 
 def test_a_driver_that_does_not_tell_its_autocommit_mode_is_accepted() -> None:
@@ -441,16 +527,77 @@ def failed(state: str, driver: str) -> DatabaseError:
 @pytest.mark.parametrize('driver', ['psycopg', 'psycopg2', 'pg8000'])
 @pytest.mark.parametrize(
     ('state', 'code'),
-    [('55P03', 'store_locked'), ('40P01', 'store_locked'), ('53100', 'storage'), ('57014', 'storage')],
-    ids=['lock-not-available', 'deadlock', 'disk-full', 'cancelled'],
+    [
+        ('55P03', 'store_locked'),
+        ('40P01', 'store_locked'),
+        ('53100', 'storage'),
+        ('57014', 'store_timeout'),
+        ('25P04', 'store_timeout'),
+        ('25P03', 'store_timeout'),
+    ],
+    ids=['lock-not-available', 'deadlock', 'disk-full', 'cancelled', 'transaction-limit', 'idle-limit'],
 )
-def test_a_lock_has_a_code_of_its_own_because_it_is_worth_another_try(driver: str, state: str, code: str) -> None:
+def test_a_lock_and_a_timeout_have_codes_of_their_own(driver: str, state: str, code: str) -> None:
     pretended = server(to_regclass=[[failed(state, driver)]])
 
     with pytest.raises(IndexStorageError, match='what it says') as refused:
         _ = PostgresStore(pretended.connect, 'terms').read_catalog()
 
     assert refused.value.code == code
+    if code == 'store_timeout':
+        assert isinstance(refused.value, StoreTimeoutError)
+        assert 'before its end' in str(refused.value)
+
+
+def named(name: str, base: type[Exception] = DatabaseError) -> BaseException:
+    return type(name, (base,), {})('password=hunter2')
+
+
+@pytest.mark.parametrize(
+    'late',
+    [
+        TimeoutError('password=hunter2'),
+        named('ConnectionTimeout'),  # of psycopg
+        named('PoolTimeout'),  # of psycopg_pool
+        named('TimeoutError', Exception),  # of SQLAlchemy, whose pool is empty
+    ],
+    ids=['network', 'psycopg', 'psycopg-pool', 'sqlalchemy'],
+)
+def test_a_connection_that_does_not_come_in_time_is_a_timeout(late: BaseException) -> None:
+    pretended = server()
+    pretended.failures = [late, late]
+    store = PostgresStore(pretended.connect, 'terms')
+
+    with pytest.raises(StoreTimeoutError, match='No connection') as refused:
+        _ = store.read_catalog()
+
+    assert refused.value.code == 'store_timeout'
+    assert 'hunter2' not in error_text(store.read_catalog)
+
+
+def test_a_driver_that_stops_waiting_for_a_statement_is_a_timeout() -> None:
+    """pg8000 raises an error of its own then, which names the one of the network as its cause."""
+    late = DatabaseError('network error')
+    late.__cause__ = TimeoutError('timed out')
+
+    with pytest.raises(StoreTimeoutError):
+        _ = PostgresStore(server(to_regclass=[[late]]).connect, 'terms').read_catalog()
+
+
+def test_a_timeout_keeps_its_code_and_asks_the_server_nothing_more() -> None:
+    pretended = server(**{'SELECT similarity': [[failed('57014', 'psycopg')]]})
+    asked = list[int]()
+
+    def connect() -> Any:
+        if pretended.statements('SELECT similarity'):
+            asked.append(1)
+            raise DatabaseError('gone away')
+        return pretended
+
+    with pytest.raises(StoreTimeoutError):
+        _ = PostgresStore(connect, 'terms').candidates(BUILD, [], pack(ALIGNED), ALL)
+
+    assert not asked
 
 
 NEEDS_VECTORS: dict[str, tuple[str, Callable[[PostgresStore], object]]] = {

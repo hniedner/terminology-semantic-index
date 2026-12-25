@@ -45,6 +45,7 @@ from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.errors import StoreLockedError
+from terminology_semantic_index.errors import StoreTimeoutError
 from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.fusion import Mode
 from terminology_semantic_index.ingest import SourceRecord
@@ -242,7 +243,7 @@ def test_a_rebuild_counts_the_texts_that_need_a_vector() -> None:
     rows = database.builds[build_id].rows
     rows[RecordId('C1', SOURCE)] = with_texts(rows[RecordId('C1', SOURCE)], (0, 'alpha'), (3, 'beta'))
 
-    with pytest.raises(IndexStorageError, match='has lost records or texts'):
+    with pytest.raises(IndexStorageError, match=r' has lost records or texts \(memory://m\)$'):
         _ = index.rebuild(build_id)
 
 
@@ -260,7 +261,26 @@ def test_a_store_that_gives_a_record_twice_is_damaged_and_the_caller_is_not_blam
 
     monkeypatch.setattr(store, 'scan', twice)
 
-    with pytest.raises(IndexStorageError, match='A stored record is there twice'):
+    with pytest.raises(IndexStorageError, match=r'^A stored record is there twice \(memory://m\)$'):
+        _ = index.rebuild(build_id)
+
+
+def test_two_earlier_texts_with_the_uses_of_a_required_kind_between_them_do_not_explain_that_it_has_none() -> None:
+    kinds = (
+        TextKind(name='name', words=False),
+        TextKind(name='code', embedded=False),
+        TextKind(name='label', required=True),
+    )
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    given = SourceRecord('C1', (('name', 'alpha'), ('code', 'beta'), ('label', 'gamma')))
+    build_id = index.build([given], [RELEASE], replace(PROFILE, kinds=kinds), kind='sample').build_id
+    rows = database.builds[build_id].rows
+    row = with_texts(rows[RecordId('C1', SOURCE)], (0, 'alpha'), (0, 'gamma'), (1, 'beta'))
+    # As many vectors as before, because the build is counted first.
+    rows[RecordId('C1', SOURCE)] = replace(row, fields=(*row.fields[:2], replace(row.fields[2], vector=None)))
+
+    with pytest.raises(IndexStorageError, match='is not as a build writes it'):
         _ = index.rebuild(build_id)
 
 
@@ -277,9 +297,10 @@ def test_a_later_required_kind_without_a_text_is_damage_if_no_earlier_text_has_a
         _ = index.rebuild(build_id)
 
 
-def test_a_text_that_a_later_required_kind_shares_is_no_damage() -> None:
+@pytest.mark.parametrize('exact', [True, False], ids=['more uses', 'the same uses'])
+def test_a_text_that_a_later_required_kind_shares_is_no_damage(exact: bool) -> None:
     """It is stored once, under the first of its kinds, so the required kind can have none of its own."""
-    kinds = (TextKind(name='name', exact=True), TextKind(name='label', required=True))
+    kinds = (TextKind(name='name', exact=exact), TextKind(name='label', required=True))
     index = opened(MemoryStore(Database('m')))
     given = SourceRecord('C1', (('name', 'alpha'), ('label', 'alpha')))
     first = index.build([given], [RELEASE], replace(PROFILE, kinds=kinds), kind='sample')
@@ -810,7 +831,10 @@ def test_a_record_of_a_source_that_the_build_does_not_have_is_damage() -> None:
             _ = operation()
 
 
-def test_a_lock_keeps_its_code_if_the_catalog_cannot_be_read_after_it_either() -> None:
+@pytest.mark.parametrize('kind', [StoreLockedError, StoreTimeoutError])
+def test_a_lock_and_a_timeout_keep_their_code_if_the_catalog_cannot_be_read_after_it_either(
+    kind: type[IndexStorageError],
+) -> None:
     database = Database('m')
     build_id = built(opened(MemoryStore(database))).build_id
 
@@ -826,7 +850,7 @@ def test_a_lock_keeps_its_code_if_the_catalog_cannot_be_read_after_it_either() -
         @override
         def counts(self, build_id: str) -> Counts:
             self.was_locked = True
-            raise StoreLockedError('locked')
+            raise kind('locked')
 
-    with pytest.raises(StoreLockedError):
+    with pytest.raises(kind):
         _ = opened(Locked(database)).search_build(build_id, 'alpha')

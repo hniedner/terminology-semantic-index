@@ -19,11 +19,21 @@ This page lists what an application must supply, what stays the same after versi
    can choose the model, they must also be able to supply its set: without one, a production
    build cannot be activated.
 4. **Error handling:** `IndexStorageError` means that the store cannot be used. If another connection locks it at
-   the moment, it is a `StoreLockedError`, and the same call can succeed later. Its `location` names the file or schema. Its message can hold a path;
+   the moment, it is a `StoreLockedError`, and the same call can succeed later. If a time limit or a person stopped it, it is a `StoreTimeoutError`. A search changed nothing, so it may be asked again, **once and after a pause.** If it is stopped again, the limit is too short or the server has too much to do: do not repeat it in a loop, because OpenSearch goes on working after `send` gave up. **After a step that writes, such as `build` or `activate`, look at the state first (`list_builds()`, and `get_active_manifest()` for the build that serves),** because nobody knows whether the step was done. Its `location` names the file or schema. Its message can hold a path;
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md#search) gives measured
    times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
-   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `IndexStorageError` with the code `storage`. Use a `connect` without this limit to build, because it ends long statements of a build too. **Commit what you set:** the store rolls back before each transaction, which undoes a `SET` that was not committed, without an error:
+   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `StoreTimeoutError` with the code `store_timeout`. Use a `connect` without this limit to build, because it ends long statements of a build too.
+
+   **The safest way is an option of the connection,** which no rollback undoes: `psycopg.connect(address, options='-c statement_timeout=5s')`, also with psycopg2. **If you use `SET`, commit it.** The store refuses a connection in the middle of a transaction, because it would have to undo what was set there. Every query in `connect` opens a transaction, also a check whether the connection is alive, or `register_vector` of pgvector with psycopg2.
+
+   **Rights: a role or a setting for row-level security can still be lost without a sign, and the search then runs with more rights than you meant.** The safest way is a login of its own that has only these rights. Otherwise:
+
+   - **Use `SET` and not `SET LOCAL`,** and `set_config(..., false)` and not `set_config(..., true)`. The local ones end with the commit, and the store cannot see that they were there.
+   - **Do not rely on `SET` behind a pooler that lends a server connection for one transaction,** such as PgBouncer in transaction mode. There a committed `SET` can be missing in the next transaction, or stay for somebody else.
+   - **Do not `SET` a role or a tenant on a connection of a pool that others use too.** What was committed stays on the connection for its next user, who then has these rights and limits. Give the store a pool of its own, with the options of the connection or a login of its own.
+
+   An example with a time limit, for connections that nobody else uses:
 
    ```python
    import psycopg
@@ -38,7 +48,13 @@ This page lists what an application must supply, what stays the same after versi
        return connection
    ```
 
-   For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server.
+   **Pools:** `close()` has to give the connection back, as in SQLAlchemy, or in psycopg_pool with `close_returns=True`. The pools of psycopg2 do not fit. SQLAlchemy and psycopg_pool lend connections without a transaction, with one exception: **SQLAlchemy with pg8000 and `pool_pre_ping=True`** leaves one open after its check. Call `rollback()` on that connection
+   in `connect` before you return it. A driver other than psycopg, psycopg2 and pg8000 may not show its state. Then the store undoes an open transaction without a sign, so commit there with special care.
+
+   For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server. Let `send` raise a `TimeoutError` then, so that the error is a `StoreTimeoutError`. `http.client` does so; some other clients have an error of their own for it.
+
+   **Which limits are a `StoreTimeoutError`:** `statement_timeout`; the limits of a search that OpenSearch has itself; a status 408 or 504, such as of a proxy; and the time to wait for a connection, or for one of a pool, with psycopg, psycopg_pool, SQLAlchemy and pg8000.
+   A limit after which PostgreSQL closes the connection, such as `transaction_timeout`, is one only with psycopg. psycopg2 and pg8000 say no more than that the connection was lost, and so does psycopg2 if it cannot connect in time. That is an `IndexStorageError` with the code `storage`.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
    `embed_query`, do the same for a query.
@@ -99,6 +115,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 - **JSON:** what `to_dict` gives, the reports of `evaluate` and `compare`, and the output and events of `tsi` only get more fields, and `from_dict` ignores fields that it does not
   know. A minor version can also add a value, such as a search mode, a state of a build or an event, so your code needs a case for one that it does not know.
   `from_dict` of an older version refuses a value that it does not know, with the code `unreadable_answer`. Only a search mode that it does not know is left out of a `Readiness`. `from_dict` of a later 1.x also reads what an earlier 1.x gave: a field that was added later then has a default. **So upgrade the clients first, then the service that gives the answers.**
+- **`total`** of a page keeps its name and meaning: in `lexical` mode the records that pass the filter and hold one of the searched words or have the query as their exact name, in `vector` and `hybrid` mode all records that pass the filter. This holds for a call without an argument that a later version adds, such as a smallest similarity.
 - **Errors:** a cause keeps its `code` and the names in its `details`, which can get more. A class can get another parent, but keeps those that it has. A new cause can have a new code. So can a part of `storage` that is told apart later, such as a full disk, with a subclass of
   `IndexStorageError`. So your code needs a case for a code that it does not know. Messages can change.
 - **Events** that `on_event` gets keep their names and the names in their details. Both can get more.
@@ -130,7 +147,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `missing_capability` | `IndexCapabilityError` | No provider, no NumPy, or a database that is too old or lacks something that the store needs |
 | `no_active_build` | `NoActiveIndexError` | No build is active |
 | `other_release` | `IndexReleaseError` | The pinned release is not kept |
-| `build_replaced` | `IndexCursorError` | The pinned build is not kept |
+| `build_replaced` | `IndexCursorError` | The pinned build is not served: it was removed, was never activated, or never existed. The error does not tell these apart; `list_builds()` shows a build that was never activated |
 | `incompatible` | `IndexCompatibilityError` | Another model than that of the build, another profile for a sample that is to grow, or a provider whose answers do not fit |
 | `unreadable_answer` | `IndexCompatibilityError` | `from_dict` cannot read the document |
 | `unsupported_format` | `IndexCompatibilityError` | The collection has another format |
@@ -153,6 +170,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `storage` | `IndexStorageError` | The store cannot be read or written |
 | `no_collection` | `IndexStorageError` | There is no collection at this place, such as before the first build |
 | `store_locked` | `StoreLockedError` | Another connection locks the store. The same call can succeed when the lock is gone |
+| `store_timeout` | `StoreTimeoutError` | A time limit or a person stopped the store before its end. A search may be repeated once, after a pause; after a step that writes, look at the builds first |
 | `store_overloaded` | `IndexStorageError` | OpenSearch had too much to do: for a write also after several pauses, for a search at once. The same call can succeed later |
 | `operator_function` | `OperatorFunctionError` | `tsi`: a function of yours failed |
 | `invalid_call` | | `tsi`: wrong arguments, or a folder for an export that cannot be written |

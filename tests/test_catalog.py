@@ -873,7 +873,7 @@ def test_a_build_id_pin_on_an_unavailable_build_raises_a_cursor_error(before: Ca
 
     assert {'requested', 'served'} <= set(error.value.details)
     assert '1' in str(error.value.details['served'])
-    assert 'Restart the search' in str(error.value)
+    assert 'start again without the pin' in str(error.value)
 
 
 def test_the_cursor_error_names_the_requested_release_and_the_one_the_active_build_serves() -> None:

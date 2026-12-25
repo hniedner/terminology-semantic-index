@@ -71,6 +71,7 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 
 | Must never happen | Held by |
 | --- | --- |
+| The store undoes a time limit, a role or a setting for row-level security that `connect` set and did not commit, so a search runs without the limit or with more rights | `test_postgres_store.py`: `test_a_safety_setting_is_never_lost_in_silence`; `test_postgres_statements.py`: `test_a_connection_in_a_transaction_is_refused_before_anything_is_sent`. **Not noticed:** what was set only for one transaction (`SET LOCAL`), what a pooler for transactions loses, and a driver that does not show its state. See [time limits, roles and pools](adopting.md#what-the-application-supplies) |
 | A value of the file is shown in an error, except its paths, the schema or prefix, and the names of its functions, so no key takes a password | `test_command.py`: `test_an_unknown_key_is_refused_by_name_and_its_value_never_appears` |
 | A source file, an evaluation set or a file of questions names a function to run | `test_operator_files_run_nothing.py`: `test_a_function_that_a_file_names_as_a_value_is_not_loaded`, `test_a_key_for_a_function_is_refused`. The part "ranking" of an evaluation set takes any key, and is only compared |
 

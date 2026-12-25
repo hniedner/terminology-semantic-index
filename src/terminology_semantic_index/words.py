@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Collection
+from collections.abc import Mapping
 import itertools
 import re
 from typing import cast
 import unicodedata
 
-__all__ = ['ANALYSER', 'LONGEST_WORD', 'find_words', 'is_storable', 'name_key', 'own_texts', 'plain', 'split_words']
+__all__ = [
+    'ANALYSER',
+    'LONGEST_WORD',
+    'find_words',
+    'is_blank',
+    'is_storable',
+    'name_key',
+    'own_texts',
+    'plain',
+    'split_words',
+]
 
 # Part of the identity of a ranking. Raise the number with every change of the words that a text gives.
 ANALYSER = 'words-1'
@@ -19,6 +30,21 @@ LONGEST_WORD = 255
 _WORD = re.compile(r'[^\W_]+')
 # Every accent and other mark is among these signs, which are no letters, digits or blanks.
 _MANY_SIGNS = re.compile(r'[^\w\s\x00-\u02ff]{32,}')
+
+
+# Letters, marks and one symbol that show nothing: a joiner, fillers of Hangul, two vowels of Khmer, the empty pattern
+# of Braille, and the signs that choose a variation of the sign before them.
+_UNSEEN = frozenset(
+    map(
+        chr,
+        itertools.chain(
+            (0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x2800, 0x3164, 0xFFA0),
+            range(0x180B, 0x1810),
+            range(0xFE00, 0xFE10),
+            range(0xE0100, 0xE01F0),
+        ),
+    )
+)
 
 
 def _form(letter: str) -> str:
@@ -88,6 +114,11 @@ def is_storable(text: str) -> bool:
         return False
 
 
+def is_blank(text: str) -> bool:
+    """Whether nothing in the text shows: only white space, control characters, signs of format and ``_UNSEEN``."""
+    return all(sign.isspace() or unicodedata.category(sign) in {'Cc', 'Cf'} or sign in _UNSEEN for sign in text)
+
+
 def plain(text: str) -> str:
     """The characters of a text, whatever its class says about itself.
 
@@ -100,9 +131,9 @@ def own_texts(values: object) -> tuple[str, ...] | None:
     """A copy of several texts, or None if it is something else, such as one text.
 
     What a caller gave can change while it is used, so only the copy is checked and used. What can be read only once is
-    none: the caller could use it again, and then it would be empty.
+    none: the caller could use it again, and then it would be empty. So is a mapping, whose values would be ignored.
     """
-    if isinstance(values, str) or not isinstance(values, Collection):
+    if isinstance(values, (str, Mapping)) or not isinstance(values, Collection):
         return None
     return _all_texts(list(values))
 

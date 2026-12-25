@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from typing import cast
 
 from .errors import IndexStorageError
+from .errors import StoreTimeoutError
 from .opensearch_requests import NoAnswerError
 from .opensearch_requests import RefusedRequestError
 from .opensearch_requests import part
@@ -71,7 +72,8 @@ def _explained(state: str, later: str) -> Generator[None]:
     try:
         yield
     except IndexStorageError as error:
-        raise IndexStorageError(
+        kind = StoreTimeoutError if isinstance(error, StoreTimeoutError) else IndexStorageError
+        raise kind(
             f'{error.args[0]}. {state}. The build is complete and only takes more space. To free it, send: {later}',
             location=error.location,
         ) from None

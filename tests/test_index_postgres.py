@@ -317,7 +317,7 @@ def test_the_first_failure_is_told_if_nobody_can_ask_for_its_reason(elsewhere: E
     assert left == [-1]
 
 
-LIMITS = {'statement_timeout': 'storage', 'lock_timeout': 'store_locked'}
+LIMITS = {'statement_timeout': 'store_timeout', 'lock_timeout': 'store_locked'}
 
 
 @pytest.mark.parametrize('limit', LIMITS)

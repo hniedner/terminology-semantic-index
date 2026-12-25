@@ -7,6 +7,102 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ## [Unreleased]
 
+A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is settled here. 1.x may not refuse what worked before, or give another code to an error that the guide names with its code.
+
+**Upgrade impact:** an index of 1.0.0rc1 or 1.0.0rc2 stays readable in this version. **For 1.0.0 build your indexes again.** If you come from 1.0.0rc2, read this table first. If you come from 1.0.0rc1, read that of 1.0.0rc2 too.
+
+| | Before, in 1.0.0rc2 | Now | What to do |
+| --- | --- | --- | --- |
+| **Blank query** in `vector` or `hybrid` mode | Any records came, as if they fitted | `IndexQueryError`, code `invalid_query` | **`hybrid` is the default mode.** So do not search while the field is empty, such as in a search that runs with each key. In `lexical` mode a blank query still finds nothing |
+| **Dictionary as values** of a filter or of an attribute of a record | Its keys counted. The notes of 1.0.0rc2 said so, which holds no more | Refused: `IndexQueryError` in a search, `IndexBuildError` in a build, `IngestError` in the pages of a source | Give the texts in a tuple, a list or a set. `values.keys()` works too |
+| **PostgreSQL: `connect` returns a connection in the middle of a transaction** | The store undid the transaction. A `SET statement_timeout`, a `SET ROLE` or a setting for row-level security that was not committed was lost without a sign, so a search could run without its time limit, or with more rights | `IndexStorageError` | Commit or roll back in `connect`, after everything that it does: every query opens a transaction, also a check whether the connection is alive, or `register_vector` of pgvector with psycopg2. Use `SET` and not `SET LOCAL`, which ends with the commit, and do neither on a connection of a pool that others use too, because the setting stays there. **This also hits SQLAlchemy with pg8000 and `pool_pre_ping=True`,** which lends such connections: call `rollback()` on the connection before you return it |
+| **Time limit** that ends a statement in PostgreSQL, a request in your `send`, or a search in OpenSearch itself | `IndexStorageError` with the code `storage` | `StoreTimeoutError` with the code `store_timeout`, also for a `TimeoutError` while `connect` runs. It is an `IndexStorageError` too | If you compare the code with `storage`, add this one. `except IndexStorageError` still works |
+| **Text of a record in which nothing shows,** such as a zero-width space | Stored | Dropped, like a blank text. A record without another text that is embedded is refused | An index of a candidate that holds such a text can be searched, but `rebuild`, `upsert_records` and `compare` refuse it as damaged: build it again from the source |
+| **Pin of a build that is not served** | The message said that the active build changed | The same code `build_replaced`. The message says that the build was removed, was never activated, or never existed | Nothing, unless you compare the message |
+
+**Known limits**, which stay in 1.0.0, beside those of 1.0.0rc2:
+
+- In `vector` and `hybrid` mode `total` is the number of records that pass the filter, not of relevant ones. **Do not show it as a number of hits.** Its name and meaning now belong to the promises for 1.x.
+- A query only of signs, such as `+++`, is not blank, because a record can have that name. Its hits by meaning can be without sense.
+- The store can only refuse an unfinished transaction if the driver shows it, as psycopg, psycopg2 and pg8000 do, also through SQLAlchemy. With another driver it is undone, as before.
+
+**Security:** see the row on PostgreSQL above. If your `connect` sets a role or a setting for row-level security, check that it uses `SET` and commits it. **What was set with `SET LOCAL` or `set_config(..., true)` ends with the commit, and the store cannot notice that:** the search then runs with the rights of the login. The same can happen behind a pooler that lends a server connection for one transaction. The safest way is a login of its own that has only these rights: see [what the application supplies](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/adopting.md#what-the-application-supplies).
+
+### Added
+
+- `StoreTimeoutError`, with the code `store_timeout`.
+- The source distribution holds this changelog.
+
+### Changed
+
+- An evaluation set refuses a query in which nothing shows, such as a zero-width space.
+- After a time limit the store asks the server nothing more, so the error stays a `StoreTimeoutError` also if the server is gone meanwhile.
+- The documentation says how to set a time limit that cannot be lost, what to do after a time limit, and what `total` counts.
+
+## [1.0.0rc2] - 2026-12-25
+
+A second candidate for 1.0.0, with repairs of what the tests of 1.0.0rc1 found. **Do not stay on 1.0.0rc1:** it can give wrong answers in the cases below. Pin 1.0.0 in an application as soon as it is there. The documentation site comes with 1.0.0; until then the
+[overview](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc2/docs/index.md) is in the repository.
+
+**Upgrade impact:** an index of 1.0.0rc1 stays readable in this version. **For 1.0.0 build your indexes again:** what a candidate wrote is not covered by the promises for 1.x, so plan the time to embed. More is refused than before, and some searches give other results. If you come from 1.0.0rc1, read this table first:
+
+| | Before, in 1.0.0rc1 | Now | What to do |
+| --- | --- | --- | --- |
+| **Damaged store** | `rebuild`, `upsert_records` and `compare` could take over a record that no build writes, such as one with a blank text, a NUL character or no embedded text | `IndexStorageError` with the `location` | Restore the store from a copy, or build again from the source |
+| **Model that changes** | A provider that learns its `revision` only while it embeds could change it within a batch, and the build named the last one | `IndexCompatibilityError`: the model changed while it was used | Load the model before the first call, and keep one model for a build. Then repeat the call. `name`, `model` and `revision` are read for every text now, so compute them once and keep them |
+| **Encoding of PostgreSQL** | A connection with any `client_encoding` was accepted | Only UTF8 is accepted | Set `client_encoding` to UTF8 in `connect`, and commit it |
+| **Limits of size** | No limit of its own | At most 500 attributes in a filter, 65,536 numbers in a vector, and 1,000,000 for `pages.size`. The length of a vector is 0 or from 1e-15 to 1e+15 | Put a combination of many attributes into one attribute of the records, and build again. Do not split the filter: each part finds more records. Bring the vectors to the length 1 |
+| **Values that can be read once** | Accepted in some places | A generator as values of a filter or a record is refused | Give a list, a tuple or a set |
+| **Dictionary as values in a filter** | `any_of` found nothing, and `none_of` let the records through that it names | Its keys count | Check the filters that you give this way: their results change |
+| **Texts of a class, such as `(str, Enum)`** | Could be stored under another text than their content | Their content counts | If you gave such keys or values to 1.0.0rc1, build the index again |
+| **`dot` on OpenSearch** | Records with vectors much shorter than 1 could come in a wrong order | The right order. Other scores change by rounding only | Expect another order for short vectors |
+
+**Known limits**, which stay in 1.0.0:
+
+- The package knows no users. A filter is a condition of a search and no protection, and a pin reaches every older build that is kept. [Who can send what](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc2/docs/trust.md) says what your service has to do.
+- A value that somebody changed in the database while the rows stayed is not noticed.
+- Each search compares every vector that passes the filter, so its time grows with the store. See [size and time](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc2/docs/adopting.md#size-and-time).
+- The size of a page, the number of values in a filter and the number of searches at once are not limited. Your service limits them.
+- More is on the page for adopters: [what fits, and what does not](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc2/docs/adopting.md#what-fits-and-what-does-not).
+
+Everything that is refused now, where it passed before or failed later with an unclear error:
+
+- **A search:** a `limit` or `offset` that is no whole number, a query that is no text, a condition that is no `Filter` or has values that are no texts, a pin that is no `Pin` or has no mapping of `releases`, a key that is no text, and a filter with more than 500 attributes, with values that can be read only once, such as a generator, or that names an attribute twice.
+- **A build:** a payload that is no dictionary, a value of an attribute that is no text, values that can be read only once, an attribute that is named twice, `fields` that are no pairs of a kind and a text, attributes that are no mapping, what is no `SourceRecord` or `SourceRelease`, a release that is no text, a `kind` that does not exist, and kinds, policies or attributes of a `Profile` of a wrong type.
+- **A model:** a `name` or `model` that is no text, and a `revision` or `longest_input` that is neither a text nor `None`, before the first `embed`, an array from `embed_query` that is not one row, such as one of shape `(1, n)`, a vector of complex numbers, dates or bytes, or given as a dictionary or a set, and a vector whose length is neither 0 nor from 1e-15 to 1e+15 or that has more than 65,536 numbers.
+- **Files of `tsi`:** a `pages.size` above 1,000,000, a source address with a blank, a line break or a placeholder in its host, and an address in place of a path (`store.path`, `sources`, `evaluation`), unless a file of this name is there.
+- **PostgreSQL:** a connection that does not give its rows as sequences, and one whose `client_encoding` is not UTF8.
+- **Pages of a source:** a release with the name `.` or `..`, which would change the address.
+- **Wrong types, now refused where they are given:** a single `TextKind` as `kinds`, such as with a forgotten comma, a flag of a `TextKind` that is not `True` or `False`, a digest of a `TextPolicy` that is neither a text nor `None`, records that are no collection, a `profile` that is no `Profile`, a `ranking` that is no `Ranking`, and a pin whose sources or versions are no texts.
+- **Others:** releases that are no list, a `keep` that is no whole number, weights of a `Ranking` that are no numbers, and a `fetch` that returns no bytes.
+- **Damage:** `rebuild`, `upsert_records` and `compare` refuse a build that loses records or texts while it is read, that holds a record twice, or one that no build writes. An emptied vector in SQLite and a kind that is no number are damage too.
+
+A program that handles errors by their code: vectors that the server cannot compare now have the code `missing_capability` and no longer `storage`, and a search that OpenSearch refuses because it has too much to do has `store_overloaded`.
+
+**Security:** a filter or an attribute that the calling program changes during a call is copied before it is checked, so the answer always belongs to the filter that was given. The same holds for a text whose class shows itself as another one, such as a member of `class Status(str, Enum)`: its content counts now in every store. A model that changes while it embeds a query or a build, also between two vectors of one batch, ends that call with an error. If its `revision` is unknown at first, the first one that it states counts, because the package cannot tell a change from a late answer, and a provider that fills one array again for each text gives each text its own vector. Texts with very many accents in disorder no longer take a time that grows with the square of their length on Python 3.12.
+
+### Fixed
+
+- `verify_active()` and `tsi check` name a search mode only if the store can do it now. They named search by meaning although PostgreSQL did not find the type `vector`, or OpenSearch refused scripts.
+- Damage in a store is an `IndexStorageError` in every case that the tests found, takes no memory beyond the size of the store, and says in `location` which store it is. A time limit while the driver connects is one too.
+- OpenSearch: with `dot`, records whose vectors are much shorter than 1 are ranked in the right order. Before, small products became equal or lost their last digits. Scores of longer vectors change by rounding only.
+- In mode `vector`, records whose similarities differ but give the same score are ordered by their similarity in every store. Before, they were ordered by key. It takes similarities of very different sizes to see it.
+- PostgreSQL: a search works, and gives the same scores, whatever `bytea_output` and `extra_float_digits` of the connection are.
+- OpenSearch: an answer in another form, such as that of a proxy, is always an `IndexStorageError`, and so are a `send` that returns no status and bytes, and an answer for fewer documents than were asked for.
+- SQLite: a read or a change of the catalog no longer fails when many processes open and close the file at the same moment.
+- A dictionary as the values of an attribute in a filter counts with its keys. Before, `any_of` found nothing with it, and `none_of` let the records through that it names.
+- A provider may change the list of texts that it gets. The count of shortened texts stays right.
+- An error about a refused record shows at most 200 characters of a name or key.
+- `tsi`: a provider that fills one row again for each text gives each text its own vector.
+- `tsi` keeps its result and its exit code if nobody reads standard error, and does not end with 0 if standard output is closed.
+- A readiness that a newer version wrote, with a search mode that this one does not know, can be read.
+
+### Changed
+
+- The documentation says that `connect` has to commit what it sets, such as `statement_timeout` or `search_path`, with an example. The store rolls back first, so a `SET` that is not committed has no effect. **Check your `connect`.**
+- The [promises for 1.x](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc2/docs/adopting.md#what-stays-the-same-after-100) say more exactly what can change, and when.
+- New in the documentation: how to write a store of your own, and [who can send what, and what must never happen](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc2/docs/trust.md).
+
 ## [1.0.0rc1] - 2026-12-24
 
 A candidate for 1.0.0, for tests before the first release: a search index for versioned records of any terminology, ontology or registry, with any embedding model. Pin 1.0.0 in an application,

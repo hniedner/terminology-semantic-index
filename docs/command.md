@@ -55,8 +55,8 @@ vector_weight = 0.7
 | --- | --- | --- | --- |
 | `provider` | Nothing | Once in a step that needs the model | The [embedding provider](index.md#embedding-provider) |
 | `fetch` | The address of a page or of the newest release | Once for each address | The answer as `bytes` |
-| `connect`, in `[store]` | Nothing | Once for each transaction. The store closes the connection at the end. A pool can lend it only if `close()` gives it back, as in SQLAlchemy, or in psycopg_pool with `close_returns=True`, and not in the pools of psycopg2 | A DB-API connection to PostgreSQL |
-| `send`, in `[store]` | A method, a path and a body, which is `bytes` or `None` | Once for each request | The status and the body as `bytes`, also of a refusal such as 404. It raises an `OSError` if there is no answer. So a missing file of a key also looks like a server that does not answer; the message names the type, such as `FileNotFoundError` |
+| `connect`, in `[store]` | Nothing | Once for each transaction. The store closes the connection at the end. A pool can lend it only if `close()` gives it back, as in SQLAlchemy, or in psycopg_pool with `close_returns=True`, and not in the pools of psycopg2 | A DB-API connection to PostgreSQL that is not in the middle of a transaction ([time limits, roles and pools](adopting.md#what-the-application-supplies)) |
+| `send`, in `[store]` | A method, a path and a body, which is `bytes` or `None` | Once for each request | The status and the body as `bytes`, also of a refusal such as 404. It raises an `OSError` if there is no answer, and a `TimeoutError` if it stopped waiting. So a missing file of a key also looks like a server that does not answer; the message names the type, such as `FileNotFoundError` |
 
 `provider` makes something that the step then uses, because loading a model takes long and happens once. `fetch`, `connect` and `send` are
 used as they are, like the arguments of the same name in Python.
@@ -106,6 +106,6 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
 - **What is told without the flag too:** the first line of what PostgreSQL says about a statement after the connection was made; the text of an error class of this package that your
   provider raises; an error in an object that a function of yours returned, if it is not an error of the database driver; and what Python or a library prints itself, such as from a thread.
 - **The `code` of the error** says more than the exit code. A lock (`store_locked`) and an unsupported schema
-  (`unsupported_format`) both end with 3, and only the first is worth another try.
+  (`unsupported_format`) both end with 3, and only the first is worth another try. After a time limit (`store_timeout`), also 3, a step that reads may be repeated once, after a pause. Look with `tsi list` before you repeat one that writes.
 - **If nobody reads standard error any more,** the step goes on, with its result and its exit code, also if your functions print. If they write bytes to it or give it to a process, their error counts. An interrupt in the first moment, while Python still starts, ends without the last line.
 - **An interrupted `build`** leaves no build that is served. Repeat it.

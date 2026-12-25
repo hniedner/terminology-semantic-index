@@ -785,6 +785,20 @@ def test_an_array_that_is_filled_again_for_each_text_gives_each_text_its_own_vec
     assert len(set(store.written)) == 4
 
 
+def test_vectors_without_an_end_are_refused_and_leave_no_build() -> None:
+    class Endless(Model):
+        @override
+        def embed(self, texts: Iterable[str]) -> Any:
+            return itertools.repeat([1.0, 0.0])
+
+    index = opened(MemoryStore(Database('m')), Endless())
+
+    with pytest.raises(IndexCompatibilityError, match='unexpected vector count'):
+        _ = built(index)
+
+    assert index.list_builds() == ()
+
+
 @pytest.mark.parametrize('changed', [{'model': 'other'}, {'name': 'other'}, {'revision': 'other'}, {'revision': None}])
 def test_a_model_that_changes_during_the_first_batch_leaves_no_build(changed: dict[str, object]) -> None:
     class Reloaded(Model):

@@ -16,6 +16,7 @@ from typing import override
 
 from .errors import IndexStorageError
 from .errors import StoreLockedError
+from .errors import StoreTimeoutError
 from .errors import located
 
 if TYPE_CHECKING:
@@ -78,6 +79,12 @@ def _element(value: object) -> str:
 _UNKNOWN = frozenset({'42704', '42883'})
 # A lock that was not given in time, and a deadlock.
 _LOCKED = frozenset({'55P03', '40P01'})
+# A statement that a time limit or a person ended, and the limits of a transaction and of a pause in it.
+_STOPPED = frozenset({'57014', '25P04', '25P03'})
+# The errors without such a state: of Python and SQLAlchemy, of psycopg, and of psycopg_pool.
+_LATE = frozenset({'TimeoutError', 'ConnectionTimeout', 'PoolTimeout'})
+# How psycopg and psycopg2 number an open and a failed transaction.
+_UNFINISHED = (2, 3)
 
 
 class Statements:
@@ -126,7 +133,7 @@ def _is_failure(error: BaseException) -> bool:
     An error about a file is one of the function that connects, such as one that reads a password.
     """
     names_file = isinstance(error, FileNotFoundError) or getattr(error, 'filename', None) is not None
-    return is_from_driver(error) or (isinstance(error, OSError) and not names_file)
+    return is_from_driver(error) or ((isinstance(error, OSError) or _is_late(error)) and not names_file)
 
 
 def _is_base(kind: type) -> bool:
@@ -146,15 +153,33 @@ def _state(error: BaseException) -> object:
             return cast('object', getattr(error, 'sqlstate', None) or getattr(error, 'pgcode', None))
 
 
-def _is_lock(error: BaseException) -> bool:
-    return isinstance(error, StoreLockedError) or _state(error) in _LOCKED
+def _is_late(error: BaseException | None) -> bool:
+    return any(base.__name__ in _LATE for base in type(error).__mro__)
+
+
+def _is_stopped(error: BaseException) -> bool:
+    """Whether a time limit or a person ended it. The limits of pg8000 show only in the cause of its error."""
+    return (
+        isinstance(error, StoreTimeoutError)
+        or _state(error) in _STOPPED
+        or _is_late(error)
+        or _is_late(error.__cause__)
+    )
+
+
+def _meaning(error: BaseException) -> type[IndexStorageError]:
+    if isinstance(error, StoreLockedError) or _state(error) in _LOCKED:
+        return StoreLockedError
+    if _is_stopped(error):
+        return StoreTimeoutError
+    return IndexStorageError
 
 
 def storage_error_of(error: BaseException) -> type[IndexStorageError] | None:
     """What an error means for a store that asked for a connection, or None if it is no error of a store."""
     if not (isinstance(error, IndexStorageError) or _is_failure(error)):
         return None
-    return StoreLockedError if _is_lock(error) else IndexStorageError
+    return _meaning(error)
 
 
 def _reason(error: BaseException) -> str:
@@ -187,9 +212,9 @@ class _StorageErrors(AbstractContextManager[None]):
         if error is None or not _is_failure(error):
             return
         reason = _reason(error) if self._quoted else ''
-        kind = StoreLockedError if _is_lock(error) else IndexStorageError
+        what = 'The database stopped the work before its end' if _state(error) in _STOPPED else self._what
         # Not the cause, which would show the same in every traceback. The context keeps it, for ``is_unknown_name``.
-        raise kind(f'{self._what}: {type(error).__name__}{reason}') from None
+        raise _meaning(error)(f'{what}: {type(error).__name__}{reason}') from None
 
 
 def _require_utf8(run: Statements) -> None:
@@ -201,6 +226,14 @@ def _require_utf8(run: Statements) -> None:
     """
     if run.row('SHOW client_encoding') not in _UTF8 and run.row('SHOW server_encoding') in {('UTF8',), (b'UTF8',)}:
         raise IndexStorageError('The connection must send text as UTF8, so set its client_encoding to that')
+
+
+def _is_unfinished(connection: Connection) -> bool:
+    """Whether the connection says that a transaction is open or failed. False if it does not show its state."""
+    # The one that SQLAlchemy lends hides the ``info`` of psycopg behind its own.
+    driven = cast('object', getattr(connection, 'driver_connection', None) or connection)
+    status = cast('object', getattr(getattr(driven, 'info', None), 'transaction_status', None))
+    return status in _UNFINISHED or getattr(driven, '_in_transaction', None) is True  # the latter in pg8000
 
 
 @contextmanager
@@ -216,7 +249,13 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
         with connecting:
             if getattr(connection, 'autocommit', False):
                 raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
-            # A connection of a pool can be in the middle of a transaction, which has an old snapshot.
+            if _is_unfinished(connection):
+                raise IndexStorageError(
+                    'The connection is in the middle of a transaction. The store would undo it, with every setting '
+                    'that was made there. So let `connect` commit it if it set something, or else roll back, before it '
+                    'returns the connection'
+                )
+            # One that does not show its state can still be in the middle of a transaction, which has an old snapshot.
             _ = connection.rollback()
             statements = Statements(connection.cursor(), names)
             _ = statements.run(mode)  # with which some connections of a pool connect

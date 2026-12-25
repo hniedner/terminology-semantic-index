@@ -26,6 +26,7 @@ ERRORS: list[tuple[Exception, str, tuple[type[Exception], ...]]] = [
     (errors.NoActiveIndexError('m'), 'no_active_build', (RuntimeError,)),
     (errors.IndexStorageError('m', location=str(Path('index.sqlite3'))), 'storage', (RuntimeError,)),
     (errors.StoreLockedError('m'), 'store_locked', (RuntimeError, errors.IndexStorageError)),
+    (errors.StoreTimeoutError('m'), 'store_timeout', (RuntimeError, errors.IndexStorageError)),
     (errors.IndexCapabilityError('m', capability='c'), 'missing_capability', (RuntimeError,)),
     (errors.IndexReleaseError({'s': '1'}, {'s': '2'}), 'other_release', (RuntimeError,)),
     (errors.IndexCursorError({'s': '1'}, {'s': '2'}, build_id='b'), 'build_replaced', (RuntimeError,)),
@@ -81,7 +82,7 @@ def test_the_constructors_keep_their_details(error: Exception, details: dict[str
     ('error', 'advice'),
     [
         (errors.IndexReleaseError({'s': '1'}, {'s': '2'}), 'Rebuild it for the requested release'),
-        (errors.IndexCursorError({'s': '1'}, {'s': '2'}, build_id='b'), 'Restart the search'),
+        (errors.IndexCursorError({'s': '1'}, {'s': '2'}, build_id='b'), 'start again without the pin'),
     ],
     ids=['release', 'cursor'],
 )

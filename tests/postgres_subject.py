@@ -103,6 +103,7 @@ class Server:
         if self.before is None:
             return connection
         number = process(connection)
+        connection.rollback()  # the store takes no connection in a transaction
 
         def before(query: str) -> None:
             if self.before is not None:

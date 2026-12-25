@@ -18,7 +18,7 @@ Search by words needs no other package. Search by meaning needs NumPy, which the
 ## Installation
 
 ```bash
-pip install 'terminology-semantic-index[index]==1.0.0rc1'
+pip install 'terminology-semantic-index[index]==1.0.0rc2'
 ```
 
 Leave out `[index]` if you only search by words. Python 3.12 or later is needed, and NumPy 2.5 or later for `[index]`. This installs the candidate, until 1.0.0 is on PyPI. A driver for PostgreSQL, an HTTP
@@ -321,12 +321,14 @@ second = index.search_page(
 ```
 
 - **`search_page`** takes the query, a `limit`, an `offset`, a `mode` (`lexical`, `vector` or `hybrid`), a `condition` and a
-  `pin`. The page holds the hits, the exact number of all matches, and the manifest of the build that answered. In vector and hybrid mode every record that passes the condition is a match, with a more or less similar text. So only the `total` of a
-  search by words counts what fits the query.
+  `pin`. The page holds the hits, the exact number of all matches, and the manifest of the build that answered. **In vector and hybrid mode every record that passes the condition is a match,** with a more or less similar text. So only the `total` of a
+  search by words counts what fits the query: do not show the other one as a number of hits.
+- **A blank query** is refused in vector and hybrid mode, because a model would give any records for it. So do not search while a field is empty. In lexical mode it finds nothing. Blank is what holds only white space, control characters,
+  signs of format (the Unicode categories Cc and Cf), such as a zero-width space, and a few others that show nothing, such as the fillers of Hangul, the empty pattern of Braille and signs that choose a variation. A text of a record that is blank in this sense is dropped. A query only of signs, such as `+++`, is answered, because a record can have that name; its hits by meaning can be without sense.
 - **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but `lutes` and `lut` do not find `lute`. There are no stems, no prefixes and no phrases, and a record that holds one of several words is found. What is no
   letter or digit separates words, so `tam tam` finds `tam-tam`, and `tamtam` does not.
 - **Condition:** a `Filter` with values of which a record needs one (`any_of`) and values that it must not have (`none_of`), for
-  each attribute.
+  each attribute. The values are texts in a tuple, a list or a set. A dictionary is refused.
 - **Pin:** `Pin(build_id=...)` keeps the next pages on the build of the first one. `Pin(releases={'source': 'version'})` asks for
   a release that is still kept. An earlier build that is kept for a rollback answers both, so that pages which a user has begun do
   not break off. An application that accepts only the active build searches without a pin and compares the `manifest` of the page with
@@ -427,7 +429,7 @@ neither 0 nor from 1e-15 to 1e+15 is refused, because the databases could not co
 
 A search with another name, model, similarity or revision than the build's is refused in every mode, and so is a
 query vector with another number of dimensions. A build that stores no revision is served, and the index reports
-`index_model_revision_unknown` once. A provider that knows its revision only after it has loaded the model has to load it before the first search. To change the model, build again, or `rebuild` with an index that has the new
+`index_model_revision_unknown` once. `name`, `model` and `revision` are read for every text that is embedded, so compute them once and keep them, for example if the revision is the hash of a file. A provider that knows its revision only after it has loaded the model has to load it before the first search. To change the model, build again, or `rebuild` with an index that has the new
 provider, and activate the result.
 
 ## Vectors for other programs
@@ -435,7 +437,8 @@ provider, and activate the result.
 Embedding a terminology takes long, so another program can take the vectors of a build instead of making them again:
 
 - **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
-  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end.
+  array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end. It does not notice a text
+  that somebody changed in the database.
 - **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, whose files appear all at once:
 
 | File | Holds |
@@ -515,7 +518,7 @@ data:
 | `IndexQueryError` | The search cannot be answered as it is asked. Also a `ValueError` |
 | `IndexCapabilityError` | Something is missing here: the provider, NumPy, a newer SQLite, or what the server needs to compare vectors |
 | `NoActiveIndexError` | No build is active. If there is no collection at this place, such as before the first build, it is an `IndexStorageError` with the code `no_collection`. If this index has read the collection before and it is gone now, the code is `storage` |
-| `IndexReleaseError`, `IndexCursorError` | The pinned release or build is not kept. The details name what is served |
+| `IndexReleaseError`, `IndexCursorError` | The pinned release is not kept, or the pinned build is not served: it was removed, was never activated, or never existed. To page, start again without the pin. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |
 | `IndexEvaluationError` | The build has not passed an evaluation, a sample would replace a production build, or a set was not measured for this build. From a comparison: too few questions, or two reports that do not fit together |
 | `EvaluationSetError` | The file of an evaluation set or of questions is wrong. Also a `ValueError` |
@@ -523,6 +526,7 @@ data:
 | `IngestError` | A record or a page of a source does not fit. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
 | `StoreLockedError` | Another connection locks the store. An `IndexStorageError`; the same call can succeed when the lock is gone |
+| `StoreTimeoutError` | A time limit or a person stopped the store before its end. An `IndexStorageError`. A search may be repeated once, after a pause; after a step that writes, [look at the builds first](adopting.md#what-the-application-supplies) |
 | `IndexStorageError` | The store cannot be used or is damaged. `location` names it; `public_message` has no path |
 
 Other errors are not of this class: those of your provider and of your records arrive unchanged, a wrong value in your code, such

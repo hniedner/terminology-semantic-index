@@ -140,7 +140,7 @@ def has_text_keys(value: object) -> bool:
 
 def _require_tuples(record: SourceRecord) -> None:
     for name, values in record.attributes.items():
-        if isinstance(values, str):  # which JSON would give back as its characters
+        if isinstance(values, (str, Mapping)):  # JSON would give back the characters of one, and the keys of the other
             raise IngestError(f'the attribute {shown(name)} of a record needs a tuple of texts', code='invalid_record')
 
 
