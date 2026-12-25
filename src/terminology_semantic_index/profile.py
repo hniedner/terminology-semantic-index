@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -81,12 +82,12 @@ class Profile:
     attributes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        _require_ordered(self.attributes, 'The attributes of a profile must be a tuple of names')
-        _require_ordered(self.kinds, _KINDS)
         # Copies in the types that a stored profile has, so that an equal one is equal.
-        object.__setattr__(self, 'kinds', tuple(self.kinds))
+        object.__setattr__(
+            self, 'attributes', _ordered(self.attributes, 'The attributes of a profile must be a tuple of names')
+        )
+        object.__setattr__(self, 'kinds', _ordered(self.kinds, _KINDS))
         object.__setattr__(self, 'policies', _own_policies(self.policies))
-        object.__setattr__(self, 'attributes', tuple(self.attributes))
         _require_only_kinds(self.kinds)
         _require_kinds(self.kinds)
         if not self.policies:
@@ -120,19 +121,23 @@ def _is_attribute(name: object) -> bool:
     return isinstance(name, str) and ATTRIBUTE.fullmatch(name) is not None
 
 
-def is_iterable(value: object) -> bool:
-    """As Python sees it, also with positions only, which ``Iterable`` does not count."""
+def iterator_of(value: object) -> Iterator[object] | None:
+    """What Python goes through, or None. Use only this one, because some hand out what they hold only once.
+
+    ``Iterable`` does not count a collection that has positions only.
+    """
     try:
-        _ = iter(cast('Iterable[object]', value))
+        return iter(cast('Iterable[object]', value))
     except TypeError:
-        return False
-    return True
+        return None
 
 
-def _require_ordered(given: object, message: str) -> None:
+def _ordered(given: object, message: str) -> tuple[object, ...]:
     """A text is a sequence of its characters, as far as the type goes. A set has another order in each process."""
-    if not is_iterable(given) or isinstance(given, str | set | frozenset):
+    found = None if isinstance(given, str | set | frozenset) else iterator_of(given)
+    if found is None:
         raise ValueError(message)
+    return tuple(found)
 
 
 def _require_name(name: str, what: str) -> None:
