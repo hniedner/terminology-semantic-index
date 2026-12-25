@@ -7,9 +7,9 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ## [Unreleased]
 
-## [1.0.0rc2] - 2026-12-24
+## [1.0.0rc2] - 2026-12-25
 
-A second candidate for 1.0.0, with repairs of what the tests of 1.0.0rc1 found. Pin 1.0.0 in an application, not this version. The documentation site comes with 1.0.0; until then the
+A second candidate for 1.0.0, with repairs of what the tests of 1.0.0rc1 found. **Do not stay on 1.0.0rc1:** it can give wrong answers in the cases below. Pin 1.0.0 in an application as soon as it is there. The documentation site comes with 1.0.0; until then the
 [overview](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc2/docs/index.md) is in the repository.
 
 **Upgrade impact:** an index of 1.0.0rc1 stays readable, and searches give the same results, except with the similarity `dot` on OpenSearch, as said below. These are refused now, where they passed before or failed later with an unclear error:
@@ -21,11 +21,11 @@ A second candidate for 1.0.0, with repairs of what the tests of 1.0.0rc1 found. 
 - **PostgreSQL:** a connection that does not give its rows as sequences, and one whose `client_encoding` is not UTF8.
 - **Pages of a source:** a release with the name `.` or `..`, which would change the address.
 - **Others:** a `keep` that is no whole number, weights of a `Ranking` that are no numbers, and a `fetch` that returns no bytes.
-- **Damage:** `rebuild` and `upsert_records` refuse a build that lost records or texts.
+- **Damage:** `rebuild`, `upsert_records` and `compare` refuse a build that lost records or texts, or that holds a text or the name of an attribute that no build writes.
 
 A program that handles errors by their code: vectors that the server cannot compare now have the code `missing_capability` and no longer `storage`, and a search that OpenSearch refuses because it has too much to do has `store_overloaded`.
 
-**Security:** a filter or an attribute that the calling program changes during a call is copied before it is checked, so the answer always belongs to the filter that was given. The same holds for a text whose class shows itself as another one, such as a member of `class Status(str, Enum)`: its content counts now in every store. **If you gave such members to 1.0.0rc1 as keys or values, build the index again.** A model that changes while it embeds a query or a build ends that call with an error, and a provider that fills one array again for each text gives each text its own vector. Texts with very many accents in disorder no longer take a time that grows with the square of their length on Python 3.12.
+**Security:** a filter or an attribute that the calling program changes during a call is copied before it is checked, so the answer always belongs to the filter that was given. The same holds for a text whose class shows itself as another one, such as a member of `class Status(str, Enum)`: its content counts now in every store. **If you gave such members to 1.0.0rc1 as keys or values, build the index again.** A model that changes while it embeds a query or a build, also between two vectors of one batch, ends that call with an error, and a provider that fills one array again for each text gives each text its own vector. Texts with very many accents in disorder no longer take a time that grows with the square of their length on Python 3.12.
 
 ### Fixed
 

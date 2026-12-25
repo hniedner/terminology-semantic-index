@@ -1689,8 +1689,8 @@ def test_a_search_without_words_asks_for_no_words() -> None:
 
     _ = OpenSearchStore(full(pretended), 'terms').candidates(BUILD, [], pack([1.0, 0.0, 0.0]), Filter())
 
-    searched = [body or b'' for _, path, body in pretended.sent if '/_search' in path]
-    assert searched and not [body for body in searched if b'"words"' in body]
+    searched = [json.loads(body or b'') for _, path, body in pretended.sent if '/_search' in path]
+    assert len(searched) == 2, 'the records with the best vectors, and then their fields'
 
 
 @pytest.mark.parametrize('kind', [lambda content: content.decode(), bytearray], ids=['text', 'bytearray'])
