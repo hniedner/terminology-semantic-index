@@ -842,19 +842,23 @@ def test_a_model_that_learns_its_revision_and_changes_between_the_vectors_of_one
 
 
 class Replaced(Model):
-    """Another model is there from one reading of its revision on."""
+    """Another model is there from one reading of its revision on. A late one says it only once it has embedded."""
 
-    def __init__(self, reading: int) -> None:
+    def __init__(self, reading: int, *, late: bool) -> None:
         super().__init__()
         self.left: int = reading
+        self.late: bool = late
         self.used: set[str] = set()
+        self.shown: set[str | None] = set()
 
     @override
     def __getattribute__(self, name: str) -> Any:
         if name != 'revision':
             return super().__getattribute__(name)
         self.left -= 1
-        return self.now()
+        revision = None if self.late and not self.used else self.now()
+        self.shown.add(revision)
+        return revision
 
     def now(self) -> str:
         return 'v1' if self.left > 0 else 'v2'
@@ -865,17 +869,19 @@ class Replaced(Model):
         return super().embed(texts)
 
 
-def test_a_build_never_names_another_model_than_that_of_its_vectors() -> None:
+@pytest.mark.parametrize('late', [False, True])
+def test_a_build_never_names_another_model_than_that_of_its_vectors(late: bool) -> None:
     refused = 0
     for reading in range(1, 30):
-        model = Replaced(reading)
+        model = Replaced(reading, late=late)
         try:
             build = built(opened(MemoryStore(Database('m')), model), [record('C1', 'alpha')])
         except IndexCompatibilityError:
             refused += 1
             continue
         assert build.embedding is not None
-        assert model.used == {build.embedding.revision}, reading
+        # Nobody can notice a model that was gone before it told its revision.
+        assert model.used == {build.embedding.revision} or not model.used & model.shown, reading
 
     assert refused
 
