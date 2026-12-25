@@ -500,7 +500,8 @@ class OpenSearchStore:
     def _answers(self) -> Generator[None]:
         """Whatever fails while the answers of the server are read is an error of the store, which names it.
 
-        A proxy, or a service that only looks like OpenSearch, can give answers of any other form.
+        A proxy, or a service that only looks like OpenSearch, can give answers of any other form. The cause can
+        quote stored text, so it is not told and stays in ``__context__``.
         """
         with located(self.location):
             try:
@@ -508,7 +509,7 @@ class OpenSearchStore:
             except SemanticIndexError:
                 raise
             except (LookupError, TypeError, ValueError, AttributeError, OverflowError) as error:
-                if error is self._requests.raised:
+                if self._requests.is_of_send(error):
                     raise
                 raise IndexStorageError(f'OpenSearch gave an answer of another form ({type(error).__name__})') from None
 

@@ -14,13 +14,16 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Iterator
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
 from enum import Enum
+import gc
 import itertools
 import json
 import re
+import sys
 import time
 import traceback
 from typing import TYPE_CHECKING
@@ -30,6 +33,7 @@ from urllib.parse import parse_qs
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 import uuid
+import weakref
 
 import pytest
 
@@ -1638,6 +1642,52 @@ def test_an_error_of_send_that_is_none_of_the_network_reaches_the_caller_unchang
         _ = OpenSearchStore(send, 'terms').read_catalog()
 
     assert raised.value is error
+
+
+class DefectError(ValueError):
+    """An error of the caller's own function."""
+
+
+def test_an_error_of_send_reaches_each_of_several_threads_unchanged() -> None:
+    """One store serves all of them, and each has an error of its own."""
+
+    def send(_method: str, path: str, _body: bytes | None) -> Answer:
+        raise DefectError(path)
+
+    store = OpenSearchStore(send, 'terms')
+
+    def ask(_: int) -> type[BaseException]:
+        try:
+            found = store.read_catalog()
+        except Exception as error:
+            return type(error)
+        raise AssertionError(found)
+
+    before = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        with ThreadPoolExecutor(8) as pool:
+            assert set(pool.map(ask, range(4_000))) == {DefectError}
+    finally:
+        sys.setswitchinterval(before)
+
+
+def test_a_store_keeps_nothing_of_an_error_of_send() -> None:
+    """Which holds all that the failed call held, such as a password."""
+
+    def send(_method: str, _path: str, _body: bytes | None) -> Answer:
+        raise DefectError
+
+    store = OpenSearchStore(send, 'terms')
+    with pytest.raises(DefectError) as raised:
+        _ = store.read_catalog()
+    kept = weakref.ref(raised.value)
+
+    del raised
+    _ = gc.collect()
+
+    assert kept() is None
+    assert store.window == 1000
 
 
 @pytest.mark.parametrize(
