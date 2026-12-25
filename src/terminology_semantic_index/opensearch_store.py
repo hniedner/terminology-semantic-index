@@ -8,6 +8,7 @@ from contextlib import suppress
 from functools import partial
 from itertools import batched
 import json
+import math
 import re
 import struct
 from typing import TYPE_CHECKING
@@ -15,11 +16,14 @@ from typing import cast
 import uuid
 
 from .catalog import Counts
+from .decoding import read_number
+from .decoding import read_text
 from .embeddings import SIMILARITIES
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .errors import SemanticIndexError
 from .errors import located
 from .opensearch_compact import compact
 from .opensearch_requests import BLOCKED
@@ -50,6 +54,7 @@ from .store import gone
 from .store import require_build_id
 from .store import stored_attributes
 from .store import stored_fields
+from .words import is_storable
 from .words import plain
 
 if TYPE_CHECKING:
@@ -198,7 +203,7 @@ class OpenSearchStore:
     @property
     def ranking(self) -> str:
         """Asks the server for its version each time, because it can be upgraded while this handle is open."""
-        with located(self.location):
+        with self._answers():
             major, *_ = self._server()
             return f'opensearch/{_RANKING_VERSION} words=bm25 search=exact window={WINDOW} server={major}'
 
@@ -269,16 +274,16 @@ class OpenSearchStore:
     # The catalog
 
     def catalog_version(self) -> str | None:
-        with located(self.location):
+        with self._answers():
             stored = self._catalog('&_source_includes=version,format')
-            return None if stored is None else cast('str', part(stored, '_source', 'version'))
+            return None if stored is None else read_text(part(stored, '_source', 'version'))
 
     def read_catalog(self) -> StoredCatalog | None:
-        with located(self.location):
+        with self._answers():
             stored = self._catalog()
             if stored is None:
                 return None
-            version, document = (cast('str', part(stored, '_source', name)) for name in ('version', 'document'))
+            version, document = (read_text(part(stored, '_source', name)) for name in ('version', 'document'))
             return StoredCatalog(version, document)
 
     def _catalog(self, chosen: str = '') -> Json | None:
@@ -296,7 +301,7 @@ class OpenSearchStore:
         return stored
 
     def replace_catalog(self, document: str, expected: str | None) -> str:
-        with located(self.location):
+        with self._answers():
             # Not the number that OpenSearch counts up: that would come back after an old copy was restored.
             version = str(uuid.uuid4())
             condition = self._if_still(expected)
@@ -325,7 +330,8 @@ class OpenSearchStore:
         stored = self._catalog('&_source_includes=version,format')
         if stored is None or part(stored, '_source', 'version') != expected:
             raise _changed()
-        return f'if_seq_no={part(stored, "_seq_no")}&if_primary_term={part(stored, "_primary_term")}'
+        number, term = (read_number(part(stored, name)) for name in ('_seq_no', '_primary_term'))
+        return f'if_seq_no={number}&if_primary_term={term}'
 
     def _create_catalog_index(self) -> None:
         self._require_server()
@@ -363,8 +369,8 @@ class OpenSearchStore:
         return None
 
     def create(self, build_id: str, layout: Layout) -> None:
-        with located(self.location):
-            name = self._name(build_id)
+        name = self._name(build_id)
+        with self._answers():
             # Tells a request that was repeated after a lost answer from a second creation.
             creation = uuid.uuid4().hex
             # Without the search structure for near vectors, which an exact search does not use. Until the end of the
@@ -473,9 +479,10 @@ class OpenSearchStore:
         return Counts(records=totals['record'], fields=totals['field'], vectors=totals['field.vector'])
 
     def remove(self, build_id: str) -> None:
-        with located(self.location):
+        name = self._name(build_id)
+        with self._answers():
             try:
-                deleted = self._requests.ask('DELETE', f'/{self._name(build_id)}')
+                deleted = self._requests.ask('DELETE', f'/{name}')
             except RefusedRequestError as error:
                 if error.missing:
                     return
@@ -490,13 +497,30 @@ class OpenSearchStore:
         return f'{self._prefix}-{build_id}'
 
     @contextmanager
+    def _answers(self) -> Generator[None]:
+        """Whatever fails while the answers of the server are read is an error of the store, which names it.
+
+        A proxy, or a service that only looks like OpenSearch, can give answers of any other form.
+        """
+        with located(self.location):
+            try:
+                yield
+            except SemanticIndexError:
+                raise
+            except (LookupError, TypeError, ValueError, AttributeError, OverflowError) as error:
+                if error is self._requests.raised:
+                    raise
+                raise IndexStorageError(f'OpenSearch gave an answer of another form ({type(error).__name__})') from None
+
+    @contextmanager
     def _build(self, build_id: str) -> Generator[None]:
         """If a request fails and the index of the build is not there, the error says so."""
+        name = self._name(build_id)
         try:
-            with located(self.location):
+            with self._answers():
                 yield
         except IndexStorageError:
-            if self._exists(self._name(build_id)):
+            if self._exists(name):
                 raise
             raise gone(build_id) from None
 
@@ -613,7 +637,7 @@ class OpenSearchStore:
     def _scored(self, build_id: str, query: Json) -> Iterator[tuple[Place, float]]:
         body: Json = {'query': query, 'sort': [*SCORED], 'track_scores': True}
         for hit in self._hits(self._name(build_id), body, _FOUND):
-            yield _place(hit), cast('float', hit['_score'])
+            yield _place(hit), _score(hit)
 
     def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
         with self._comparing(build_id), self._build(build_id):
@@ -638,8 +662,7 @@ class OpenSearchStore:
         with self._build(build_id):
             # Not `_count`, which does not say that the server stopped it before its end.
             body = {'query': all_of(clauses), 'size': 0, 'track_total_hits': True}
-            found = self._search(self._name(build_id), body)
-        return cast('int', part(found, 'hits', 'total', 'value'))
+            return read_number(part(self._search(self._name(build_id), body), 'hits', 'total', 'value'))
 
 
 def _changed() -> CatalogConflictError:
@@ -658,8 +681,15 @@ def _hits(found: Json) -> list[Json]:
 
 
 def _place(hit: Json) -> Place:
-    record, position, kind, siblings = cast('Place', hit['sort'])
-    return _named(record), position, kind, siblings
+    record, position, kind, siblings = cast('list[object]', hit['sort'])
+    return _named(record), read_number(position), read_number(kind), read_number(siblings)
+
+
+def _score(hit: Json) -> float:
+    score = hit['_score']
+    if isinstance(score, bool) or not isinstance(score, int | float) or not math.isfinite(score):
+        raise _damaged()
+    return score
 
 
 def _named(record: object) -> str:
@@ -735,7 +765,7 @@ def _as_stored() -> Generator[None]:
 
 def _payload(stored: Json) -> str:
     payload = part(stored, 'payload')
-    if not isinstance(payload, str):
+    if not isinstance(payload, str) or not is_storable(payload):
         raise IndexStorageError('A stored payload is damaged')
     return payload
 

@@ -42,6 +42,7 @@ from .decoding import read_object
 from .decoding import read_optional
 from .decoding import read_text
 from .errors import IndexStateError
+from .words import is_storable
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -331,13 +332,23 @@ class Compacting(Protocol):
 
 def stored_fields(value: object) -> tuple[FieldRow, ...]:
     """The fields of a record from JSON: kind, text and name of each. A damaged one raises ``TypeError`` or the like."""
-    return tuple(
-        FieldRow(
-            kind=read_number(kind), text=read_text(text), words=None, name=read_optional(read_text, name), vector=None
-        )
-        for kind, text, name in map(read_list, read_list(value))
+    return tuple(_stored_field(read_list(each)) for each in read_list(value))
+
+
+def _stored_field(parts: list[object]) -> FieldRow:
+    kind, text, name = parts
+    return FieldRow(
+        kind=read_number(kind), text=_stored_text(text), words=None, name=read_optional(_stored_text, name), vector=None
     )
 
 
 def stored_attributes(value: object) -> dict[str, tuple[str, ...]]:
-    return {name: tuple(map(read_text, read_list(each))) for name, each in read_object(value).items()}
+    return {name: tuple(map(_stored_text, read_list(each))) for name, each in read_object(value).items()}
+
+
+def _stored_text(value: object) -> str:
+    """A text that a build would refuse was never written by one."""
+    text = read_text(value)
+    if not is_storable(text):
+        raise ValueError
+    return text
