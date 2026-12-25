@@ -823,6 +823,24 @@ def test_a_model_that_learns_its_revision_and_changes_before_the_question_about_
     assert index.list_builds() == ()
 
 
+@pytest.mark.parametrize('place', [1, 2, 3], ids=['before the second vector', 'before the third', 'after the last'])
+def test_a_model_that_learns_its_revision_and_changes_between_the_vectors_of_one_batch_is_refused(place: int) -> None:
+    class Learning(Model):
+        @override
+        def embed(self, texts: Iterable[str]) -> Any:
+            for number, vector in enumerate(super().embed(texts)):
+                self.revision = 'v1' if number < place else 'v2'
+                yield vector
+            self.revision = 'v2'
+
+    index = opened(MemoryStore(Database('m')), Learning(revision=None))
+
+    with pytest.raises(IndexCompatibilityError, match='The model changed'):
+        _ = built(index, [record(key, 'alpha') for key in ('C1', 'C2', 'C3')])
+
+    assert index.list_builds() == ()
+
+
 class Replaced(Model):
     """Another model is there from one reading of its revision on."""
 

@@ -43,6 +43,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     'embedding_of',
+    'of_one_model',
     'require_kept_model',
     'require_known_similarity',
     'require_same_model',
@@ -284,14 +285,23 @@ def require_kept_model(provider: EmbeddingProvider, before: Embedding) -> Embedd
     return after
 
 
+def of_one_model[Vector](provider: EmbeddingProvider, vectors: Iterable[Vector]) -> Generator[Vector]:
+    """The vectors, as long as the model stays the same. A generator can learn or change its revision at each."""
+    model = embedding_of(provider, 0)
+    for vector in vectors:
+        model = require_kept_model(provider, model)
+        yield vector
+    _ = require_kept_model(provider, model)
+
+
 def _embed(provider: EmbeddingProvider, texts: list[str]) -> list[bytes]:
     given = provider.embed(texts)
     try:
         found = iter(given)
     except TypeError as error:  # a provider can break its type
         raise IndexCompatibilityError('Embedding provider returned no vectors') from error
-    # Packed one after the other, because a library can fill one array again for each text.
-    vectors = list(map(vector_bytes, islice(found, len(texts) + 1)))  # it could have no end
+    # Packed one after the other, because a library can fill one array again for each text. It could have no end.
+    vectors = list(map(vector_bytes, of_one_model(provider, islice(found, len(texts) + 1))))
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
     _require_one_width(set(map(len, vectors)))

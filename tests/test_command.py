@@ -606,6 +606,28 @@ def test_a_provider_may_fill_one_row_again_for_each_text(site: Site) -> None:
         assert one.vector.tolist() == pytest.approx(vector, abs=1e-6)
 
 
+CHANGING = """
+    def __init__(self):
+        super().__init__()
+        self.revision = None
+
+    def embed(self, texts):
+        for number, vector in enumerate(super().embed(texts)):
+            self.revision = f'v{number}'
+            yield vector
+"""
+
+
+def test_a_provider_whose_revision_changes_between_the_vectors_ends_the_build(site: Site, tsi: Tsi) -> None:
+    file = site.deployment(provider=site.function('changing', provider_with(CHANGING)))
+
+    message = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(
+        5, 'incompatible'
+    )
+
+    assert 'The model changed' in message
+
+
 @pytest.mark.parametrize(('folder', 'there', 'reason'), NO_NEW_FOLDER.values(), ids=NO_NEW_FOLDER)
 def test_export_to_a_folder_that_cannot_be_made_ends_with_2_and_says_why(
     site: Site, tsi: Tsi, folder: str, there: str | None, reason: str
