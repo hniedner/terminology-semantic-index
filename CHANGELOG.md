@@ -26,8 +26,8 @@ A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is
 **Known limits**, which stay in 1.0.0, beside those of 1.0.0rc2:
 
 - In `vector` and `hybrid` mode `total` is the number of records that pass the filter, not of relevant ones. **Do not show it as a number of hits.** Its name and meaning now belong to the promises for 1.x.
-- **A search reads all texts of a candidate, and their number is not limited.** 200 records with 2,000 texts each took 6 to 14 seconds for one word on OpenSearch. Keep the number of texts of a record small.
-- A soft hyphen or a zero-width space inside a word splits it, so a search by words does not find it. Remove such signs before you build.
+- **A search reads all texts of a candidate, and their number is not limited.** 200 records with 2,000 texts each took 6 to 14 seconds for one word on OpenSearch, and 1,000 records with 20 texts each 0.3 to 0.5 seconds. Check a source that you do not control for records with very many texts.
+- A soft hyphen or a zero-width space inside a word splits it, so a search by words does not find it. Remove these two before you build. [The guide](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/index.md#search) says which others to leave.
 - A query only of signs, such as `+++`, is not blank, because a record can have that name. Its hits by meaning can be without sense.
 - The store can only refuse an unfinished transaction if the driver shows it, as psycopg, psycopg2 and pg8000 do, also through SQLAlchemy. With another driver it is undone, as before.
 

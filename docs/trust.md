@@ -50,7 +50,7 @@ The publisher of a terminology, and whoever can change its files or answers on t
 - A file of JSON lines that was cut off at the end of a line. It has no total, so compare the number of records yourself.
 - A number with more digits than Python's `float` has. It is rounded when the JSON is read, before a store sees it.
 
-**Not limited here:** the size of a release, a text or a payload. A build takes as much time and disk as the source is large. Your `fetch` limits what one answer may have.
+**Not limited here:** the size of a release, a text or a payload, or how many texts a record has. **Many texts in one record make every search that finds it slow** ([figures](adopting.md#what-fits-and-what-does-not)). Check this before you activate a build of a source that you do not control: an evaluation shows it only if one of its queries finds such a record. A build takes as much time and disk as the source is large. Your `fetch` limits what one answer may have.
 
 ## Who can write into the database or the file
 
