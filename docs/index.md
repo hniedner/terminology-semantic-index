@@ -467,6 +467,9 @@ made for read-only storage: see [Run a store safely](operations.md).
 as well as the connection (`client_encoding`). The
 [design page](design.md#postgresql-format-1) lists the rights that a reader and a builder need.
 
+**Do not drop the extension `vector` with `CASCADE`:** PostgreSQL then deletes the vectors of every build. Installing it again does not bring them back, so build again from the source, and restart the programs that have the index open: until then
+`verify_active()` can still name search by meaning there, and such a search fails with the code `storage`.
+
 **OpenSearch:** tested on single servers of versions 2.19.0 and 3.10.1, and on two nodes of 3.10.1 with the security plugin.
 Amazon OpenSearch Service has not been tested yet. Its instances that use segment replication (OR1, OR2, OM2, OI2) are refused, and
 Serverless is not supported. Only the first 1,000 records of a search can be paged. The [design page](design.md#opensearch-format-1) lists the
