@@ -57,6 +57,7 @@ from store_contract import pack
 from store_contract import record
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
+from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
@@ -181,6 +182,9 @@ class Pretended:
     indexes: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
     aliases: dict[str, str] = field(default_factory=dict[str, str])
     documents: dict[tuple[str, str], tuple[int, Any]] = field(default_factory=dict[tuple[str, str], tuple[int, Any]])
+    routings: dict[tuple[str, str], str | None] = field(default_factory=dict[tuple[str, str], str | None])
+    # The documents that were loaded whole for an answer, also for one part of them.
+    loaded: list[str] = field(default_factory=list[str])
     requests: itertools.count[int] = field(default_factory=itertools.count)
     # An index template of an operator, which changes the body of each new index.
     template: Callable[[str, dict[str, Any]], None] = lambda _name, _body: None
@@ -282,16 +286,27 @@ class Pretended:
         if method in ('GET', 'HEAD'):
             if held is None:
                 return answer(404, {'_index': name, '_id': number, 'found': False})
-            found = {'_index': name, '_id': number, 'found': True, '_seq_no': held[0], '_primary_term': 1}
-            return answer(200, {**found, '_source': held[1]})
+            return self._shown(name, number, query)
         creates = rest[0] == '_create' or query.get('op_type') == 'create'
         stale = 'if_seq_no' in query and (held is None or int(query['if_seq_no']) != held[0])
         if (creates and held is not None) or stale:
             return failure(409, 'version_conflict_engine_exception')
         sequence = 0 if held is None else held[0] + 1
         self.documents[name, number] = sequence, json.loads(body or b'{}')
+        self.routings[name, number] = query.get('routing')
         written = {'_index': name, '_id': number, '_seq_no': sequence, '_primary_term': 1, '_shards': SHARDS}
         return answer(201, {**written, 'result': 'created'})
+
+    def _shown(self, name: str, number: str, query: dict[str, str]) -> Answer:
+        sequence, source = self.documents[name, number]
+        found = {'_index': name, '_id': number, 'found': True, '_seq_no': sequence, '_primary_term': 1}
+        whole, routing = query.get('_source') != 'false', self.routings[name, number]
+        if routing is not None and (whole or query.get('stored_fields') == '_routing'):
+            found['_routing'] = routing
+        if whole:
+            self.loaded.append(number)
+            found['_source'] = source
+        return answer(200, found)
 
     def _bulk(self, names: list[str], body: bytes) -> Answer:
         items: list[dict[str, Any]] = []
@@ -801,6 +816,22 @@ LIMITS_OF_THE_SERVER = {
     'cancelled': limit_of_the_server(
         'task_cancelled_exception', 'cancelled task with reason: Cancellation timeout of 1ms is expired'
     ),
+    # As 3.10.1 answers if the limit comes while the documents of a page are read.
+    'cancelled-in-the-fetch-phase': answer(
+        500,
+        {
+            'error': {
+                'root_cause': [],
+                'type': 'search_phase_execution_exception',
+                'reason': '',
+                'phase': 'fetch',
+                'grouped': True,
+                'failed_shards': [],
+                'caused_by': {'type': 'task_cancelled_exception', 'reason': 'request has been terminated'},
+            },
+            'status': 500,
+        },
+    ),
     # As a server answers that is older than 3.10.
     'time-exceeded': limit_of_the_server('time_exceeded_exception', None),
     'proxy-stopped-waiting': (504, b'<html>'),
@@ -1013,7 +1044,7 @@ def test_many_records_of_one_name_take_one_request_for_them_and_one_more() -> No
 
 
 def test_a_catalog_that_another_process_writes_at_this_moment_is_read() -> None:
-    written = {'found': True, '_source': {'format': 1, 'version': 'v', 'document': '{}'}}
+    written = {'found': True, '_routing': 'v', '_seq_no': 0, '_primary_term': 1}
     documents = iter([answer(404, {'found': False}), answer(200, written)])
 
     def send(_method: str, path: str, _body: bytes | None) -> Answer:
@@ -1248,6 +1279,74 @@ def test_a_creation_or_replacement_that_reaches_the_server_twice_is_no_conflict(
         _ = store.replace_catalog('third', first)
     with pytest.raises(IndexStateError, match=f'{BUILD} exists already'):
         store.create(BUILD, layout())
+
+
+def test_only_a_read_of_the_catalog_loads_it() -> None:
+    """It holds the reports of all evaluations, and each search asks twice for its version."""
+    pretended = Pretended()
+    store = store_on(pretended)
+
+    first = store.replace_catalog('first', None)
+    assert store.catalog_version() == first
+    second = store.replace_catalog('second', first)
+    assert store_on(pretended).catalog_version() == second
+    assert pretended.loaded == []
+
+    assert store.read_catalog() == StoredCatalog(second, 'second')
+    assert pretended.loaded == ['catalog']
+
+
+def test_a_catalog_that_a_candidate_wrote_has_its_version_and_can_be_replaced() -> None:
+    pretended = Pretended()
+    store = store_on(pretended)
+    _ = store.replace_catalog('first', None)
+    body = json.dumps({'format': 1, 'version': 'theirs', 'document': 'second'}).encode()
+    _ = pretended.send('PUT', '/terms-catalog-write/_doc/catalog?if_seq_no=0&if_primary_term=1', body)
+
+    assert store.catalog_version() == 'theirs'
+    assert store.read_catalog() == StoredCatalog('theirs', 'second')
+    third = store.replace_catalog('third', 'theirs')
+
+    pretended.loaded.clear()
+    assert (store.catalog_version(), pretended.loaded) == (third, [])
+
+
+@pytest.mark.parametrize('version', [{}, {'version': 'later'}], ids=['no-version', 'version'])
+def test_a_catalog_of_a_later_format_without_a_routing_is_told_as_that(version: dict[str, str]) -> None:
+    pretended = Pretended()
+    store = store_on(pretended)
+    _ = store.replace_catalog('first', None)
+    body = json.dumps({'format': 2, **version}).encode()
+    _ = pretended.send('PUT', '/terms-catalog-write/_doc/catalog', body)
+
+    for ask in (store.catalog_version, store.read_catalog):
+        with pytest.raises(IndexCompatibilityError, match='has format 2') as refused:
+            _ = ask()
+        assert refused.value.code == 'unsupported_format'
+
+
+def removed_after(request: int) -> tuple[OpenSearchStore, Pretended]:
+    """A store on a server that loses the other build after this request, counted from 1."""
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        result = pretended.send(method, path, body)
+        if len(pretended.sent) == request:
+            del pretended.indexes[f'terms-{OTHER_BUILD}']
+        return result
+
+    return OpenSearchStore(send, 'terms'), pretended
+
+
+@pytest.mark.parametrize('request_number', [1, 2, 3])
+def test_a_build_that_is_removed_while_its_index_is_made_is_gone(request_number: int) -> None:
+    store, pretended = removed_after(request_number)
+
+    with pytest.raises(BuildGoneError, match=OTHER_BUILD):
+        store.create(OTHER_BUILD, layout())
+
+    assert len(pretended.sent) > request_number, 'the store did not ask again'
 
 
 def test_a_catalog_without_its_alias_is_damage_and_no_lost_race() -> None:
@@ -3664,6 +3763,21 @@ def test_an_export_from_a_server_that_forbids_scripts_says_which_setting_it_need
         return keeping.send(method, path, body)
 
     with pytest.raises(IndexCapabilityError, match=r'script\.allowed_types'):
+        _ = list(OpenSearchStore(send, 'terms').embedded(BUILD))
+
+
+def test_an_export_from_an_index_with_a_lowered_limit_fails_as_a_search_does() -> None:
+    """One cause has one code, and the error says that setting it back is enough."""
+    keeping, _ = kept(rows_of('a'))
+    in_settings('index.max_script_fields', '0')(keeping.pretended.indexes[f'terms-{BUILD}'])
+    kind, reason, _ = ADVICE['script-fields']
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if b'"script_fields' in (body or b''):
+            return limit_of_the_server(kind, reason, 400)
+        return keeping.send(method, path, body)
+
+    with pytest.raises(IndexCapabilityError, match=r'index\.max_script_fields .* setting it back is enough'):
         _ = list(OpenSearchStore(send, 'terms').embedded(BUILD))
 
 

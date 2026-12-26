@@ -82,7 +82,8 @@ if TYPE_CHECKING:
 
 __all__ = ['OpenSearchStore']
 
-# Of all indexes of a collection. A catalog of another format is refused.
+# Of all indexes of a collection. A catalog of another format is refused. A handle that holds a catalog looks only at
+# the routing, so every write in a later format needs a new version there, or no routing.
 FORMAT = 1
 # Raised by every change that alters a score or the order of equal scores.
 _RANKING_VERSION = 1
@@ -297,12 +298,14 @@ class OpenSearchStore:
 
     @contextmanager
     def _comparing(self, build_id: str) -> Generator[None]:
-        """For what needs a script. If the server refused something, the error says whether scripts are forbidden."""
+        """For what needs a script. If the server refused something, the error says whether a setting of the index was
+        changed, or whether scripts are forbidden."""
         try:
             yield
         except RefusedRequestError as error:
             if error.status == _NO_SCRIPT:
                 with suppress(IndexStorageError):  # if nobody can ask now, the first refusal is what counts
+                    self.require_as_made(build_id)
                     self.require_vectors(build_id)
             raise
 
@@ -321,16 +324,29 @@ class OpenSearchStore:
 
     def catalog_version(self) -> str | None:
         with self._answers():
-            stored = self._catalog('&_source_includes=version,format')
-            return None if stored is None else read_text(part(stored, '_source', 'version'))
+            stored = self._catalog_head()
+            return None if stored is None else _version_of(stored)
 
     def read_catalog(self) -> StoredCatalog | None:
         with self._answers():
             stored = self._catalog()
             if stored is None:
                 return None
+            _require_format(self.location, part(stored, '_source', 'format'))
             version, document = (read_text(part(stored, '_source', name)) for name in ('version', 'document'))
             return StoredCatalog(version, document)
+
+    def _catalog_head(self) -> Json | None:
+        """The version of the catalog and the numbers of its last write, without its document.
+
+        For any part of the source the server loads all of it, with every evaluation report, and each search asks twice.
+        """
+        stored = self._catalog('&_source=false&stored_fields=_routing')
+        if stored is not None and '_routing' not in stored:  # written by a candidate of 1.0.0
+            stored = self._catalog()
+            if stored is not None:
+                _require_format(self.location, part(stored, '_source', 'format'))
+        return stored
 
     def _catalog(self, chosen: str = '') -> Json | None:
         """The document, or None for a collection that nobody finished to create."""
@@ -347,13 +363,11 @@ class OpenSearchStore:
     def _stored_catalog(self, chosen: str) -> Json | None:
         """From the primary shard, which has every write, without waiting for a refresh."""
         try:
-            stored = self._requests.ask('GET', f'/{self._prefix}-catalog/_doc/catalog?preference=_primary{chosen}')
+            return self._requests.ask('GET', f'/{self._prefix}-catalog/_doc/catalog?preference=_primary{chosen}')
         except RefusedRequestError as error:
             if error.missing:
                 return None
             raise
-        _require_format(self.location, part(stored, '_source', 'format'))
-        return stored
 
     def _had_catalog(self) -> bool:
         """Whether anything was ever written to its index. False if there is none, or if a reader may not ask."""
@@ -378,7 +392,8 @@ class OpenSearchStore:
             body = {'format': FORMAT, 'version': version, 'document': document}
             try:
                 # Through an alias that must exist, or else the server would make an index that was deleted meanwhile.
-                path = f'/{self._prefix}-catalog-write/_doc/catalog?{condition}&require_alias=true'
+                # The routing says the version again, for `_catalog_head`. With one shard it leads nowhere else.
+                path = f'/{self._prefix}-catalog-write/_doc/catalog?{condition}&require_alias=true&routing={version}'
                 _ = part(self._requests.ask('PUT', path, body), '_seq_no')
             except RefusedRequestError as error:
                 if not self._has_lost(error):
@@ -397,8 +412,8 @@ class OpenSearchStore:
         if expected is None:
             self._create_catalog_index()
             return 'op_type=create'
-        stored = self._catalog('&_source_includes=version,format')
-        if stored is None or part(stored, '_source', 'version') != expected:
+        stored = self._catalog_head()
+        if stored is None or _version_of(stored) != expected:
             raise _changed()
         number, term = (read_number(part(stored, name)) for name in ('_seq_no', '_primary_term'))
         return f'if_seq_no={number}&if_primary_term={term}'
@@ -475,6 +490,7 @@ class OpenSearchStore:
             # build nobody searches.
             mapping = _mapping({'dimensions': layout.dimensions, 'similarity': layout.similarity, 'creation': creation})
             self._create_index(name, {**_SETTINGS, 'index.refresh_interval': '-1'}, mapping)
+        with self._build(build_id):  # which can be discarded and removed from now on
             made, settings = cast('Json', self._mappings(name)), self._settings(name)
             if part(made, '_meta', 'creation') != creation:
                 raise IndexStateError(f'Build {build_id} exists already')
@@ -843,6 +859,10 @@ class OpenSearchStore:
 
 def _changed() -> CatalogConflictError:
     return CatalogConflictError('The catalog changed since it was read')
+
+
+def _version_of(stored: Json) -> str:
+    return read_text(stored['_routing'] if '_routing' in stored else part(stored, '_source', 'version'))
 
 
 def _require_format(location: str, found: object) -> None:

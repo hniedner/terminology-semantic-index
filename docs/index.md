@@ -7,7 +7,7 @@ records by words, by meaning, or by both, and every answer names the release tha
 
 | Store | For | Needs |
 | --- | --- | --- |
-| `SqliteStore(path)` | One file on a local disk | Nothing else |
+| `SqliteStore(path)` | One file on a local disk. `:memory:` is the name of a file too | Nothing else |
 | `PostgresStore(connect, schema)` | A schema in PostgreSQL 15 or later with pgvector 0.8 or later | A function of yours that returns a DB-API connection |
 | `OpenSearchStore(send, prefix)` | Indexes in OpenSearch 2.19.0 or later with the k-NN plugin | A function of yours that sends one HTTP request |
 
@@ -505,7 +505,7 @@ cannot notice every exchange, and then a page can be wrong.
 
 The example opens a connection for each request, which is simple and safe. A busy service keeps one connection for each thread, or a
 pool that gives a connection to one thread at a time: otherwise its computer can run out of ports. Close a kept connection after every error, and the next
-request opens it again.
+request opens it again. If the server or a load balancer closed connections while nobody used them, one search fails for each such connection with the code `storage`, and the next one on that thread succeeds.
 
 `authorization` is yours, and so is a signature that AWS needs instead. An `OSError` means that no
 complete answer came, and every other error counts as a defect of the function.

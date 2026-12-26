@@ -17,12 +17,17 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 - PostgreSQL with psycopg_pool: a connection that the server closed goes back to its pool, which replaces it.
 - PostgreSQL with SQLAlchemy: the pool forgets a connection that cannot begin a transaction.
 - PostgreSQL: of two first builds at the same time, the later one continues also if its connection comes from a pool.
-- OpenSearch: if `index.max_script_fields` of an index was lowered, an export of its vectors names this setting.
+- OpenSearch: if `index.max_script_fields` of an index was lowered, an export of its vectors names this setting, with the code `missing_capability`, as a search does.
+- OpenSearch: a search reads only the version of the catalog, and the whole catalog only after a change. So a large evaluation set does not fill the memory of the server with each search. For a catalog that a candidate of 1.0.0 wrote, this holds after its next change.
+- OpenSearch: a build that is discarded while its index is being made ends with the code `build_gone` or `build_state`, as at every other moment.
+- Type checkers see the types of the package: it holds `py.typed`.
+- OpenSearch 3.10.1: a search that `search.cancel_after_time_interval` ends is a `StoreTimeoutError` that names the setting, also while the documents of a page are read.
 
 ### Documentation
 
 - Words of scripts that write vowels as signs, such as Hindi and Thai, are split at these signs: use `vector` mode or the exact name.
 - What an installation without NumPy can do, what `embed` returns, how a container mounts a SQLite store, and what happens if a server closes the connections of a pool.
+- `connect` with SQLAlchemy, pg8000 and `pool_pre_ping=True`: an example that gives a lost connection back.
 - `connect` with psycopg_pool: an example that looks at a connection before it is lent, and which pool and option do not fit.
 
 ## [1.0.0rc3] - 2026-12-26

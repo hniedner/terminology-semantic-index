@@ -305,6 +305,9 @@ def test_a_finished_build_serves_with_higher_limits_and_not_with_lower_ones(
         _ = made.ask('PUT', settings, {'index': limits_at(5) | {name: least - 1}})
         with pytest.raises(IndexCapabilityError, match=f'index.{name} is .* needs at least {least}'):
             fresh.require_as_made(BUILD)
+    # The last one, which only an export needs. A reader who asks nothing before gets the same error.
+    with pytest.raises(IndexCapabilityError, match=r'index\.max_script_fields is .* needs at least 1'):
+        _ = list(fresh.embedded(BUILD))
 
 
 @pytest.mark.parametrize('kind', ['_template', '_index_template'])
@@ -353,6 +356,31 @@ def change_documents(made: Server, index: str) -> int:
             _ = made.ask('PUT', address, of_format(found['_source'], 999))
             changed += 1
     return changed
+
+
+def test_the_version_is_read_without_the_catalog_also_after_a_candidate_wrote_it(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    _ = store.replace_catalog('first', None)
+    theirs = {'format': 1, 'version': 'theirs', 'document': 'second'}
+    _ = made.ask('PUT', f'/{prefix}-catalog-write/_doc/catalog?require_alias=true', theirs)
+    assert store.catalog_version() == 'theirs'
+
+    version = store.replace_catalog('x' * 1_000_000, 'theirs')
+
+    answers: list[Answer] = []
+
+    def watch(_method: str, _path: str, body: bytes | None, on: Sent) -> Answer:
+        answers.append(on(body))
+        return answers[-1]
+
+    made.instead = watch
+    assert store.catalog_version() == version
+    [(status, content)] = answers
+    assert status == 200 and b'_source' not in content
+    made.instead = None
+    _ = made.ask('POST', f'/{prefix}-catalog/_refresh')
+    assert made.ask('GET', f'/{prefix}-catalog/_count')['count'] == 1
 
 
 def test_a_catalog_of_another_format_is_refused(made: Server, prefix: str, store: OpenSearchStore) -> None:
