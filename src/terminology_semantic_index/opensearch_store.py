@@ -749,10 +749,8 @@ class OpenSearchStore:
             parts += 1
             yield records
         if parts > 1:
-            # Until the server takes requests again. The index looks into its catalog next, and a refusal of that would
-            # lose the whole answer.
-            with self._requests.waiting(SHORT_PAUSES):
-                _ = self._written_totals(name)
+            # The index looks into its catalog next, and a refusal of that would lose the whole answer.
+            self._requests.wait_once(SHORT_PAUSES)
 
     def _part(self, name: str, texts: list[str], what: str) -> list[tuple[str, Json]]:
         stored = dict(self._stored_under(name, list(map(digest, texts)), what))

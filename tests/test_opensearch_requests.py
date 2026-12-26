@@ -61,6 +61,7 @@ from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.errors import StoreTimeoutError
+from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.opensearch_requests import PAUSES
 from terminology_semantic_index.opensearch_requests import divided
 from terminology_semantic_index.opensearch_store import OpenSearchStore
@@ -859,12 +860,18 @@ ADVICE = {
         'maximum of [3]. This maximum can be set by changing the [index.max_terms_count] index level setting.',
         'index.max_terms_count',
     ),
+    'script-fields': (
+        'illegal_argument_exception',
+        'Trying to retrieve too many script_fields. Must be less than or equal to: [0] but was [1]. This limit can be '
+        'set by changing the [index.max_script_fields] index level setting.',
+        'index.max_script_fields',
+    ),
 }
 
 
 @pytest.mark.parametrize(('kind', 'reason', 'setting'), ADVICE.values(), ids=ADVICE)
 def test_a_limit_of_an_operator_is_named_with_its_setting(kind: str, reason: str | None, setting: str) -> None:
-    status = 400 if kind == 'query_shard_exception' else 500
+    status = 400 if kind in {'query_shard_exception', 'illegal_argument_exception'} else 500
 
     with pytest.raises(IndexStorageError, match=re.escape(setting)) as failed:
         _ = answering(limit_of_the_server(kind, reason, status)).read_catalog()
@@ -3190,6 +3197,46 @@ def test_after_the_last_of_several_parts_a_full_memory_is_waited_out(
 
     assert store.read_catalog() is not None
     assert naps == [1, 2]
+
+
+@pytest.mark.parametrize('times', [1, 3])
+def test_a_large_page_waits_out_a_full_memory_at_its_last_look_into_the_catalog(naps: list[float], times: int) -> None:
+    keeping = Keeping()
+    large = [SourceRecord(f'K{at:02}', (('name', 'alpha'),), payload={'x': 'x' * 1_000_000}) for at in range(12)]
+    builder = SemanticIndex(OpenSearchStore(keeping.send, 'terms'), Limited(None))
+    _ = builder.activate(builder.build(large, [RELEASE], PROFILE, kind='sample').build_id)
+    naps.clear()
+    read, left = list[int](), [times]
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if len(read) == 3 and '-catalog/_doc/' in path and left[0]:
+            left[0] -= 1
+            return failure(429, 'circuit_breaking_exception')
+        read.extend([1] if '/_mget' in path and b'totals' not in (body or b'') else [])
+        return keeping.send(method, path, body)
+
+    page = SemanticIndex(OpenSearchStore(send, 'terms')).search_page('alpha', limit=12, mode='lexical')
+
+    assert (len(page.hits), left, naps) == (12, [0], [1, 2, 4][:times])
+
+
+def test_only_the_first_request_after_a_large_read_waits(naps: list[float]) -> None:
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    refuse = [False]
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return failure(429, FULL_QUEUE) if refuse[0] else keeping.send(method, path, body)
+
+    store = OpenSearchStore(send, 'terms')
+    _ = store.read(BUILD, [row.id for row in rows])
+    _ = store.read_catalog()
+    refuse[0] = True
+
+    with pytest.raises(IndexStorageError):
+        _ = store.read_catalog()
+
+    assert naps == []
 
 
 def test_a_read_of_one_part_asks_nothing_more() -> None:

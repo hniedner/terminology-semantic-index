@@ -47,6 +47,8 @@ BLOCKED = 'cluster_block_exception'
 _CANCELLED = 'task_cancelled_exception'
 # The pauses of this thread. Others can search through the same handle meanwhile.
 _pauses: ContextVar[tuple[int, ...]] = ContextVar('pauses', default=())
+# Those of its next request alone.
+_once: ContextVar[tuple[int, ...]] = ContextVar('once', default=())
 # How the server names a full queue and a full memory.
 _FULL = {'es_rejected_execution_exception', 'rejected_execution_exception', 'circuit_breaking_exception'}
 # Where an answer names the first cause of a failure. Some have an empty list of causes, or none.
@@ -57,6 +59,7 @@ _ADVICE = {
     'Result window is too large': 'the setting index.max_result_window of the index is too small for the store',
     'maxClauseCount': 'the setting indices.query.bool.max_clause_count of the cluster is too small for this search',
     'index.max_terms_count': 'the setting index.max_terms_count of the index is too small for this search',
+    'index.max_script_fields': 'the setting index.max_script_fields of the index is too small for the store',
     'index metadata (api)': 'the setting index.blocks.metadata of the index hides from the store how it is made',
 }
 
@@ -148,10 +151,16 @@ class Requests:
         finally:
             _pauses.reset(before)
 
+    def wait_once(self, pauses: tuple[int, ...]) -> None:
+        """The next request of this thread is sent again after these pauses, and no later one."""
+        _ = _once.set(pauses)
+
     def ask(self, method: str, path: str, body: object = None) -> Json:
         """The JSON of a successful answer. ``RefusedRequestError`` for every other one."""
         content = None if body is None else json.dumps(body).encode()
-        for pause in _pauses.get():
+        pauses = max(_once.get(), _pauses.get(), key=len)
+        _ = _once.set(())
+        for pause in pauses:
             answer = self._answer_unless_busy(method, path, content)
             if answer is not None:
                 return answer

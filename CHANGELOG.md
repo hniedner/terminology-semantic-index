@@ -7,6 +7,11 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ## [Unreleased]
 
+### Fixed
+
+- OpenSearch: a large page is no longer lost if the server refuses only its last request, the look into the catalog. It is sent again like the ones before it.
+- OpenSearch: if `index.max_script_fields` of an index was lowered, an export of its vectors names this setting.
+
 ## [1.0.0rc3] - 2026-12-26
 
 A third candidate for 1.0.0. An application tried 1.0.0rc2, and what it found is settled here. 1.x may not refuse what worked before, or give another code to an error that the guide names with its code.
