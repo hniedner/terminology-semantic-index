@@ -644,13 +644,14 @@ create, because that can need more rights.
   psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Time
   limits, such as `lock_timeout` for a removal, are settings of the connection. A connection in the middle of a transaction has an old snapshot, and undoing the transaction would lose what was set there. So the store refuses it:
   `connect` has to [commit a `SET`](adopting.md#what-the-application-supplies). If the driver does not show its state, the store rolls back.
+- **Settings that change an answer:** a server, a database, a role or a client can set how NULL is read in an array (`array_nulls`), that an index gives only a sample (`gin_fuzzy_search_limit`), how many digits a number has, and more. Every transaction that writes, and every one that reads a build, first sets all of these itself, until its end.
 - **Repeated statements:** psycopg 3 prepares a statement that one connection repeats, so with a pool PostgreSQL could take
   one plan for all values, which made some searches slower. Each read of a build therefore asks for plans
   for its own values (`plan_cache_mode`), until the end of its transaction.
 - **Rights:** a reader needs `USAGE` on the schema and `SELECT` on its tables, which `ALTER DEFAULT PRIVILEGES` can
   grant for the tables of later builds. Builds are made and removed by the role that owns the tables.
 - **Search path:** put pgvector into a schema of its own, in which only its owner can create objects, and set the search path of the connection to that
-  schema alone, committed as above. The store needs nothing else there: its tables are named with their schema, and PostgreSQL always searches its own functions. A role other than the owner needs `USAGE`
+  schema alone, committed as above. The store needs nothing else there: its tables are named with their schema, and PostgreSQL searches its own functions first. A path that names `pg_catalog` after another schema changes that, and is refused. A role other than the owner needs `USAGE`
   on the schema of pgvector. The reason: the store calls functions by their name, and PostgreSQL prefers one whose types fit exactly, also over its own. So whoever may create
   a function in a schema on the path could have it run with the rights of the one who searches or builds. In a database that comes from PostgreSQL 14 or older, `public` can
   still be open to everybody.
@@ -712,24 +713,32 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 
   | Role | On the cluster | On `<prefix>-*` |
   | --- | --- | --- |
-  | Reader | `cluster:monitor/main`, `indices:data/read/mget` | `indices:data/read/search`, `indices:data/read/get`, `indices:data/read/mget*`, `indices:admin/mappings/get` |
+  | Reader | `cluster:monitor/main`, `indices:data/read/mget` | `indices:data/read/search`, `indices:data/read/get`, `indices:data/read/mget*`, `indices:admin/mappings/get`. Better also `indices:monitor/settings/get`: without it only the mapping is compared, and a changed setting is not noticed |
   | Builder, in addition | `indices:data/write/bulk` | `indices:admin/create`, `indices:admin/aliases`, `indices:admin/delete`, `indices:admin/refresh*`, `indices:admin/block/add*`, `indices:admin/flush*`, `indices:admin/forcemerge*`, `indices:monitor/stats*`, `indices:monitor/settings/get`, `indices:data/write/index`, `indices:data/write/bulk*` |
 - **Refused** when the collection is created: a server that does not call itself OpenSearch, as in its compatibility
   mode; an older version; and one without the k-NN plugin. Refused at the start of each build, before a record is stored: a server without
   inline scripts in Painless or without expensive queries (`search.allow_expensive_queries`), and one that copies indexes by segment
   replication, as the OR1, OR2, OM2 and OI2 instances of Amazon do. Amazon OpenSearch Serverless is not supported.
-- **Index templates** of an operator can set replicas and other things. The store sets what decides documents and scores itself: the shards,
-  the way of replication, BM25, that no pipeline runs, how much one request may ask for (`max_result_window`, `max_terms_count`, `max_script_fields`), the limits of a mapping, and that a write is on the disk before it is confirmed (`translog.durability`). About 50 other settings and mappings of a template were tried on 3.10.1: each changed nothing, or was refused at the start of the build, before a record was stored.
+- **Index templates.** After the store has made an index, it reads mapping and settings back and compares them with what it asked for. **Whatever is missing, changed or added is refused** with `IndexCapabilityError`, which names it. Only a limit that the store sets, such as `max_result_window`, can be higher than that, because no answer depends on it. For the catalog that happens before anything is embedded, and for a build after the first batch of texts, which tells the width of the vectors. So a template that came after the collection was begun costs that batch. Both are compared once more at the end of a build.
+  - A template may set where and how copies are kept and what is logged: `number_of_replicas`, `auto_expand_replicas`, `routing.allocation.*`, `unassigned.node_left.*`, `priority`, `hidden`, `refresh_interval`, `codec`, `merge.*`, `translog.*` except `durability`, `requests.cache.enable`, `search.slowlog.*` and `indexing.slowlog.*`. Notes of others in `_meta` do not matter.
+  - Everything else is refused, also what would do no harm. That includes a policy of index state management in the settings, because a policy can close or delete a build.
+  - **If a legacy template (`PUT /_template`) is in the way and you may not change it:** make a composable one (`PUT /_index_template`) for `<prefix>-*` with a high `priority` and an empty `template`. OpenSearch then uses no legacy template for these indexes.
+  - **Some templates are refused by the server itself,** such as one with `index.sort.field` for a field that the index does not have, or with `soft_deletes.enabled: false`. The store then has no index to compare, and the error is `OpenSearch refused PUT ...: 400` with the code `storage` and names no setting. So if a new index is refused with a status 400, look at the templates for `<prefix>-*` first: `GET /_index_template` and `GET /_template`.
+  - **A refused template can leave an empty index of the catalog behind,** if the server could not start it or does not let the store look at it, such as with an allocation to nodes that do not exist, or with `index.blocks.metadata` or `index.blocks.read_only`. Correct the template. If the next build is still refused and there was no collection before, delete the index with `DELETE /<prefix>-catalog`. **Never do that if the collection has builds,** because the catalog is all that knows them.
+  - **An index behind an alias of its name is not served.** The store asks for its indexes by their own names. So a copy, or a snapshot that was restored under another name, does not serve with an alias of the old name (`An answer of OpenSearch lacks <index>.mappings`). Restore a snapshot under the same name.
+  - **If a finished index is refused:** set back what was changed, which loses nothing. If that is not possible, `rebuild` makes a new build from the stored records, and is refused if the change hides some of them.
+  - `verify_active`, `activate` and `rollback` compare again each time, and a search once for each `SemanticIndex`. For a finished build it accepts what was only added, because a newer server can show more than the one before: OpenSearch 3.10 shows `doc_values` for a vector and 2.19 does not. A `search_analyzer`, `norms` or `boost` that somebody added is refused. In a build of 1.0.0rc1 or 1.0.0rc2, which was not compared when it was made, everything added to the mapping is refused. What counts only while documents are written is not compared then: the limits of a mapping (`mapping.*`), `translog.*`, `default_pipeline` and `final_pipeline`.
+  - This was tried on 2.19.0 and 3.10.1, and not on Amazon OpenSearch Service. If a service adds a setting by itself, a build is refused there although nothing is wrong: please [report it](https://github.com/hniedner/terminology-semantic-index/issues) with the message.
 - **A lost catalog:** if the document of the catalog is gone while its index is there, the statistics of the index still tell that something was written. The store then says that the catalog is lost, and begins no new collection beside the old indexes. A role that may not read the statistics gets `no_collection`.
   If the whole index `<prefix>-catalog` is gone, nothing tells of the old builds: delete the indexes `<prefix>-` with 32 hexadecimal digits before you build again.
 - **Replicas** are not set, so the default of the cluster or an index template decides. A replica that is missing at the end of a
   build is made from the primary shard later.
 - **One primary shard** holds a build, because the weight of a word is counted for each shard. OpenSearch advises at most some tens of
   gigabytes for a shard. NCIt has about 3 GB of vectors.
-- **Too much to do:** a server with a full queue refuses single documents of a request, or all of it. The store sends those again, five times
-  in 31 seconds, and then raises `IndexStorageError` with the code `store_overloaded`. A full disk has the same status, and is told
-  at once as `cluster_block_exception`. One request has at most 5 MiB, unless one document is
-  larger.
+- **Too much to do:** a server with a full queue refuses single documents of a request, or all of it. While a build is made, the store sends every request that was refused again, five times
+  in 31 seconds, and then raises `IndexStorageError` with the code `store_overloaded`. If the server stays full, the build then cleans up, which waits in the same way. A search gets this error at once, unless it has read a part of its answer: between the parts of a large page or an export, which can have filled the memory of the server themselves, a request is sent again three times in 7 seconds, and the error comes if the server is still full. The last request of a page, which looks into the catalog, is not sent again. A full disk has the same status, and is told
+  at once as `cluster_block_exception`. One request writes or reads at most 5 MiB of documents, unless one document is
+  larger. For that each record says how many bytes it stores. A build of 1.0.0rc1 or 1.0.0rc2 does not, so 50 of its records are read at once.
 - **A write** first stores how many records and fields follow. `finish` compares these numbers with the documents that a search finds,
   stores the totals and blocks further writes. If a write fails before its numbers are stored, the server does not know of it. The
   handle remembers it and does not finish the build, but another handle cannot know.

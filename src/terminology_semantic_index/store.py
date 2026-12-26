@@ -332,6 +332,24 @@ class Compacting(Protocol):
         ...
 
 
+@runtime_checkable
+class Checking(Protocol):
+    """A store whose tables or indexes others can change in a way that makes answers wrong without an error."""
+
+    def require_as_made(self, build_id: str) -> None:
+        """An error that names the difference, if a build is not kept in the way in which this store made it."""
+        ...
+
+
+@runtime_checkable
+class Waiting(Protocol):
+    """A store that can wait for a server which has too much to do now. Not every store needs to."""
+
+    def waiting(self) -> AbstractContextManager[None]:
+        """Inside, in this thread, a refused request is sent again after a pause, so that it does not cost a build."""
+        ...
+
+
 def stored_fields(value: object) -> tuple[FieldRow, ...]:
     """The fields of a record from JSON: kind, text and name of each. A damaged one raises ``TypeError`` or the like."""
     return tuple(_stored_field(read_list(each)) for each in read_list(value))

@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from .catalog import Counts
 from .embeddings import SIMILARITIES
+from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
@@ -104,6 +105,10 @@ _TABLES = ('fields', 'attributes', 'vectors', 'records')
 
 # What a connection is for. `create` may make the file, and begins its transaction itself.
 type _Use = Literal['read', 'write', 'create']
+
+
+# The types of all values that a statement gets.
+_BOUND = (str, int, float, bytes, bool, type(None))
 
 
 class SqliteStore:
@@ -231,6 +236,8 @@ class SqliteStore:
 
     def _open(self, use: _Use) -> sqlite3.Connection:
         # Only the first catalog creates the file: a store that disappeared is an error, not a new empty one.
+        _require_plain_types()
+        _require_one_name(self.path, use)
         uri = f'{self.path.as_uri()}?mode={"rwc" if use == "create" else "rw"}'
         conn = sqlite3.connect(uri, uri=True, timeout=_PATIENCE)
         try:
@@ -542,6 +549,38 @@ def _new_version() -> str:
     return uuid4().hex
 
 
+def _require_plain_types() -> None:
+    """An adapter holds for the whole process, and changes keys and vectors on their way into the file."""
+    adapted = [kind.__name__ for kind in _BOUND if (kind, sqlite3.PrepareProtocol) in sqlite3.adapters]
+    if adapted:
+        raise IndexCapabilityError(
+            f'This process has called sqlite3.register_adapter for {", ".join(adapted)}, which changes what is stored '
+            'and searched. An index needs these types as they are'
+        )
+
+
+def _require_one_name(path: Path, use: _Use) -> None:
+    """SQLite names the log after the path, so with two names there are two logs, and each hides what the other has.
+
+    A published copy has no log and is not written, so it may have several names, as in some images and backups.
+    """
+    with suppress(OSError):  # which SQLite tells better, and a file that is not there is made
+        if path.stat().st_nlink > 1 and (use != 'read' or _has_log(path)):
+            raise IndexStorageError(
+                'The file has a second name by a hard link, and what is written under one name is not seen under the '
+                'other. Remove the other name, or make a copy'
+            )
+
+
+def _has_log(path: Path) -> bool:
+    """Whether the header of the file asks for a write-ahead log.
+
+    Only for a file with a second name: closing it here drops every lock that this process holds on it.
+    """
+    with path.open('rb') as file:
+        return file.read(19)[18:] == b'\x02'
+
+
 def _begin(conn: sqlite3.Connection, use: _Use) -> None:
     """Check the file, and begin the transaction. All that is read sees one state of the file, the check included."""
     # Closing the last connection writes a leftover log into the file. Not into a file that is refused.
@@ -556,19 +595,32 @@ def _begin(conn: sqlite3.Connection, use: _Use) -> None:
 
 def _require_schema(conn: sqlite3.Connection) -> None:
     # One statement, because another process can create the collection between two.
-    version, tables, own = cast(
-        'tuple[int, int, int]',
+    version, encoding, tables, own = cast(
+        'tuple[int, str, int, int]',
         _row(
             conn,
-            'SELECT (SELECT user_version FROM pragma_user_version), count(*), '
+            'SELECT (SELECT user_version FROM pragma_user_version), (SELECT encoding FROM pragma_encoding), count(*), '
             # `builds` is a table since schema 7, `manifests` was one before.
             "coalesce(sum(name IN ('builds', 'manifests')), 0) FROM sqlite_master",
         ),
     )
-    if not tables:
-        return
-    if not own:
+    if tables and not (own and version):  # every index has a version
         raise IndexStorageError('The file is a database of something else, not an index store')
+    _require_encoding(encoding)
+    if tables:
+        _require_version(version)
+
+
+def _require_encoding(encoding: str) -> None:
+    if encoding != 'UTF-8':
+        # SQLite compares the bytes of texts. Only those of UTF-8 have the order of the characters, which pages rely on.
+        raise IndexStorageError(
+            f'The file keeps texts as {encoding}, and an index needs UTF-8. Somebody made it before the index. Take '
+            'another path, or delete the file and build again from the source'
+        )
+
+
+def _require_version(version: int) -> None:
     if version != SCHEMA_VERSION:
         advice = (
             'Install a newer version'

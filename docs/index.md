@@ -11,6 +11,8 @@ records by words, by meaning, or by both, and every answer names the release tha
 | `PostgresStore(connect, schema)` | A schema in PostgreSQL 15 or later with pgvector 0.8 or later | A function of yours that returns a DB-API connection |
 | `OpenSearchStore(send, prefix)` | Indexes in OpenSearch 2.19.0 or later with the k-NN plugin | A function of yours that sends one HTTP request |
 
+The name of a `schema` has 1 to 63 of the characters `a-z`, `0-9` and `_`, and does not start with a digit. A `prefix` can also have `-`, and starts with a letter.
+
 Search by words needs no other package. Search by meaning needs NumPy, which the extra `index` installs.
 
 > **Not finished:** this is the state on the way to version 1.0.0. The [design](design.md) says what 1.0.0 will be.
@@ -265,7 +267,8 @@ this number can be large, and then the difference says little: a question that e
 **Before you start:** questions about a few hundred different records are needed before an interval says much. `groups` counts what is independent in each half: questions
 that share a record are one group. With fewer than 10 groups `better` is always false, because such an interval is too narrow. A record that very many questions name makes one large group and
 unequal halves. A run searches the store for each question and keeps
-nothing until its end, so try it with a few questions first.
+nothing until its end, so try it with about 20 questions first. The file above only shows the format: with very few questions one half can be empty, and the
+comparison can then be refused with the code `too_few_questions`.
 
 The figures are not those of an evaluation, also with the same questions: questions that equal a name are left out, and each number is for one half of the rest.
 
@@ -323,12 +326,14 @@ second = index.search_page(
 - **`search_page`** takes the query, a `limit`, an `offset`, a `mode` (`lexical`, `vector` or `hybrid`), a `condition` and a
   `pin`. The page holds the hits, the exact number of all matches, and the manifest of the build that answered. **In vector and hybrid mode every record that passes the condition is a match,** with a more or less similar text. So only the `total` of a
   search by words counts what fits the query: do not show the other one as a number of hits.
+- **Fields:** a `Page` has `hits`, `total`, `window` (how many records can be paged, or `None` for all) and `manifest`. A `Hit` has `record` (with `key`, `source`, `release` and `payload`), `rank`, `score`,
+  `lexical`, `vector` and `matched_on`, the kind of its best text. `activate` and `rollback` return the `manifest` and `pending`, the superseded builds whose rows could not be deleted yet.
 - **A blank query** is refused in vector and hybrid mode, because a model would give any records for it. So do not search while a field is empty. In lexical mode it finds nothing. Blank is what holds only white space, control characters,
   signs of format (the Unicode categories Cc and Cf, without the few of them that show, such as the Arabic sign for the end of a verse), such as a zero-width space, and what else shows nothing, such as the fillers of Hangul, the empty pattern of Braille and signs that choose a variation. A text of a record that is blank in this sense is dropped. A query only of signs, such as `+++`, is answered, because a record can have that name; its hits by meaning can be without sense.
 - **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but `lutes` and `lut` do not find `lute`. There are no stems, no prefixes and no phrases, and a record that holds one of several words is found. What is no
   letter or digit separates words, so `tam tam` finds `tam-tam`, and `tamtam` does not. This also holds for signs that do not show, such as a soft hyphen or a zero-width space inside a word: they come with copied text, and `colour` does not find such a word. Remove the soft hyphen (U+00AD) and the zero-width space (U+200B) from your texts before you build. The zero-width joiner and non-joiner (U+200D, U+200C) split a word too, but leave them: they carry meaning in Persian and in several scripts of India.
 - **Condition:** a `Filter` with values of which a record needs one (`any_of`) and values that it must not have (`none_of`), for
-  each attribute. The values are texts in a tuple, a list or a set. A dictionary is refused.
+  each attribute. The values are texts in a tuple, a list or a set. A dictionary is refused. To search without a condition, leave the argument out: `None` is refused.
 - **Pin:** `Pin(build_id=...)` keeps the next pages on the build of the first one. `Pin(releases={'source': 'version'})` asks for
   a release that is still kept. An earlier build that is kept for a rollback answers both, so that pages which a user has begun do
   not break off. An application that accepts only the active build searches without a pin and compares the `manifest` of the page with
@@ -508,7 +513,7 @@ written. A build that has lost rows is refused with `IndexStorageError`. **Not f
 stayed, such as a letter of a text. To exclude that in SQLite, [publish a copy](operations.md#publish-a-store) and compare
 its SHA-256.
 
-An `IndexStorageError` shows no password, and neither does its traceback. After the connection was made, it quotes the first line of what PostgreSQL says about a statement. The error of the driver, or of your `send`, or what did not fit in an answer of the server, stays in `__context__`, where a tool that dumps objects can find what they hold.
+An `IndexStorageError` shows no password, and neither does its traceback. After the connection was made, it quotes the first line of what PostgreSQL says about a statement. The error of the driver, or of your `send`, or what did not fit in an answer of the server, stays in `__context__`, where a tool that dumps objects can find what they hold. If the message begins with `No connection` or `The connection cannot begin a transaction`, the reason, such as a wrong password, is only there. Look at it with `print(repr(error.__context__))`, or with `--show-errors` of `tsi`, but only on your own screen and never in a log: it can hold the address with the password.
 
 What the index refuses or cannot do is a `SemanticIndexError` with a `code` that does not change, and `details` as plain
 data:

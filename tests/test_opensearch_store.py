@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 from typing import Any
+from typing import cast
 from urllib.parse import quote
 
 import numpy as np
@@ -45,9 +46,11 @@ from store_contract import rid
 from store_contract import table
 from terminology_semantic_index import opensearch_compact
 from terminology_semantic_index.catalog import Counts
+from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.store import BuildGoneError
 
@@ -173,14 +176,11 @@ def test_no_request_holds_a_wildcard_or_leaves_the_prefix(made: Server, prefix: 
 def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
     made: Server, prefix: str, store: OpenSearchStore
 ) -> None:
-    """An index template of an operator asks for more of both, and for things that would change documents and scores."""
+    """An index template of an operator asks for more of both, and for other values of what the store sets itself."""
     changing = {'default_pipeline': 'absent', 'final_pipeline': 'absent', 'search.default_pipeline': 'absent'}
-    analyzer = {'type': 'custom', 'tokenizer': 'standard', 'filter': ['reverse'], 'char_filter': ['html_strip']}
     settings = {
         'number_of_shards': 3,
         'number_of_replicas': 2,
-        'similarity.default.type': 'boolean',
-        'analysis.analyzer.words': analyzer,
         **changing,
         'max_result_window': 50,
         'max_terms_count': 5,
@@ -199,8 +199,6 @@ def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
         settled = made.ask('GET', f'/{index}/_settings')[index]['settings']['index']
         assert (settled['number_of_shards'], settled['knn']) == ('1', 'false')  # no structure for approximate search
         assert store.counts(BUILD) == COMPLETE
-        [score] = [score for _, _, score in hits(store, 'gamma')]
-        assert 0 < score != 1  # what the similarity `boolean` would give
         assert (settled['max_result_window'], settled['max_terms_count']) == ('10000', '65536')
         assert settled['translog']['durability'] == 'request'
         assert len(list(store.embedded(BUILD))) == COMPLETE.vectors
@@ -209,6 +207,121 @@ def test_a_build_has_one_primary_shard_and_works_while_replicas_are_missing(
             _ = list(store.words(BUILD, ['absent'], ALL))
     finally:
         _ = made.ask('DELETE', f'/_index_template/{prefix}')
+
+
+SHORT = {'attributes': {'type': 'keyword', 'doc_values': False, 'ignore_above': 8}}
+
+
+def add_template(made: Server, kind: str, prefix: str, properties: object) -> None:
+    """For the indexes of builds, and not for that of the catalog."""
+    changes = {'mappings': {'properties': properties}}
+    template = changes if kind == '_template' else {'template': changes, 'priority': 500}
+    _ = made.ask('PUT', f'/{kind}/{prefix}', {'index_patterns': [f'{prefix}-0*'], **template})
+
+
+@pytest.mark.parametrize(
+    ('kind', 'properties', 'named'),
+    [('_template', SHORT, 'ignore_above'), ('_index_template', {'added': {'type': 'keyword'}}, 'added')],
+    ids=['legacy', 'composable'],
+)
+def test_an_index_that_a_template_changes_is_refused(  # noqa: PLR0913, PLR0917 - fixtures
+    made: Server, prefix: str, store: OpenSearchStore, kind: str, properties: object, named: str
+) -> None:
+    _ = collection(store)
+    add_template(made, kind, prefix, properties)
+    try:
+        with pytest.raises(IndexCapabilityError, match=named):
+            store.create(BUILD, layout())
+    finally:
+        _ = made.ask('DELETE', f'/{kind}/{prefix}')
+
+
+def test_a_composable_template_does_not_change_a_field_and_switches_a_legacy_one_off(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    """The way out for whoever may not change the legacy template."""
+    _ = collection(store)
+    for kind in ('_template', '_index_template'):
+        add_template(made, kind, prefix, SHORT)
+    try:
+        store.create(BUILD, layout())
+        store.require_as_made(BUILD)
+    finally:
+        for kind in ('_template', '_index_template'):
+            _ = made.ask('DELETE', f'/{kind}/{prefix}')
+
+
+SEARCHED_ANOTHER_WAY = {
+    'type': 'text',
+    'analyzer': 'words',
+    'search_analyzer': 'simple',
+    'similarity': 'BM25',
+    'index_options': 'freqs',
+}
+
+
+@pytest.mark.parametrize(
+    ('path', 'change', 'named'),
+    [
+        ('_settings', {'index': {'max_terms_count': 5}}, 'index.max_terms_count'),
+        ('_mapping', {'properties': {'words': SEARCHED_ANOTHER_WAY}}, 'search_analyzer'),
+    ],
+    ids=['setting', 'mapping'],
+)
+def test_a_finished_build_that_an_operator_changed_is_not_as_it_was_made(  # noqa: PLR0913, PLR0917 - fixtures
+    made: Server, prefix: str, store: OpenSearchStore, path: str, change: object, named: str
+) -> None:
+    built(store, SAMPLE)
+    assert hasattr(store, 'require_as_made'), 'the store cannot be asked whether a build is as it was made'
+    cast('Any', store).require_as_made(BUILD)
+
+    _ = made.ask('PUT', f'/{prefix}-{BUILD}/{path}', change)
+
+    with pytest.raises(SemanticIndexError, match=named):
+        cast('Any', store).require_as_made(BUILD)
+
+
+# What a finished build needs.
+LIMITS = {'max_result_window': 10_000, 'max_terms_count': 65_536, 'max_script_fields': 1}
+
+
+def limits_at(factor: float) -> dict[str, int]:
+    return {name: int(least * factor) for name, least in LIMITS.items()}
+
+
+def test_a_finished_build_serves_with_higher_limits_and_not_with_lower_ones(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    built(store, SAMPLE)
+    settings = f'/{prefix}-{BUILD}/_settings'
+    for_writing = {'translog.durability': 'async', 'default_pipeline': 'absent', 'final_pipeline': 'absent'}
+
+    _ = made.ask('PUT', settings, {'index': limits_at(5) | for_writing})
+
+    fresh = OpenSearchStore(made.send, prefix)
+    fresh.require_as_made(BUILD)
+    assert fresh.counts(BUILD) == COMPLETE
+    for name, least in LIMITS.items():
+        _ = made.ask('PUT', settings, {'index': limits_at(5) | {name: least - 1}})
+        with pytest.raises(IndexCapabilityError, match=f'index.{name} is .* needs at least {least}'):
+            fresh.require_as_made(BUILD)
+
+
+@pytest.mark.parametrize('kind', ['_template', '_index_template'])
+@pytest.mark.parametrize('factor', [5, 0.5], ids=['raised', 'lowered'])
+def test_a_template_with_other_limits_harms_no_build(
+    made: Server, prefix: str, store: OpenSearchStore, kind: str, factor: float
+) -> None:
+    changes = {'settings': {'index': limits_at(factor)}}
+    template = changes if kind == '_template' else {'template': changes, 'priority': 500}
+    _ = made.ask('PUT', f'/{kind}/{prefix}', {'index_patterns': [f'{prefix}-*'], **template})
+    try:
+        built(store, SAMPLE)
+        fresh = OpenSearchStore(made.send, prefix)
+        fresh.require_as_made(BUILD)
+        assert fresh.counts(BUILD) == COMPLETE
+    finally:
+        _ = made.ask('DELETE', f'/{kind}/{prefix}')
 
 
 def test_a_version_does_not_come_back_when_the_catalog_index_was_deleted(
