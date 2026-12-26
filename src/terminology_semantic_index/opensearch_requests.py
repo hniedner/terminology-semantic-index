@@ -92,9 +92,13 @@ def _time_limit(answer: Json | None) -> str | None:
     kind, reason = kind_of(answer), str(_found(_cause(answer), 'reason'))
     if kind == 'time_exceeded_exception' or reason == 'Time exceeded':
         return 'the time limit search.default_search_timeout of the cluster ended the search'
-    if kind == _CANCELLED and 'Cancellation timeout' in reason:
+    return _cancellation(reason) if kind == _CANCELLED else None
+
+
+def _cancellation(reason: str) -> str | None:
+    if 'Cancellation timeout' in reason:
         return 'the time limit search.cancel_after_time_interval of the cluster ended the search'
-    if kind == _CANCELLED and reason == 'request has been terminated':  # while documents were read, for either reason
+    if reason == 'request has been terminated':  # while documents were read, for either reason
         return 'the time limit search.cancel_after_time_interval of the cluster, or a person, ended the search'
     return None
 
