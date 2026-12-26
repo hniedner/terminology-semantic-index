@@ -132,9 +132,15 @@ jobs:
           assert 'numpy' not in sys.modules, 'Importing the engine or a store loaded NumPy'
           EOF
       - if: matrix.python != '3.14'
+        env:
+          TSI_TEST_POSTGRES_RESTART: docker restart ${{ job.services.postgres.id }}
+          TSI_TEST_OPENSEARCH_RESTART: docker restart ${{ job.services.opensearch.id }}
         run: uv run --frozen pytest
       - name: Tests with branch coverage
         if: matrix.python == '3.14'
+        env:
+          TSI_TEST_POSTGRES_RESTART: docker restart ${{ job.services.postgres.id }}
+          TSI_TEST_OPENSEARCH_RESTART: docker restart ${{ job.services.opensearch.id }}
         run: uv run --frozen pytest --cov=terminology_semantic_index --cov=scripts --cov-branch --cov-report=
       - if: matrix.python == '3.14'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -416,7 +422,11 @@ jobs:
           requires = installed.get_all('Requires-Dist') or []
           assert all(re.search(r";\s*extra\s*==\s*['\"]index['\"]$", req) for req in requires), requires
           EOF
-      - run: .venv-min/bin/python -m pytest
+      - name: Tests
+        env:
+          TSI_TEST_POSTGRES_RESTART: docker restart ${{ job.services.postgres.id }}
+          TSI_TEST_OPENSEARCH_RESTART: docker restart ${{ job.services.opensearch.id }}
+        run: .venv-min/bin/python -m pytest
 
   # The store with only the rights that the design page names, over two nodes and a replica.
   opensearch-cluster:

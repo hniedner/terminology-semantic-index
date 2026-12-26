@@ -28,6 +28,7 @@ from .errors import StoreTimeoutError
 from .postgres_connection import READ
 from .postgres_connection import WRITE
 from .postgres_connection import is_unknown_name
+from .postgres_connection import settle
 from .postgres_connection import transaction
 from .postgres_scan import Part
 from .postgres_scan import mismatch
@@ -153,12 +154,6 @@ _BM25 = (
     'WHERE lexeme = ANY(%s::text[])) h)'
 )
 
-# How a read wants its statements planned and its answers written, until the end of its transaction.
-_READING = (
-    "SELECT set_config('plan_cache_mode', 'force_custom_plan', true) AS plans, "
-    "set_config('extra_float_digits', '1', true) AS digits, set_config('bytea_output', 'hex', true) AS bytes"
-)
-
 # A cursor of the server. Without one, a driver keeps the whole answer in memory.
 _DECLARE = 'DECLARE answer NO SCROLL CURSOR FOR'
 
@@ -178,10 +173,12 @@ class PostgresStore:
     """
 
     def __init__(self, connect: Connect, schema: str) -> None:
-        if not re.fullmatch(r'[a-z_][a-z0-9_]{0,62}', schema):
+        if not isinstance(schema, str) or not re.fullmatch(r'[a-z_][a-z0-9_]{0,62}', schema):  # pyright: ignore[reportUnnecessaryIsInstance] - None from settings
             raise ValueError(
                 'The name of a schema has 1 to 63 of the characters a-z, 0-9 and _, and starts with no digit'
             )
+        if not callable(connect):
+            raise ValueError('`connect` must be a function that returns a connection')  # pyright: ignore[reportUnreachable]
         self._connect: Connect = connect
         self._schema: str = plain(schema)
         self._failed: set[str] = set()
@@ -270,11 +267,7 @@ class PostgresStore:
         with self._build(build, READ) as run:
             # The first table that `remove` drops. The snapshot is taken after the lock, by the first query.
             _ = run.run('LOCK TABLE {records} IN ACCESS SHARE MODE')
-            # If a connection repeats a statement, PostgreSQL can keep one plan for all values. That one normalises the
-            # vector of the query again for each row, and does not know how many records pass a filter.
-            # A connection can also ask for few digits of a number, and for binary data in a form that not every driver
-            # reads.
-            _ = run.row(_READING)
+            settle(run)
             yield run
 
     # The catalog
@@ -333,7 +326,10 @@ class PostgresStore:
         # Until the end of the transaction. Whoever waits for it finds the collection there. The key stays the same in
         # 1.x: two versions with different keys would not wait for each other.
         _ = run.run('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', self._table('catalog'))
-        if self._has_catalog(run):
+        # Not with `to_regclass` alone: a session that has looked before, such as one of a pool, can still remember that
+        # the table is not there, because waiting for this lock does not refresh that.
+        found = run.row('SELECT 1 FROM pg_tables WHERE schemaname = %s AND tablename = %s', self._schema, 'catalog')
+        if self._has_catalog(run) or found is not None:
             raise CatalogConflictError('The collection exists already')
         # Not `IF NOT EXISTS`, which needs the right to create a schema also if it is there.
         if run.row('SELECT 1 FROM pg_namespace WHERE nspname = %s', self._schema) is None:
@@ -532,7 +528,9 @@ def _require_vector(run: Statements) -> str:
     version, found = cast(
         'tuple[str | None, bool]',
         run.row(
-            "SELECT (SELECT extversion FROM pg_extension WHERE extname = 'vector'), to_regtype('vector') IS NOT NULL"
+            "SELECT (SELECT extversion FROM pg_extension WHERE extname = 'vector'), EXISTS (SELECT 1 FROM pg_depend d "
+            "JOIN pg_extension e ON e.oid = d.refobjid AND e.extname = 'vector' WHERE d.objid = to_regtype('vector') "
+            "AND d.classid = 'pg_type'::regclass AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e')"
         ),
     )
     if version is None:
@@ -540,7 +538,8 @@ def _require_vector(run: Statements) -> str:
     if not found:
         raise IndexCapabilityError(
             'The connection does not find the type vector of pgvector. The schema of the extension has to be on the '
-            'search path of the connection, and the role needs USAGE on that schema'
+            'search path of the connection, before any other type or table with the name vector, and the role needs '
+            'USAGE on that schema'
         )
     return version
 

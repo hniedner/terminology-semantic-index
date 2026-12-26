@@ -4,7 +4,7 @@ For what a real server does not do on demand: an old version, a missing plugin, 
 a page. ``test_opensearch_store`` holds everything that a real server can show.
 
 The pretended server answers by the kind of a path. It keeps indexes and documents, and it knows nothing about
-searches: each one finds nothing.
+searches: each one finds nothing. ``Keeping`` also keeps the documents of builds and evaluates simple searches.
 """
 
 from __future__ import annotations
@@ -16,8 +16,10 @@ from collections.abc import Iterator
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
+from copy import deepcopy
 from dataclasses import dataclass
 from dataclasses import field
+from dataclasses import replace
 from enum import Enum
 import gc
 import itertools
@@ -38,6 +40,11 @@ import weakref
 
 import pytest
 
+from index_subject import PROFILE
+from index_subject import RELEASE
+from index_subject import Limited
+from index_subject import record as source_record
+from index_subject import records
 from store_contract import ALIGNED
 from store_contract import BUILD
 from store_contract import EVERY
@@ -48,11 +55,16 @@ from store_contract import cell
 from store_contract import layout
 from store_contract import pack
 from store_contract import record
+from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
+from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.errors import StoreTimeoutError
+from terminology_semantic_index.ingest import SourceRecord
+from terminology_semantic_index.opensearch_requests import PAUSES
+from terminology_semantic_index.opensearch_requests import divided
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
@@ -63,6 +75,8 @@ from terminology_semantic_index.store import RecordRow
 from terminology_semantic_index.store import StoredCatalog
 
 if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
     from terminology_semantic_index.embeddings import Similarity
 
 type Answer = tuple[int, bytes]
@@ -102,6 +116,34 @@ def flat(settings: dict[str, Any], start: str = '') -> dict[str, Any]:
     return {name if name.startswith('index.') else f'index.{name}': value for name, value in found.items()}
 
 
+def as_text(value: object) -> object:
+    """A setting as a server gives it back."""
+    if isinstance(value, list):
+        return [as_text(one) for one in cast('list[object]', value)]
+    return json.dumps(value) if isinstance(value, bool) else str(value)
+
+
+# What holds for a setting that nobody set.
+DEFAULTS = {
+    'index.max_result_window': '10000',
+    'index.max_terms_count': '65536',
+    'index.max_script_fields': '32',
+    'index.mapping.total_fields.limit': '1000',
+    'index.mapping.depth.limit': '20',
+    'index.mapping.field_name_length.limit': '50000',
+    'index.refresh_interval': '1s',
+}
+# What a server adds to every index by itself.
+ADDED = {
+    'index.number_of_shards': '1',
+    'index.number_of_replicas': '1',
+    'index.replication.type': 'DOCUMENT',
+    'index.uuid': 'Yb0fWqbHQ4iGZy0v7dPx2A',
+    'index.creation_date': '1760000000000',
+    'index.version.created': '136387927',
+}
+
+
 def nested(settings: dict[str, Any]) -> dict[str, Any]:
     found: dict[str, Any] = {}
     for name, value in settings.items():
@@ -109,7 +151,10 @@ def nested(settings: dict[str, Any]) -> dict[str, Any]:
         place = found
         for part in path:
             place = place.setdefault(part, {})
-        place[last] = value
+            if not isinstance(place, dict):
+                break  # a name that is also the start of another one has no nested form
+        else:
+            place[last] = value
     return found
 
 
@@ -137,7 +182,12 @@ class Pretended:
     indexes: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
     aliases: dict[str, str] = field(default_factory=dict[str, str])
     documents: dict[tuple[str, str], tuple[int, Any]] = field(default_factory=dict[tuple[str, str], tuple[int, Any]])
+    routings: dict[tuple[str, str], str | None] = field(default_factory=dict[tuple[str, str], str | None])
+    # The documents that were loaded whole for an answer, also for one part of them.
+    loaded: list[str] = field(default_factory=list[str])
     requests: itertools.count[int] = field(default_factory=itertools.count)
+    # An index template of an operator, which changes the body of each new index.
+    template: Callable[[str, dict[str, Any]], None] = lambda _name, _body: None
 
     def send(self, method: str, path: str, body: bytes | None) -> Answer:
         self.sent.append((method, path, body))
@@ -186,7 +236,7 @@ class Pretended:
 
     def _stats(self, name: str) -> Answer:
         last = max((number for (index, _), (number, _) in self.documents.items() if index == name), default=-1)
-        shards = {'0': [{'seq_no': {'max_seq_no': last}}]}
+        shards = {'0': [{'routing': {'primary': True}, 'seq_no': {'max_seq_no': last}}]}
         return answer(200, {**DONE, '_shards': SHARDS, 'indices': {name: {'shards': shards}}})
 
     def _searched(self, rest: list[str], body: bytes | None) -> Answer:
@@ -209,6 +259,7 @@ class Pretended:
             return failure(400, 'illegal_argument_exception', 'unknown setting [index.knn]')
         if not self.knn and 'knn_vector' in json.dumps(body):
             return failure(400, 'mapper_parsing_exception', 'No handler for type [knn_vector] declared on field [v]')
+        self.template(name, body)
         self.indexes[name] = body
         self.aliases |= dict.fromkeys(body.get('aliases', {}), name)
         return answer(200, {**DONE, 'index': name})
@@ -217,13 +268,17 @@ class Pretended:
         if method == 'DELETE':
             del self.indexes[name]
             return answer(200, DONE)
-        settings = {'index.number_of_shards': '1', 'index.replication.type': 'DOCUMENT'}
-        settings |= {key: str(value) for key, value in flat(self.indexes[name].get('settings', {})).items()}
+        settings: dict[str, Any] = ADDED | {'index.provided_name': name}
+        settings |= {key: as_text(value) for key, value in flat(self.indexes[name].get('settings', {})).items()}
         if self.replication is not None:
             settings['index.replication.type'] = self.replication
         shown = settings if query.get('flat_settings') == 'true' else nested(settings)
         mappings = self.indexes[name].get('mappings', {})
-        return answer(200, {name: {'settings': shown, 'mappings': mappings, 'aliases': {}}})
+        found: dict[str, Any] = {'settings': shown, 'mappings': mappings, 'aliases': {}}
+        if query.get('include_defaults') == 'true':
+            unset = {key: value for key, value in DEFAULTS.items() if key not in settings}
+            found['defaults'] = unset if query.get('flat_settings') == 'true' else nested(unset)
+        return answer(200, {name: found})
 
     def _document(self, method: str, name: str, rest: list[str], query: dict[str, str], body: bytes | None) -> Answer:
         number = rest[1] if len(rest) > 1 else uuid.uuid4().hex
@@ -231,16 +286,27 @@ class Pretended:
         if method in ('GET', 'HEAD'):
             if held is None:
                 return answer(404, {'_index': name, '_id': number, 'found': False})
-            found = {'_index': name, '_id': number, 'found': True, '_seq_no': held[0], '_primary_term': 1}
-            return answer(200, {**found, '_source': held[1]})
+            return self._shown(name, number, query)
         creates = rest[0] == '_create' or query.get('op_type') == 'create'
         stale = 'if_seq_no' in query and (held is None or int(query['if_seq_no']) != held[0])
         if (creates and held is not None) or stale:
             return failure(409, 'version_conflict_engine_exception')
         sequence = 0 if held is None else held[0] + 1
         self.documents[name, number] = sequence, json.loads(body or b'{}')
+        self.routings[name, number] = query.get('routing')
         written = {'_index': name, '_id': number, '_seq_no': sequence, '_primary_term': 1, '_shards': SHARDS}
         return answer(201, {**written, 'result': 'created'})
+
+    def _shown(self, name: str, number: str, query: dict[str, str]) -> Answer:
+        sequence, source = self.documents[name, number]
+        found = {'_index': name, '_id': number, 'found': True, '_seq_no': sequence, '_primary_term': 1}
+        whole, routing = query.get('_source') != 'false', self.routings[name, number]
+        if routing is not None and (whole or query.get('stored_fields') == '_routing'):
+            found['_routing'] = routing
+        if whole:
+            self.loaded.append(number)
+            found['_source'] = source
+        return answer(200, found)
 
     def _bulk(self, names: list[str], body: bytes) -> Answer:
         items: list[dict[str, Any]] = []
@@ -379,7 +445,7 @@ UNFIT: dict[str, tuple[dict[str, Any], str]] = {
     'no-knn-plugin': ({'knn': False}, '(?i)k-?nn'),
     'no-knn-plugin-unknown-setting': ({'knn': False, 'knn_setting': False}, '(?i)k-?nn'),
     'no-inline-scripts': ({'scripts': False}, '(?i)script'),
-    'segment-replication': ({'replication': 'SEGMENT'}, '(?i)segment'),
+    'segment-replication': ({'replication': 'SEGMENT'}, 'by segment replication'),
 }
 
 
@@ -560,8 +626,10 @@ def test_a_damaged_record_is_a_storage_error(stored: object) -> None:
 
     def send(method: str, path: str, body: bytes | None) -> Answer:
         if '/_search' in path:
-            hit = {'_source': {'stored': stored}, 'sort': ['K1\0s']}
-            return answer(200, NOTHING_FOUND | {'hits': {'hits': [hit]}})
+            return answer(200, NOTHING_FOUND | {'hits': {'hits': [{'sort': ['K1\0s', 100]}]}})
+        if '/_mget' in path:
+            [name] = json.loads(body or b'')['ids']
+            return answer(200, {'docs': [{'_id': name, 'found': True, '_source': {'stored': stored}}]})
         return pretended.send(method, path, body)
 
     with pytest.raises(IndexStorageError, match='damaged') as raised:
@@ -636,21 +704,25 @@ def test_a_field_that_names_no_record_is_a_storage_error(search: Callable[[OpenS
 def test_a_server_that_gives_the_same_page_again_is_an_error_and_no_endless_scan() -> None:
     pretended = Pretended()
     _ = prepared(pretended)
-    stored = {'key': 'K1', 'source': 's', 'payload': '{}', 'attributes': {}, 'fields': []}
-    hit = {'_id': 'x', '_source': {'stored': stored}, 'sort': ['K1']}
+    stored = {'payload': '{}', 'attributes': {}, 'fields': []}
 
     def send(method: str, path: str, body: bytes | None) -> Answer:
+        pretended.sent.append((method, path, body))
+        asked = json.loads(body or b'{}')
+        if '/_mget' in path:
+            return answer(
+                200, {'docs': [{'_id': one, 'found': True, '_source': {'stored': stored}} for one in asked['ids']]}
+            )
         if '/_search' not in path:
             return pretended.send(method, path, body)
-        pretended.sent.append((method, path, body))
-        size = json.loads(body or b'{}')['size']
-        return answer(200, NOTHING_FOUND | {'hits': {'hits': [hit] * size}})
+        hits = [{'sort': [f'K{at:05}\0s', 100]} for at in range(asked['size'])]
+        return answer(200, NOTHING_FOUND | {'hits': {'hits': hits}})
 
     with pytest.raises(IndexStorageError, match='same part of an answer'):
         for _ in itertools.islice(OpenSearchStore(send, 'terms').scan(BUILD), 100_000):
             pass
 
-    assert len(pretended.sent) < 10
+    assert len(pretended.sent) < 50
 
 
 def test_the_first_refusal_is_told_if_nobody_can_ask_for_its_reason() -> None:
@@ -721,18 +793,47 @@ def is_timeout(error: IndexStorageError) -> bool:
     return isinstance(error, StoreTimeoutError) and error.code == 'store_timeout'
 
 
-def limit_of_the_server(kind: str, reason: str) -> Answer:
+def limit_of_the_server(kind: str, reason: str | None, status: int = 500) -> Answer:
     """As 3.10.1 answered a search when `search.default_search_timeout` or `search.cancel_after_time_interval` struck."""
     cause = {'type': kind, 'reason': reason}
     error = {'type': 'search_phase_execution_exception', 'reason': 'all shards failed', 'root_cause': [cause]}
-    return answer(500, {'error': error, 'status': 500})
+    return answer(status, {'error': error, 'status': status})
+
+
+def failed_shard(kind: str, reason: str | None) -> Answer:
+    """The cause stands only with the shard that failed."""
+    shard = {'shard': 0, 'index': 'terms', 'reason': {'type': kind, 'reason': reason}}
+    error = {'type': 'search_phase_execution_exception', 'reason': 'all shards failed', 'root_cause': []}
+    return answer(500, {'error': error | {'failed_shards': [shard]}, 'status': 500})
 
 
 LIMITS_OF_THE_SERVER = {
+    'default-timeout-of-a-fetch': limit_of_the_server('fetch_phase_execution_exception', 'Time exceeded'),
+    'default-timeout-of-totals': limit_of_the_server('aggregation_execution_exception', 'Time exceeded'),
+    'time-exceeded-in-a-shard': failed_shard('time_exceeded_exception', None),
+    'time-exceeded-alone': answer(500, {'error': {'type': 'time_exceeded_exception', 'reason': None}, 'status': 500}),
     'default-timeout': limit_of_the_server('query_phase_execution_exception', 'Time exceeded'),
     'cancelled': limit_of_the_server(
         'task_cancelled_exception', 'cancelled task with reason: Cancellation timeout of 1ms is expired'
     ),
+    # As 3.10.1 answers if the limit comes while the documents of a page are read.
+    'cancelled-in-the-fetch-phase': answer(
+        500,
+        {
+            'error': {
+                'root_cause': [],
+                'type': 'search_phase_execution_exception',
+                'reason': '',
+                'phase': 'fetch',
+                'grouped': True,
+                'failed_shards': [],
+                'caused_by': {'type': 'task_cancelled_exception', 'reason': 'request has been terminated'},
+            },
+            'status': 500,
+        },
+    ),
+    # As a server answers that is older than 3.10.
+    'time-exceeded': limit_of_the_server('time_exceeded_exception', None),
     'proxy-stopped-waiting': (504, b'<html>'),
     'request-timeout': (408, b'<html>'),
 }
@@ -778,16 +879,76 @@ ADVICE = {
         'cancelled task with reason: Cancellation timeout of 1ms is expired',
         'search.cancel_after_time_interval',
     ),
+    'time-exceeded': ('time_exceeded_exception', None, 'search.default_search_timeout'),
+    'clauses': (
+        'query_shard_exception',
+        'failed to create query: maxClauseCount is set to 5',
+        'indices.query.bool.max_clause_count',
+    ),
+    'terms': (
+        'query_shard_exception',
+        'failed to create query: The number of terms [6] used in the Terms Query request has exceeded the allowed '
+        'maximum of [3]. This maximum can be set by changing the [index.max_terms_count] index level setting.',
+        'index.max_terms_count',
+    ),
+    'script-fields': (
+        'illegal_argument_exception',
+        'Trying to retrieve too many script_fields. Must be less than or equal to: [0] but was [1]. This limit can be '
+        'set by changing the [index.max_script_fields] index level setting.',
+        'index.max_script_fields',
+    ),
 }
 
 
 @pytest.mark.parametrize(('kind', 'reason', 'setting'), ADVICE.values(), ids=ADVICE)
-def test_a_limit_of_an_operator_is_named_with_its_setting(kind: str, reason: str, setting: str) -> None:
-    with pytest.raises(IndexStorageError, match=setting) as failed:
-        _ = answering(limit_of_the_server(kind, reason)).read_catalog()
+def test_a_limit_of_an_operator_is_named_with_its_setting(kind: str, reason: str | None, setting: str) -> None:
+    status = 400 if kind in {'query_shard_exception', 'illegal_argument_exception'} else 500
+
+    with pytest.raises(IndexStorageError, match=re.escape(setting)) as failed:
+        _ = answering(limit_of_the_server(kind, reason, status)).read_catalog()
 
     assert kind in str(failed.value)
-    assert reason not in str(failed.value)
+    assert reason is None or reason not in str(failed.value)
+
+
+@pytest.mark.parametrize('late', LIMITS_OF_THE_SERVER.values(), ids=LIMITS_OF_THE_SERVER)
+def test_a_refusal_that_names_a_time_limit_is_a_timeout_and_the_other_way_round(late: Answer) -> None:
+    """One place decides, so that the text and the code never disagree. A proxy has no such setting."""
+    with pytest.raises(StoreTimeoutError) as failed:
+        _ = answering(late).read_catalog()
+
+    is_of_a_proxy = late[1] == b'<html>'
+    assert ('the time limit search.' in str(failed.value)) is not is_of_a_proxy
+
+
+def test_a_search_that_a_person_cancelled_is_stopped_and_names_no_setting() -> None:
+    with pytest.raises(StoreTimeoutError) as failed:
+        _ = answering(limit_of_the_server('task_cancelled_exception', 'by user request')).read_catalog()
+
+    assert 'search.' not in str(failed.value)
+
+
+def test_a_query_that_only_quotes_the_words_of_a_time_limit_is_no_timeout() -> None:
+    late = limit_of_the_server('query_shard_exception', 'No field [Time exceeded] or time_exceeded_exception', 400)
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = answering(late).read_catalog()
+
+    assert failed.value.code == 'storage'
+    assert 'time limit' not in str(failed.value)
+
+
+def test_an_index_whose_mapping_is_blocked_names_the_setting() -> None:
+    pretended = Pretended()
+    store = finished(pretended)
+    blocked = failure(403, 'cluster_block_exception', 'index [terms] blocked by: [FORBIDDEN/9/index metadata (api)];')
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return blocked if '/_mapping' in path else pretended.send(method, path, body)
+
+    require_as_made(store)
+    with pytest.raises(IndexStorageError, match=r'index\.blocks\.metadata'):
+        require_as_made(OpenSearchStore(send, 'terms'))
 
 
 def writes_of(*sequences: int) -> Answer:
@@ -824,8 +985,9 @@ def test_a_catalog_that_was_there_is_lost_and_not_absent(stats: Answer, lost: bo
         assert store.read_catalog() is None
         assert store.catalog_version() is None
         return
-    with pytest.raises(IndexStorageError, match='has lost its catalog'):
+    with pytest.raises(IndexStorageError, match='has lost its catalog') as failed:
         _ = store.read_catalog()
+    names_its_place_once(failed.value)
 
 
 @pytest.mark.parametrize('status', [429, 500, 503, 504])
@@ -845,8 +1007,9 @@ def test_statistics_that_a_copy_failed_to_give_are_no_empty_collection() -> None
     def send(_method: str, path: str, _body: bytes | None) -> Answer:
         return failed if '/_stats' in path else answer(404, {'found': False})
 
-    with pytest.raises(IndexStorageError, match='failed'):
+    with pytest.raises(IndexStorageError, match='failed on a copy') as raised:
         _ = OpenSearchStore(send, 'terms').read_catalog()
+    names_its_place_once(raised.value)
 
 
 def test_a_record_with_very_many_fields_of_one_name_takes_few_requests() -> None:
@@ -865,8 +1028,23 @@ def test_a_record_with_very_many_fields_of_one_name_takes_few_requests() -> None
     assert len(searches) <= 5
 
 
+def test_many_records_of_one_name_take_one_request_for_them_and_one_more() -> None:
+    fields = [[f'K{at:04}\0s', 0, 1, 1] for at in range(700)]
+    sizes = list[int]()
+
+    def send(_method: str, _path: str, body: bytes | None) -> Answer:
+        sizes.append(json.loads(body or b'{}')['size'])
+        hits = [{'_id': str(one[:2]), 'sort': one} for one in fields[: sizes[-1]]]
+        return answer(200, {'timed_out': False, '_shards': SHARDS, 'hits': {'hits': hits}})
+
+    found = OpenSearchStore(send, 'terms').exact(BUILD, 'alpha', Filter(), 600)
+
+    assert list(found) == [RecordId(f'K{at:04}', 's') for at in range(600)]
+    assert sizes == [601]
+
+
 def test_a_catalog_that_another_process_writes_at_this_moment_is_read() -> None:
-    written = {'found': True, '_source': {'format': 1, 'version': 'v', 'document': '{}'}}
+    written = {'found': True, '_routing': 'v', '_seq_no': 0, '_primary_term': 1}
     documents = iter([answer(404, {'found': False}), answer(200, written)])
 
     def send(_method: str, path: str, _body: bytes | None) -> Answer:
@@ -1101,6 +1279,74 @@ def test_a_creation_or_replacement_that_reaches_the_server_twice_is_no_conflict(
         _ = store.replace_catalog('third', first)
     with pytest.raises(IndexStateError, match=f'{BUILD} exists already'):
         store.create(BUILD, layout())
+
+
+def test_only_a_read_of_the_catalog_loads_it() -> None:
+    """It holds the reports of all evaluations, and each search asks twice for its version."""
+    pretended = Pretended()
+    store = store_on(pretended)
+
+    first = store.replace_catalog('first', None)
+    assert store.catalog_version() == first
+    second = store.replace_catalog('second', first)
+    assert store_on(pretended).catalog_version() == second
+    assert pretended.loaded == []
+
+    assert store.read_catalog() == StoredCatalog(second, 'second')
+    assert pretended.loaded == ['catalog']
+
+
+def test_a_catalog_that_a_candidate_wrote_has_its_version_and_can_be_replaced() -> None:
+    pretended = Pretended()
+    store = store_on(pretended)
+    _ = store.replace_catalog('first', None)
+    body = json.dumps({'format': 1, 'version': 'theirs', 'document': 'second'}).encode()
+    _ = pretended.send('PUT', '/terms-catalog-write/_doc/catalog?if_seq_no=0&if_primary_term=1', body)
+
+    assert store.catalog_version() == 'theirs'
+    assert store.read_catalog() == StoredCatalog('theirs', 'second')
+    third = store.replace_catalog('third', 'theirs')
+
+    pretended.loaded.clear()
+    assert (store.catalog_version(), pretended.loaded) == (third, [])
+
+
+@pytest.mark.parametrize('version', [{}, {'version': 'later'}], ids=['no-version', 'version'])
+def test_a_catalog_of_a_later_format_without_a_routing_is_told_as_that(version: dict[str, str]) -> None:
+    pretended = Pretended()
+    store = store_on(pretended)
+    _ = store.replace_catalog('first', None)
+    body = json.dumps({'format': 2, **version}).encode()
+    _ = pretended.send('PUT', '/terms-catalog-write/_doc/catalog', body)
+
+    for ask in (store.catalog_version, store.read_catalog):
+        with pytest.raises(IndexCompatibilityError, match='has format 2') as refused:
+            _ = ask()
+        assert refused.value.code == 'unsupported_format'
+
+
+def removed_after(request: int) -> tuple[OpenSearchStore, Pretended]:
+    """A store on a server that loses the other build after this request, counted from 1."""
+    pretended = Pretended()
+    _ = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        result = pretended.send(method, path, body)
+        if len(pretended.sent) == request:
+            del pretended.indexes[f'terms-{OTHER_BUILD}']
+        return result
+
+    return OpenSearchStore(send, 'terms'), pretended
+
+
+@pytest.mark.parametrize('request_number', [1, 2, 3])
+def test_a_build_that_is_removed_while_its_index_is_made_is_gone(request_number: int) -> None:
+    store, pretended = removed_after(request_number)
+
+    with pytest.raises(BuildGoneError, match=OTHER_BUILD):
+        store.create(OTHER_BUILD, layout())
+
+    assert len(pretended.sent) > request_number, 'the store did not ask again'
 
 
 def test_a_catalog_without_its_alias_is_damage_and_no_lost_race() -> None:
@@ -1788,7 +2034,7 @@ def full(pretended: Pretended) -> Callable[..., Answer]:
         if '/_search' not in path or '"aggs"' in (body or b'').decode():
             return status, content
         sort = json.loads(body or b'{}').get('sort', [])
-        placed = {1: ['K1\0s'], 2: [1.5, 'K1\0s']}.get(len(sort), ['K1\0s', 0, 0, 1])
+        placed = ['K1\0s', 100] if 'bytes' in str(sort) else [1.5, 'K1\0s'] if len(sort) == 2 else ['K1\0s', 0, 0, 1]
         hit = {
             '_id': 'x',
             '_score': 1.5,
@@ -1875,7 +2121,7 @@ def test_an_answer_for_fewer_documents_than_asked_does_not_say_that_a_record_is_
     def send(method: str, path: str, body: bytes | None) -> Answer:
         return answer(200, {'docs': []}) if '/_mget' in path else pretended.send(method, path, body)
 
-    with pytest.raises(IndexStorageError, match='answered for 0 of 2 documents'):
+    with pytest.raises(IndexStorageError, match='answered for 0 of 1 documents'):
         _ = OpenSearchStore(send, 'terms').read(BUILD, [RecordId('K1', 's')])
 
 
@@ -2051,3 +2297,1494 @@ def test_a_stored_text_that_no_build_accepts_is_damage(stored: object) -> None:
 
     with pytest.raises(IndexStorageError, match='damaged'):
         _ = list(OpenSearchStore(send, 'terms').scan(BUILD))
+
+
+# The indexes are as the store made them.
+
+CATALOG_INDEX = 'terms-catalog'
+
+
+def in_mapping(way: str, value: object) -> Callable[[dict[str, Any]], None]:
+    """A change of one part of the mapping, or with ``...`` its removal."""
+
+    def change(body: dict[str, Any]) -> None:
+        *path, last = way.split('/')
+        place = body['mappings']
+        for part in path:
+            place = place.setdefault(part, {})
+        if value is ...:
+            del place[last]
+        else:
+            place[last] = value
+
+    return change
+
+
+def in_settings(name: str, value: object) -> Callable[[dict[str, Any]], None]:
+    def change(body: dict[str, Any]) -> None:
+        body['settings'][name] = value
+
+    return change
+
+
+# The index, the change, and what the error has to name.
+type Change = tuple[str, Callable[[dict[str, Any]], None], tuple[str, ...]]
+
+CHANGED_BUILD: dict[str, Change] = {
+    'ignore-above': (BUILD, in_mapping('properties/attributes/ignore_above', 8), ('attributes', 'ignore_above')),
+    'norms': (BUILD, in_mapping('properties/words/norms', False), ('words', 'norms')),
+    'copy-to': (BUILD, in_mapping('properties/words/copy_to', ['all_words']), ('words', 'copy_to')),
+    # The value that was sent and the value that was found.
+    'changed-value': (
+        BUILD,
+        in_mapping('properties/attributes/doc_values', True),
+        ('attributes', 'doc_values', 'false', 'true'),
+    ),
+    'missing': (BUILD, in_mapping('properties/all_names', ...), ('all_names',)),
+    'extra-field': (BUILD, in_mapping('properties/added', {'type': 'keyword'}), ('added',)),
+    'dynamic-templates': (BUILD, in_mapping('dynamic_templates', [{'all': {}}]), ('dynamic_templates',)),
+    'source-excludes': (BUILD, in_mapping('_source/excludes', ['stored.payload']), ('_source', 'excludes')),
+    'date-detection': (BUILD, in_mapping('date_detection', False), ('date_detection',)),
+    'catalog-ignore-above': (
+        CATALOG_INDEX,
+        in_mapping('properties/version/ignore_above', 8),
+        ('version', 'ignore_above'),
+    ),
+    'catalog-extra-field': (CATALOG_INDEX, in_mapping('properties/added', {'type': 'keyword'}), ('added',)),
+}
+UNWANTED_SETTINGS: dict[str, tuple[object, tuple[str, ...]]] = {
+    'index.append_only.enabled': (True, ()),
+    'index.sort.field': (['record'], ()),
+    'index.max_ngram_diff': (3, ()),
+    'index.codec_of_another': ('other', ()),
+    'index.similarity.default.type': ('boolean', ()),
+    'index.number_of_routing_shards': (8, ()),
+    'index.routing_partition_size': (2, ()),
+    'index.plugins.index_state_management.rollover_alias': ('other', ()),
+    'index.blocks.read_only_allow_delete': (True, ()),
+    'index.max_terms_count': (7, ('65536', '7')),
+    'index.default_pipeline': ('other', ('_none', 'other')),
+    'index.translog.durability': ('async', ('request', 'async')),
+}
+CHANGED: dict[str, Change] = {
+    **CHANGED_BUILD,
+    **{
+        f'{of}-{name}': (index, in_settings(name, value), (name, *values))
+        for name, (value, values) in UNWANTED_SETTINGS.items()
+        for of, index in (('build', BUILD), ('catalog', CATALOG_INDEX))
+    },
+}
+
+
+def templated(index: str, change: Callable[[dict[str, Any]], None]) -> Pretended:
+    """A server with a template for one index: that of the catalog, or that of the build with this id."""
+
+    def template(name: str, body: dict[str, Any]) -> None:
+        if name == (index if index == CATALOG_INDEX else f'terms-{index}'):
+            change(body)
+
+    return Pretended(template=template)
+
+
+def requires_the_difference(error: SemanticIndexError, named: tuple[str, ...]) -> None:
+    text = str(error)
+    assert all(name.lower() in text.lower() for name in named), text
+    assert 'template' in text, text
+    assert text.count('The index terms-') == 1, text
+
+
+@pytest.mark.parametrize(('index', 'change', 'named'), CHANGED.values(), ids=CHANGED)
+def test_a_new_index_that_differs_from_what_was_sent_is_refused_before_it_is_used(
+    index: str, change: Callable[[dict[str, Any]], None], named: tuple[str, ...]
+) -> None:
+    pretended = templated(index, change)
+
+    with pytest.raises(IndexCapabilityError) as refused:
+        begin(store_on(pretended))
+
+    requires_the_difference(refused.value, named)
+    assert pretended.bulks() == []
+    if index == CATALOG_INDEX:
+        assert pretended.documents == {}
+        assert CATALOG_INDEX not in pretended.indexes, 'the refused catalog index stays'
+        pretended.template = lambda _name, _body: None
+        begin(store_on(pretended))
+        assert store_on(pretended).read_catalog() is not None
+
+
+def extra_field_in_the_catalog() -> Pretended:
+    return templated(CATALOG_INDEX, in_mapping('properties/added', {'type': 'keyword'}))
+
+
+def test_a_refused_catalog_index_of_a_creation_that_was_repeated_is_deleted() -> None:
+    pretended = extra_field_in_the_catalog()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if method == 'PUT' and path == f'/{CATALOG_INDEX}':
+            _ = pretended.send(method, path, body)  # whose answer was lost
+        return pretended.send(method, path, body)
+
+    with pytest.raises(IndexCapabilityError):
+        _ = OpenSearchStore(send, 'terms').replace_catalog('first', None)
+
+    assert CATALOG_INDEX not in pretended.indexes
+
+
+def written_by_another(pretended: Pretended) -> None:
+    body = json.dumps({'format': 1, 'version': 'theirs', 'document': '{}'}).encode()
+    _ = pretended.send('PUT', f'/{CATALOG_INDEX}-write/_doc/catalog?op_type=create', body)
+
+
+def test_a_catalog_index_that_another_has_written_to_is_left_and_named() -> None:
+    """Two first builds at the same time: the other one writes before this one has looked at the index."""
+    pretended = extra_field_in_the_catalog()
+    written: list[bool] = []
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        result = pretended.send(method, path, body)
+        if method == 'PUT' and path == f'/{CATALOG_INDEX}' and not written:
+            written.append(True)
+            written_by_another(pretended)
+        return result
+
+    with pytest.raises(IndexCapabilityError, match=CATALOG_INDEX):
+        _ = OpenSearchStore(send, 'terms').replace_catalog('second', None)
+
+    assert CATALOG_INDEX in pretended.indexes
+    assert [method for method, _, _ in pretended.sent if method == 'DELETE'] == []
+
+
+@pytest.mark.parametrize('written', [False, True], ids=['empty', 'written'])
+def test_a_catalog_index_that_another_made_is_refused_and_not_deleted(written: bool) -> None:
+    body = {'mappings': {'properties': {}}, 'aliases': {f'{CATALOG_INDEX}-write': {}}}
+    pretended = Pretended()
+    _ = pretended.send('PUT', f'/{CATALOG_INDEX}', json.dumps(body).encode())
+    if written:
+        written_by_another(pretended)
+
+    with pytest.raises(IndexCapabilityError, match=CATALOG_INDEX):
+        _ = store_on(pretended).replace_catalog('first', None)
+
+    assert CATALOG_INDEX in pretended.indexes
+    assert len(pretended.documents) == int(written)
+
+
+HARMLESS: dict[str, object] = {
+    'index.number_of_replicas': '2',
+    'index.auto_expand_replicas': '0-1',
+    'index.version.upgraded': '136387927',
+    'index.routing.allocation.include._tier_preference': 'data_content',
+    'index.unassigned.node_left.delayed_timeout': '5m',
+    'index.priority': '5',
+    'index.hidden': True,
+    'index.codec': 'zstd',
+    'index.codec.compression_level': '3',
+    'index.merge.policy.max_merged_segment': '4gb',
+    'index.translog.sync_interval': '10s',
+    'index.translog.flush_threshold_size': '256mb',
+    'index.requests.cache.enable': False,
+    'index.search.slowlog.threshold.query.warn': '10s',
+    'index.indexing.slowlog.threshold.index.warn': '10s',
+}
+
+
+def harmless(_name: str, body: dict[str, Any]) -> None:
+    """What says where and how copies are kept, or how the server logs, and notes of another in ``_meta``."""
+    body['settings'] |= HARMLESS
+    if 'refresh_interval' not in body['settings']['index']:
+        body['settings']['index.refresh_interval'] = '30s'
+    body['mappings'].setdefault('_meta', {})['owner'] = 'operator'
+    if 'vector' in body['mappings']['properties']:
+        body['mappings']['properties']['vector']['doc_values'] = True
+
+
+def test_an_index_with_harmless_settings_of_an_operator_is_taken() -> None:
+    pretended = Pretended(template=harmless)
+
+    begin(store_on(pretended))
+
+    assert set(pretended.indexes) == {CATALOG_INDEX, f'terms-{BUILD}'}
+
+
+# A finished build.
+
+
+def require_as_made(store: OpenSearchStore) -> None:
+    assert hasattr(store, 'require_as_made'), 'the store cannot be asked whether a build is as it was made'
+    cast('Any', store).require_as_made(BUILD)
+
+
+def finished(pretended: Pretended) -> OpenSearchStore:
+    store = prepared(pretended)
+    store.finish(BUILD)
+    pretended.sent.clear()
+    return store
+
+
+def of_an_older_candidate(body: dict[str, Any]) -> None:
+    """No number of the size of a record, and limits that were left to the defaults of the server."""
+    body['mappings']['properties'].pop('bytes', None)
+    for name in [name for name in body['settings']['index'] if name.startswith(('max_', 'mapping.'))]:
+        del body['settings']['index'][name]
+
+
+def several(*changes: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]], None]:
+    def change(body: dict[str, Any]) -> None:
+        for one in changes:
+            one(body)
+
+    return change
+
+
+IGNORE_ABOVE = in_mapping('properties/attributes/ignore_above', 8)
+CHANGED_LATER: dict[str, tuple[Callable[[dict[str, Any]], None], str]] = {
+    'changed-value': (in_mapping('properties/attributes/doc_values', True), 'doc_values'),
+    'missing': (in_mapping('properties/all_names', ...), 'all_names'),
+    'search-analyzer': (in_mapping('properties/all_words/search_analyzer', 'simple'), 'search_analyzer'),
+    'norms': (in_mapping('properties/attributes/norms', True), 'norms'),
+    'boost': (in_mapping('properties/words/boost', 3.0), 'boost'),
+    'setting': (in_settings('index.max_terms_count', 5), 'index.max_terms_count'),
+    'search-analyzer-of-the-name-nothing': (
+        in_mapping('properties/all_words/search_analyzer', 'nothing'),
+        'search_analyzer',
+    ),
+    'extra-in-an-older-build': (several(of_an_older_candidate, IGNORE_ABOVE), 'ignore_above'),
+}
+
+
+@pytest.mark.parametrize(('change', 'named'), CHANGED_LATER.values(), ids=CHANGED_LATER)
+def test_a_finished_build_that_was_changed_is_refused(change: Callable[[dict[str, Any]], None], named: str) -> None:
+    pretended = Pretended()
+    store = finished(pretended)
+    require_as_made(store)
+
+    change(pretended.indexes[f'terms-{BUILD}'])
+
+    with pytest.raises(SemanticIndexError, match=f'The index terms-{BUILD} .*{re.escape(named)}'):
+        require_as_made(store)
+
+
+def changed_in_its_life(body: dict[str, Any]) -> None:
+    body['settings'] |= HARMLESS
+    body['settings'] |= {name: value for name, (value, values) in UNWANTED_SETTINGS.items() if not values}
+    body['settings'] |= {
+        'index.blocks.write': True,
+        'index.verified_before_close': True,
+        'index.refresh_interval': '30s',
+    }
+
+
+LIMITS = {
+    'index.max_result_window': 10_000,
+    'index.max_terms_count': 65_536,
+    'index.max_script_fields': 1,
+}
+
+
+def with_all_limits_at(factor: float) -> Callable[[dict[str, Any]], None]:
+    return several(*(in_settings(name, int(least * factor)) for name, least in LIMITS.items()))
+
+
+# What counts only while documents are written. Nothing writes to a finished build.
+FOR_WRITING = {
+    'index.translog.durability': 'async',
+    'index.default_pipeline': 'of-an-operator',
+    'index.final_pipeline': 'of-an-operator',
+}
+
+
+def extra_parameter(body: dict[str, Any]) -> None:
+    assert 'bytes' in body['mappings']['properties'], 'a record does not say how large it is'
+    IGNORE_ABOVE(body)
+
+
+STILL_AS_MADE: dict[str, Callable[[dict[str, Any]], None]] = {
+    'in-its-life': changed_in_its_life,
+    'extra-parameter': extra_parameter,
+    'raised-limits': with_all_limits_at(5),
+    'for-writing': several(*(in_settings(name, value) for name, value in FOR_WRITING.items())),
+    'older': several(of_an_older_candidate, in_mapping('properties/vector/doc_values', True)),
+}
+
+
+@pytest.mark.parametrize('change', STILL_AS_MADE.values(), ids=STILL_AS_MADE)
+def test_a_finished_build_that_still_serves_as_made_is_taken(change: Callable[[dict[str, Any]], None]) -> None:
+    pretended = Pretended()
+    store = finished(pretended)
+    body = pretended.indexes[f'terms-{BUILD}']
+    body.update(deepcopy(body))
+
+    change(body)
+
+    require_as_made(store)
+
+
+@pytest.mark.parametrize(('setting', 'least'), LIMITS.items(), ids=LIMITS)
+def test_a_limit_of_a_finished_build_can_be_higher_and_not_lower(setting: str, least: int) -> None:
+    pretended = Pretended()
+    store = finished(pretended)
+    body = pretended.indexes[f'terms-{BUILD}']
+    in_settings(setting, str(least + 1))(body)
+    require_as_made(store)
+
+    in_settings(setting, str(least - 1))(body)
+
+    told = f"{setting} is '{least - 1}', and the store needs at least {least}. Requests could fail, but no answer was wrong: setting it back is enough"
+    with pytest.raises(IndexCapabilityError, match=re.escape(told)):
+        require_as_made(store)
+
+
+@pytest.mark.parametrize('index', [CATALOG_INDEX, BUILD])
+def test_a_new_index_with_higher_limits_is_taken(index: str) -> None:
+    limits = {
+        **LIMITS,
+        'index.max_script_fields': 32,
+        'index.mapping.total_fields.limit': 1000,
+        'index.mapping.depth.limit': 20,
+    }
+    raised = several(*(in_settings(name, 2 * least) for name, least in limits.items()))
+
+    begin(store_on(templated(index, raised)))
+
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        in_mapping('properties/role/null_value', 'nothing'),
+        in_mapping('properties/nothing', 'nothing'),
+        in_settings('index.sort.field', 'nothing'),
+    ],
+    ids=['parameter', 'field', 'setting'],
+)
+def test_what_a_template_adds_is_found_whatever_its_value_is(change: Callable[[dict[str, Any]], None]) -> None:
+    with pytest.raises(IndexCapabilityError, match="is 'nothing', and the store set nothing"):
+        begin(store_on(templated(BUILD, change)))
+
+
+@pytest.mark.parametrize(
+    ('change', 'told'),
+    [
+        (in_settings('index.max_ngram_diff', '5'), "index.max_ngram_diff is '5', and the store set nothing. Answers"),
+        (in_mapping('properties/limit', {'type': 'long'}), 'and the store set nothing. Answers'),
+    ],
+    ids=['setting', 'field'],
+)
+def test_a_limit_that_was_added_is_told_as_every_other_addition(
+    change: Callable[[dict[str, Any]], None], told: str
+) -> None:
+    with pytest.raises(IndexCapabilityError, match=re.escape(told)):
+        begin(store_on(templated(BUILD, change)))
+
+
+def test_only_a_limit_can_be_higher_than_what_the_store_set() -> None:
+    with pytest.raises(IndexCapabilityError, match='number_of_shards'):
+        begin(store_on(templated(BUILD, in_settings('index.number_of_shards', 2))))
+
+
+def test_the_block_that_ends_a_build_is_no_difference() -> None:
+    pretended = Pretended()
+    store = prepared(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if path.endswith('/_block/write'):  # which a server then shows as a setting
+            in_settings('index.blocks.write', 'true')(pretended.indexes[f'terms-{BUILD}'])
+        return pretended.send(method, path, body)
+
+    OpenSearchStore(send, 'terms').finish(BUILD)
+
+    require_as_made(store)
+
+
+@pytest.mark.parametrize('setting', FOR_WRITING)
+def test_a_setting_for_writing_that_was_changed_during_the_build_ends_it(setting: str) -> None:
+    pretended = Pretended()
+    store = prepared(pretended)
+    in_settings(setting, FOR_WRITING[setting])(pretended.indexes[f'terms-{BUILD}'])
+
+    with pytest.raises(IndexCapabilityError, match=re.escape(setting)):
+        store.finish(BUILD)
+
+
+@pytest.mark.parametrize('status', [401, 403])
+def test_without_the_right_to_read_settings_only_the_mapping_is_compared(status: int) -> None:
+    pretended = Pretended()
+    _ = finished(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        forbidden = '/_settings' in path
+        return failure(status, 'security_exception') if forbidden else pretended.send(method, path, body)
+
+    reader = OpenSearchStore(send, 'terms')
+    require_as_made(reader)
+    in_mapping('properties/attributes/doc_values', True)(pretended.indexes[f'terms-{BUILD}'])
+
+    with pytest.raises(SemanticIndexError, match='doc_values'):
+        require_as_made(reader)
+
+
+# A server that keeps the documents of builds.
+
+NO_VALUE = 2**63 - 1
+
+
+def held_values(document: dict[str, Any], name: str) -> list[Any]:
+    value = document.get(name)
+    values = cast('list[Any]', value if isinstance(value, list) else [value])
+    if name in ('words', 'all_words'):
+        return [word for text in values if text for word in str(text).split()]
+    return [one for one in values if one is not None]
+
+
+def matches(query: dict[str, Any], number: str, document: dict[str, Any]) -> bool:  # noqa: C901 - one per query
+    [(kind, asked)] = query.items()
+    if kind == 'bool':
+        clauses: dict[str, list[dict[str, Any]]] = {}
+        for name in ('filter', 'must', 'must_not', 'should'):
+            one = asked.get(name, [])
+            clauses[name] = one if isinstance(one, list) else [one]
+        found = {name: [matches(one, number, document) for one in each] for name, each in clauses.items()}
+        least = asked.get('minimum_should_match', 0 if clauses['filter'] or clauses['must'] else 1)
+        needed = all(found['filter'] + found['must']) and not any(found['must_not'])
+        return needed and (not clauses['should'] or sum(found['should']) >= least)
+    if kind == 'exists':
+        return bool(held_values(document, asked['field']))
+    if kind in ('term', 'terms'):
+        [(name, wanted)] = [(name, one) for name, one in asked.items() if name != 'boost']
+        wanted = cast('dict[str, Any]', wanted).get('value') if isinstance(wanted, dict) else wanted
+        wanted = cast('list[Any]', wanted if isinstance(wanted, list) else [wanted])
+        return any(one in wanted for one in held_values(document, name))
+    if kind == 'range':
+        [(name, limits)] = asked.items()
+        holds: dict[str, Callable[[Any, Any], bool]] = {
+            'gt': lambda a, b: a > b,
+            'gte': lambda a, b: a >= b,
+            'lt': lambda a, b: a < b,
+            'lte': lambda a, b: a <= b,
+        }
+        values = held_values(document, name)
+        return any(all(holds[how](one, limit) for how, limit in limits.items()) for one in values)
+    if kind == 'ids':
+        return number in asked['values']
+    assert kind in ('match_all', 'match_none'), f'the pretended server does not know the query {kind}'
+    return kind == 'match_all'
+
+
+def aggregated(asked: dict[str, Any], documents: list[dict[str, Any]]) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+    for name, one in asked.items():
+        if 'filter' in one:
+            some = [each for each in documents if matches(one['filter'], '', each)]
+            found[name] = {'doc_count': len(some)} | aggregated(one.get('aggs', {}), some)
+        else:
+            found[name] = {'value': float(sum(each.get(one['sum']['field'], 0) for each in documents))}
+    return found
+
+
+def parts_of_stored(source: object) -> list[str] | None:
+    """The parts of what is stored that a ``_source`` filter asks for, or None for all of it."""
+    if isinstance(source, dict):
+        source = cast('dict[str, object]', source).get('includes')
+    names = source.split(',') if isinstance(source, str) else source
+    if not isinstance(names, list) or 'stored' in names:
+        return None
+    return [str(name).removeprefix('stored.') for name in cast('list[object]', names)]
+
+
+class Keeping:
+    """A pretended server that also keeps the documents of builds, and evaluates ``_mget`` and searches.
+
+    It scores nothing. ``pages`` holds, for each request that gave records, the size of what is stored of each, and
+    ``given`` the names of the parts that the answers held.
+    """
+
+    def __init__(self) -> None:
+        self.pretended: Pretended = Pretended()
+        self.builds: dict[str, dict[str, dict[str, Any]]] = {}
+        self.pages: list[list[int]] = []
+        self.given: set[str] = set()
+        self.requests: int = 0
+
+    def send(self, method: str, path: str, body: bytes | None) -> Answer:
+        self.requests += 1
+        assert self.requests < 20_000, 'the store does not stop asking'
+        parts = urlsplit(path)
+        names = parts.path.split('/')[1:]
+        if names[-1] == '_bulk':
+            return self._keep(names[0].removesuffix('-write'), method, path, body or b'')
+        if names[0] in self.pretended.indexes and names[1:] in (['_search'], ['_mget']):
+            query = {name: values[0] for name, values in parse_qs(parts.query).items()}
+            asked = json.loads(body or b'{}')
+            if names[1] == '_search':
+                return self._search(names[0], asked)
+            return self._mget(names[0], asked, query.get('_source_includes', query.get('_source')))
+        status, content = self.pretended.send(method, path, body)
+        if method == 'DELETE':
+            _ = self.builds.pop(names[0], None)
+        return status, content
+
+    def _keep(self, index: str, method: str, path: str, body: bytes) -> Answer:
+        status, content = self.pretended.send(method, path, body)
+        items = json.loads(content).get('items', [])
+        for (action, document), item in zip(actions(body), items, strict=False):
+            if item['create']['status'] == 201:
+                _ = self.builds.setdefault(index, {}).setdefault(action['create']['_id'], document)
+        return status, content
+
+    def _source(self, document: dict[str, Any], source: object, sizes: list[int]) -> dict[str, Any]:
+        """The source of a document, which holds only what is stored."""
+        if source in (False, 'false') or 'stored' not in document:
+            return {}
+        stored = document['stored']
+        if document['role'] == 'record':
+            sizes.append(len(json.dumps(stored, ensure_ascii=False).encode()))
+            wanted = parts_of_stored(source)
+            stored = stored if wanted is None else {name: stored[name] for name in wanted if name in stored}
+            self.given |= set(stored)
+        return {'_source': {'stored': stored} if stored else {}}
+
+    def _mget(self, index: str, asked: dict[str, Any], source: object) -> Answer:
+        sizes = list[int]()
+        wanted = asked.get('docs') or [{'_id': one} for one in asked['ids']]
+        found: list[dict[str, Any]] = []
+        for one in wanted:
+            document = self.builds.get(index, {}).get(one['_id'])
+            given = {} if document is None else self._source(document, one.get('_source', source), sizes)
+            found.append({'_id': one['_id'], 'found': document is not None} | given)
+        if sizes:
+            self.pages.append(sizes)
+        return answer(200, {'docs': found})
+
+    def _search(self, index: str, asked: dict[str, Any]) -> Answer:  # noqa: C901 - the parts of a search
+        query = asked.get('query', {'match_all': {}})
+        query = query['script_score']['query'] if 'script_score' in query else query
+        hits = [(number, one) for number, one in self.builds.get(index, {}).items() if matches(query, number, one)]
+        mapped = self.pretended.indexes[index]['mappings']['properties']
+        order: list[tuple[str, dict[str, Any]]] = []
+        for one in asked.get('sort', []):
+            name, how = (one, {}) if isinstance(one, str) else next(iter(cast('dict[str, Any]', one).items()))
+            order.append((name, how if isinstance(how, dict) else {'order': how}))
+        if any(name not in ('_score', *mapped) and 'unmapped_type' not in how for name, how in order):
+            return failure(400, 'query_shard_exception', 'No mapping found in order to sort on')
+
+        def place(document: dict[str, Any]) -> list[Any]:
+            return [1.0 if name == '_score' else document.get(name, NO_VALUE) for name, _ in order]
+
+        def rank(values: list[Any]) -> list[Any]:
+            return [-one if how.get('order') == 'desc' else one for one, (_, how) in zip(values, order, strict=True)]
+
+        hits.sort(key=lambda hit: rank(place(hit[1])))
+        total, everything = len(hits), [one for _, one in hits]
+        if 'search_after' in asked:
+            hits = [hit for hit in hits if rank(place(hit[1])) > rank(asked['search_after'])]
+        sizes = list[int]()
+        given: list[dict[str, Any]] = []
+        for number, document in hits[: asked.get('size', 10)]:
+            hit: dict[str, Any] = {'_id': number, '_score': 1.0, 'sort': place(document)}
+            hit |= self._source(document, asked.get('_source', True), sizes)
+            values: dict[str, Any] = {'vector': [document.get('vector')]} if 'script_fields' in asked else {}
+            for one in [*asked.get('docvalue_fields', []), *asked.get('fields', [])]:
+                name = one if isinstance(one, str) else one['field']
+                values |= {name: held_values(document, name)} if held_values(document, name) else {}
+            given.append(hit | ({'fields': values} if values else {}))
+        if sizes:
+            self.pages.append(sizes)
+        found = NOTHING_FOUND | {'hits': {'total': {'value': total}, 'hits': given}}
+        return answer(200, found | {'aggregations': aggregated(asked.get('aggs', {}), everything)})
+
+
+def kept(rows: Sequence[RecordRow]) -> tuple[Keeping, OpenSearchStore]:
+    """A finished build with these records."""
+    keeping = Keeping()
+    store = OpenSearchStore(keeping.send, 'terms')
+    _ = store.replace_catalog('{}', None)
+    store.create(BUILD, layout())
+    store.write(BUILD, rows)
+    store.finish(BUILD)
+    keeping.pages.clear()
+    return keeping, store
+
+
+# Reads are divided by bytes.
+
+
+def rows_of(*payloads: str, text: str = 'alpha') -> list[RecordRow]:
+    return [record(f'K{at:04}', cell(text), payload=json.dumps(one)) for at, one in enumerate(payloads)]
+
+
+LARGE: dict[str, Callable[[], list[RecordRow]]] = {
+    'payloads': lambda: rows_of(*['x' * 1_000_000] * 12),
+    'not-ascii': lambda: rows_of(*['\u00e9' * 500_000] * 12),
+    'texts': lambda: rows_of(*[''] * 12, text='x' * 1_000_000),
+    'one-larger-than-the-limit': lambda: rows_of('a', 'b', 'x' * (MOST_BYTES + 1), 'c', 'd'),
+}
+
+
+def reads(store: OpenSearchStore, keeping: Keeping, rows: list[RecordRow]) -> Iterator[tuple[str, list[list[int]]]]:
+    """Each way to read whole records, checked for what it gives. It says what each of its requests gave."""
+    found = store.read(BUILD, [*(row.id for row in rows), RecordId('absent', 's')])
+    assert found == {row.id: row.payload for row in rows}
+    yield 'read', keeping.pages[:]
+    keeping.pages.clear()
+    scanned = [(row.id, row.payload, [one.text for one in row.fields]) for row in store.scan(BUILD)]
+    assert scanned == [(row.id, row.payload, [one.text for one in row.fields]) for row in rows]
+    yield 'scan', keeping.pages[:]
+    keeping.pages.clear()
+    assert list(store.embedded(BUILD)) == [
+        (row.id, one.kind, one.text, pack(ALIGNED)) for row in rows for one in row.fields
+    ]
+    yield 'embedded', keeping.pages[:]
+    keeping.pages.clear()
+
+
+@pytest.mark.parametrize('rows', LARGE.values(), ids=LARGE)
+def test_no_request_for_whole_records_asks_for_more_than_the_limit_of_bytes(
+    rows: Callable[[], list[RecordRow]],
+) -> None:
+    given = rows()
+    keeping, store = kept(given)
+
+    for name, pages in reads(store, keeping, given):
+        assert sum(map(len, pages)) == len(given), name
+        too_large = [(len(page), sum(page)) for page in pages if len(page) > 1 and sum(page) > MOST_BYTES]
+        assert too_large == [], f'{name}: (records, bytes) of one request'
+
+
+def test_small_records_still_take_few_requests() -> None:
+    given = rows_of(*['a'] * 500)
+    keeping, store = kept(given)
+
+    requests = {name: len(pages) for name, pages in reads(store, keeping, given)}
+
+    assert requests['read'] <= 3 and requests['scan'] <= 3, requests
+    assert requests['embedded'] <= 6, requests
+
+
+def test_a_build_that_does_not_say_the_sizes_of_its_records_is_read_in_small_groups() -> None:
+    given = rows_of(*['a'] * 120)
+    keeping, store = kept(given)
+    del keeping.pretended.indexes[f'terms-{BUILD}']['mappings']['properties']['bytes']
+    for document in keeping.builds[f'terms-{BUILD}'].values():
+        _ = document.pop('bytes', None)
+
+    for name, pages in reads(store, keeping, given):
+        assert sum(map(len, pages)) == len(given), name
+        assert max(map(len, pages)) <= 50, name
+
+
+def test_a_read_asks_the_server_for_the_payloads_alone() -> None:
+    rows = rows_of('a', 'b')
+    keeping, store = kept(rows)
+    keeping.given.clear()
+
+    assert store.read(BUILD, [row.id for row in rows]) == {row.id: row.payload for row in rows}
+
+    assert keeping.given == {'payload'}
+
+
+# A build waits for a server that has too much to do.
+
+FULL_QUEUE = 'es_rejected_execution_exception'
+
+
+class Refusing:
+    """Refuses with 429 the request of one number, counted from 0, and with ``always`` each repetition of it too."""
+
+    def __init__(
+        self, send: Callable[[str, str, bytes | None], Answer], number: int, *, always: bool, kind: str = FULL_QUEUE
+    ) -> None:
+        self.number: int = number
+        self.refused: tuple[str, str, bytes | None] | None = None
+        self.times: int = 0
+        self._send = send
+        self._always: bool = always
+        self._kind: str = kind
+        self._seen: int = 0
+
+    def send(self, method: str, path: str, body: bytes | None) -> Answer:
+        this = (method, path, body)
+        first = self._seen == self.number and self.refused is None
+        self._seen += 1
+        if first:
+            self.refused = this
+        if first or (self._always and this == self.refused):
+            self.times += 1
+            return failure(429, self._kind)
+        return self._send(method, path, body)
+
+
+def replace_later(store: OpenSearchStore) -> None:
+    _ = store.replace_catalog('second', store.catalog_version())
+
+
+# Each with what has to be there before.
+BUILDING: dict[str, tuple[str, Operation]] = {
+    'first-catalog': ('nothing', lambda store: store.replace_catalog('first', None)),
+    'later-catalog': ('catalog', replace_later),
+    'create': ('catalog', lambda store: store.create(BUILD, layout())),
+    'write': ('build', lambda store: store.write(BUILD, SAMPLE)),
+    'finish': ('written', lambda store: store.finish(BUILD)),
+    'remove': ('finished', lambda store: store.remove(BUILD)),
+    'scan': ('finished', lambda store: list(store.scan(BUILD))),
+    'read_catalog': ('finished', lambda store: store.read_catalog()),
+    'counts': ('finished', lambda store: store.counts(BUILD)),
+    'read': ('finished', lambda store: store.read(BUILD, [row.id for row in SAMPLE])),
+    'total': ('finished', lambda store: store.total(BUILD, None, None, Filter())),
+}
+
+
+def brought_to(state: str) -> Keeping:
+    keeping = Keeping()
+    store = OpenSearchStore(keeping.send, 'terms')
+    steps: list[tuple[str, Callable[[], object]]] = [
+        ('catalog', lambda: store.replace_catalog('{}', None)),
+        ('build', lambda: store.create(BUILD, layout())),
+        ('written', lambda: store.write(BUILD, SAMPLE)),
+        ('finished', lambda: store.finish(BUILD)),
+    ]
+    for reached, step in steps if state != 'nothing' else []:
+        _ = step()
+        if reached == state:
+            break
+    keeping.pretended.sent.clear()
+    return keeping
+
+
+def waiting(store: OpenSearchStore) -> AbstractContextManager[None]:
+    assert hasattr(store, 'waiting'), 'the store cannot be told to wait for a server with too much to do'
+    return cast('Any', store).waiting()
+
+
+def requests_of(operation: str) -> int:
+    state, run = BUILDING[operation]
+    keeping = brought_to(state)
+    before = keeping.requests
+    _ = run(OpenSearchStore(keeping.send, 'terms'))
+    return keeping.requests - before
+
+
+@pytest.mark.parametrize('operation', BUILDING)
+def test_inside_waiting_one_refusal_for_lack_of_time_at_any_request_is_waited_out(
+    naps: list[float], operation: str
+) -> None:
+    for number in range(requests_of(operation)):
+        state, run = BUILDING[operation]
+        refusing = Refusing(brought_to(state).send, number, always=False)
+        store = OpenSearchStore(refusing.send, 'terms')
+        naps.clear()
+
+        with waiting(store):
+            _ = run(store)
+
+        assert naps == [PAUSES[0]], (number, refusing.refused)
+
+
+@pytest.mark.parametrize('operation', BUILDING)
+def test_inside_waiting_a_server_that_stays_full_is_given_up_after_all_pauses(
+    naps: list[float], operation: str
+) -> None:
+    for number in range(requests_of(operation)):
+        state, run = BUILDING[operation]
+        refusing = Refusing(brought_to(state).send, number, always=True)
+        store = OpenSearchStore(refusing.send, 'terms')
+        naps.clear()
+
+        with pytest.raises(IndexStorageError) as failed, waiting(store):
+            _ = run(store)
+
+        assert failed.value.code == 'store_overloaded', (number, refusing.refused)
+        # Twice if the store then asks with the same request whether the build is there.
+        assert naps in (list(PAUSES), list(PAUSES) * 2), (number, refusing.refused)
+
+
+@pytest.mark.parametrize('operation', BUILDING)
+def test_outside_waiting_one_refusal_is_told_at_once(naps: list[float], operation: str) -> None:
+    for number in range(requests_of(operation)):
+        state, run = BUILDING[operation]
+        refusing = Refusing(brought_to(state).send, number, always=False)
+        naps.clear()
+
+        try:
+            _ = run(OpenSearchStore(refusing.send, 'terms'))
+        except IndexStorageError as error:
+            assert error.code == 'store_overloaded', (number, refusing.refused)
+            assert (naps, refusing.times) == ([], 1), (number, refusing.refused)
+        else:
+            # Only ``_bulk`` waits by itself.
+            assert refusing.refused is not None and '_bulk' in refusing.refused[1], (number, refusing.refused)
+
+
+@pytest.mark.parametrize('status', [429, 'TOO_MANY_REQUESTS'])
+@pytest.mark.parametrize('inside', [True, False], ids=['inside', 'outside'])
+def test_a_refresh_that_a_shard_had_no_time_for_is_waited_for_only_inside_waiting(
+    naps: list[float], inside: bool, status: object
+) -> None:
+    failed = {'shard': 0, 'status': status, 'reason': {'type': FULL_QUEUE, 'reason': 'full'}}
+    shards = {'total': 1, 'successful': 0, 'failed': 1, 'failures': [failed]}
+    keeping = brought_to('written')
+    refused: list[str] = []
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_refresh' in path and not refused:
+            refused.append(path)
+            return answer(200, {'_shards': shards})
+        return keeping.send(method, path, body)
+
+    store = OpenSearchStore(send, 'terms')
+
+    if inside:
+        with waiting(store):
+            store.finish(BUILD)
+        assert naps == [PAUSES[0]]
+        return
+    with pytest.raises(IndexStorageError) as failure_told:
+        store.finish(BUILD)
+    assert (failure_told.value.code, naps) == ('store_overloaded', [])
+
+
+ASKED_ONCE: dict[str, Operation] = {
+    **FIELD_SEARCHES,
+    'total': BUILDING['total'][1],
+    'read': BUILDING['read'][1],
+    'require_vectors': ASKING_ABOUT_VECTORS['require_vectors'],
+    'require_as_made': require_as_made,
+}
+
+
+@pytest.mark.parametrize('operation', ASKED_ONCE)
+def test_a_search_that_is_refused_for_lack_of_time_is_not_repeated(naps: list[float], operation: str) -> None:
+    keeping = brought_to('finished')
+    refused: list[str] = []
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        searching = operation == 'require_as_made' or '/_search' in path or '/_mget' in path
+        if searching and not refused:
+            refused.append(path)
+            return failure(429, FULL_QUEUE)
+        return keeping.send(method, path, body)
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = ASKED_ONCE[operation](OpenSearchStore(send, 'terms'))
+
+    assert (failed.value.code, naps) == ('store_overloaded', [])
+
+
+def refusing_a_part(keeping: Keeping, part: int, times: int) -> tuple[OpenSearchStore, list[int]]:
+    """Refuses this request for payloads, counted from 1, so often. The first request of a read asks for the totals."""
+    asked, left = list[int](), [times]
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_mget' in path and b'totals' not in (body or b''):
+            if len(asked) + 1 == part and left[0]:
+                left[0] -= 1
+                return failure(429, 'circuit_breaking_exception')
+            asked.append(1)
+        return keeping.send(method, path, body)
+
+    return OpenSearchStore(send, 'terms'), asked
+
+
+WHOLE_READS: dict[str, Callable[[OpenSearchStore, list[RecordRow]], int]] = {
+    'read': lambda store, rows: len(store.read(BUILD, [row.id for row in rows])),
+    'scan': lambda store, _rows: len(list(store.scan(BUILD))),
+}
+
+
+@pytest.mark.parametrize('operation', WHOLE_READS)
+@pytest.mark.parametrize('part', [2, 3])
+@pytest.mark.parametrize('times', [1, 3])
+def test_between_the_parts_of_large_payloads_a_full_memory_is_waited_out(
+    naps: list[float], operation: str, part: int, times: int
+) -> None:
+    """The parts before it filled the memory. The server frees it by itself some seconds later."""
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    store, asked = refusing_a_part(keeping, part, times)
+
+    assert WHOLE_READS[operation](store, rows) == len(rows)
+
+    assert naps == [1, 2, 4][:times]
+    assert len(asked) == 3
+
+
+@pytest.mark.parametrize(('part', 'pauses'), [(1, []), (2, [1, 2, 4])], ids=['first', 'later'])
+def test_a_page_waits_for_no_first_part_and_not_long_for_a_later_one(
+    naps: list[float], part: int, pauses: list[float]
+) -> None:
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    store, asked = refusing_a_part(keeping, part, 100)
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = store.read(BUILD, [row.id for row in rows])
+
+    assert (failed.value.code, naps, len(asked)) == ('store_overloaded', pauses, part - 1)
+
+
+def refusing_requests(keeping: Keeping, which: Callable[[dict[str, Any]], bool], number: int) -> OpenSearchStore:
+    """Refuses once the request of this number, counted from 1, among those whose body is of a kind."""
+    seen = list[int]()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search' in path and which(json.loads(body or b'{}')):
+            seen.append(1)
+            if len(seen) == number:
+                return failure(429, 'circuit_breaking_exception')
+        return keeping.send(method, path, body)
+
+    return OpenSearchStore(send, 'terms')
+
+
+@pytest.mark.parametrize('number', [1, 2, 3])
+def test_an_export_waits_out_a_full_memory_when_it_asks_for_vectors(naps: list[float], number: int) -> None:
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    store = refusing_requests(keeping, lambda body: 'script_fields' in body, number)
+
+    assert len(list(store.embedded(BUILD))) == len(rows)
+
+    assert naps == [1]
+
+
+@pytest.mark.parametrize('number', [1, 2])
+def test_an_export_waits_at_each_request_for_the_vectors_of_one_record(naps: list[float], number: int) -> None:
+    row = record('K', *(cell('alpha') for _ in range(700)))
+    keeping, _ = kept([row])
+    store = refusing_requests(keeping, lambda body: 'script_fields' in body, number)
+
+    assert len(list(store.embedded(BUILD))) == 700
+
+    assert naps == [1]
+
+
+@pytest.mark.parametrize(('number', 'pauses'), [(1, None), (2, [1])], ids=['first', 'later'])
+def test_only_the_first_question_for_sizes_is_refused_at_once(
+    naps: list[float], monkeypatch: pytest.MonkeyPatch, number: int, pauses: list[float] | None
+) -> None:
+    monkeypatch.setattr('terminology_semantic_index.opensearch_store._FOUND', 5)
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    store = refusing_requests(keeping, lambda body: 'bytes' in json.dumps(body.get('sort')), number)
+
+    if pauses is None:
+        with pytest.raises(IndexStorageError) as failed:
+            _ = list(store.scan(BUILD))
+        assert (failed.value.code, naps) == ('store_overloaded', [])
+        return
+    assert len(list(store.scan(BUILD))) == len(rows)
+    assert naps == pauses
+
+
+@pytest.mark.parametrize('operation', WHOLE_READS)
+@pytest.mark.parametrize(('number', 'last'), [(8, 2), (12, 3)], ids=['two', 'three'])
+def test_after_the_last_of_several_parts_a_full_memory_is_waited_out(
+    naps: list[float], operation: str, number: int, last: int
+) -> None:
+    """The index looks into its catalog next. A refusal of that would lose the whole answer."""
+    rows = LARGE['payloads']()[:number]
+    keeping, _ = kept(rows)
+    parts, left = list[int](), [2]
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if len(parts) == last and left[0]:
+            left[0] -= 1
+            return failure(429, 'circuit_breaking_exception')
+        parts.extend([1] if '/_mget' in path and b'totals' not in (body or b'') else [])
+        return keeping.send(method, path, body)
+
+    store = OpenSearchStore(send, 'terms')
+    assert WHOLE_READS[operation](store, rows) == len(rows)
+
+    assert store.read_catalog() is not None
+    assert naps == [1, 2]
+
+
+@pytest.mark.parametrize('times', [1, 3])
+def test_a_large_page_waits_out_a_full_memory_at_its_last_look_into_the_catalog(naps: list[float], times: int) -> None:
+    keeping = Keeping()
+    large = [SourceRecord(f'K{at:02}', (('name', 'alpha'),), payload={'x': 'x' * 1_000_000}) for at in range(12)]
+    builder = SemanticIndex(OpenSearchStore(keeping.send, 'terms'), Limited(None))
+    _ = builder.activate(builder.build(large, [RELEASE], PROFILE, kind='sample').build_id)
+    naps.clear()
+    read, left = list[int](), [times]
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if len(read) == 3 and '-catalog/_doc/' in path and left[0]:
+            left[0] -= 1
+            return failure(429, 'circuit_breaking_exception')
+        read.extend([1] if '/_mget' in path and b'totals' not in (body or b'') else [])
+        return keeping.send(method, path, body)
+
+    page = SemanticIndex(OpenSearchStore(send, 'terms')).search_page('alpha', limit=12, mode='lexical')
+
+    assert (len(page.hits), left, naps) == (12, [0], [1, 2, 4][:times])
+
+
+def test_only_the_first_request_after_a_large_read_waits(naps: list[float]) -> None:
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    refuse = [False]
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return failure(429, FULL_QUEUE) if refuse[0] else keeping.send(method, path, body)
+
+    store = OpenSearchStore(send, 'terms')
+    _ = store.read(BUILD, [row.id for row in rows])
+    _ = store.read_catalog()
+    refuse[0] = True
+
+    with pytest.raises(IndexStorageError):
+        _ = store.read_catalog()
+
+    assert naps == []
+
+
+def test_after_a_large_read_without_a_look_one_request_of_another_handle_waits(naps: list[float]) -> None:
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    refuse = [False]
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return failure(429, FULL_QUEUE) if refuse[0] else keeping.send(method, path, body)
+
+    _ = OpenSearchStore(send, 'terms').read(BUILD, [row.id for row in rows])
+    refuse[0], other = True, OpenSearchStore(send, 'terms')
+
+    for _ in range(2):
+        with pytest.raises(IndexStorageError) as failed:
+            _ = other.read_catalog()
+        assert (failed.value.code, naps) == ('store_overloaded', [1, 2, 4])
+
+
+def test_a_read_of_one_part_asks_nothing_more() -> None:
+    rows = rows_of('a', 'b')
+    keeping, store = kept(rows)
+    before = keeping.requests
+
+    _ = store.read(BUILD, [row.id for row in rows])
+
+    assert keeping.requests - before == 3, 'the totals, the sizes and the payloads'
+
+
+def test_a_build_waits_as_long_between_parts_as_everywhere(naps: list[float]) -> None:
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    store, _ = refusing_a_part(keeping, 2, len(PAUSES))
+
+    with waiting(store):
+        assert len(list(store.scan(BUILD))) == len(rows)
+
+    assert naps == list(PAUSES)
+
+
+def test_what_reads_a_build_in_parts_waits_nowhere_else(naps: list[float]) -> None:
+    """Whoever takes the records one by one can ask for other things in between."""
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    refuse = [False]
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return failure(429, FULL_QUEUE) if refuse[0] else keeping.send(method, path, body)
+
+    store = OpenSearchStore(send, 'terms')
+    records_read = store.scan(BUILD)
+    for _ in range(7):  # into the second part
+        _ = next(records_read)
+    refuse[0] = True
+
+    with pytest.raises(IndexStorageError):
+        _ = store.read_catalog()
+
+    assert naps == []
+
+
+@pytest.mark.parametrize('operation', ['first-catalog', 'create', 'finish', 'remove', 'scan'])
+def test_inside_waiting_a_full_disk_is_not_waited_for(naps: list[float], operation: str) -> None:
+    state, run = BUILDING[operation]
+    refusing = Refusing(brought_to(state).send, 0, always=False, kind='cluster_block_exception')
+    store = OpenSearchStore(refusing.send, 'terms')
+
+    with pytest.raises(IndexStorageError, match='429 cluster_block_exception'), waiting(store):
+        _ = run(store)
+
+    assert naps == []
+
+
+def test_waiting_lasts_as_long_as_its_block_and_only_in_its_thread(naps: list[float]) -> None:
+    keeping = brought_to('finished')
+    refuse = [False]
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if refuse[0]:
+            refuse[0] = False
+            return failure(429, FULL_QUEUE)
+        return keeping.send(method, path, body)
+
+    store = OpenSearchStore(send, 'terms')
+
+    def refused_once() -> object:
+        refuse[0] = True
+        return store.read_catalog()
+
+    with waiting(store):
+        with waiting(store):
+            assert refused_once() is not None
+        assert refused_once() is not None, 'the outer block ended with the inner one'
+        with ThreadPoolExecutor(1) as other, pytest.raises(IndexStorageError):
+            _ = other.submit(refused_once).result()
+    assert naps == [PAUSES[0]] * 2
+    with pytest.raises(IndexStorageError):
+        _ = refused_once()
+    with pytest.raises(KeyError), waiting(store):
+        raise KeyError
+    with pytest.raises(IndexStorageError):
+        _ = refused_once()
+    assert naps == [PAUSES[0]] * 2
+
+
+# A whole build, through ``SemanticIndex``.
+
+
+def building(index: SemanticIndex, operation: str, old: str) -> object:
+    if operation == 'build':
+        return index.build(records(), [RELEASE], PROFILE, kind='sample')
+    if operation == 'rebuild':
+        return index.rebuild(old)
+    return index.upsert_records([source_record('C9', 'delta')], [RELEASE], PROFILE)
+
+
+@pytest.mark.parametrize('operation', ['build', 'rebuild', 'upsert_records'])
+def test_a_build_waits_out_one_refusal_at_any_request_and_embeds_each_text_once(
+    naps: list[float], operation: str
+) -> None:
+    undisturbed = list[str]()
+    for number in itertools.chain([10_000], itertools.count()):  # the first without any refusal
+        keeping, model = Keeping(), Limited(None)
+        old = ''
+        if operation != 'build':
+            first = SemanticIndex(OpenSearchStore(keeping.send, 'terms'), Limited(None))
+            old = first.build(records(), [RELEASE], PROFILE, kind='sample').build_id
+        refusing = Refusing(keeping.send, number, always=False)
+        naps.clear()
+
+        _ = building(SemanticIndex(OpenSearchStore(refusing.send, 'terms'), model), operation, old)
+
+        if number == 10_000:
+            undisturbed = model.embedded
+        assert model.embedded and model.embedded == undisturbed, (number, refusing.refused)
+        if refusing.refused is None and number < 10_000:
+            break
+        assert naps == ([] if refusing.refused is None else [PAUSES[0]]), (number, refusing.refused)
+
+
+@pytest.mark.parametrize('read', ['search_page', 'verify_active', 'get_record_snapshot'])
+def test_a_search_of_an_index_does_not_wait(naps: list[float], read: str) -> None:
+    keeping = Keeping()
+    builder = SemanticIndex(OpenSearchStore(keeping.send, 'terms'), Limited(None))
+    _ = builder.activate(builder.build(records(), [RELEASE], PROFILE, kind='sample').build_id)
+    number = 0
+    for number in itertools.count():
+        refusing = Refusing(keeping.send, number, always=False)
+        index = SemanticIndex(OpenSearchStore(refusing.send, 'terms'))
+        reads: dict[str, Callable[[], object]] = {
+            'search_page': lambda index=index: index.search_page('absent', mode='lexical'),
+            'verify_active': index.verify_active,
+            'get_record_snapshot': lambda index=index: index.get_record_snapshot('C1'),
+        }
+        try:
+            _ = reads[read]()
+        except IndexStorageError as error:
+            assert error.code == 'store_overloaded', (number, refusing.refused)
+        assert naps == [], (number, refusing.refused)
+        if refusing.refused is None:
+            break
+    assert number > 1
+
+
+# A server can also refuse a part of a request that it answers with success.
+
+
+def without_time_for_documents(keeping: Keeping, kind: str) -> tuple[Callable[..., Answer], list[str]]:
+    """The first request for documents is answered, but with an error for each of them."""
+    refused = list[str]()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_mget' not in path or refused:
+            return keeping.send(method, path, body)
+        refused.append(path)
+        error = {'type': kind, 'reason': 'full', 'root_cause': [{'type': kind, 'reason': 'full'}]}
+        return answer(200, {'docs': [{'_id': one, 'error': error} for one in json.loads(body or b'')['ids']]})
+
+    return send, refused
+
+
+@pytest.mark.parametrize('kind', [FULL_QUEUE, 'rejected_execution_exception', 'circuit_breaking_exception'])
+def test_a_build_waits_if_the_server_has_no_time_for_single_documents(naps: list[float], kind: str) -> None:
+    send, refused = without_time_for_documents(Keeping(), kind)
+    model = Limited(None)
+
+    made = SemanticIndex(OpenSearchStore(send, 'terms'), model).build(records(), [RELEASE], PROFILE, kind='sample')
+
+    assert (len(refused), naps) == (1, [PAUSES[0]])
+    assert made.counts is not None and len(model.embedded) == made.counts.vectors
+
+
+def test_a_read_that_the_server_has_no_time_for_is_told_at_once(naps: list[float]) -> None:
+    send, _ = without_time_for_documents(brought_to('finished'), FULL_QUEUE)
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = OpenSearchStore(send, 'terms').read(BUILD, [RecordId('K1', 's')])
+
+    assert (failed.value.code, naps) == ('store_overloaded', [])
+
+
+def test_a_document_that_cannot_be_read_for_another_reason_is_not_waited_for(naps: list[float]) -> None:
+    send, _ = without_time_for_documents(brought_to('finished'), 'illegal_state_exception')
+    store = OpenSearchStore(send, 'terms')
+
+    with pytest.raises(IndexStorageError, match='illegal_state_exception') as failed, store.waiting():
+        _ = store.read(BUILD, [RecordId('K1', 's')])
+
+    assert (failed.value.code, naps) == ('storage', [])
+
+
+def test_a_build_whose_index_was_changed_while_it_was_written_is_not_finished() -> None:
+    pretended = Pretended()
+    store = prepared(pretended)
+    extra_parameter(pretended.indexes[f'terms-{BUILD}'])
+
+    with pytest.raises(IndexCapabilityError, match=f'The index terms-{BUILD} .*ignore_above'):
+        store.finish(BUILD)
+
+
+@pytest.mark.parametrize('failing', ['_stats', 'DELETE'])
+@pytest.mark.parametrize('status', [403, 503])
+def test_a_refused_catalog_index_that_cannot_be_deleted_is_left_and_named(failing: str, status: int) -> None:
+    pretended = extra_field_in_the_catalog()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if failing == method or failing in path:
+            return failure(status, 'some_exception')
+        return pretended.send(method, path, body)
+
+    with pytest.raises(IndexCapabilityError, match=f'added.*delete the index {CATALOG_INDEX}'):
+        _ = OpenSearchStore(send, 'terms').replace_catalog('first', None)
+
+    assert CATALOG_INDEX in pretended.indexes
+
+
+FIRST, SECOND = {'routing': {'primary': True}}, {'routing': {'primary': False}}
+UNWRITTEN, WRITTEN = {'seq_no': {'max_seq_no': -1}}, {'seq_no': {'max_seq_no': 0}}
+
+
+@pytest.mark.parametrize(
+    ('copies', 'deleted'),
+    [
+        ([FIRST | UNWRITTEN], True),
+        ([FIRST | UNWRITTEN, SECOND], True),
+        ([], False),
+        ([FIRST], False),
+        ([SECOND | UNWRITTEN], False),
+        ([UNWRITTEN], False),
+        ([FIRST | WRITTEN], False),
+        ([FIRST | UNWRITTEN, SECOND | WRITTEN], False),
+    ],
+    ids=[
+        'unwritten',
+        'other-copy-is-starting',
+        'no-copy',
+        'without-number',
+        'without-the-first-copy',
+        'copy-of-unknown-kind',
+        'written',
+        'written-in-another-copy',
+    ],
+)
+def test_a_refused_catalog_index_is_deleted_only_if_the_first_copy_says_that_it_is_unwritten(
+    copies: list[object], deleted: bool
+) -> None:
+    pretended = extra_field_in_the_catalog()
+    stats = answer(200, {'_shards': SHARDS, 'indices': {CATALOG_INDEX: {'shards': {'0': copies}}}})
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return stats if '/_stats' in path else pretended.send(method, path, body)
+
+    with pytest.raises(IndexCapabilityError, match='added') as refused:
+        _ = OpenSearchStore(send, 'terms').replace_catalog('first', None)
+
+    assert (CATALOG_INDEX not in pretended.indexes) == deleted
+    assert ('delete the index' not in str(refused.value)) == deleted
+
+
+@pytest.mark.parametrize(
+    ('change', 'told'),
+    [
+        (
+            in_settings('index.append_only.enabled', True),
+            "index.append_only.enabled is 'true', and the store set nothing.",
+        ),
+        (
+            in_settings('index.default_pipeline', 'other'),
+            "index.default_pipeline is 'other', and the store set '_none'.",
+        ),
+        (
+            in_settings('index.analysis.analyzer.words.filter', ['lowercase']),
+            "index.analysis.analyzer.words.filter is ['lowercase'], and the store set [].",
+        ),
+        (
+            in_mapping('properties/all_names', ...),
+            "properties.all_names is nothing, and the store set {'type': 'keyword', 'doc_values': False}.",
+        ),
+        (in_settings('index.default_pipeline', 'x' * 98), f"is '{'x' * 98}', and"),
+        (in_settings('index.default_pipeline', 'x' * 99), f"is '{'x' * 99}..., and"),
+    ],
+    ids=['added', 'changed', 'list', 'missing', 'just-short-enough', 'too-long'],
+)
+def test_the_error_of_a_changed_index_says_what_was_found_and_what_was_set(
+    change: Callable[[dict[str, Any]], None], told: str
+) -> None:
+    with pytest.raises(IndexCapabilityError) as refused:
+        begin(store_on(templated(BUILD, change)))
+
+    assert f'The index terms-{BUILD} is not as the store makes it: ' in str(refused.value)
+    assert told in str(refused.value)
+
+
+def test_a_setting_that_the_server_does_not_show_at_all_is_a_difference() -> None:
+    pretended = Pretended()
+    store = finished(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = pretended.send(method, path, body)
+        if '/_settings' in path:
+            shown = json.loads(content)
+            del shown[f'terms-{BUILD}']['settings']['index.max_terms_count']
+            content = json.dumps(shown).encode()
+        return status, content
+
+    require_as_made(store)
+    with pytest.raises(IndexCapabilityError, match='max_terms_count is nothing, and the store needs at least 65536'):
+        require_as_made(OpenSearchStore(send, 'terms'))
+
+
+def test_an_answer_without_defaults_is_enough_if_everything_is_set() -> None:
+    pretended = Pretended()
+    _ = finished(pretended)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return pretended.send(method, path.replace('&include_defaults=true', ''), body)
+
+    require_as_made(OpenSearchStore(send, 'terms'))
+
+
+@pytest.mark.parametrize(
+    ('failure_of_a_copy', 'code'),
+    [
+        ({'status': 429, 'reason': {'type': 'another_exception'}}, 'store_overloaded'),
+        ({'status': 'TOO_MANY_REQUESTS', 'reason': {'type': 'another_exception'}}, 'store_overloaded'),
+        ({'reason': {'type': 'rejected_execution_exception'}}, 'store_overloaded'),
+        ({'status': 429, 'reason': {'type': 'cluster_block_exception'}}, 'storage'),
+        ({'status': 500, 'reason': {'type': 'another_exception'}}, 'storage'),
+        ({}, 'storage'),
+    ],
+    ids=['number', 'name', 'reason-alone', 'blocked', 'another', 'nothing'],
+)
+def test_a_copy_that_had_no_time_is_known_by_its_status_or_by_the_reason(failure_of_a_copy: object, code: str) -> None:
+    keeping = brought_to('written')
+    shards = {'total': 1, 'successful': 0, 'failed': 1, 'failures': [failure_of_a_copy]}
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return answer(200, {'_shards': shards}) if '/_refresh' in path else keeping.send(method, path, body)
+
+    with pytest.raises(IndexStorageError) as failed:
+        OpenSearchStore(send, 'terms').finish(BUILD)
+
+    assert failed.value.code == code
+    told = 'OpenSearch refused a part of a request: 429' if code == 'store_overloaded' else 'A copy of the shard failed'
+    assert told in str(failed.value)
+
+
+def test_groups_are_as_large_as_the_limits_allow_and_no_larger() -> None:
+    def sizes(*lengths: int, most: int = 100) -> list[list[int]]:
+        return list(divided([(length, length) for length in lengths], most))
+
+    half = MOST_BYTES // 2
+    assert sizes(half, half) == [[half, half]]
+    assert sizes(half, half + 1) == [[half], [half + 1]]
+    assert sizes(MOST_BYTES + 1, 1) == [[MOST_BYTES + 1], [1]]
+    assert sizes(1, 2, 3, 4, 5, most=2) == [[1, 2], [3, 4], [5]]
+    assert sizes() == []
+
+
+@pytest.mark.parametrize(('dimensions', 'most'), [(3, 500), (4095, 80), (400_000, 1)])
+def test_vectors_are_read_in_requests_that_hold_no_more_than_the_limit(dimensions: int, most: int) -> None:
+    pretended = Pretended()
+    store = store_on(pretended)
+    _ = store.replace_catalog('{}', None)
+    store.create(BUILD, replace(layout(), dimensions=dimensions))
+    asked = list[int]()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if b'script_fields' in (body or b''):
+            asked.append(json.loads(body or b'')['size'])
+            return answer(200, NOTHING_FOUND)
+        return full(pretended)(method, path, body)
+
+    assert list(OpenSearchStore(send, 'terms').embedded(BUILD)) == []
+    assert asked == [most]
+
+
+@pytest.mark.parametrize('notes', [{'_meta': {'team': 'search'}}, {}], ids=['replaced', 'removed'])
+def test_a_build_whose_notes_were_replaced_is_refused_with_that_reason(notes: dict[str, object]) -> None:
+    pretended = Pretended()
+    store = finished(pretended)
+    mappings = pretended.indexes[f'terms-{BUILD}']['mappings']
+    del mappings['_meta']
+    mappings |= notes
+
+    with pytest.raises(IndexCapabilityError, match=f'terms-{BUILD} lacks the notes of the store in _meta'):
+        require_as_made(store)
+
+
+def test_a_build_whose_notes_were_removed_while_it_was_written_is_named() -> None:
+    pretended = Pretended()
+    store = prepared(pretended)
+    del pretended.indexes[f'terms-{BUILD}']['mappings']['_meta']
+
+    with pytest.raises(IndexCapabilityError, match=f'The index terms-{BUILD} lacks the notes of the store in _meta'):
+        store.finish(BUILD)
+
+
+def test_an_export_from_a_server_that_forbids_scripts_says_which_setting_it_needs() -> None:
+    keeping, _ = kept(rows_of('a'))
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if b'"script' in (body or b''):
+            return failure(400, 'illegal_argument_exception')
+        return keeping.send(method, path, body)
+
+    with pytest.raises(IndexCapabilityError, match=r'script\.allowed_types'):
+        _ = list(OpenSearchStore(send, 'terms').embedded(BUILD))
+
+
+def test_an_export_from_an_index_with_a_lowered_limit_fails_as_a_search_does() -> None:
+    """One cause has one code, and the error says that setting it back is enough."""
+    keeping, _ = kept(rows_of('a'))
+    in_settings('index.max_script_fields', '0')(keeping.pretended.indexes[f'terms-{BUILD}'])
+    kind, reason, _ = ADVICE['script-fields']
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if b'"script_fields' in (body or b''):
+            return limit_of_the_server(kind, reason, 400)
+        return keeping.send(method, path, body)
+
+    with pytest.raises(IndexCapabilityError, match=r'index\.max_script_fields .* setting it back is enough'):
+        _ = list(OpenSearchStore(send, 'terms').embedded(BUILD))
+
+
+def test_a_build_with_a_setting_that_was_changed_while_it_was_written_is_not_finished() -> None:
+    pretended = Pretended()
+    store = prepared(pretended)
+    in_settings('index.max_terms_count', 5)(pretended.indexes[f'terms-{BUILD}'])
+
+    with pytest.raises(IndexCapabilityError, match=rf'The index terms-{BUILD} .*index\.max_terms_count'):
+        store.finish(BUILD)

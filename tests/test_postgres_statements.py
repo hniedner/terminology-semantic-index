@@ -9,9 +9,12 @@ from __future__ import annotations
 import binascii
 from collections.abc import Callable
 from collections.abc import Sequence
+from contextlib import nullcontext
+from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
 from enum import IntEnum
+import itertools
 import json
 import re
 import sys
@@ -104,6 +107,7 @@ def server(**answers: list[list[Any]]) -> Pretended:
     totals = {'records': 2, 'fields': 3, 'written': 3, 'vectors': 2, 'statistics': [3, 4]}
     usual: dict[str, list[list[Any]]] = {
         'SHOW': [[('UTF8',)]],
+        'set_config': [[(*['on'] * 7, 'pg_temp_3 pg_catalog public')]],
         'pg_is_in_recovery': [[(False,)]],
         'to_regclass': [[(True,)]],
         'FOR UPDATE': [[('open', 2, 'cosine')]],
@@ -253,6 +257,56 @@ def test_a_pool_does_not_lend_a_refused_connection_again() -> None:
     assert said == ['invalidate', 'close']
 
 
+@pytest.mark.parametrize('failing', ['SET TRANSACTION', 'SHOW'])
+def test_a_pool_does_not_lend_a_lost_connection_again(failing: str) -> None:
+    """The rollback of pg8000 sends nothing outside of a transaction, so SQLAlchemy would not notice the loss."""
+    said = list[str]()
+    lent: Any = sqlalchemy(pg8000_shape(server(**{failing: [[DatabaseError('network error')]]}), False))
+    lent.__dict__.update(invalidate=lambda: said.append('invalidate'), close=lambda: said.append('close'))
+
+    with pytest.raises(IndexStorageError, match='cannot begin a transaction'):
+        _ = PostgresStore(lambda: lent, 'terms').read_catalog()
+
+    assert said == ['invalidate', 'close']
+
+
+class OfPool(Pretended):
+    """A connection of psycopg from psycopg_pool: once it is lost, its ``close`` does nothing, also for the pool."""
+
+    lost_at: str = ''
+    closed: bool = False
+
+    @override
+    def execute(self, query: str, values: Sequence[Any] = ()) -> None:
+        if self.lost_at and self.lost_at in query:
+            self.closed = True
+            raise DatabaseError('terminating connection')
+        super().execute(query, values)
+
+
+@pytest.mark.parametrize(
+    ('lost_at', 'close_returns', 'said'),
+    [
+        ('SET TRANSACTION', True, 'returned'),
+        ('SELECT format', True, 'returned'),
+        ('', True, 'close'),
+        ('SELECT format', False, 'close'),
+    ],
+    ids=['lost-before', 'lost-meanwhile', 'alive', 'of-a-pool-that-wants-no-close'],
+)
+def test_a_lost_connection_goes_back_to_the_pool_of_psycopg(lost_at: str, close_returns: bool, said: str) -> None:
+    """Or else its place in the pool stays taken, and after some losses no connection is left."""
+    ends = list[tuple[str, object]]()
+    lent: Any = OfPool(server().answers)
+    pool = SimpleNamespace(close_returns=close_returns, putconn=lambda given: ends.append(('returned', given)))
+    lent.__dict__.update(lost_at=lost_at, _pool=pool, close=lambda: ends.append(('close', lent)))
+
+    with pytest.raises(IndexStorageError) if lost_at else nullcontext():
+        _ = PostgresStore(lambda: lent, 'terms').read_catalog()
+
+    assert ends == [(said, lent)]
+
+
 @pytest.mark.parametrize(('shape', 'busy'), SHAPES.values(), ids=SHAPES)
 def test_a_connection_in_a_transaction_is_refused_before_anything_is_sent(
     shape: Callable[[Any], Any], busy: bool
@@ -361,6 +415,52 @@ def test_a_read_locks_its_tables_before_its_first_query() -> None:
 
     before = [query for query, _ in pretended.sent[: [query[:4] for query, _ in pretended.sent].index('LOCK')]]
     assert before and all(query.startswith(('SET', 'SHOW')) for query in before), before
+
+
+@pytest.mark.parametrize('operation', ['create', 'write', 'finish', 'remove', 'total', 'words', 'scan', 'read'])
+def test_every_transaction_on_a_build_sets_first_what_an_answer_depends_on(operation: str) -> None:
+    pretended = Noting(server().answers)
+    store = store_on(pretended)
+    operations: dict[str, Callable[[], object]] = {
+        'create': lambda: store.create(BUILD, layout()),
+        'write': lambda: store.write(BUILD, SAMPLE),
+        'finish': lambda: store.finish(BUILD),
+        'remove': lambda: store.remove(BUILD),
+        'total': lambda: store.total(BUILD, ['alpha'], None, ALL),
+        'words': lambda: list(store.words(BUILD, ['alpha'], ALL)),
+        'scan': lambda: list(store.scan(BUILD)),
+        'read': lambda: store.read(BUILD, [SAMPLE[0].id]),
+    }
+
+    with suppress(IndexStorageError, IndexStateError):  # the pretended server has no rows
+        _ = operations[operation]()
+
+    transactions = ' '.join(query.split()[0] if 'set_config' not in query else 'SETTLE' for query, _ in pretended.sent)
+    begun = [one.split() for one in transactions.split('ROLLBACK') if one.strip()]
+    assert begun
+    for one in begun:
+        rest = list(itertools.dropwhile(lambda word: word in {'SET', 'SHOW', 'LOCK'}, one))
+        assert rest[:1] == ['SETTLE'], transactions
+
+
+def test_the_settings_of_an_answer_hold_only_until_the_end_of_the_transaction() -> None:
+    pretended = server()
+
+    _ = store_on(pretended).total(BUILD, None, None, ALL)
+
+    [settled] = [query for query, _ in pretended.sent if 'set_config' in query]
+    assert settled.count('set_config(') == settled.count(', true)') + settled.count('current_schemas(true)') - 1
+    values = {
+        'array_nulls': 'on',
+        'transform_null_equals': 'off',
+        'standard_conforming_strings': 'on',
+        'gin_fuzzy_search_limit': '0',
+        'plan_cache_mode': 'force_custom_plan',
+        'extra_float_digits': '1',
+        'bytea_output': 'hex',
+    }
+    for setting, value in values.items():
+        assert f"set_config('{setting}', '{value}', true)" in settled
 
 
 # A write that fails before the database knows of it.
@@ -728,3 +828,25 @@ def test_an_error_of_a_statement_gives_its_first_line_also_if_the_connection_can
 
     shown = ''.join(traceback.format_exception(raised.value))
     assert 'disk full' in shown and 'SENTINEL' not in shown
+
+
+@pytest.mark.parametrize('failing', ['rollback', 'SET', 'SHOW'])
+def test_a_connection_that_fails_as_a_transaction_begins_is_told_without_the_words_of_the_driver(failing: str) -> None:
+    """A pooler that lends another server connection makes psycopg fail here. A driver can quote the address."""
+
+    class Refusing(Pretended):
+        @override
+        def rollback(self) -> None:
+            if failing == 'rollback':
+                raise DatabaseError('postgresql://someone:hunter2@db.example/terms')
+
+        @override
+        def execute(self, query: str, values: Sequence[Any] = ()) -> None:
+            if query.startswith(failing):
+                raise DatabaseError('postgresql://someone:hunter2@db.example/terms')
+            super().execute(query, values)
+
+    with pytest.raises(IndexStorageError, match='The connection cannot begin a transaction: DatabaseError') as failed:
+        _ = store_on(Refusing(server().answers)).read_catalog()
+
+    assert 'hunter2' not in ''.join(traceback.format_exception(failed.value))

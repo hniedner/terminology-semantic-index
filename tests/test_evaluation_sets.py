@@ -13,6 +13,7 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 
 import pytest
 
@@ -80,6 +81,7 @@ def test_a_file_gives_the_set_that_it_states(tmp_path: Path) -> None:
 
     assert (
         load_set(path)
+        == load_set(cast('Any', str(path)))
         == read_set(content)
         == EvaluationSet(
             version='engineering-1',
@@ -364,6 +366,7 @@ def test_a_file_of_questions_is_read_with_the_digest_of_its_bytes(tmp_path: Path
         ),
     )
     assert evaluation_sets.load_questions(path) == read
+    assert evaluation_sets.load_questions(cast('Any', str(path))) == read
 
 
 def test_questions_about_several_sources_name_the_source_of_each_record() -> None:

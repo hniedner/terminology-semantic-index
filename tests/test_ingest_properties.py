@@ -24,8 +24,8 @@ _RECORDS = st.builds(
     SourceRecord,
     st.text(st.characters(), min_size=1, max_size=3),
     st.lists(st.tuples(_ANY_TEXT, _ANY_TEXT), max_size=2).map(tuple),
-    st.none() | _ANY_TEXT,
     st.dictionaries(_ANY_TEXT, JSON, max_size=2),
+    st.none() | _ANY_TEXT,
 )
 # What a source can get wrong in one page.
 _FAULTS: st.SearchStrategy[dict[str, Any]] = st.one_of(

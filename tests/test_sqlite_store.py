@@ -57,6 +57,7 @@ from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.searching import MOST_ATTRIBUTES
 from terminology_semantic_index.sqlite_errors import storage_errors
+from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
@@ -758,6 +759,35 @@ def test_a_build_is_abandoned_when_its_builder_is_killed_and_not_before(tmp_path
         builder.join(timeout=60)
 
     assert store.is_abandoned(BUILD) is True
+
+
+# The permissions of the files.
+
+
+@pytest.mark.parametrize(('umask', 'mode'), [('077', 0o600), ('022', 0o644)])
+def test_every_file_of_a_build_has_the_permissions_of_the_umask(tmp_path: Path, umask: str, mode: int) -> None:
+    """In a process of its own, because the umask belongs to all threads. The log is there as long as it is open."""
+    path = tmp_path / 'index.sqlite3'
+    program = f"""
+import os, pathlib, sys
+os.umask(0o{umask})
+sys.path.insert(0, {str(Path(__file__).parent)!r})
+from store_contract import BUILD, SAMPLE, built
+from terminology_semantic_index.sqlite_store import SqliteStore
+
+store = SqliteStore(pathlib.Path({str(path)!r}))
+with store.lease(BUILD):
+    built(store, SAMPLE)
+    rows = store.scan(BUILD)
+    next(rows)
+    for one in sorted(pathlib.Path({str(tmp_path)!r}).iterdir()):
+        print(one.name.replace(BUILD, 'BUILD'), oct(one.stat().st_mode & 0o777))
+"""
+    ran = subprocess.run([sys.executable, '-c', program], capture_output=True, text=True, check=True, timeout=60)  # noqa: S603
+
+    shown = dict(line.split(' ') for line in ran.stdout.splitlines())
+    assert {'index.sqlite3', 'index.sqlite3-wal', 'index.sqlite3-shm', 'index.sqlite3.BUILD.lease'} <= set(shown)
+    assert set(shown.values()) == {oct(mode)}
 
 
 # The served copy.
@@ -1642,3 +1672,88 @@ def test_the_vectors_of_a_model_with_one_number_are_read_back(tmp_path: Path) ->
     built(store, [record('K1', cell('alpha', vector=(0.5,)))], similarity='dot', dimensions=1)
 
     assert [(text, vector) for _, _, text, vector in store.embedded(BUILD)] == [('alpha', pack((0.5,)))]
+
+
+@pytest.mark.parametrize('encoding', ['UTF-16le', 'UTF-16be'])
+@pytest.mark.parametrize(
+    'tables', ['DROP TABLE builds', f'PRAGMA user_version = {SCHEMA_VERSION}'], ids=['none', 'own']
+)
+@pytest.mark.parametrize('operation', ['create', 'read'])
+def test_a_file_that_orders_texts_in_another_way_is_refused(
+    tmp_path: Path, encoding: str, tables: str, operation: str
+) -> None:
+    """SQLite compares the bytes of a text, and the ranking its characters. Only in UTF-8 is that the same."""
+    path = tmp_path / 'made-before.sqlite3'
+    with closing(sqlite3.connect(path)) as conn:
+        _ = conn.executescript(f"PRAGMA encoding = '{encoding}'; CREATE TABLE builds (name TEXT); {tables};")
+    before = path.read_bytes()
+    store = SqliteStore(path)
+
+    with pytest.raises(IndexStorageError, match=f'{encoding}.*UTF-8') as refused:
+        _ = store.replace_catalog('{}', None) if operation == 'create' else store.read_catalog()
+
+    assert str(path) in str(refused.value)
+    assert path.read_bytes() == before
+
+
+def test_a_file_with_a_second_name_is_not_written_and_not_read_while_it_has_a_log(tmp_path: Path) -> None:
+    """SQLite names the log after the path, so each name would have one of its own."""
+    path, second = tmp_path / 'index.sqlite3', tmp_path / 'second.sqlite3'
+    store = SqliteStore(path)
+    version = store.replace_catalog('{}', None)
+    second.hardlink_to(path)
+
+    for one in (store, SqliteStore(second)):
+        with pytest.raises(IndexStorageError, match='hard link'):
+            _ = one.read_catalog()
+        with pytest.raises(IndexStorageError, match='hard link'):
+            _ = one.replace_catalog('{"a": 1}', version)
+    assert sorted(each.name for each in tmp_path.iterdir()) == ['index.sqlite3', 'second.sqlite3']
+
+    second.unlink()
+    assert store.catalog_version() == version
+
+
+def test_a_published_copy_with_a_second_name_is_read_and_not_written(tmp_path: Path) -> None:
+    path, second = tmp_path / 'index.sqlite3', tmp_path / 'second.sqlite3'
+    version = SqliteStore(path).replace_catalog('{}', None)
+    execute(path, 'PRAGMA journal_mode = DELETE')
+    second.hardlink_to(path)
+
+    assert SqliteStore(second).catalog_version() == version
+    with pytest.raises(IndexStorageError, match='hard link'):
+        _ = SqliteStore(second).replace_catalog('{"a": 1}', version)
+
+
+def test_an_empty_file_with_a_second_name_does_not_become_an_index(tmp_path: Path) -> None:
+    path, second = tmp_path / 'index.sqlite3', tmp_path / 'second.sqlite3'
+    path.touch()
+    second.hardlink_to(path)
+
+    with pytest.raises(IndexStorageError, match='hard link'):
+        _ = SqliteStore(path).replace_catalog('{}', None)
+    assert path.read_bytes() == b''
+
+
+@pytest.mark.parametrize('kind', [str, int, float, bytes, bool, type(None)])
+def test_an_adapter_of_the_application_for_a_plain_type_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: type
+) -> None:
+    """It holds for the whole process, and would change keys and vectors on their way into the file."""
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    version = store.replace_catalog('{}', None)
+    monkeypatch.setitem(sqlite3.adapters, (kind, sqlite3.PrepareProtocol), lambda value: value)
+
+    with pytest.raises(IndexCapabilityError, match=f'register_adapter.*{kind.__name__}'):
+        _ = store.read_catalog()
+
+    monkeypatch.undo()
+    assert store.catalog_version() == version
+
+
+def test_a_database_of_another_program_with_a_table_of_our_name_is_told_as_such(tmp_path: Path) -> None:
+    path = tmp_path / 'other.sqlite3'
+    execute(path, 'CREATE TABLE builds (number INTEGER)')
+
+    with pytest.raises(IndexStorageError, match='database of something else'):
+        _ = SqliteStore(path).read_catalog()

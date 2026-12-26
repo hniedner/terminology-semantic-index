@@ -1339,6 +1339,23 @@ def candidates_are_arrays_of_one_length_and_the_stated_types(subject: Subject) -
 
 
 @check
+def rows_can_be_taken_in_one_thread_after_another(subject: Subject) -> None:
+    """As ``asyncio.to_thread(next, rows)`` does, which takes any thread that is free."""
+    store = filled(subject, *SAMPLE)
+    reads: list[Callable[[], Generator[object]]] = [lambda: store.scan(BUILD), lambda: store.embedded(BUILD)]
+    # Both live until the end, because a new thread can get the number of one that has ended.
+    with ThreadPoolExecutor(1) as one, ThreadPoolExecutor(1) as another:
+        for read in reads:
+            expected, rows = list(read()), read()
+            found = [
+                pool.submit(next, rows).result(timeout=30) for pool, _ in zip((one, another), expected, strict=True)
+            ]
+            one.submit(rows.close).result(timeout=30)
+
+            assert found == expected
+
+
+@check
 def candidate_records_are_in_order_and_each_has_a_field(subject: Subject) -> None:
     store = subject.open()
     built(store, many(window_of(store) + 5))

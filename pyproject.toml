@@ -43,6 +43,9 @@ dev = [
     "zizmor>=1.32",
     "xenon>=0.9.3",
     "vulture>=2.16",
+    "psycopg[binary,pool]>=3.3",
+    "psycopg2-binary>=2.9.12",
+    "sqlalchemy>=2.1",
 ]
 release = [
     "git-cliff>=2.14.2",
@@ -209,6 +212,7 @@ source_modules = [
     "terminology_semantic_index.fusion",
     "terminology_semantic_index.ingest",
     "terminology_semantic_index.opensearch_compact",
+    "terminology_semantic_index.opensearch_made",
     "terminology_semantic_index.opensearch_requests",
     "terminology_semantic_index.opensearch_search",
     "terminology_semantic_index.opensearch_store",

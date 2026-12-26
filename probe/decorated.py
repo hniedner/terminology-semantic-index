@@ -19,8 +19,8 @@ fm.MutationVisitor._skip_node_and_children = never
 SRC = pathlib.Path('src/terminology_semantic_index')
 TESTS = {
     'hand': ['tests/test_index_postgres.py', 'tests/test_postgres_statements.py', 'tests/test_postgres_store.py'],
-    'postgres': ['tests/test_postgres_statements.py', 'tests/test_postgres_store.py', 'tests/test_index_postgres.py'],
-    'opensearch': ['tests/test_opensearch_requests.py', 'tests/test_opensearch_store.py', 'tests/test_index_opensearch.py'],
+    'postgres': ['tests/test_postgres_statements.py', 'tests/test_postgres_store.py', 'tests/test_index_postgres.py', 'tests/test_postgres_pools.py'],
+    'opensearch': ['tests/test_opensearch_requests.py', 'tests/test_opensearch_store.py', 'tests/test_index_opensearch.py', 'tests/test_opensearch_clients.py'],
 }
 
 
@@ -73,14 +73,14 @@ else:
     plain = [str(p) for p in sorted(pathlib.Path('tests').glob('test_*.py')) if not p.stem.startswith(('test_opensearch', 'test_postgres', 'test_index_postgres', 'test_index_opensearch', 'test_release', 'test_neutrality', 'test_docs', 'test_package'))]
     # What a store of a server shows without one comes last. A plain function is also asked by the stores on servers.
     tests = TESTS.get(group, plain + TESTS['postgres'][:1] + TESTS['opensearch'][:1])
-    command = [sys.executable, '-m', 'pytest', '-q', '-x', '-p', 'no:cacheprovider', '-p', 'no:rerunfailures', *tests]
+    command = [sys.executable, '-m', 'pytest', '-q', '-x', '-p', 'no:cacheprovider', '-p', 'no:rerunfailures', *(f'--deselect={one}::test_services_go_on_after_the_server_was_restarted_while_they_searched' for one in ('tests/test_postgres_pools.py', 'tests/test_opensearch_clients.py')), *tests]
     start = time.time(); clean = subprocess.run(command, capture_output=True, text=True)
     print('CLEAN', clean.returncode, clean.stdout.strip().split('\n')[-1], round(time.time() - start), 's', flush=True); assert clean.returncode == 0
     mine = [m for m in (by_hand() if group == 'hand' else mutants()) if m[0] == group and any(one in m[2] for one in os.environ.get('ONLY', '').split(','))][part - 1::parts]; assert mine
     for _, path, name, code, changed in mine:
         path.write_text(changed)
         try:
-            ran = subprocess.run(command, capture_output=True, text=True, timeout=400); result = {0: 'SURVIVED', 1: 'killed'}.get(ran.returncode, f'exit {ran.returncode}')
+            ran = subprocess.run(command, capture_output=True, text=True, timeout=900); result = {0: 'SURVIVED', 1: 'killed'}.get(ran.returncode, f'exit {ran.returncode}')
         except subprocess.TimeoutExpired: result = 'timeout'
         finally: path.write_text(code)
         print('RESULT', result, name, ' | '.join(diff(code, changed))[:300] if result != 'killed' else '', flush=True)

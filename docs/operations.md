@@ -80,6 +80,13 @@ the commands create an empty database and report no error. Then check the store 
   could not be opened.
 - **The check in step 3 is needed:** if the path of the build store is wrong, the copy command
   creates an empty file there, copies it and reports no error.
+- **Mount the directory of a store into a container, not only its file.** SQLite keeps the `-wal` and `-shm` files beside
+  it, and two containers that do not share them can miss what the other one wrote, or damage the file. A published copy is not in WAL mode and can be mounted alone. Look at the [version of SQLite](#sqlite-version) in the image too: `python:3.14-slim` had 3.46.1, which has the WAL-reset bug.
+- **A store file that was read-only for a while** can stay closed for builds, because the `-wal` and `-shm` files that a
+  search made beside it are read-only too. Make all three writable again.
+- **The name of a store file has at most 208 bytes,** where a file system takes 255: a build makes a lock file with a longer
+  name beside it. With a longer name SQLite says only `unable to open database file`, and the build can leave
+  an empty file that ends with `.lease`. Delete it.
 - **The copy is only for searches.** On read-only storage, every change raises `IndexStorageError`. Change the
   build store and publish again.
 
@@ -156,9 +163,10 @@ Not tested: network file systems, also for the read-only copy, and Windows.
 
 ## Probe a service
 
-`verify_active()` says whether the active build can be searched now. It reads the catalog, searches for a word that no text should hold, and looks whether vectors can be compared.
+`verify_active()` says whether the active build can be searched now. It reads the catalog, searches for a word that no text should hold, and looks whether vectors can be compared. On OpenSearch it also looks whether the index is still [as the store made it](design.md#opensearch-format-1).
 
 - **Use it for readiness, not for liveness.** It also fails while the store is slow, locked or overloaded. Whoever restarts all instances then makes that worse.
-- **`store_timeout`, `store_locked`, `store_overloaded` and `build_state` mean "not now".** Ask again later. `build_state` comes if the build was replaced and removed during the call. If one of them stays, or another error comes, somebody has to look.
-- **Do not ask every second, and use a pool.** On a laptop with 10,000 records one call took about 5 ms in SQLite, 95 ms in PostgreSQL with a new connection for each of 7 calls of `connect`, and 27 ms in OpenSearch with 9 requests.
+- **`store_timeout`, `store_locked`, `store_overloaded` and `build_state` mean "not now".** Ask again later. `build_state` from `verify_active` means that the build was replaced and removed during the call. If one of them stays, or another error comes, somebody has to look.
+- **Do not ask every second, and use a pool.** On a laptop with 10,000 records one call took about 5 ms in SQLite, 95 ms in PostgreSQL with a new connection for each of 7 calls of `connect`, and 27 ms in OpenSearch, where it now takes 16 requests with a new handle.
+- **On OpenSearch it does not see limits of the cluster that somebody lowers later,** such as `indices.query.bool.max_clause_count`, `search.default_search_timeout` or `search.cancel_after_time_interval`: its own question is too small to meet them. The error of a search then names the setting.
 - **It does not notice everything:** the rows of a build are counted once while an index is open, so rows that are lost later show only when a search meets the gap. The same holds for a column, or an index of an SQLite file, that somebody drops by hand.
