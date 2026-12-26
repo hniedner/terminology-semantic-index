@@ -153,9 +153,11 @@ def own_texts(values: object) -> tuple[str, ...] | None:
     """A copy of several texts, or None if it is something else, such as one text.
 
     What a caller gave can change while it is used, so only the copy is checked and used. What can be read only once is
-    none: the caller could use it again, and then it would be empty. So is a mapping, whose values would be ignored.
+    none: the caller could use it again, and then it would be empty. So is what has keys, whose values would be ignored.
     """
-    if isinstance(values, (str, Mapping)) or not isinstance(values, Collection) or getattr(values, 'ndim', 1) == 0:
+    if isinstance(values, str) or not isinstance(values, Collection) or getattr(values, 'ndim', 1) == 0:
+        return None
+    if callable(getattr(values, 'keys', None)):
         return None
     return _all_texts(list(values))
 

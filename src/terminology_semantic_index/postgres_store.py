@@ -28,6 +28,7 @@ from .errors import StoreTimeoutError
 from .postgres_connection import READ
 from .postgres_connection import WRITE
 from .postgres_connection import is_unknown_name
+from .postgres_connection import settle
 from .postgres_connection import transaction
 from .postgres_scan import Part
 from .postgres_scan import mismatch
@@ -153,12 +154,6 @@ _BM25 = (
     'WHERE lexeme = ANY(%s::text[])) h)'
 )
 
-# How a read wants its statements planned and its answers written, until the end of its transaction.
-_READING = (
-    "SELECT set_config('plan_cache_mode', 'force_custom_plan', true) AS plans, "
-    "set_config('extra_float_digits', '1', true) AS digits, set_config('bytea_output', 'hex', true) AS bytes"
-)
-
 # A cursor of the server. Without one, a driver keeps the whole answer in memory.
 _DECLARE = 'DECLARE answer NO SCROLL CURSOR FOR'
 
@@ -270,11 +265,7 @@ class PostgresStore:
         with self._build(build, READ) as run:
             # The first table that `remove` drops. The snapshot is taken after the lock, by the first query.
             _ = run.run('LOCK TABLE {records} IN ACCESS SHARE MODE')
-            # If a connection repeats a statement, PostgreSQL can keep one plan for all values. That one normalises the
-            # vector of the query again for each row, and does not know how many records pass a filter.
-            # A connection can also ask for few digits of a number, and for binary data in a form that not every driver
-            # reads.
-            _ = run.row(_READING)
+            settle(run)
             yield run
 
     # The catalog
@@ -532,7 +523,9 @@ def _require_vector(run: Statements) -> str:
     version, found = cast(
         'tuple[str | None, bool]',
         run.row(
-            "SELECT (SELECT extversion FROM pg_extension WHERE extname = 'vector'), to_regtype('vector') IS NOT NULL"
+            "SELECT (SELECT extversion FROM pg_extension WHERE extname = 'vector'), EXISTS (SELECT 1 FROM pg_depend d "
+            "JOIN pg_extension e ON e.oid = d.refobjid AND e.extname = 'vector' WHERE d.objid = to_regtype('vector') "
+            "AND d.classid = 'pg_type'::regclass AND d.refclassid = 'pg_extension'::regclass AND d.deptype = 'e')"
         ),
     )
     if version is None:
@@ -540,7 +533,8 @@ def _require_vector(run: Statements) -> str:
     if not found:
         raise IndexCapabilityError(
             'The connection does not find the type vector of pgvector. The schema of the extension has to be on the '
-            'search path of the connection, and the role needs USAGE on that schema'
+            'search path of the connection, before any other type or table with the name vector, and the role needs '
+            'USAGE on that schema'
         )
     return version
 

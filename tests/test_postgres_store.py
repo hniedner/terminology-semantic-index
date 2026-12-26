@@ -1701,3 +1701,62 @@ def test_rows_that_are_no_mappings_are_read_as_rows_as_lists_are(
         assert repr(found) == repr(expected)
     else:
         assert found == expected
+
+
+# What a database, a role or a connection can bring along must not change an answer.
+
+CHANGING = {
+    'array_nulls': 'off',
+    'transform_null_equals': 'on',
+    'gin_fuzzy_search_limit': '1',
+    'extra_float_digits': '-15',
+    'bytea_output': 'escape',
+    'enable_seqscan': 'off',
+}
+
+
+def test_no_setting_that_a_connection_brings_along_changes_what_is_stored_or_found(made: Server) -> None:
+    rows = [record(f'K{at:03}', cell('alpha beta', name='alpha'), cell('beta', searched=False)) for at in range(300)]
+    usual, other = made.schema(), made.schema()
+    built(PostgresStore(made.connect, usual), rows)
+    built(PostgresStore(lambda: connect(made.address, **CHANGING), other), rows)
+
+    right = PostgresStore(made.connect, usual)
+    for store in (
+        PostgresStore(made.connect, other),
+        PostgresStore(lambda: connect(made.address, **CHANGING), other),
+        PostgresStore(lambda: connect(made.address, **CHANGING), usual),
+    ):
+        assert store.counts(BUILD) == right.counts(BUILD)
+        assert hits(store, 'alpha') == hits(right, 'alpha')
+        assert store.total(BUILD, ['alpha'], None, ALL) == 300
+        assert store.total(BUILD, ['null'], None, ALL) == 0
+        assert table(store, ['alpha']) == table(right, ['alpha'])
+        assert list(store.scan(BUILD)) == list(right.scan(BUILD))
+        assert dict(store.exact(BUILD, 'alpha', ALL, 300)) == dict(right.exact(BUILD, 'alpha', ALL, 300))
+
+
+def test_a_search_path_that_puts_something_before_the_functions_of_the_server_is_refused(made: Server) -> None:
+    schema, other = made.schema(), made.schema()
+    _ = made.execute(f'CREATE SCHEMA "{other}"')
+    path = f'"{other}", public, pg_catalog'
+
+    with pytest.raises(IndexCapabilityError, match=f'{other}.*before pg_catalog'):
+        _ = PostgresStore(lambda: connect(made.address, search_path=path), schema).replace_catalog('{}', None)
+
+    assert made.execute('SELECT 1 FROM pg_namespace WHERE nspname = %s', (schema,)) == []
+
+
+@pytest.mark.parametrize('kind', ['TABLE {}.vector (one integer)', "TYPE {}.vector AS ENUM ('one')"])
+def test_a_type_vector_of_somebody_else_is_not_taken_for_that_of_pgvector(made: Server, kind: str) -> None:
+    schema, other = made.schema(), made.schema()
+    _ = made.execute(f'CREATE SCHEMA "{other}"')
+    _ = made.execute('CREATE ' + kind.format(f'"{other}"'))
+    path = f'"{other}", public'
+    built(PostgresStore(made.connect, schema), SAMPLE)
+    reader = PostgresStore(lambda: connect(made.address, search_path=path), schema)
+
+    with pytest.raises(IndexCapabilityError, match='type vector of pgvector'):
+        reader.require_vectors(BUILD)
+    with pytest.raises(IndexCapabilityError, match='type vector of pgvector'):
+        _ = PostgresStore(lambda: connect(made.address, search_path=path), made.schema()).replace_catalog('{}', None)

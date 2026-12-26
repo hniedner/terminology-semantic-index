@@ -122,6 +122,10 @@ def _require_record(record: SourceRecord) -> None:
         raise IngestError('A record of a page must be a SourceRecord', code='invalid_record')
     if not isinstance(cast('object', record.key), str):
         raise IngestError('A record of a page has a key that is no text', code='invalid_record')
+    if not isinstance(cast('object', record.payload), dict):
+        raise _wrong(record, 'has a payload that is no dictionary')
+    if not isinstance(cast('object', record.source), str | None):
+        raise _wrong(record, 'has a source that is no text')
 
 
 def _line(record: SourceRecord) -> str:
@@ -169,6 +173,8 @@ def _own_attributes(record: SourceRecord) -> dict[str, tuple[str, ...]]:
     """The values as a build takes them, because JSON knows no set and would give a text back as its characters."""
     if not isinstance(cast('object', record.attributes), Mapping):
         raise _wrong(record, 'needs a mapping of names to texts as its attributes')
+    if not all(isinstance(name, str) for name in cast('Iterable[object]', record.attributes)):
+        raise _wrong(record, 'has an attribute whose name is no text')
     return {name: _own_values(name, values) for name, values in record.attributes.items()}
 
 
@@ -231,10 +237,20 @@ def _page(read_page: Callable[[str | None], SourcePage], cursor: str | None) -> 
     if not (
         isinstance(given, SourcePage)
         and isinstance(cast('object', given.release), SourceRelease)
-        and any(hasattr(given.records, way) for way in ('__iter__', '__getitem__'))
+        and isinstance(cast('object', given.continuation), str | None)
+        and _can_be_read(given)
     ):
-        raise IngestError('read_page must return a SourcePage with its release and its records', code='invalid_page')
+        raise IngestError(
+            'read_page must return a SourcePage with its release, its records and a text or None as its continuation. '
+            'To be compared with expected_count, the records need a length',
+            code='invalid_page',
+        )
     return page
+
+
+def _can_be_read(page: SourcePage) -> bool:
+    is_counted = page.expected_count is None or hasattr(page.records, '__len__')
+    return is_counted and any(hasattr(page.records, way) for way in ('__iter__', '__getitem__'))
 
 
 def _progress(callback: Callable[[int, int, int], None] | None, pages: int, size: int, total: int) -> None:
@@ -272,6 +288,19 @@ def _record(line: str) -> SourceRecord:
     )
 
 
+def _require_release(release: SourceRelease) -> None:
+    if not isinstance(cast('object', release), SourceRelease):
+        raise IngestError('The release must be a SourceRelease', code='invalid_release')
+    _require_names((release.source, release.version))
+
+
+def _require_names(names: tuple[str, str]) -> None:
+    if not all(isinstance(cast('object', name), str) for name in names):
+        raise IngestError('The source and version of a release must be texts', code='invalid_release')
+    if not all(name.strip() for name in names):
+        raise IngestError('index source and release version must be pinned', code='invalid_release')
+
+
 @contextmanager
 def reconcile_pages(
     release: SourceRelease,
@@ -280,10 +309,7 @@ def reconcile_pages(
     progress: Callable[[int, int, int], None] | None = None,
 ) -> Generator[Iterator[SourceRecord]]:
     """Expose records only after every page reconciles, without opening an index."""
-    if not isinstance(cast('object', release), SourceRelease):
-        raise IngestError('The release must be a SourceRelease', code='invalid_release')
-    if not release.source.strip() or not release.version.strip():
-        raise IngestError('index source and release version must be pinned', code='invalid_release')
+    _require_release(release)
     with TemporaryFile(mode='w+t', encoding='utf-8') as spool:
         _reconcile(release, read_page, spool, progress)
         _ = spool.seek(0)

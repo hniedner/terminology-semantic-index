@@ -16,6 +16,7 @@ from typing import Protocol
 from typing import cast
 from typing import override
 
+from .errors import IndexCapabilityError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
 from .errors import StoreTimeoutError
@@ -26,12 +27,28 @@ if TYPE_CHECKING:
     from types import TracebackType
     from typing import LiteralString
 
-__all__ = ['READ', 'WRITE', 'Connect', 'Connection', 'Cursor', 'Statements', 'transaction']
+__all__ = ['READ', 'WRITE', 'Connect', 'Connection', 'Cursor', 'Statements', 'settle', 'transaction']
 
 # Both are stated, because a database or a role can have other defaults. A writer that waited for another one must see
 # what that one did, which a stricter isolation refuses with an error of its own.
 READ = 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'
 WRITE = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE'
+
+# Every setting on which the meaning of a statement or the answer to it depends, until the end of the transaction. A
+# database, a role or the client can bring along another value of each. In this order: NULL in an array is no text, and
+# `= NULL` is never true; a backslash in a text is one; an index gives all rows and not a sample; one plan is not kept
+# for all values, because it would not know how many records pass a filter; numbers have all digits; and binary data
+# has the form that every driver reads. The last column says where names are looked up.
+_SETTLED = (
+    "SELECT pg_catalog.set_config('array_nulls', 'on', true) AS nulls, "
+    "pg_catalog.set_config('transform_null_equals', 'off', true) AS equals, "
+    "pg_catalog.set_config('standard_conforming_strings', 'on', true) AS strings, "
+    "pg_catalog.set_config('gin_fuzzy_search_limit', '0', true) AS rows, "
+    "pg_catalog.set_config('plan_cache_mode', 'force_custom_plan', true) AS plans, "
+    "pg_catalog.set_config('extra_float_digits', '1', true) AS digits, "
+    "pg_catalog.set_config('bytea_output', 'hex', true) AS bytes, "
+    "pg_catalog.array_to_string(pg_catalog.current_schemas(true), ' ') AS path"
+)
 
 # The second one is an old name, which the server repeats as it was set.
 _UTF8 = (('UTF8',), ('UNICODE',))
@@ -219,6 +236,17 @@ class _StorageErrors(AbstractContextManager[None]):
         raise _meaning(error)(f'{what}: {type(error).__name__}{reason}') from None
 
 
+def settle(run: Statements) -> None:
+    """Before the first statement on the data. For a read after its locks, because this query takes the snapshot."""
+    *_, path = cast('Sequence[str]', run.row(_SETTLED))
+    first = next(name for name in path.split(' ') if not name.startswith('pg_temp'))
+    if first != 'pg_catalog':
+        raise IndexCapabilityError(
+            f'The search path of the connection has the schema {first} before pg_catalog, so a function or an operator '
+            'there could replace one of the server. Leave pg_catalog out of the path, and PostgreSQL searches it first'
+        )
+
+
 def _require_utf8(run: Statements) -> None:
     """Refuse a connection whose text cannot hold every character, which would fail only at the first query with one.
 
@@ -289,10 +317,11 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
     with located(location), connecting:
         connection = connect()
         _require_usable(connection)
+    beginning = _StorageErrors('The connection cannot begin a transaction', quoted=False)
     failed = _StorageErrors('The database failed', quoted=True)
     # Once more inside, so that an error of closing does not show that of a statement as it was.
     with located(location), failed, closing(connection), failed:
-        with connecting:
+        with beginning:
             if getattr(connection, 'autocommit', False):
                 raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
             if _is_unfinished(connection):
@@ -304,5 +333,7 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
             statements = Statements(connection.cursor(), names)
             _ = statements.run(mode)  # with which some connections of a pool connect
             _require_utf8(statements)
+        if mode == WRITE:
+            settle(statements)
         yield statements
         _ = connection.commit()
