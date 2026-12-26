@@ -169,7 +169,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `unknown_similarity` | `IndexCompatibilityError` | The similarity of the provider is neither `cosine` nor `dot` |
 | `model_revision_mismatch` | `IndexModelRevisionError` | Another revision of the same model |
 | `invalid_build` | `IndexBuildError` | A record or a release that cannot be built |
-| `build_state` | `IndexStateError` | The build does not allow the step. From a search or `verify_active`: the build was replaced and removed during the call, so repeat it |
+| `build_state` | `IndexStateError` | The build does not allow the step, or no build has this id. From `search_page`, `get_record_snapshot` or `verify_active`, which name no build: it was replaced and removed during the call, so repeat the call |
 | `build_gone` | `BuildGoneError` | The build was removed meanwhile |
 | `catalog_conflict` | `CatalogConflictError` | Others kept changing the collection meanwhile |
 | `evaluation_required` | `IndexEvaluationError` | The build is not admitted, or a sample would replace a production build |
