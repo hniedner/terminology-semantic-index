@@ -85,7 +85,8 @@ So a store needs no transaction over several documents, and the lifecycle rules 
    [checks and errors](index.md#checks-and-errors).
 
 **Cost for each search:** two reads of the catalog's version, a few bytes. The parsed catalog is kept in
-memory for each version, so manifests and reports are read only after a change.
+memory for each version, so manifests and reports are read only after a change. No store loads the document to give
+its version, so the size of an evaluation set does not slow a search.
 
 ### How each store keeps them
 
@@ -694,7 +695,7 @@ So the search is exact and has no window.
 
 | Index | Documents |
 | --- | --- |
-| `<prefix>-catalog` | One: `version`, `document`, `format`. Each version is a new random UUID |
+| `<prefix>-catalog` | One: `version`, `document`, `format`. Each version is a new random UUID. It is the `routing` of the document too, because OpenSearch gives that without loading the document. With one shard, a routing changes nothing else. A catalog that a candidate of 1.0.0 wrote has none until its next change |
 | `<prefix>-<build>` | For each field its words, the hash of its name, its vector and the attributes of the record. For each record its payload and its texts, and all words and names of its fields for the exact total. For each call of `write` how many records and fields it brings. At the end the totals |
 
 Each index has an alias `<index>-write`. Every write goes through it and requires it, so a write never makes an index.
@@ -736,7 +737,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 - **One primary shard** holds a build, because the weight of a word is counted for each shard. OpenSearch advises at most some tens of
   gigabytes for a shard. NCIt has about 3 GB of vectors.
 - **Too much to do:** a server with a full queue refuses single documents of a request, or all of it. While a build is made, the store sends every request that was refused again, five times
-  in 31 seconds, and then raises `IndexStorageError` with the code `store_overloaded`. If the server stays full, the build then cleans up, which waits in the same way. A search gets this error at once, unless it has read a part of its answer: between the parts of a large page or an export, which can have filled the memory of the server themselves, a request is sent again three times in 7 seconds, and the error comes if the server is still full. The look into the catalog after the last part is sent again in the same way. If that look does not come, because the caller was interrupted or used the store directly, the next request of the same thread takes its place, also one of another handle: on a full server it waits up to 7 seconds before the error, and the requests after it do not wait. A full disk has the same status, and is told
+  in 31 seconds, and then raises `IndexStorageError` with the code `store_overloaded`. If the server stays full, the build then cleans up, which waits in the same way. A search gets this error at once, unless it has read a part of its answer: between the parts of a large page or an export, which can have filled the memory of the server themselves, a request is sent again three times in 7 seconds, and the error comes if the server is still full. The look into the catalog after the last of several parts is sent again in the same way; after a page of one part it is not. If that look does not come, because the caller was interrupted or used the store directly, the next request of the same thread takes its place, also one of another handle: on a full server it waits up to 7 seconds before the error, and the requests after it do not wait. A full disk has the same status, and is told
   at once as `cluster_block_exception`. One request writes or reads at most 5 MiB of documents, unless one document is
   larger. For that each record says how many bytes it stores. A build of 1.0.0rc1 or 1.0.0rc2 does not, so 50 of its records are read at once.
 - **A write** first stores how many records and fields follow. `finish` compares these numbers with the documents that a search finds,

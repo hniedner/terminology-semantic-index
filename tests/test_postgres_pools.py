@@ -19,6 +19,7 @@ from functools import partial
 import time
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import override
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 import uuid
@@ -46,6 +47,7 @@ from restarting import restart
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import StoreTimeoutError
 from terminology_semantic_index.postgres_store import PostgresStore
+from test_postgres_statements import Pretended
 
 if TYPE_CHECKING:
     from terminology_semantic_index.engine import SemanticIndex
@@ -125,6 +127,18 @@ def psycopg_pool(*, looks: bool) -> Callable[..., Iterator[Way]]:
     return made
 
 
+def rolled_back(engine: sqlalchemy.Engine) -> Any:
+    """The example of adopting.md for pg8000 with ``pool_pre_ping``."""
+    connection = engine.raw_connection()
+    try:
+        connection.rollback()
+    except BaseException:
+        connection.invalidate()
+        connection.close()
+        raise
+    return connection
+
+
 def of_sqlalchemy(kind: str, *, looks: bool = False) -> Callable[..., Iterator[Way]]:
     def made(address: str, name: str, size: int, patience: float, settings: dict[str, str]) -> Iterator[Way]:
         engine = sqlalchemy.create_engine(
@@ -136,14 +150,10 @@ def of_sqlalchemy(kind: str, *, looks: bool = False) -> Callable[..., Iterator[W
             pool_pre_ping=looks,
         )
 
-        def lent() -> Any:
-            connection = engine.raw_connection()
-            if looks and kind == 'pg8000':
-                connection.rollback()  # only this driver is in a transaction after the look
-            return connection
-
         try:
-            yield Way(lent, size, name, looks)
+            # Only this driver is in a transaction after the look.
+            lend = partial(rolled_back, engine) if looks and kind == 'pg8000' else engine.raw_connection
+            yield Way(lend, size, name, looks)
         finally:
             engine.dispose()
 
@@ -199,6 +209,32 @@ def shown(connection: Any, setting: str) -> str:
     cursor.execute(f'SHOW {setting}')
     [value] = cursor.fetchone()
     return str(value)
+
+
+def test_a_connection_that_is_lost_in_connect_goes_back_also_if_its_error_is_kept() -> None:
+    """As a log or an error tracker keeps it, with everything that the function held. Needs no server."""
+
+    class Lost(Pretended):
+        @override
+        def rollback(self) -> None:
+            raise pg8000.dbapi.InterfaceError('network error')
+
+    engine = sqlalchemy.create_engine(
+        'postgresql+pg8000://',
+        creator=lambda: Lost({}),
+        pool_size=2,
+        max_overflow=0,
+        pool_timeout=0.1,
+        _initialize=False,
+    )
+    store, kept = PostgresStore(partial(rolled_back, engine), 'terms'), list[IndexStorageError]()
+
+    for _ in range(4):
+        with pytest.raises(IndexStorageError) as failed:
+            _ = store.read_catalog()
+        kept.append(failed.value)
+
+    assert [error.code for error in kept] == ['storage'] * 4
 
 
 def require_every_place(some: Way) -> None:
@@ -414,6 +450,10 @@ def test_services_go_on_after_the_server_was_restarted_while_they_searched(made:
 
         assert any(failures_during(restarted, [*indexes, *indexes], right))  # or else nothing was restarted
 
-        for some, index in zip(ways, indexes, strict=True):
-            recovered(index, right, some)
-            require_every_place(some)
+        for name, some, index in zip(WAYS, ways, indexes, strict=True):
+            try:
+                recovered(index, right, some)
+                require_every_place(some)
+            except Exception as error:
+                error.add_note(f'with {name}')
+                raise

@@ -52,7 +52,12 @@ _once: ContextVar[tuple[int, ...]] = ContextVar('once', default=())
 # How the server names a full queue and a full memory.
 _FULL = {'es_rejected_execution_exception', 'rejected_execution_exception', 'circuit_breaking_exception'}
 # Where an answer names the first cause of a failure. Some have an empty list of causes, or none.
-_CAUSES = (('error', 'root_cause', 0), ('error', 'failed_shards', 0, 'reason'), ('error',))
+_CAUSES = (
+    ('error', 'root_cause', 0),
+    ('error', 'failed_shards', 0, 'reason'),
+    ('error', 'caused_by'),
+    ('error',),
+)
 # What the server says of a limit that an operator set, and what to look at.
 _ADVICE = {
     'shards open': 'the cluster has as many shards as its setting cluster.max_shards_per_node allows',
@@ -87,8 +92,14 @@ def _time_limit(answer: Json | None) -> str | None:
     kind, reason = kind_of(answer), str(_found(_cause(answer), 'reason'))
     if kind == 'time_exceeded_exception' or reason == 'Time exceeded':
         return 'the time limit search.default_search_timeout of the cluster ended the search'
-    if kind == _CANCELLED and 'Cancellation timeout' in reason:
+    return _cancellation(reason) if kind == _CANCELLED else None
+
+
+def _cancellation(reason: str) -> str | None:
+    if 'Cancellation timeout' in reason:
         return 'the time limit search.cancel_after_time_interval of the cluster ended the search'
+    if reason == 'request has been terminated':  # while documents were read, for either reason
+        return 'the time limit search.cancel_after_time_interval of the cluster, or a person, ended the search'
     return None
 
 
