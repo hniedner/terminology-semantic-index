@@ -80,6 +80,12 @@ the commands create an empty database and report no error. Then check the store 
   could not be opened.
 - **The check in step 3 is needed:** if the path of the build store is wrong, the copy command
   creates an empty file there, copies it and reports no error.
+- **Mount the directory of a store into a container, not only its file.** SQLite keeps the `-wal` and `-shm` files beside
+  it, and two containers that do not share them can miss what the other one wrote, or damage the file. A published copy is not in WAL mode and can be mounted alone.
+- **A store file that was read-only for a while** can stay closed for builds, because the `-wal` and `-shm` files that a
+  search made beside it are read-only too. Make all three writable again.
+- **The name of a store file has at most 208 bytes,** where a file system takes 255: a build makes a lock file with a longer
+  name beside it. With a longer name SQLite says only `unable to open database file`.
 - **The copy is only for searches.** On read-only storage, every change raises `IndexStorageError`. Change the
   build store and publish again.
 

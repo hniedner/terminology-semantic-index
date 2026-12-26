@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 from typing import Any
+from typing import cast
 from urllib.parse import parse_qs
 from urllib.parse import urlsplit
 
@@ -142,7 +143,7 @@ def test_a_file_gives_its_name_kinds_policy_and_attributes_in_its_order(tmp_path
     path = tmp_path / 'source.toml'
     _ = path.write_bytes(CONFIG.encode())
 
-    for source in (read_source(CONFIG.encode()), load_source(path)):
+    for source in (read_source(CONFIG.encode()), load_source(path), load_source(cast('Any', str(path)))):
         assert source.name == 'vocab'
         assert source.kinds == (
             TextKind(name='label', required=True, single=True, exact=True),

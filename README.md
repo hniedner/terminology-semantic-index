@@ -30,7 +30,7 @@ How a release of your data gets to its users:
 pip install 'terminology-semantic-index[index]==1.0.0rc3'
 ```
 
-The extra `index` installs NumPy, which search by vectors and the evaluation need. Leave out `[index]` if you only search by words.
+The extra `index` installs NumPy, which search by vectors and the evaluation need. Leave out `[index]` only where nothing but search by words runs, on an index that was built and activated elsewhere: a build needs an embedding provider, and a production build an evaluation.
 
 This is a candidate for tests. Version 1.0.0 follows. An index that a candidate wrote has to be built again for 1.0.0. **If you come from an earlier candidate,** read [what changed and what to do](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0rc3/CHANGELOG.md) first. Coming from 1.0.0rc2, look above all at these things:
 

@@ -3239,6 +3239,23 @@ def test_only_the_first_request_after_a_large_read_waits(naps: list[float]) -> N
     assert naps == []
 
 
+def test_after_a_large_read_without_a_look_one_request_of_another_handle_waits(naps: list[float]) -> None:
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    refuse = [False]
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return failure(429, FULL_QUEUE) if refuse[0] else keeping.send(method, path, body)
+
+    _ = OpenSearchStore(send, 'terms').read(BUILD, [row.id for row in rows])
+    refuse[0], other = True, OpenSearchStore(send, 'terms')
+
+    for _ in range(2):
+        with pytest.raises(IndexStorageError) as failed:
+            _ = other.read_catalog()
+        assert (failed.value.code, naps) == ('store_overloaded', [1, 2, 4])
+
+
 def test_a_read_of_one_part_asks_nothing_more() -> None:
     rows = rows_of('a', 'b')
     keeping, store = kept(rows)

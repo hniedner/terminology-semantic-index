@@ -241,7 +241,7 @@ class OpenSearchStore:
     """
 
     def __init__(self, send: Send, prefix: str) -> None:
-        if not re.fullmatch(r'[a-z][a-z0-9_-]{0,62}', prefix):
+        if not isinstance(prefix, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,62}', prefix):  # pyright: ignore[reportUnnecessaryIsInstance] - None from settings
             raise ValueError(
                 'The prefix of the indexes has 1 to 63 of the characters a-z, 0-9, _ and -, and starts with a letter'
             )

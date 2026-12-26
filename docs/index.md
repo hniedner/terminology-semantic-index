@@ -23,7 +23,7 @@ Search by words needs no other package. Search by meaning needs NumPy, which the
 pip install 'terminology-semantic-index[index]==1.0.0rc3'
 ```
 
-Leave out `[index]` if you only search by words. Python 3.12 or later is needed, and NumPy 2.5 or later for `[index]`. This installs the candidate, until 1.0.0 is on PyPI. A driver for PostgreSQL, an HTTP
+Leave out `[index]` only where nothing but search by words runs, on an index that was built and activated elsewhere: every build needs an embedding provider, and a production build needs an evaluation before it can be activated, which needs NumPy. Python 3.12 or later is needed, and NumPy 2.5 or later for `[index]`. This installs the candidate, until 1.0.0 is on PyPI. A driver for PostgreSQL, an HTTP
 client and the library that runs your model are yours to choose and to install.
 
 ## Example
@@ -120,7 +120,7 @@ with Path('colours.jsonl').open('rb') as lines:
 ```
 
 - **Paths** are keys joined by dots. One of them can be followed by `[]` for every entry of a list, or by `[key=text]` for the
-  entries that have this text there. What is absent, null or blank gives no text; a value of another type is refused, also where a text is compared.
+  entries that have this text there. What is absent, null or blank gives no text; a value of another type is refused, also where a text is compared. In a list of objects, as with `names[].text`, each entry must be an object: `{"text": null}` gives no text, and an entry that is null itself is refused.
   So a wrong path gives a kind without texts and no error. The manifest of a build has in `texts` how many texts it holds of each kind, and the index
   reports `index_kinds_without_texts` with the names of the empty ones. A text that repeats one of an earlier kind is not counted again unless
   the build keeps a copy of it.
@@ -409,6 +409,8 @@ class Encoder(EmbeddingProvider):
     def embed(self, texts):
         return self._loaded.encode(list(texts)).tolist()
 ```
+
+`embed` returns a list with one vector for each text, and not a generator.
 
 **Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
 found by meaning. The package neither cuts nor refuses such a text. A provider that can tell overrides two things:

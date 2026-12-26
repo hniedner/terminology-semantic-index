@@ -9,6 +9,7 @@ from __future__ import annotations
 import binascii
 from collections.abc import Callable
 from collections.abc import Sequence
+from contextlib import nullcontext
 from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
@@ -254,6 +255,56 @@ def test_a_pool_does_not_lend_a_refused_connection_again() -> None:
         _ = PostgresStore(lambda: inside, 'terms').read_catalog()
 
     assert said == ['invalidate', 'close']
+
+
+@pytest.mark.parametrize('failing', ['SET TRANSACTION', 'SHOW'])
+def test_a_pool_does_not_lend_a_lost_connection_again(failing: str) -> None:
+    """The rollback of pg8000 sends nothing outside of a transaction, so SQLAlchemy would not notice the loss."""
+    said = list[str]()
+    lent: Any = sqlalchemy(pg8000_shape(server(**{failing: [[DatabaseError('network error')]]}), False))
+    lent.__dict__.update(invalidate=lambda: said.append('invalidate'), close=lambda: said.append('close'))
+
+    with pytest.raises(IndexStorageError, match='cannot begin a transaction'):
+        _ = PostgresStore(lambda: lent, 'terms').read_catalog()
+
+    assert said == ['invalidate', 'close']
+
+
+class OfPool(Pretended):
+    """A connection of psycopg from psycopg_pool: once it is lost, its ``close`` does nothing, also for the pool."""
+
+    lost_at: str = ''
+    closed: bool = False
+
+    @override
+    def execute(self, query: str, values: Sequence[Any] = ()) -> None:
+        if self.lost_at and self.lost_at in query:
+            self.closed = True
+            raise DatabaseError('terminating connection')
+        super().execute(query, values)
+
+
+@pytest.mark.parametrize(
+    ('lost_at', 'close_returns', 'said'),
+    [
+        ('SET TRANSACTION', True, 'returned'),
+        ('SELECT format', True, 'returned'),
+        ('', True, 'close'),
+        ('SELECT format', False, 'close'),
+    ],
+    ids=['lost-before', 'lost-meanwhile', 'alive', 'of-a-pool-that-wants-no-close'],
+)
+def test_a_lost_connection_goes_back_to_the_pool_of_psycopg(lost_at: str, close_returns: bool, said: str) -> None:
+    """Or else its place in the pool stays taken, and after some losses no connection is left."""
+    ends = list[tuple[str, object]]()
+    lent: Any = OfPool(server().answers)
+    pool = SimpleNamespace(close_returns=close_returns, putconn=lambda given: ends.append(('returned', given)))
+    lent.__dict__.update(lost_at=lost_at, _pool=pool, close=lambda: ends.append(('close', lent)))
+
+    with pytest.raises(IndexStorageError) if lost_at else nullcontext():
+        _ = PostgresStore(lambda: lent, 'terms').read_catalog()
+
+    assert ends == [(said, lent)]
 
 
 @pytest.mark.parametrize(('shape', 'busy'), SHAPES.values(), ids=SHAPES)

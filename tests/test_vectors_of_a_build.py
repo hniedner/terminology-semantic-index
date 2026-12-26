@@ -135,14 +135,15 @@ def test_without_a_model_every_vector_is_read_with_its_text_and_of_length_1_for_
     require_vectors(np.stack([one.vector for one in found]), similarity)
 
 
+@pytest.mark.parametrize('given', [Path, str])
 @pytest.mark.parametrize('similarity', SIMILARITIES)
 def test_an_export_is_a_new_folder_that_numpy_and_the_standard_library_read(
-    tmp_path: Path, similarity: Similarity
+    tmp_path: Path, similarity: Similarity, given: Callable[[Path], Any]
 ) -> None:
     database = Database('m')
     manifest = build_of(database, similarity)
 
-    returned = SemanticIndex(MemoryStore(database)).export_vectors(manifest.build_id, tmp_path / 'out')
+    returned = SemanticIndex(MemoryStore(database)).export_vectors(manifest.build_id, given(tmp_path / 'out'))
 
     assert returned == manifest
     assert [path.name for path in tmp_path.iterdir()] == ['out']
