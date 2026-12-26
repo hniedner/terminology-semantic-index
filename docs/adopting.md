@@ -25,6 +25,8 @@ This page lists what an application must supply, what stays the same after versi
    times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
    function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `StoreTimeoutError` with the code `store_timeout`. Use a `connect` without this limit to build, because it ends long statements of a build too.
 
+   **`connect` returns a connection of the Python DB-API,** such as of psycopg 3, psycopg2 or pg8000, or `engine.raw_connection()` of SQLAlchemy. The connections of asyncpg and the asynchronous ones of psycopg do not fit.
+
    **The safest way is an option of the connection,** which no rollback undoes. pgvector often has a schema of its own, which the connection then has to name too, here `vectors`:
 
    - psycopg and psycopg2: `connect(address, options='-c statement_timeout=5s -c search_path=vectors')`
@@ -32,14 +34,18 @@ This page lists what an application must supply, what stays the same after versi
 
    **If you use `SET`, commit it.** The store refuses a connection in the middle of a transaction, because it would have to undo what was set there. Every query in `connect` opens a transaction, also a check whether the connection is alive, or `register_vector` of pgvector with psycopg2.
 
-   **Row-level security must not hide rows of a build.** The store counts the rows of a build and reads its tables together, so a policy that hides a record makes the build look damaged: `IndexStorageError`, that it has lost rows. **Do not rely on this error:** the rows are counted once for each build while an index is open. After that, results and their totals can simply lack the hidden records. Who may see what
+   **Row-level security must not hide rows of a build,** nor of the tables `catalog` and `builds`: without those it looks as if the collection were lost. The store counts the rows of a build and reads its tables together, so a policy that hides a record makes the build look damaged: `IndexStorageError`, that it has lost rows. **Do not rely on this error:** the rows are counted once for each build while an index is open. After that, results and their totals can simply lack the hidden records. Who may see what
    belongs in your service, as a [filter](index.md#search) that it sets itself, or in one collection for each group.
 
    **Rights: a role that `connect` sets can still be lost without a sign, and the search then runs with more rights than you meant.** The safest way is a login of its own that has only these rights. Otherwise:
 
+   - **Commit in the same function that sets,** also if a pool calls it: the `creator` of `create_engine`, a listener for the event `connect` of SQLAlchemy, or `configure` of psycopg_pool. SQLAlchemy uses the first connection of a `creator` itself and rolls back, so what was not committed there is gone before the store sees the connection, **and nothing is refused.** A listener is refused each time, unless something else has used the connection before; and psycopg_pool never lends a connection that `configure` left open, so the store waits for one in vain.
+   - **A wrapper of your own around a connection must show its state:** pass on `info` of psycopg and psycopg2, or `_in_transaction` of pg8000. Otherwise the store cannot see an open transaction, and undoes it.
    - **Use `SET` and not `SET LOCAL`,** and `set_config(..., false)` and not `set_config(..., true)`. The local ones end with the commit, and the store cannot see that they were there.
-   - **Do not rely on `SET` behind a pooler that lends a server connection for one transaction,** such as PgBouncer in transaction mode. There a committed `SET` can be missing in the next transaction, or stay for somebody else.
+   - **Do not rely on `SET` behind a pooler that lends a server connection for one transaction,** such as PgBouncer in transaction mode. There a committed `SET` can be missing in the next transaction, or stay for somebody else. With psycopg 3 also give `prepare_threshold=None` to `connect`: it prepares statements on one server connection and would use them on another. This was tried with an imitation of such a pooler, and not with PgBouncer.
    - **Do not `SET` a role or a tenant on a connection of a pool that others use too.** What was committed stays on the connection for its next user, who then has these rights and limits. Give the store a pool of its own, with the options of the connection or a login of its own.
+
+   **Check it once with the finished `connect`,** as the store would find it: call `connect()`, then `rollback()`, and ask `SHOW statement_timeout` and `SHOW role`. Do this on a second connection of a pool too.
 
    An example with a time limit, for connections that nobody else uses:
 
@@ -59,7 +65,7 @@ This page lists what an application must supply, what stays the same after versi
    **Pools:** `close()` has to give the connection back, as in SQLAlchemy, or in psycopg_pool with `close_returns=True`. The pools of psycopg2 do not fit. SQLAlchemy and psycopg_pool lend connections without a transaction, with one exception: **SQLAlchemy with pg8000 and `pool_pre_ping=True`** leaves one open after its check. Call `rollback()` on that connection
    in `connect` before you return it, and only after you have committed what you set. If the store refuses a connection, it tells SQLAlchemy to forget it (`invalidate`), so the next one is refused too until `connect` is right. A pool of another kind may lend the refused connection again, without the settings. A driver other than psycopg, psycopg2 and pg8000 may not show its state. Then the store undoes an open transaction without a sign, so commit there with special care.
 
-   For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server. Let `send` raise a `TimeoutError` then, so that the error is a `StoreTimeoutError`. `http.client` does so; some other clients have an error of their own for it.
+   For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server. Let `send` raise a `TimeoutError` then, so that the error is a `StoreTimeoutError`. `http.client` does so; some other clients have an error of their own for it. **A page with more than 5 MiB of payloads takes several requests,** and waits for up to 7 seconds before a request if the memory of the server is full. If the server is still full, the page ends with `store_overloaded`, also after most of it was read. The same call can succeed later. If a page must not take longer than a certain time, keep the time of its end in `send` and raise the `TimeoutError` for every request after it. **Set this end 4 seconds earlier than you need it:** the store does not call `send` while it waits, so a waiting page can end up to 4 seconds late.
 
    **Which limits are a `StoreTimeoutError`:** `statement_timeout`; the limits of a search that OpenSearch has itself; a status 408 or 504, such as of a proxy; and the time to wait for a connection, or for one of a pool, with psycopg, psycopg_pool, SQLAlchemy and pg8000.
    A limit after which PostgreSQL closes the connection, such as `transaction_timeout` or `idle_session_timeout`, is one only with psycopg. psycopg2 and pg8000 say no more than that the connection was lost, and so does psycopg2 if it cannot connect in time. That is an `IndexStorageError` with the code `storage`.
@@ -103,10 +109,11 @@ the repair of a security fault, if there is no other way, and the repair of a wr
 | `evaluation_sets` | Evaluation sets and files of questions |
 | `comparison`, `exporting` | Only `difference` and `EmbeddedText` |
 | `sqlite_store`, `postgres_store`, `opensearch_store` | The stores |
-| `store` | Only `Store` and its optional abilities `Compacting` and `VectorSearch`, `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `Layout`, `Candidates`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
+| `store` | Only `Store` and its optional abilities `Compacting`, `VectorSearch`, `Checking` and `Waiting`, `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `Layout`, `Candidates`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
 | `errors` | All other errors. `IngestError` and `DuplicateKeyError` are in `ingest`; `OperatorFunctionError` appears only in the output of `tsi` |
 
 Everything else is internal and can change with each version, also without an underscore in its name. So are the attributes `layout`, `releases` and `pages` of a `Source`: get one from `read_source` or `load_source`, not from its constructor.
+A store has one of the optional abilities if it has the method of it: `compact`, `require_vectors`, `require_as_made` or `waiting`. Do not use these names for anything else in a store of your own.
 What a [candidate](https://pypi.org/project/terminology-semantic-index/#history) such as 1.0.0rc1 wrote is not covered: build it again with 1.0.0.
 
 **What a reader can rely on.** These are the [promises to the caller](design.md#promises-to-the-caller): a build is complete or invisible, one read uses one build, a result names its
@@ -162,7 +169,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `unknown_similarity` | `IndexCompatibilityError` | The similarity of the provider is neither `cosine` nor `dot` |
 | `model_revision_mismatch` | `IndexModelRevisionError` | Another revision of the same model |
 | `invalid_build` | `IndexBuildError` | A record or a release that cannot be built |
-| `build_state` | `IndexStateError` | The build does not allow the step |
+| `build_state` | `IndexStateError` | The build does not allow the step, or no build has this id. From `search_page`, `get_record_snapshot` or `verify_active`, which name no build: it was replaced and removed during the call, so repeat the call |
 | `build_gone` | `BuildGoneError` | The build was removed meanwhile |
 | `catalog_conflict` | `CatalogConflictError` | Others kept changing the collection meanwhile |
 | `evaluation_required` | `IndexEvaluationError` | The build is not admitted, or a sample would replace a production build |
@@ -171,15 +178,15 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `invalid_evaluation_set` | `EvaluationSetError` | The file of a set or of questions is wrong. `tsi` says `invalid_configuration` instead |
 | `invalid_configuration` | `ConfigurationError` | A source file or deployment file is wrong or lacks something; in `tsi` also an evaluation set or a file of questions |
 | `invalid_record` | `IngestError` | A record of the source is refused as it is. Reading it again does not help |
-| `invalid_page` | `IngestError` | An answer of the source is not what the source file says |
-| `invalid_release` | `IngestError` | The release that was asked for is blank, or of another source |
+| `invalid_page` | `IngestError` | An answer of the source is not what the source file says, or `read_page` returned no `SourcePage` |
+| `invalid_release` | `IngestError` | The release that was asked for is blank, of another source, or no `SourceRelease` |
 | `duplicate_key` | `DuplicateKeyError` | The pages of a source have two records with one key. `build` says `invalid_build` for a record that it gets twice |
 | `incomplete_release` | `IngestError` | The pages do not add up to one release. Read it again |
 | `storage` | `IndexStorageError` | The store cannot be read or written |
 | `no_collection` | `IndexStorageError` | There is no collection at this place, such as before the first build |
 | `store_locked` | `StoreLockedError` | Another connection locks the store. The same call can succeed when the lock is gone |
 | `store_timeout` | `StoreTimeoutError` | A time limit or a person stopped the store before its end. A search may be repeated once, after a pause; after a step that writes, look at the builds first |
-| `store_overloaded` | `IndexStorageError` | OpenSearch had too much to do: for a write also after several pauses, for a search at once. The same call can succeed later |
+| `store_overloaded` | `IndexStorageError` | OpenSearch had too much to do: while a build is made also after several pauses, between the parts of a large page or an export after shorter ones, and for every other search at once. The same call can succeed later |
 | `operator_function` | `OperatorFunctionError` | `tsi`: a function of yours failed |
 | `invalid_call` | | `tsi`: wrong arguments, or a folder for an export that cannot be written |
 | `interrupted` | | `tsi`: an interrupt from the keyboard |
@@ -251,6 +258,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | No text holds a NUL character or half of a surrogate pair. A record with one is refused | PostgreSQL cannot store them | |
 | The different words of one text have about 1 MB together in PostgreSQL, such as 100,000 words. A build with more in one text is refused there | PostgreSQL's type for words (`tsvector`) has this limit | |
 | The texts of one record are not limited, and a search reads all texts of a candidate. The window of OpenSearch bounds the records (1,000 by words and 1,000 by vector), not their texts. **What counts is the number of texts of all candidates together,** also for a page of one. Measured on OpenSearch 3.10.1, for a search by words and a hybrid one: 20,000 texts (1,000 records with 20 each) 0.3 s and 0.5 s, 40,000 texts 0.4 s and 0.8 s, and, on another machine, 400,000 texts (200 records with 2,000 each) 6 s and 14 s, with answers of 71 MB and 142 MB | A record has the score of its best text, and the scale of the scores comes from all of them | |
+| The payloads of a page are not limited. On OpenSearch **the payload times the `limit` must be small against the heap of the server,** or the page ends with `store_overloaded`. Measured on 3.10.1 with 512 MB of heap, payloads of 1 MB and 5 seconds between two searches, five pages of each size: pages of 25, 50 and 100 took about 1 second, and pages of 250 took 6 to 21 seconds, because the search waited until the server had freed its memory. In other runs that was also so for some pages of 100, which then took up to 16 seconds. On 2.19.0 with the same heap 16 of 38 pages of 100 waited, and pages of 250 took up to 25 seconds. **So keep a page below about a fortieth of the heap:** with 512 MB that is 12 records of 1 MB. Take still smaller pages where other searches read large payloads at the same time. **While a page of 50 or more runs and right after it, the server sometimes refuses every other request too, also small ones, for up to 5 seconds at a time, and on a long page several times** | One request reads at most 5 MiB, but the server frees the memory of it later | |
 | A query has at most 10,000 characters, and its first 64 words are searched | Bounds the work of a search | |
 | A filter has at most 500 attributes | SQLite and OpenSearch cannot take a condition of about 1,000 parts | |
 | Stores that `nci-sip-mcp` wrote before are refused. Build again from the source | | |

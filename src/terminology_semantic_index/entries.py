@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from collections.abc import Iterable
 from collections.abc import Mapping
-from collections.abc import Set
 from dataclasses import replace
 import json
 from typing import TYPE_CHECKING
@@ -22,6 +20,7 @@ from .store import RecordId
 from .store import RecordRow
 from .words import find_words
 from .words import is_blank
+from .words import is_pair
 from .words import is_storable
 from .words import name_key
 from .words import own_texts
@@ -35,8 +34,6 @@ if TYPE_CHECKING:
     from .profile import TextKind
 
 __all__ = ['Entry', 'embedded_kinds', 'embedded_texts', 'prepare', 'store_row']
-
-_PAIR = 2
 
 
 class Entry(NamedTuple):
@@ -176,17 +173,10 @@ def _by_kind(record: SourceRecord, profile: Profile) -> dict[str, list[str]]:
     return texts
 
 
-def _is_pair(value: object) -> bool:
-    """A tuple, a list or a row of a table. A text of two letters and a set of two texts could be taken apart too."""
-    if not isinstance(value, Collection) or isinstance(value, str | bytes | Set | Mapping):
-        return False
-    return getattr(value, 'ndim', 1) == 1 and len(value) == _PAIR
-
-
 def _pairs(record: SourceRecord) -> list[tuple[str, str]]:
     given = cast('object', record.fields)
     pairs = list(given) if isinstance(given, Iterable) else [None]
-    if not all(map(_is_pair, pairs)):
+    if not all(map(is_pair, pairs)):
         raise _refused(record, 'needs pairs of a kind and a text as its fields')
     return cast('list[tuple[str, str]]', pairs)
 

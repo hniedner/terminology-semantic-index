@@ -1707,6 +1707,9 @@ class DatabaseError(Exception):
     pass
 
 class Connection:
+    def commit(self):
+        pass
+
     def rollback(self):
         pass
 
@@ -1735,6 +1738,9 @@ class DatabaseError(Exception):
     pass
 
 class Connection:
+    def commit(self):
+        pass
+
     def rollback(self):
         pass
 

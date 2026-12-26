@@ -24,6 +24,7 @@ from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.store import LONGEST_ID
 from terminology_semantic_index.store import RecordId
+from with_keys import WITH_KEYS
 
 KINDS = (
     TextKind(name='name', required=True, single=True, exact=True),
@@ -280,6 +281,13 @@ REFUSED: dict[str, tuple[SourceRecord, str]] = {
     'payload-a-list': (replace(record(), payload=cast('Any', [1])), 'has a payload that is no dictionary'),
     'payload-a-text': (replace(record(), payload=cast('Any', 'x')), 'has a payload that is no dictionary'),
     'source-no-text': (replace(record(), source=cast('Any', 7)), 'has a source that is no text'),
+    **{
+        f'attribute-{type(values).__name__}': (
+            replace(record(), attributes={'status': cast('Any', values)}),
+            "needs texts in a tuple, a list or a set for the attribute 'status'",
+        )
+        for values in WITH_KEYS
+    },
     'attribute-no-text': (
         replace(record(), attributes=cast('Any', {7: ('x',)})),
         'has the attribute 7, which the profile does not have',

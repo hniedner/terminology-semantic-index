@@ -9,9 +9,11 @@ from __future__ import annotations
 import binascii
 from collections.abc import Callable
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
 from enum import IntEnum
+import itertools
 import json
 import re
 import sys
@@ -19,6 +21,7 @@ import traceback
 from types import ModuleType
 from types import SimpleNamespace
 from typing import Any
+from typing import cast
 from typing import override
 
 import numpy as np
@@ -103,6 +106,7 @@ def server(**answers: list[list[Any]]) -> Pretended:
     totals = {'records': 2, 'fields': 3, 'written': 3, 'vectors': 2, 'statistics': [3, 4]}
     usual: dict[str, list[list[Any]]] = {
         'SHOW': [[('UTF8',)]],
+        'set_config': [[(*['on'] * 7, 'pg_temp_3 pg_catalog public')]],
         'pg_is_in_recovery': [[(False,)]],
         'to_regclass': [[(True,)]],
         'FOR UPDATE': [[('open', 2, 'cosine')]],
@@ -179,6 +183,65 @@ SHAPES: dict[str, tuple[Callable[[Any], Any], bool]] = {
     'sqlalchemy-pg8000-idle': (lambda inside: sqlalchemy(pg8000_shape(inside, False)), False),
     'sqlalchemy-pg8000-in-transaction': (lambda inside: sqlalchemy(pg8000_shape(inside, True)), True),
 }
+
+
+class OfAsyncpg:
+    """Has a cursor and transactions, but no way to commit or roll back on the connection."""
+
+    def cursor(self) -> None: ...
+    async def close(self) -> None: ...
+
+
+class Awaited(OfAsyncpg):
+    """The asynchronous connection of psycopg has every name, and each only promises to do it."""
+
+    async def commit(self) -> None: ...
+    async def rollback(self) -> None: ...
+
+
+@pytest.mark.parametrize(
+    'given', [None, 'postgresql://', OfAsyncpg(), Awaited()], ids=['none', 'text', 'asyncpg', 'async']
+)
+def test_what_is_no_connection_of_the_db_api_is_refused_with_what_is_needed(given: object) -> None:
+    with pytest.raises(IndexStorageError, match='connection of the Python DB-API, such as of psycopg') as refused:
+        _ = PostgresStore(lambda: cast('Any', given), 'terms').read_catalog()
+
+    text = str(refused.value)
+    assert type(given).__name__ in text
+    assert 'asyncpg' in text and 'raw_connection' in text
+    assert 'postgresql://' not in text
+
+
+@pytest.mark.parametrize('fails', [False, True], ids=['closes', 'close-fails'])
+def test_what_is_refused_as_no_connection_is_closed(fails: bool) -> None:
+    """``engine.connect()`` of SQLAlchemy would keep its place in the pool."""
+    closed = list[int]()
+
+    def close() -> None:
+        closed.append(1)
+        if fails:
+            raise DatabaseError('gone away')
+
+    given: Any = SimpleNamespace(commit=print, rollback=print, close=close)
+
+    with pytest.raises(IndexStorageError, match='connection of the Python DB-API'):
+        _ = PostgresStore(lambda: given, 'terms').read_catalog()
+
+    assert closed == [1]
+
+
+def test_the_check_of_a_pool_that_leaves_a_transaction_open_is_named() -> None:
+    """The one setup of a common pool that is refused although nobody forgot anything."""
+    lent: Any = sqlalchemy(pg8000_shape(server(), True))
+    lent.__dict__['invalidate'] = lambda: lent.__dict__.update(driver_connection=None)  # as SQLAlchemy does
+    own: Any = pg8000_shape(server(), True)
+
+    with pytest.raises(IndexStorageError, match='pool_pre_ping'):
+        _ = PostgresStore(lambda: lent, 'terms').read_catalog()
+    with pytest.raises(IndexStorageError) as refused:
+        _ = PostgresStore(lambda: own, 'terms').read_catalog()
+
+    assert 'pool_pre_ping' not in str(refused.value)
 
 
 def test_a_pool_does_not_lend_a_refused_connection_again() -> None:
@@ -301,6 +364,52 @@ def test_a_read_locks_its_tables_before_its_first_query() -> None:
 
     before = [query for query, _ in pretended.sent[: [query[:4] for query, _ in pretended.sent].index('LOCK')]]
     assert before and all(query.startswith(('SET', 'SHOW')) for query in before), before
+
+
+@pytest.mark.parametrize('operation', ['create', 'write', 'finish', 'remove', 'total', 'words', 'scan', 'read'])
+def test_every_transaction_on_a_build_sets_first_what_an_answer_depends_on(operation: str) -> None:
+    pretended = Noting(server().answers)
+    store = store_on(pretended)
+    operations: dict[str, Callable[[], object]] = {
+        'create': lambda: store.create(BUILD, layout()),
+        'write': lambda: store.write(BUILD, SAMPLE),
+        'finish': lambda: store.finish(BUILD),
+        'remove': lambda: store.remove(BUILD),
+        'total': lambda: store.total(BUILD, ['alpha'], None, ALL),
+        'words': lambda: list(store.words(BUILD, ['alpha'], ALL)),
+        'scan': lambda: list(store.scan(BUILD)),
+        'read': lambda: store.read(BUILD, [SAMPLE[0].id]),
+    }
+
+    with suppress(IndexStorageError, IndexStateError):  # the pretended server has no rows
+        _ = operations[operation]()
+
+    transactions = ' '.join(query.split()[0] if 'set_config' not in query else 'SETTLE' for query, _ in pretended.sent)
+    begun = [one.split() for one in transactions.split('ROLLBACK') if one.strip()]
+    assert begun
+    for one in begun:
+        rest = list(itertools.dropwhile(lambda word: word in {'SET', 'SHOW', 'LOCK'}, one))
+        assert rest[:1] == ['SETTLE'], transactions
+
+
+def test_the_settings_of_an_answer_hold_only_until_the_end_of_the_transaction() -> None:
+    pretended = server()
+
+    _ = store_on(pretended).total(BUILD, None, None, ALL)
+
+    [settled] = [query for query, _ in pretended.sent if 'set_config' in query]
+    assert settled.count('set_config(') == settled.count(', true)') + settled.count('current_schemas(true)') - 1
+    values = {
+        'array_nulls': 'on',
+        'transform_null_equals': 'off',
+        'standard_conforming_strings': 'on',
+        'gin_fuzzy_search_limit': '0',
+        'plan_cache_mode': 'force_custom_plan',
+        'extra_float_digits': '1',
+        'bytea_output': 'hex',
+    }
+    for setting, value in values.items():
+        assert f"set_config('{setting}', '{value}', true)" in settled
 
 
 # A write that fails before the database knows of it.
@@ -668,3 +777,25 @@ def test_an_error_of_a_statement_gives_its_first_line_also_if_the_connection_can
 
     shown = ''.join(traceback.format_exception(raised.value))
     assert 'disk full' in shown and 'SENTINEL' not in shown
+
+
+@pytest.mark.parametrize('failing', ['rollback', 'SET', 'SHOW'])
+def test_a_connection_that_fails_as_a_transaction_begins_is_told_without_the_words_of_the_driver(failing: str) -> None:
+    """A pooler that lends another server connection makes psycopg fail here. A driver can quote the address."""
+
+    class Refusing(Pretended):
+        @override
+        def rollback(self) -> None:
+            if failing == 'rollback':
+                raise DatabaseError('postgresql://someone:hunter2@db.example/terms')
+
+        @override
+        def execute(self, query: str, values: Sequence[Any] = ()) -> None:
+            if query.startswith(failing):
+                raise DatabaseError('postgresql://someone:hunter2@db.example/terms')
+            super().execute(query, values)
+
+    with pytest.raises(IndexStorageError, match='The connection cannot begin a transaction: DatabaseError') as failed:
+        _ = store_on(Refusing(server().answers)).read_catalog()
+
+    assert 'hunter2' not in ''.join(traceback.format_exception(failed.value))

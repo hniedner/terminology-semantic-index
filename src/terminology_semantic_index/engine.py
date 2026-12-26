@@ -7,6 +7,8 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 from contextlib import closing
 from contextlib import contextmanager
+from contextlib import nullcontext
+from contextlib import suppress
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
@@ -74,10 +76,12 @@ from .searching import find_record
 from .spool import spooled
 from .spool import stored_entries
 from .store import BuildGoneError
+from .store import Checking
 from .store import Compacting
 from .store import Filter
 from .store import RecordId
 from .store import VectorSearch
+from .store import Waiting
 from .words import is_storable
 
 if TYPE_CHECKING:
@@ -85,6 +89,7 @@ if TYPE_CHECKING:
     from collections.abc import Container
     from collections.abc import Generator
     from collections.abc import Sequence
+    from contextlib import AbstractContextManager
     from pathlib import Path
 
     from .catalog import Build
@@ -193,9 +198,32 @@ class SemanticIndex:
         build = self._serving(pin)
         self._require_served(build)
         with self._reading(build):
+            self._require_as_made(build.manifest.build_id)
             self._require_words(build.manifest)
             modes = self._modes(build.manifest.build_id)
         return Readiness(manifest=deepcopy(build.manifest), modes=modes)
+
+    def _require_whole(self, build: Build) -> None:
+        """Before a build serves: it has all its rows, and is kept in the way in which the store made it."""
+        self._require_rows(build)
+        self._require_as_made(build.manifest.build_id)
+
+    def _require_rows(self, build: Build) -> None:
+        """If some seem to be lost, a change of how the store keeps the build can be the reason."""
+        try:
+            self._collection.require_rows(build.manifest)
+        except (StoreTimeoutError, StoreLockedError):
+            raise  # and the next question could take as long
+        except IndexStorageError as error:
+            if error.code == 'store_overloaded':
+                raise
+            with suppress(IndexStorageError, BuildGoneError):  # the loss is what counts then
+                self._require_as_made(build.manifest.build_id)
+            raise
+
+    def _require_as_made(self, build_id: str) -> None:
+        if isinstance(self.store, Checking):
+            self.store.require_as_made(build_id)
 
     def _require_words(self, manifest: Manifest) -> None:
         """Search for a word that no text should hold. The rows are only counted once, and can be gone since then."""
@@ -269,7 +297,7 @@ class SemanticIndex:
         build_id = build.manifest.build_id
         with self._reading(build):
             if build_id not in self._counted:
-                self._collection.require_rows(build.manifest)
+                self._require_whole(build)
                 self._counted.add(build_id)
             return answer()
 
@@ -360,9 +388,14 @@ class SemanticIndex:
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, kind)
         entries = _prepared(records, manifest.profile)
-        _, after = self._build(manifest, entries, complete)
-        self._compact(manifest.build_id)
-        return deepcopy(after.builds[manifest.build_id].manifest)
+        with self._waiting():
+            _, after = self._build(manifest, entries, complete)
+            self._compact(manifest.build_id)
+            return deepcopy(after.builds[manifest.build_id].manifest)
+
+    def _waiting(self) -> AbstractContextManager[None]:
+        """For a whole build, because one refused request at its end would cost all that was embedded."""
+        return self.store.waiting() if isinstance(self.store, Waiting) else nullcontext()
 
     def _compact(self, build_id: str) -> None:
         """Only after the build is complete, so that nothing that happens here can cost it."""
@@ -389,16 +422,17 @@ class SemanticIndex:
     def rebuild(self, build_id: str) -> Manifest:
         """Embed the stored records of a complete build again, such as with another model, as a new build."""
         _ = self._require_provider()
-        old = find_complete(self._collection.read(), build_id)
-        with spooled(self._stored(old)) as entries:
-            manifest = _new_manifest(old.manifest.releases, old.manifest.profile, old.manifest.kind)
-            _, after = self._build(manifest, entries, complete)
-        self._compact(manifest.build_id)
-        return deepcopy(after.builds[manifest.build_id].manifest)
+        with self._waiting():
+            old = find_complete(self._collection.read(), build_id)
+            with spooled(self._stored(old)) as entries:
+                manifest = _new_manifest(old.manifest.releases, old.manifest.profile, old.manifest.kind)
+                _, after = self._build(manifest, entries, complete)
+            self._compact(manifest.build_id)
+            return deepcopy(after.builds[manifest.build_id].manifest)
 
     def _stored(self, build: Build) -> Generator[Entry]:
         with self._reading(build):
-            self._collection.require_rows(build.manifest)
+            self._require_rows(build)
             yield from stored_entries(self.store, build.manifest)
 
     def upsert_records(
@@ -412,19 +446,20 @@ class SemanticIndex:
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, 'sample')
         supplied = {entry.id: entry for entry in _prepared(records, manifest.profile)}
-        active = self._active_sample()
-        old = _of_same_releases(active, manifest)
-        if old is not None:
-            manifest = self._extending(old.manifest, manifest)
-        with spooled(self._kept(old, supplied)) as kept:
-            before, after = self._build(
-                manifest,
-                chain(kept, supplied.values()),
-                partial(_publish_sample, active=active, extended=old is not None),
-            )
-        activated = self._announced(before, after).manifest
-        self._compact(manifest.build_id)
-        return activated
+        with self._waiting():
+            active = self._active_sample()
+            old = _of_same_releases(active, manifest)
+            if old is not None:
+                manifest = self._extending(old.manifest, manifest)
+            with spooled(self._kept(old, supplied)) as kept:
+                before, after = self._build(
+                    manifest,
+                    chain(kept, supplied.values()),
+                    partial(_publish_sample, active=active, extended=old is not None),
+                )
+            activated = self._announced(before, after).manifest
+            self._compact(manifest.build_id)
+            return activated
 
     def _kept(self, old: Build | None, supplied: Container[RecordId]) -> Generator[Entry]:
         """The records of the sample that nothing replaces."""
@@ -540,7 +575,7 @@ class SemanticIndex:
 
         def change(catalog: Catalog) -> Catalog:
             changed = activate(catalog, build_id, self._identity, keep=keep)
-            self._collection.require_rows(changed.builds[build_id].manifest)
+            self._require_whole(changed.builds[build_id])
             return changed
 
         return self._announced(*self._collection.step(change))
@@ -554,7 +589,7 @@ class SemanticIndex:
         def change(catalog: Catalog) -> Catalog:
             changed = rollback(catalog, build_id, self._identity)
             if changed.active is not None:
-                self._collection.require_rows(changed.builds[changed.active].manifest)
+                self._require_whole(changed.builds[changed.active])
             return changed
 
         return self._announced(*self._collection.step(change))

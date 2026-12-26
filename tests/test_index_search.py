@@ -44,6 +44,7 @@ from index_subject import served
 from memory_store import Database
 from memory_store import MemoryStore
 from terminology_semantic_index import catalog
+from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.catalog import Pin
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
@@ -56,6 +57,8 @@ from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import NoActiveIndexError
 from terminology_semantic_index.errors import SemanticIndexError
+from terminology_semantic_index.errors import StoreLockedError
+from terminology_semantic_index.errors import StoreTimeoutError
 from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.fusion import Mode
 from terminology_semantic_index.fusion import Ranking
@@ -67,9 +70,9 @@ from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import RecordId
+from with_keys import WITH_KEYS
 
 if TYPE_CHECKING:
-    from terminology_semantic_index.fusion import Mode
     from terminology_semantic_index.results import Page
     from terminology_semantic_index.store import Candidates
 
@@ -289,6 +292,8 @@ REFUSED: dict[str, tuple[dict[str, Any], str]] = {
         "'status'",
     ),
     'counter for a tuple': ({'condition': Filter(none_of={'status': cast('Any', Counter(['Active']))})}, "'status'"),
+    'message for a tuple': ({'condition': Filter(any_of={'status': cast('Any', WITH_KEYS[0])})}, "'status'"),
+    'keys and items for a tuple': ({'condition': Filter(none_of={'status': cast('Any', WITH_KEYS[1])})}, "'status'"),
     'NUL in a value': ({'condition': Filter(none_of={'status': ('a\0b',)})}, 'NUL'),
     'surrogate in a value': ({'condition': Filter(any_of={'status': ('\ud800',)})}, 'surrogate'),
     'nothing as query': ({'query': None}, 'text'),
@@ -453,9 +458,13 @@ def test_a_mapping_in_place_of_values_is_told_what_is_accepted(kind: str) -> Non
     assert re.search('list|collection|several', str(refused.value)), str(refused.value)
 
 
-# White space, and the characters of the Unicode categories Cc and Cf. NUL has a refusal of its own.
+# Signs of format that show: they stand around or below the numbers after them (`Prepended_Concatenation_Mark`).
+SHOWN = '\u0600\u0601\u0602\u0603\u0604\u0605\u06dd\u070f\u0890\u0891\u08e2\U000110bd\U000110cd'
+# White space, and the other characters of the Unicode categories Cc and Cf. NUL has a refusal of its own.
 UNSEEN = ''.join(
-    one for one in map(chr, range(1, sys.maxunicode + 1)) if one.isspace() or unicodedata.category(one) in {'Cc', 'Cf'}
+    one
+    for one in map(chr, range(1, sys.maxunicode + 1))
+    if one.isspace() or (unicodedata.category(one) in {'Cc', 'Cf'} and one not in SHOWN)
 )
 BLANK = {
     'empty': '',
@@ -492,6 +501,10 @@ NOT_BLANK = {
     'combining-mark': '\u0301',
     'private-use': '\ue000',
     'braille': '\u2801',
+    'arabic-end-of-verse': '\u06dd',
+    'arabic-number-sign': '\u0600',
+    'syriac-abbreviation': '\u070f',
+    'kaithi-number-sign': '\U000110bd',
     'variation-after-a-sign': '\u2764\ufe0f',
 }
 
@@ -504,7 +517,7 @@ def test_a_blank_query_by_vector_is_refused_before_the_model_is_asked(query: str
     _ = served(index)
     asked = model.calls
 
-    with pytest.raises(IndexQueryError) as refused:
+    with pytest.raises(IndexQueryError, match='cannot be blank') as refused:
         _ = index.search_page(query, mode=mode)
 
     assert refused.value.code == 'invalid_query'
@@ -767,6 +780,85 @@ def test_without_a_window_a_page_behind_the_last_record_is_empty_with_the_total(
     page = index.search_page('gamma', mode='lexical', limit=5, offset=100)
 
     assert (page.hits, page.total, page.window) == ((), 1, None)
+
+
+class Checked(MemoryStore):
+    """A store that can say whether a build is as it was made."""
+
+    changed: bool = False
+
+    def require_as_made(self, build_id: str) -> None:
+        if self.changed:
+            raise IndexCapabilityError(f'Build {build_id} is not as it was made')
+
+
+@pytest.mark.parametrize('model', [True, False], ids=['with-model', 'without'])
+def test_each_check_of_readiness_asks_whether_the_build_is_as_it_was_made(model: bool) -> None:
+    database = Database('first')
+    build = served(opened(MemoryStore(database))).build_id
+    store = Checked(database)
+    index = opened(store) if model else SemanticIndex(store)
+    assert index.verify_active().manifest.build_id == build
+
+    store.changed = True
+
+    with pytest.raises(IndexCapabilityError, match=f'{build} is not as it was made'):
+        _ = index.verify_active()
+
+
+@pytest.mark.parametrize('mode', ['lexical', 'vector', 'hybrid'])
+def test_no_search_answers_from_a_build_that_is_not_as_it_was_made(mode: Mode) -> None:
+    database = Database('first')
+    build = served(opened(MemoryStore(database))).build_id
+    store = Checked(database)
+    store.changed = True
+    index = opened(store)
+
+    for _ in range(2):  # a refusal is not remembered as a check
+        with pytest.raises(IndexCapabilityError, match=f'{build} is not as it was made'):
+            _ = index.search_page('gamma', mode=mode)
+    with pytest.raises(IndexCapabilityError, match=f'{build} is not as it was made'):
+        _ = index.get_record_snapshot('C1')
+
+
+def test_a_build_that_is_not_as_it_was_made_does_not_replace_the_one_that_serves() -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    old = served(index)
+    new = built(index, [record('C9', 'alpha')])
+    store = Checked(database)
+    store.changed = True
+
+    with pytest.raises(IndexCapabilityError, match=f'{new.build_id} is not as it was made'):
+        _ = opened(store).activate(new.build_id)
+
+    assert index.search_page('gamma', mode='lexical').manifest == old
+    assert {build.manifest.build_id: build.state for build in index.list_builds()} == dict.fromkeys(
+        (old.build_id, new.build_id), 'complete'
+    )
+
+
+def test_a_rollback_does_not_return_to_a_build_that_is_not_as_it_was_made() -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    old = served(index)
+    new = served(index, [record('C9', 'alpha')])
+    store = Checked(database)
+    store.changed = True
+
+    with pytest.raises(IndexCapabilityError, match=f'{old.build_id} is not as it was made'):
+        _ = opened(store).rollback(new.build_id)
+
+    assert index.search_page('alpha', mode='lexical').manifest == new
+
+
+def test_a_build_that_is_not_as_it_was_made_can_be_built_again_from_its_records() -> None:
+    database = Database('first')
+    old = served(opened(MemoryStore(database)))
+    store = Checked(database)
+    store.changed = True
+
+    assert opened(store).rebuild(old.build_id).counts == old.counts
 
 
 def test_a_pin_keeps_every_read_on_the_build_before_an_activation() -> None:
@@ -1095,6 +1187,95 @@ def test_a_wrong_character_in_a_filter_is_told_of_the_filter() -> None:
         _ = index.search_page('\0')
 
 
+def test_a_key_that_no_record_can_have_is_not_sent_to_the_store() -> None:
+    asked = list[int]()
+
+    class Asked(MemoryStore):
+        @override
+        def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
+            wanted = list(records)
+            asked.extend(len(one.key) for one in wanted)
+            return super().read(build_id, wanted)
+
+    index = opened(Asked(Database('m')))
+    _ = served(index)
+
+    assert index.get_record_snapshot('k' * 2_049).record is None
+    assert index.get_record_snapshot('k' * 2_048).record is None
+    assert asked == [2_048]
+
+
+class Watched(MemoryStore):
+    """Notes what it is asked for by name, and for a total."""
+
+    def __init__(self, database: Database, *, window: int | None) -> None:
+        super().__init__(database, window=window)
+        self.named: list[tuple[str, int]] = []
+        self.totals: int = 0
+
+    @override
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
+        self.named.append((name, limit))
+        return super().exact(build_id, name, condition, limit)
+
+    @override
+    def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
+        self.totals += 1
+        return super().total(build_id, words, name, condition)
+
+
+def watched(*, window: int | None = None) -> tuple[SemanticIndex, Watched]:
+    """An index with five records that hold the word `alpha`, of which one has it as its name."""
+    store = Watched(Database('m'), window=window)
+    index = opened(store)
+    _ = served(index, [record('C0', name='alpha'), *(record(f'C{at}', name=f'alpha {at}') for at in range(1, 5))])
+    store.named.clear()
+    return index, store
+
+
+def test_a_store_that_gives_all_records_is_asked_for_no_total() -> None:
+    """The total would search by words once more."""
+    index, store = watched()
+
+    assert index.search_page('alpha', mode='lexical').total == 5
+    assert store.totals == 0
+
+
+def test_the_total_by_words_counts_beyond_the_window() -> None:
+    index, _ = watched(window=2)
+
+    assert index.search_page('alpha', mode='lexical', limit=2).total == 5
+
+
+def test_a_blank_query_by_words_looks_for_no_name() -> None:
+    index, store = watched()
+
+    assert index.search_page(' ', mode='lexical').total == 0
+    assert store.named == []
+
+
+def test_a_probe_looks_for_one_record_of_one_name() -> None:
+    index, store = watched()
+
+    _ = index.verify_active()
+
+    [(name, limit)] = store.named
+    assert name and limit == 1
+
+
+def test_a_key_whose_class_tells_another_length_is_found() -> None:
+    class Odd(str):
+        __slots__ = ()
+
+        @override
+        def __len__(self) -> int:
+            return 5_000
+
+    index, _ = watched()
+
+    assert index.get_record_snapshot(Odd('C1')).record is not None
+
+
 class OwnStore(MemoryStore):
     """A store of somebody else that says whether it can compare vectors: it raises ``refusal``, if it has one."""
 
@@ -1153,3 +1334,86 @@ def test_a_build_that_the_store_lost_is_damage_for_the_probe_as_for_a_search() -
         _ = opened(handle).verify_active()
 
     assert raised.value.code == 'storage'
+
+
+class Hiding(Checked):
+    """A change also hides rows, as a pipeline that filters the answers of a server does."""
+
+    @override
+    def counts(self, build_id: str) -> Counts:
+        if self.changed:
+            raise IndexStorageError(f'Build {build_id} has lost rows')
+        return super().counts(build_id)
+
+
+@pytest.mark.parametrize('operation', ['search', 'verify', 'activate', 'rollback', 'rebuild'])
+def test_a_change_that_hides_rows_is_named_and_not_taken_for_a_loss(operation: str) -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    old, new = served(index), served(index, [record('C9', 'alpha')])
+    store = Hiding(database)
+    store.changed = True
+    changed = opened(store)
+    calls: dict[str, Callable[[], object]] = {
+        'search': lambda: changed.search_page('alpha'),
+        'verify': changed.verify_active,
+        'activate': lambda: changed.activate(old.build_id),
+        'rollback': lambda: changed.rollback(new.build_id),
+        'rebuild': lambda: changed.rebuild(new.build_id),
+    }
+
+    asked = old if operation in {'activate', 'rollback'} else new
+    with pytest.raises(IndexCapabilityError, match=f'Build {asked.build_id} is not as it was made'):
+        _ = calls[operation]()
+
+
+class Failing(Checked):
+    """The rows cannot be counted, and neither can the store say whether the build was changed."""
+
+    asked: int = 0
+
+    def __init__(self, database: Database, counting: Exception, comparing: Exception) -> None:
+        super().__init__(database)
+        self.counting: Exception = counting
+        self.comparing: Exception = comparing
+
+    @override
+    def counts(self, build_id: str) -> Counts:
+        raise self.counting
+
+    @override
+    def require_as_made(self, build_id: str) -> None:
+        self.asked += 1
+        raise self.comparing
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        StoreTimeoutError('too long'),
+        StoreLockedError('locked'),
+        IndexStorageError('too much to do', code='store_overloaded'),
+    ],
+    ids=['time-limit', 'lock', 'overload'],
+)
+def test_a_store_that_has_no_time_now_is_not_asked_whether_the_build_was_changed(error: IndexStorageError) -> None:
+    database = Database('first')
+    _ = served(opened(MemoryStore(database)))
+    store = Failing(database, error, IndexCapabilityError('changed'))
+
+    with pytest.raises(type(error)) as failed:
+        _ = opened(store).search_page('alpha')
+
+    assert (failed.value, store.asked) == (error, 0)
+
+
+@pytest.mark.parametrize('comparing', [IndexStorageError('no answer'), BuildGoneError('gone')], ids=['failed', 'gone'])
+def test_a_loss_is_told_if_nobody_can_say_whether_the_build_was_changed(comparing: Exception) -> None:
+    database = Database('first')
+    _ = served(opened(MemoryStore(database)))
+    store = Failing(database, IndexStorageError('rows are lost'), comparing)
+
+    with pytest.raises(IndexStorageError, match='rows are lost'):
+        _ = opened(store).search_page('alpha')
+
+    assert store.asked == 1

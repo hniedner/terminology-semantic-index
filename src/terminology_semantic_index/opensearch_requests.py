@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
+from itertools import chain
 from itertools import compress
 import json
+import sys
 import time
 from traceback import walk_tb
 from typing import TYPE_CHECKING
@@ -14,35 +18,46 @@ from .errors import IndexStorageError
 from .errors import StoreTimeoutError
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
     from collections.abc import Iterable
     from collections.abc import Iterator
     from collections.abc import Mapping
 
-__all__ = ['Json', 'NoAnswerError', 'RefusedRequestError', 'Requests', 'Send', 'kind_of', 'part']
+__all__ = ['Json', 'NoAnswerError', 'RefusedRequestError', 'Requests', 'Send', 'divided', 'kind_of', 'part']
 
 # Sends one request: the method, the path with its query, and the body or None. It returns the status and the body of
 # every answer, also of a refusal, and raises an `OSError` if there is none: a `TimeoutError` if it stopped waiting.
 type Send = Callable[[str, str, bytes | None], tuple[int, bytes]]
 type Json = Mapping[str, object]
 
-# Of one bulk request in bytes. Amazon recommends 3 to 5 MiB, and its small instances take at most 10.
+# Of one bulk request in bytes, and of the documents that one request reads. Amazon recommends 3 to 5 MiB, and its small
+# instances take at most 10.
 MOST_BYTES = 5 * 1024 * 1024
-# In seconds, before documents are sent again that the server refused because it had too much to do.
+# In seconds, before a request of building is sent again that the server refused because it had too much to do.
 PAUSES = (1, 2, 4, 8, 16)
+# The same between two parts of a large answer. The parts before can have filled the memory of the server, which then
+# refuses everything and tries to free it once in 5 seconds.
+SHORT_PAUSES = PAUSES[:3]
 _DONE = range(200, 300)
 # Of a server or proxy that did not wait any longer.
 _LATE = {408, 504}
 _CREATED, _MISSING, _EXISTS, _BUSY = 201, 404, 409, 429
 # A block of the whole index, for example because the disk is full. It does not go away while the store waits.
 BLOCKED = 'cluster_block_exception'
-# The way to the first cause of a failure.
-_FIRST = ('error', 'root_cause', 0)
+_CANCELLED = 'task_cancelled_exception'
+# The pauses of this thread. Others can search through the same handle meanwhile.
+_pauses: ContextVar[tuple[int, ...]] = ContextVar('pauses', default=())
+# How the server names a full queue and a full memory.
+_FULL = {'es_rejected_execution_exception', 'rejected_execution_exception', 'circuit_breaking_exception'}
+# Where an answer names the first cause of a failure. Some have an empty list of causes, or none.
+_CAUSES = (('error', 'root_cause', 0), ('error', 'failed_shards', 0, 'reason'), ('error',))
 # What the server says of a limit that an operator set, and what to look at.
 _ADVICE = {
     'shards open': 'the cluster has as many shards as its setting cluster.max_shards_per_node allows',
     'Result window is too large': 'the setting index.max_result_window of the index is too small for the store',
-    'Time exceeded': 'the time limit search.default_search_timeout of the cluster ended the search',
-    'Cancellation timeout': 'the time limit search.cancel_after_time_interval of the cluster ended the search',
+    'maxClauseCount': 'the setting indices.query.bool.max_clause_count of the cluster is too small for this search',
+    'index.max_terms_count': 'the setting index.max_terms_count of the index is too small for this search',
+    'index metadata (api)': 'the setting index.blocks.metadata of the index hides from the store how it is made',
 }
 
 
@@ -56,12 +71,31 @@ class LateAnswerError(NoAnswerError, StoreTimeoutError):
 
 def _advice(answer: Json | None) -> str:
     """What an operator can do, for reasons that the kind does not tell. The reason itself can quote stored text."""
-    reason = str(_found(answer, *_FIRST, 'reason'))
-    return next((f' ({advice})' for said, advice in _ADVICE.items() if said in reason), '')
+    reason = str(_found(_cause(answer), 'reason'))
+    advice = _time_limit(answer) or next((told for said, told in _ADVICE.items() if said in reason), None)
+    return '' if advice is None else f' ({advice})'
+
+
+def _time_limit(answer: Json | None) -> str | None:
+    """Which limit of the server ended a search. It tells them as a failure of the shard, and not with ``timed_out``.
+
+    The reason must be the words of the server alone, because others can quote what somebody searches for.
+    """
+    kind, reason = kind_of(answer), str(_found(_cause(answer), 'reason'))
+    if kind == 'time_exceeded_exception' or reason == 'Time exceeded':
+        return 'the time limit search.default_search_timeout of the cluster ended the search'
+    if kind == _CANCELLED and 'Cancellation timeout' in reason:
+        return 'the time limit search.cancel_after_time_interval of the cluster ended the search'
+    return None
 
 
 def _is_busy(status: int, kind: str) -> bool:
     return status == _BUSY and kind != BLOCKED
+
+
+def _is_for_now(status: object, kind: object) -> bool:
+    """A part of a request has a status in some answers, and only a name for the reason in others."""
+    return kind in _FULL or (str(status) in {str(_BUSY), 'TOO_MANY_REQUESTS'} and kind != BLOCKED)
 
 
 class RefusedRequestError(IndexStorageError):
@@ -90,10 +124,8 @@ class StoppedRequestError(RefusedRequestError, StoreTimeoutError):  # pyright: i
 
 
 def _is_stopped(status: int, answer: Json | None) -> bool:
-    """The server gives its own limits for a search as a failure of the shard, and not with ``timed_out``."""
-    kind = kind_of(answer)
-    ended = kind == 'query_phase_execution_exception' and _found(answer, *_FIRST, 'reason') == 'Time exceeded'
-    return status in _LATE or kind == 'task_cancelled_exception' or ended
+    """By a time limit, or by a person who cancelled the task."""
+    return status in _LATE or kind_of(answer) == _CANCELLED or _time_limit(answer) is not None
 
 
 class Requests:
@@ -103,14 +135,51 @@ class Requests:
         self._send: Send = send
         self._location: str = location
 
+    @contextmanager
+    def waiting(self, pauses: tuple[int, ...] = PAUSES) -> Generator[None]:
+        """Inside, a request that the server refuses because it has too much to do is sent again after a pause.
+
+        For building, which can lose hours of work by one refusal. A search is told at once, unless it has read a part
+        of its answer. An inner block does not shorten the pauses of an outer one.
+        """
+        before = _pauses.set(max(pauses, _pauses.get(), key=len))
+        try:
+            yield
+        finally:
+            _pauses.reset(before)
+
     def ask(self, method: str, path: str, body: object = None) -> Json:
         """The JSON of a successful answer. ``RefusedRequestError`` for every other one."""
-        return self._answer(method, path, None if body is None else json.dumps(body).encode())
+        content = None if body is None else json.dumps(body).encode()
+        for pause in _pauses.get():
+            answer = self._answer_unless_busy(method, path, content)
+            if answer is not None:
+                return answer
+            time.sleep(pause)
+        return self._answer(method, path, content)
+
+    def _answer_unless_busy(self, method: str, path: str, content: bytes | None) -> Json | None:
+        try:
+            answer = self._answer(method, path, content)
+            self.require_time(answer)
+        except RefusedRequestError as error:
+            if error.busy:
+                return None
+            raise
+        return answer
 
     def require_shards(self, answer: Json) -> None:
         """Refuse the answer of a part of the shards, which looks like a complete one."""
+        self.require_time(answer)
         if part(answer, '_shards', 'failed') != 0 or part(answer, '_shards', 'successful') == 0:
             raise IndexStorageError('A copy of the shard failed', location=self._location)
+
+    def require_time(self, answer: Json) -> None:
+        """Refuse an answer of success in which a shard or a document was refused, because there is too much to do."""
+        for failure in chain(_listed(answer, '_shards', 'failures'), _listed(answer, 'docs')):
+            reason = _found(failure, 'reason') or _found(failure, 'error')
+            if _is_for_now(_found(failure, 'status'), _found(reason, 'type')):
+                raise self._refusal('a part of a request', _BUSY, {'error': reason})
 
     def _sent(self, method: str, path: str, body: bytes | None) -> object:
         """Does nothing else, so that an error that came through here is one of the caller's function."""
@@ -207,6 +276,11 @@ def _found(answer: object, *way: str | int) -> object:
     return answer
 
 
+def _listed(answer: object, *way: str) -> list[object]:
+    found = _found(answer, *way)
+    return cast('list[object]', found) if isinstance(found, list) else []
+
+
 def _status_and_bytes(answered: object) -> tuple[int, bytes]:
     match answered:
         case (int(status), str() | bytes() | bytearray() as content):
@@ -225,19 +299,28 @@ def part(answer: object, *way: str | int) -> object:
 
 def kind_of(answer: Json | None) -> str:
     """The type of the first cause, or nothing if the answer has another form, for example that of a proxy."""
-    kind = _found(answer, *_FIRST, 'type') or _found(answer, 'error', 'type')
-    return kind if isinstance(kind, str) else ''
+    return str(_found(_cause(answer), 'type') or '')
+
+
+def _cause(answer: Json | None) -> object:
+    causes = (_found(answer, *way) for way in _CAUSES)
+    return next((cause for cause in causes if isinstance(_found(cause, 'type'), str)), None)
 
 
 def _chunks(documents: Iterable[tuple[str, bytes]]) -> Iterator[list[bytes]]:
     """Each document with its line of instruction, in groups that are not too large for one request."""
-    chunk, size = list[bytes](), 0
-    for name, document in documents:
-        line = b'{"create":{"_id":"%s"}}\n%s\n' % (name.encode(), document)
-        if chunk and size + len(line) > MOST_BYTES:
-            yield chunk
-            chunk, size = [], 0
-        chunk.append(line)
-        size += len(line)
-    if chunk:
-        yield chunk
+    lines = (b'{"create":{"_id":"%s"}}\n%s\n' % (name.encode(), document) for name, document in documents)
+    return divided((line, len(line)) for line in lines)
+
+
+def divided[Item](sized: Iterable[tuple[Item, int]], most: int = sys.maxsize) -> Iterator[list[Item]]:
+    """Groups of at most ``MOST_BYTES`` together, and of at most ``most`` items. A larger item has its own group."""
+    group, size = list[Item](), 0
+    for item, length in sized:
+        size += length
+        if group and max(size - MOST_BYTES, len(group) + 1 - most) > 0:
+            yield group
+            group, size = [], length
+        group.append(item)
+    if group:
+        yield group
