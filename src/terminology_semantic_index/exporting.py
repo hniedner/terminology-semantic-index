@@ -93,6 +93,7 @@ def write_vectors(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText
     SHA-256 of both. The rows are written one by one as the store gives them.
     ``FileExistsError`` if the folder is there.
     """
+    folder = Path(folder)
     if folder.exists():
         raise FileExistsError(errno.EEXIST, 'File exists', str(folder))
     with TemporaryDirectory(dir=folder.parent, prefix=f'.{folder.name}-') as holder:

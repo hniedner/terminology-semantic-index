@@ -116,7 +116,10 @@ class SqliteStore:
 
     def __init__(self, path: Path) -> None:
         require_sqlite()
-        self.path: Path = Path(path).absolute()
+        try:
+            self.path: Path = Path(path).absolute()
+        except TypeError:
+            raise ValueError('The path of a store is a `Path` or a text') from None
         self._failed: set[str] = set()
 
     @property
@@ -239,7 +242,8 @@ class SqliteStore:
         _require_plain_types()
         _require_one_name(self.path, use)
         uri = f'{self.path.as_uri()}?mode={"rwc" if use == "create" else "rw"}'
-        conn = sqlite3.connect(uri, uri=True, timeout=_PATIENCE)
+        # One thread after another can take the rows of a read. No connection is used in two at once.
+        conn = sqlite3.connect(uri, uri=True, timeout=_PATIENCE, check_same_thread=False)
         try:
             _begin(conn, use)
         except BaseException:

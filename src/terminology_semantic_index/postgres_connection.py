@@ -6,7 +6,6 @@ from collections.abc import Callable
 from collections.abc import Generator
 from collections.abc import Mapping
 from contextlib import AbstractContextManager
-from contextlib import closing
 from contextlib import contextmanager
 from contextlib import suppress
 from inspect import iscoroutinefunction
@@ -302,11 +301,38 @@ def _unfinished(connection: Connection) -> IndexStorageError:
 def _discard(connection: Connection) -> None:
     """Tell the pool of SQLAlchemy to forget the connection.
 
-    It would undo the transaction and lend it again: the settings are gone then, and it looks as if none was ever made.
+    It would undo an open transaction and lend it again: the settings are gone then, and it looks as if none was ever
+    made. A lost connection of pg8000 it would lend again for ever, because a rollback there does not notice the loss.
     """
     forget = cast('Callable[[], object] | None', getattr(connection, 'invalidate', None))
     if forget is not None:
         _ = forget()
+
+
+@contextmanager
+def _given_back(connection: Connection) -> Generator[None]:
+    """Close the connection at the end. That of psycopg does nothing if the connection is lost, so tell its pool."""
+    try:
+        yield
+    finally:
+        pool = cast('object', getattr(connection, '_pool', None))
+        if getattr(connection, 'closed', False) and getattr(pool, 'close_returns', False):
+            _ = cast('Callable[[object], object]', getattr(pool, 'putconn', None))(connection)
+        else:
+            _ = connection.close()
+
+
+def _begin(connection: Connection, mode: str, names: dict[str, str]) -> Statements:
+    try:
+        # One that does not show its state can still be in the middle of a transaction, which has an old snapshot.
+        _ = connection.rollback()
+        statements = Statements(connection.cursor(), names)
+        _ = statements.run(mode)  # with which some connections of a pool connect
+        _require_utf8(statements)
+    except Exception:
+        _discard(connection)
+        raise
+    return statements
 
 
 @contextmanager
@@ -320,7 +346,7 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
     beginning = _StorageErrors('The connection cannot begin a transaction', quoted=False)
     failed = _StorageErrors('The database failed', quoted=True)
     # Once more inside, so that an error of closing does not show that of a statement as it was.
-    with located(location), failed, closing(connection), failed:
+    with located(location), failed, _given_back(connection), failed:
         with beginning:
             if getattr(connection, 'autocommit', False):
                 raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
@@ -328,11 +354,7 @@ def transaction(connect: Connect, mode: str, names: dict[str, str], location: st
                 error = _unfinished(connection)  # before it is forgotten, which hides the driver
                 _discard(connection)
                 raise error
-            # One that does not show its state can still be in the middle of a transaction, which has an old snapshot.
-            _ = connection.rollback()
-            statements = Statements(connection.cursor(), names)
-            _ = statements.run(mode)  # with which some connections of a pool connect
-            _require_utf8(statements)
+            statements = _begin(connection, mode, names)
         if mode == WRITE:
             settle(statements)
         yield statements

@@ -6,6 +6,7 @@ from dataclasses import asdict
 from dataclasses import fields
 import hashlib
 import json
+import pathlib
 import re
 from typing import TYPE_CHECKING
 from typing import cast
@@ -31,7 +32,6 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from collections.abc import Mapping
     from collections.abc import Sequence
-    import pathlib
 
 __all__ = ['Source', 'load_source', 'profile_of', 'read_source']
 
@@ -66,7 +66,7 @@ def _require_same_use(one: Source, other: Source) -> None:
 
 def load_source(path: pathlib.Path) -> Source:
     """Read the file of a source. An ``OSError`` if it cannot be read."""
-    return read_source(path.read_bytes())
+    return read_source(pathlib.Path(path).read_bytes())
 
 
 def read_source(content: bytes) -> Source:

@@ -10,6 +10,7 @@ from collections import Counter
 from dataclasses import dataclass
 import hashlib
 import json
+from pathlib import Path
 from reprlib import repr as shown
 from typing import TYPE_CHECKING
 
@@ -30,7 +31,6 @@ from .words import is_storable
 if TYPE_CHECKING:
     from collections.abc import Collection
     from collections.abc import Mapping
-    from pathlib import Path
 
 __all__ = [
     'EvaluationSet',
@@ -112,7 +112,7 @@ def _require_above_0(floor: Floor, name: str) -> None:
 
 def load_set(path: Path) -> EvaluationSet:
     """Read a set from its file. An ``OSError`` if the file cannot be read."""
-    return read_set(path.read_bytes())
+    return read_set(Path(path).read_bytes())
 
 
 def read_set(content: bytes) -> EvaluationSet:
@@ -144,7 +144,7 @@ def read_set(content: bytes) -> EvaluationSet:
 
 def load_questions(path: Path) -> Questions:
     """Read questions from their file. An ``OSError`` if the file cannot be read."""
-    return read_questions(path.read_bytes())
+    return read_questions(Path(path).read_bytes())
 
 
 def read_questions(content: bytes) -> Questions:

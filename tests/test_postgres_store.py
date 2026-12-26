@@ -376,6 +376,28 @@ def test_a_collection_that_another_process_creates_at_the_same_moment_is_a_confl
     assert first.read_catalog() == (version, 'first')
 
 
+def test_a_session_that_has_looked_for_the_collection_sees_that_another_one_created_it(made: Server) -> None:
+    """The server keeps for a session, such as one of a pool, that a table is not there."""
+    schema = made.schema()
+    with ThreadPoolExecutor(1) as pool, closing(connect(made.address)) as kept:
+        late = PostgresStore(lambda: cast('Any', Lent(kept, kept.rollback)), schema)
+        assert late.read_catalog() is None
+        first = PostgresStore(made.connect, schema)
+        started: list[Future[str]] = []
+
+        def begin_another(number: int, query: str) -> None:
+            if query.startswith('INSERT'):  # the tables are made, but not committed yet
+                made.before = None
+                started.append(pool.submit(late.replace_catalog, 'late', None))
+                until_blocked(made, number)
+
+        made.before = begin_another
+        _ = first.replace_catalog('first', None)
+
+        with pytest.raises(CatalogConflictError, match='exists already'):
+            _ = started[0].result(timeout=30)
+
+
 def until_blocked(made: Server, number: int) -> None:
     """Returns when another session waits for a lock of this server process."""
     waiting = 'SELECT count(*) FROM pg_stat_activity WHERE %s = ANY(pg_blocking_pids(pid))'

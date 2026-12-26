@@ -11,8 +11,18 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ### Fixed
 
+- SQLite: the rows of `read_vectors` can be taken in several threads, one after the other, such as with `asyncio.to_thread`.
+- A path, a schema or a prefix of a store that is None or of another wrong type raises a `ValueError`. `export_vectors`, `load_source`, `load_set` and `load_questions` take a path as text too, as `SqliteStore` does.
 - OpenSearch: a large page is no longer lost if the server refuses only its last request, the look into the catalog. It is sent again like the ones before it.
+- PostgreSQL with psycopg_pool: a connection that the server closed goes back to its pool, which replaces it.
+- PostgreSQL with SQLAlchemy: the pool forgets a connection that cannot begin a transaction.
+- PostgreSQL: of two first builds at the same time, the later one continues also if its connection comes from a pool.
 - OpenSearch: if `index.max_script_fields` of an index was lowered, an export of its vectors names this setting.
+
+### Documentation
+
+- Words of scripts that write vowels as signs, such as Hindi and Thai, are split at these signs: use `vector` mode or the exact name.
+- What an installation without NumPy can do, what `embed` returns, how a container mounts a SQLite store, and what happens if a server closes the connections of a pool.
 
 ## [1.0.0rc3] - 2026-12-26
 

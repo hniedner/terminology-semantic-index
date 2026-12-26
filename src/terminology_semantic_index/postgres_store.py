@@ -173,7 +173,7 @@ class PostgresStore:
     """
 
     def __init__(self, connect: Connect, schema: str) -> None:
-        if not re.fullmatch(r'[a-z_][a-z0-9_]{0,62}', schema):
+        if not isinstance(schema, str) or not re.fullmatch(r'[a-z_][a-z0-9_]{0,62}', schema):  # pyright: ignore[reportUnnecessaryIsInstance] - None from settings
             raise ValueError(
                 'The name of a schema has 1 to 63 of the characters a-z, 0-9 and _, and starts with no digit'
             )
@@ -324,7 +324,10 @@ class PostgresStore:
         # Until the end of the transaction. Whoever waits for it finds the collection there. The key stays the same in
         # 1.x: two versions with different keys would not wait for each other.
         _ = run.run('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', self._table('catalog'))
-        if self._has_catalog(run):
+        # Not with `to_regclass` alone: a session that has looked before, such as one of a pool, can still remember that
+        # the table is not there, because waiting for this lock does not refresh that.
+        found = run.row('SELECT 1 FROM pg_tables WHERE schemaname = %s AND tablename = %s', self._schema, 'catalog')
+        if self._has_catalog(run) or found is not None:
             raise CatalogConflictError('The collection exists already')
         # Not `IF NOT EXISTS`, which needs the right to create a schema also if it is there.
         if run.row('SELECT 1 FROM pg_namespace WHERE nspname = %s', self._schema) is None:

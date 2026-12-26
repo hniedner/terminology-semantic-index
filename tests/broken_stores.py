@@ -612,6 +612,18 @@ class EmbedsAPageOfTheFieldsOfARecord(MemoryStore):
         return (one for _, fields in grouped for one in itertools.islice(fields, 1000))
 
 
+@breaks('rows_can_be_taken_in_one_thread_after_another', raises=RuntimeError)
+class EmbedsForOneThreadOnly(MemoryStore):
+    @override
+    def embedded(self, build_id: str) -> Generator[Embedded]:
+        first = None
+        for one in super().embedded(build_id):
+            first = first or threading.get_ident()
+            if threading.get_ident() != first:
+                raise RuntimeError('made in another thread')
+            yield one
+
+
 # Candidates.
 
 
