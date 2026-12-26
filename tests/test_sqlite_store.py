@@ -761,6 +761,35 @@ def test_a_build_is_abandoned_when_its_builder_is_killed_and_not_before(tmp_path
     assert store.is_abandoned(BUILD) is True
 
 
+# The permissions of the files.
+
+
+@pytest.mark.parametrize(('umask', 'mode'), [('077', 0o600), ('022', 0o644)])
+def test_every_file_of_a_build_has_the_permissions_of_the_umask(tmp_path: Path, umask: str, mode: int) -> None:
+    """In a process of its own, because the umask belongs to all threads. The log is there as long as it is open."""
+    path = tmp_path / 'index.sqlite3'
+    program = f"""
+import os, pathlib, sys
+os.umask(0o{umask})
+sys.path.insert(0, {str(Path(__file__).parent)!r})
+from store_contract import BUILD, SAMPLE, built
+from terminology_semantic_index.sqlite_store import SqliteStore
+
+store = SqliteStore(pathlib.Path({str(path)!r}))
+with store.lease(BUILD):
+    built(store, SAMPLE)
+    rows = store.scan(BUILD)
+    next(rows)
+    for one in sorted(pathlib.Path({str(tmp_path)!r}).iterdir()):
+        print(one.name.replace(BUILD, 'BUILD'), oct(one.stat().st_mode & 0o777))
+"""
+    ran = subprocess.run([sys.executable, '-c', program], capture_output=True, text=True, check=True, timeout=60)  # noqa: S603
+
+    shown = dict(line.split(' ') for line in ran.stdout.splitlines())
+    assert {'index.sqlite3', 'index.sqlite3-wal', 'index.sqlite3-shm', 'index.sqlite3.BUILD.lease'} <= set(shown)
+    assert set(shown.values()) == {oct(mode)}
+
+
 # The served copy.
 
 

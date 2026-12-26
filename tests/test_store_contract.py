@@ -44,8 +44,8 @@ def test_the_store_keeps_its_promise(tmp_path: Path, subject: str, check: str) -
     'store',
     [
         SqliteStore,
-        lambda name: PostgresStore(cast('Any', None), name),
-        lambda name: OpenSearchStore(cast('Any', None), name),
+        lambda name: PostgresStore(cast('Any', print), name),
+        lambda name: OpenSearchStore(cast('Any', print), name),
     ],
     ids=['sqlite', 'postgres', 'opensearch'],
 )
@@ -53,3 +53,19 @@ def test_a_place_that_is_no_text_is_a_wrong_value(store: Callable[[Any], object]
     """Such as one that is missing in the settings of an application."""
     with pytest.raises(ValueError, match=r'^The (path|name|prefix) of '):
         _ = store(given)
+
+
+@pytest.mark.parametrize('given', ['', '.', '/'])
+def test_a_path_without_a_name_of_a_file_is_a_wrong_value(given: str) -> None:
+    with pytest.raises(ValueError, match='path of a store'):
+        _ = SqliteStore(cast('Any', given))
+
+
+@pytest.mark.parametrize('given', [None, 'postgresql://someone:hunter2@db.example/terms'], ids=['none', 'address'])
+@pytest.mark.parametrize('store', [PostgresStore, OpenSearchStore])
+def test_what_is_no_function_is_a_wrong_value_and_not_shown(store: Callable[[Any, str], object], given: object) -> None:
+    """At once, and not at the first use. An address in its place can hold a password."""
+    with pytest.raises(ValueError, match='must be a function') as refused:
+        _ = store(given, 'terms')
+
+    assert 'hunter2' not in str(refused.value)

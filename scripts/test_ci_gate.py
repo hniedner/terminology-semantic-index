@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from itertools import chain
 from pathlib import Path
 import re
+import tomllib
 
 import yaml
 
@@ -76,7 +78,11 @@ def test_codeql_badge_tracks_the_repository_workflow_on_main() -> None:
     ]
 
 
-def test_dependency_review_allows_numpy_licenses_without_exempting_packages_or_scopes() -> None:
+# Drivers for the tests, under the LGPL.
+EXEMPT = ['psycopg', 'psycopg-binary', 'psycopg-pool', 'psycopg2-binary']
+
+
+def test_dependency_review_exempts_only_the_drivers_of_the_tests_and_no_scope() -> None:
     workflow = yaml.safe_load((ROOT / '.github/workflows/dependency-review.yml').read_text())
     (review,) = [step for step in workflow['jobs']['dependency-review']['steps'] if step.get('id') == 'review']
     assert review['with'] == {
@@ -86,7 +92,18 @@ def test_dependency_review_allows_numpy_licenses_without_exempting_packages_or_s
             'MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-2-Clause-Views, BSD-3-Clause, 0BSD, ISC, PSF-2.0, Python-2.0, '
             'Python-2.0.1, MPL-2.0, Unlicense, Zlib, CC0-1.0'
         ),
+        'allow-dependencies-licenses': ', '.join(f'pkg:pypi/{name}' for name in EXEMPT),
     }
+
+
+def test_the_package_itself_needs_no_driver_that_the_licence_check_exempts() -> None:
+    """The exemption has no scope of its own, so it would also pass one that became a dependency of the package."""
+    project = tomllib.loads((ROOT / 'pyproject.toml').read_text())['project']
+    needed = [*project.get('dependencies', []), *chain.from_iterable(project['optional-dependencies'].values())]
+    names = {re.split(r'[^A-Za-z0-9_.-]', one)[0].lower().replace('_', '-') for one in needed}
+
+    assert 'numpy' in names
+    assert names.isdisjoint(EXEMPT)
 
 
 def test_every_job_on_a_runner_has_a_time_limit() -> None:

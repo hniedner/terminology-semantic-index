@@ -245,6 +245,8 @@ class OpenSearchStore:
             raise ValueError(
                 'The prefix of the indexes has 1 to 63 of the characters a-z, 0-9, _ and -, and starts with a letter'
             )
+        if not callable(send):
+            raise ValueError('`send` must be a function that sends one request')  # pyright: ignore[reportUnreachable]
         self._prefix: str = plain(prefix)
         self._requests: Requests = Requests(send, self.location)
         self._failed: set[str] = set()

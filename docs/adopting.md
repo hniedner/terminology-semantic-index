@@ -42,7 +42,7 @@ This page lists what an application must supply, what stays the same after versi
    - **Commit in the same function that sets,** also if a pool calls it: the `creator` of `create_engine`, a listener for the event `connect` of SQLAlchemy, or `configure` of psycopg_pool. SQLAlchemy uses the first connection of a `creator` itself and rolls back, so what was not committed there is gone before the store sees the connection, **and nothing is refused.** A listener is refused each time, unless something else has used the connection before; and psycopg_pool never lends a connection that `configure` left open, so the store waits for one in vain.
    - **A wrapper of your own around a connection must show its state:** pass on `info` of psycopg and psycopg2, or `_in_transaction` of pg8000. Otherwise the store cannot see an open transaction, and undoes it.
    - **Use `SET` and not `SET LOCAL`,** and `set_config(..., false)` and not `set_config(..., true)`. The local ones end with the commit, and the store cannot see that they were there.
-   - **Do not rely on `SET` behind a pooler that lends a server connection for one transaction,** such as PgBouncer in transaction mode. There a committed `SET` can be missing in the next transaction, or stay for somebody else. With psycopg 3 also give `prepare_threshold=None` to `connect`: it prepares statements on one server connection and would use them on another. This was tried with an imitation of such a pooler, and not with PgBouncer.
+   - **Do not rely on `SET` behind a pooler that lends a server connection for one transaction,** such as PgBouncer in transaction mode. There a committed `SET` can be missing in the next transaction, or stay for somebody else. With psycopg 3 also give `prepare_threshold=None` to `connect`: it prepares statements on one server connection and would use them on another. PgBouncer refuses a connection with options such as `statement_timeout`, so set them for the role: `ALTER ROLE reader IN DATABASE terms SET statement_timeout = '5s'`. It holds only for new connections to the server, so let PgBouncer make new ones after that (`RECONNECT`). Tried with PgBouncer 1.26.2 in transaction mode and psycopg, psycopg2 and pg8000.
    - **Do not `SET` a role or a tenant on a connection of a pool that others use too.** What was committed stays on the connection for its next user, who then has these rights and limits. Give the store a pool of its own, with the options of the connection or a login of its own.
 
    **Check it once with the finished `connect`,** as the store would find it: call `connect()`, then `rollback()`, and ask `SHOW statement_timeout` and `SHOW role`. Do this on a second connection of a pool too.
@@ -62,8 +62,28 @@ This page lists what an application must supply, what stays the same after versi
        return connection
    ```
 
-   **Pools:** `close()` has to give the connection back, as in SQLAlchemy, or in psycopg_pool with `close_returns=True`. The pools of psycopg2 do not fit. **If the server closes connections,** as in a restart or by a time limit, a search on a lost one fails with the code `storage` or `store_timeout`, and the pool makes a new one after that. So a few searches can fail, at most one for each connection of the pool. With `check=ConnectionPool.check_connection`, psycopg_pool finds those that were lost while nobody used them. Tried with psycopg 3.3.11 and psycopg_pool 3.3.4. SQLAlchemy and psycopg_pool lend connections without a transaction, with one exception: **SQLAlchemy with pg8000 and `pool_pre_ping=True`** leaves one open after its check. Call `rollback()` on that connection
+   **Pools:** `close()` has to give the connection back, as in SQLAlchemy, or in `ConnectionPool` of psycopg_pool with `close_returns=True`. The pools of psycopg2 and `NullConnectionPool` of psycopg_pool do not fit. **If the server closes connections,** as in a restart or by a time limit, a search on a lost one fails with the code `storage` or `store_timeout`, and the pool makes a new one after that. So a few searches can fail, at most one for each connection of the pool. **Do not give psycopg_pool its own `check`:** it finds lost connections, but the pool then waits 1, 2, 4 and more seconds after each. After a restart of the server the first search took 7 seconds with a pool of 4 connections and 15 with 5, and with 8 it failed after the 30 seconds of the pool. If no search may fail because its connection was lost before it began, look at it in `connect`, as in the example below, or use `pool_pre_ping=True` of SQLAlchemy. Tried with psycopg 3.3.11 and psycopg_pool 3.3.4. SQLAlchemy and psycopg_pool lend connections without a transaction, with one exception: **SQLAlchemy with pg8000 and `pool_pre_ping=True`** leaves one open after its check. Call `rollback()` on that connection
    in `connect` before you return it, and only after you have committed what you set. If the store refuses a connection, it tells SQLAlchemy to forget it (`invalidate`), so the next one is refused too until `connect` is right. A pool of another kind may lend the refused connection again, without the settings. A driver other than psycopg, psycopg2 and pg8000 may not show its state. Then the store undoes an open transaction without a sign, so commit there with special care.
+
+   ```python
+   import psycopg
+   from psycopg_pool import ConnectionPool
+
+   pool = ConnectionPool('postgresql://reader@db.example.org/terms', close_returns=True, open=True)
+
+
+   def connect():
+       while True:
+           connection = pool.getconn()
+           try:
+               ConnectionPool.check_connection(connection)
+               return connection
+           except psycopg.OperationalError:
+               pool.putconn(connection)  # it is lost, and the pool makes a new one
+           except BaseException:  # such as Ctrl-C
+               pool.putconn(connection)
+               raise
+   ```
 
    For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server. Let `send` raise a `TimeoutError` then, so that the error is a `StoreTimeoutError`. `http.client` does so; some other clients have an error of their own for it. **A page with more than 5 MiB of payloads takes several requests,** and waits for up to 7 seconds before a request if the memory of the server is full. If the server is still full, the page ends with `store_overloaded`, also after most of it was read. The same call can succeed later. If a page must not take longer than a certain time, keep the time of its end in `send` and raise the `TimeoutError` for every request after it. **Set this end 4 seconds earlier than you need it:** the store does not call `send` while it waits, so a waiting page can end up to 4 seconds late. Also give each request no more than the time that is left.
 
