@@ -445,7 +445,8 @@ Embedding a terminology takes long, so another program can take the vectors of a
 
 - **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
   array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end. It does not notice a text
-  that somebody changed in the database.
+  that somebody changed in the database. **Read to the end or call `close()`:** in PostgreSQL an unfinished reader keeps its connection, and an activation that
+  removes this build waits for it, also in the same thread.
 - **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, whose files appear all at once:
 
 | File | Holds |
@@ -503,7 +504,8 @@ Each call has to return the answer to its own request and never that of another 
 cannot notice every exchange, and then a page can be wrong.
 
 The example opens a connection for each request, which is simple and safe. A busy service keeps one connection for each thread, or a
-pool that gives a connection to one thread at a time: otherwise its computer can run out of ports.
+pool that gives a connection to one thread at a time: otherwise its computer can run out of ports. Close a kept connection after every error, and the next
+request opens it again.
 
 `authorization` is yours, and so is a signature that AWS needs instead. An `OSError` means that no
 complete answer came, and every other error counts as a defect of the function.

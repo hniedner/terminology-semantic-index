@@ -29,6 +29,8 @@ if TYPE_CHECKING:
     from terminology_semantic_index.store import RecordId
 
 VARIABLE = 'TSI_TEST_OPENSEARCH'
+# A command that restarts this server, such as `podman restart tsi-test-os`.
+RESTART = 'TSI_TEST_OPENSEARCH_RESTART'
 
 type Answer = tuple[int, bytes]
 

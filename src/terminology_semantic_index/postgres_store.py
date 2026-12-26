@@ -177,6 +177,8 @@ class PostgresStore:
             raise ValueError(
                 'The name of a schema has 1 to 63 of the characters a-z, 0-9 and _, and starts with no digit'
             )
+        if not callable(connect):
+            raise ValueError('`connect` must be a function that returns a connection')  # pyright: ignore[reportUnreachable]
         self._connect: Connect = connect
         self._schema: str = plain(schema)
         self._failed: set[str] = set()

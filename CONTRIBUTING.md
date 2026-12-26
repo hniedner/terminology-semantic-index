@@ -18,7 +18,8 @@ and the newest supported version. To run them here:
 podman run --detach --rm --name tsi-test-pg --publish 127.0.0.1:5432:5432 \
   --env POSTGRES_USER=tsi --env POSTGRES_PASSWORD=only-for-the-tests docker.io/pgvector/pgvector:1.0.0-pg19
 export TSI_TEST_POSTGRES=postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
-uv run --frozen pytest tests/test_postgres_store.py
+export TSI_TEST_POSTGRES_RESTART="podman restart tsi-test-pg"
+uv run --frozen pytest tests/test_postgres_store.py tests/test_postgres_pools.py
 podman stop tsi-test-pg
 ```
 
@@ -27,7 +28,8 @@ podman run --detach --rm --name tsi-test-os --publish 127.0.0.1:9200:9200 --env 
   --env DISABLE_SECURITY_PLUGIN=true --env DISABLE_INSTALL_DEMO_CONFIG=true docker.io/opensearchproject/opensearch:3.10.1
 until curl --silent --fail http://127.0.0.1:9200/_cluster/health; do sleep 2; done
 export TSI_TEST_OPENSEARCH=http://tsi:only-for-the-tests@127.0.0.1:9200  # this server checks no password
-uv run --frozen pytest tests/test_opensearch_store.py tests/test_index_opensearch.py
+export TSI_TEST_OPENSEARCH_RESTART="podman restart tsi-test-os"
+uv run --frozen pytest tests/test_opensearch_store.py tests/test_index_opensearch.py tests/test_opensearch_clients.py
 podman stop tsi-test-os
 ```
 

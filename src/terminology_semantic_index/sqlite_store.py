@@ -117,9 +117,12 @@ class SqliteStore:
     def __init__(self, path: Path) -> None:
         require_sqlite()
         try:
-            self.path: Path = Path(path).absolute()
+            named = Path(path)
         except TypeError:
             raise ValueError('The path of a store is a `Path` or a text') from None
+        if not named.name:
+            raise ValueError('The path of a store names a file')
+        self.path: Path = named.absolute()
         self._failed: set[str] = set()
 
     @property

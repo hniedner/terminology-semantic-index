@@ -19,6 +19,7 @@ from urllib.parse import unquote
 from urllib.parse import urlsplit
 import uuid
 
+import pg8000.dbapi  # pyright: ignore[reportMissingTypeStubs] - it has none
 import pytest
 
 from postgres_client import connect
@@ -29,6 +30,8 @@ if TYPE_CHECKING:
     from terminology_semantic_index.store import RecordId
 
 VARIABLE = 'TSI_TEST_POSTGRES'
+# A command that restarts this server, such as `podman restart tsi-test-pg`.
+RESTART = 'TSI_TEST_POSTGRES_RESTART'
 
 
 def server() -> str:
@@ -50,6 +53,14 @@ def _add_extension(address: str) -> None:
         cursor.execute('SELECT pg_advisory_xact_lock(1)')
         cursor.execute('CREATE EXTENSION IF NOT EXISTS vector')
         connection.commit()
+
+
+def is_there(address: str) -> bool:
+    try:
+        connect(address).close()
+    except (pg8000.dbapi.Error, OSError):
+        return False
+    return True
 
 
 def process(connection: Any) -> int:

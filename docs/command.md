@@ -55,7 +55,7 @@ vector_weight = 0.7
 | --- | --- | --- | --- |
 | `provider` | Nothing | Once in a step that needs the model | The [embedding provider](index.md#embedding-provider) |
 | `fetch` | The address of a page or of the newest release | Once for each address | The answer as `bytes` |
-| `connect`, in `[store]` | Nothing | Once for each transaction. The store closes the connection at the end. A pool can lend it only if `close()` gives it back, as in SQLAlchemy, or in psycopg_pool with `close_returns=True`, and not in the pools of psycopg2 | A DB-API connection to PostgreSQL that is not in the middle of a transaction ([time limits, roles and pools](adopting.md#what-the-application-supplies)) |
+| `connect`, in `[store]` | Nothing | Once for each transaction. The store closes the connection at the end. A pool can lend it only if `close()` gives it back, as in SQLAlchemy, or in `ConnectionPool` of psycopg_pool with `close_returns=True`, and not in the pools of psycopg2 | A DB-API connection to PostgreSQL that is not in the middle of a transaction ([time limits, roles and pools](adopting.md#what-the-application-supplies)) |
 | `send`, in `[store]` | A method, a path and a body, which is `bytes` or `None` | Once for each request | The status and the body as `bytes`, also of a refusal such as 404. It raises an `OSError` if there is no answer, and a `TimeoutError` if it stopped waiting. So a missing file of a key also looks like a server that does not answer; the message names the type, such as `FileNotFoundError` |
 
 `provider` makes something that the step then uses, because loading a model takes long and happens once. `fetch`, `connect` and `send` are
