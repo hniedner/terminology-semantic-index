@@ -893,11 +893,83 @@ SPELLINGS = ['zeta', 'Zeta', 'zeta', 'Zeta']
         (2, ['alpha', 'beta', 'beta', 'gamma', 'gamma', 'delta']),
         (4, [*SPELLINGS, *FOUR]),
         (4, [*FOUR, 'zeta', 'Zeta']),
+        # Three spellings that rightly share a vector, more texts than the two that have one array, but one name.
+        (3, ['IL-2', 'il-2', 'Il-2', 'alpha', 'beta']),
+        (2, ['alpha', 'beta', 'IL-2', 'il-2', 'Il-2']),
     ],
-    ids=['of-2', 'of-4', 'of-16', 'one-left-over', 'texts-repeat', 'small-group-first', 'small-group-last'],
+    ids=[
+        'of-2',
+        'of-4',
+        'of-16',
+        'one-left-over',
+        'texts-repeat',
+        'small-group-first',
+        'small-group-last',
+        'three-spellings-first',
+        'three-spellings-last',
+    ],
 )
 def test_one_array_for_each_part_of_a_batch_ends_the_build(size: int, texts: list[str]) -> None:
     model = InParts(size)
+    index = opened(MemoryStore(Database('m')), model)
+
+    with pytest.raises(IndexCompatibilityError, match='array of its own') as refused:
+        _ = built(index, numbered(texts))
+
+    assert [len(asked) for asked in model.asked] == [len(texts), 1]
+    assert not any(text in str(refused.value) for text in texts)
+    assert index.list_builds() == ()
+
+
+# The array holds the vector of the last name, which is right for another spelling of it: only the name between them
+# shows the fault.
+@pytest.mark.parametrize(
+    'texts',
+    [('IL-2', 'interleukin 2', 'il-2'), ('interleukin 2', 'IL-2', 'il-2')],
+    ids=['spelling-first', 'other-name-first'],
+)
+@pytest.mark.parametrize(('size', 'others'), [(64, []), (3, ['alpha'])], ids=['one-array', 'one-for-each-part'])
+def test_one_array_for_the_names_of_a_record_is_found_also_if_two_are_spellings(
+    size: int, others: list[str], texts: tuple[str, str, str]
+) -> None:
+    model = InParts(size)
+    index = opened(MemoryStore(Database('m')), model)
+
+    with pytest.raises(IndexCompatibilityError, match='array of its own') as refused:
+        _ = built(index, [record('C0', *texts), *(record(f'X{text}', text) for text in others)])
+
+    assert model.asked == [[*texts, *others], ['interleukin 2']]
+    assert not any(text in str(refused.value) for text in texts)
+    assert index.list_builds() == ()
+
+
+class InOneMatrix(Model):
+    """Takes a batch in parts and fills one matrix again for each part. Its rows are the vectors that it gives.
+
+    Each of the ``names`` has a vector of its own, so that no two of them rightly share one.
+    """
+
+    def __init__(self, rows: int) -> None:
+        super().__init__()
+        self.matrix = np.zeros((rows, 128), dtype=np.float32)
+        self.asked: list[list[str]] = []
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Any:
+        self.asked.append(list(texts))
+        vectors: list[Any] = []
+        for part in itertools.batched(self.asked[-1], len(self.matrix)):
+            for row, text in enumerate(part):
+                self.matrix[row] = 0
+                self.matrix[row, int(text.removeprefix('name '))] = 1
+                vectors.append(self.matrix[row])
+        return vectors
+
+
+# The last part holds 16, 15 and 1 of the 64 texts: so many rows of the first part are filled again.
+@pytest.mark.parametrize('rows', [48, 49, 63])
+def test_one_matrix_that_is_filled_again_for_each_part_of_a_batch_ends_the_build(rows: int) -> None:
+    texts, model = names(64), InOneMatrix(rows)
     index = opened(MemoryStore(Database('m')), model)
 
     with pytest.raises(IndexCompatibilityError, match='array of its own') as refused:
@@ -925,33 +997,42 @@ class Spellings(Model):
 @pytest.mark.parametrize(
     ('texts', 'alone'),
     [
-        # At least half of the different texts share their vector: one more is embedded, of a largest group of them,
-        # and not the last of that group.
-        (['alpha', 'Alpha', 'beta', 'Beta'], {'alpha', 'beta'}),
-        (['alpha', 'Alpha', 'beta', 'gamma'], {'alpha'}),
-        (['alpha', 'Alpha', 'beta'], {'alpha'}),
-        (['alpha', 'Alpha', 'beta', 'beta', 'beta', 'beta'], {'alpha'}),
-        # Fewer than half, also if most texts of the batch are one of the two spellings.
-        (['alpha', 'Alpha', 'beta', 'gamma', 'delta'], set[str]()),
-        (['alpha', 'Alpha', 'beta', 'Beta', 'c', 'd', 'e', 'f', 'g'], set[str]()),
-        (['alpha', 'Alpha', 'alpha', 'Alpha', 'alpha', 'Alpha', 'beta', 'gamma', 'delta'], set[str]()),
+        # Two different texts share a vector, however many others there are: one of them is embedded alone, of the
+        # first group at a tie. It is not the last of that group, and the first one if all are spellings of one name.
+        (['alpha', 'Alpha', 'beta', 'Beta'], ['alpha']),
+        (['alpha', 'Alpha', 'beta', 'gamma'], ['alpha']),
+        (['alpha', 'Alpha', 'beta'], ['alpha']),
+        (['alpha', 'Alpha', 'beta', 'beta', 'beta', 'beta'], ['alpha']),
+        (['alpha', 'Alpha', 'beta', 'gamma', 'delta'], ['alpha']),
+        (['alpha', 'Alpha', 'beta', 'Beta', 'c', 'd', 'e', 'f', 'g'], ['alpha']),
+        (['alpha', 'Alpha', 'alpha', 'Alpha', 'alpha', 'Alpha', 'beta', 'gamma', 'delta'], ['alpha']),
+        ([*names(20), 'alpha', 'Alpha'], ['alpha']),
+        (['IL-2', 'il-2', 'Il-2'], ['IL-2']),
         # The same text shares nothing with another one.
-        (['alpha', 'alpha', 'beta', 'beta', 'gamma'], set[str]()),
+        (['alpha', 'alpha', 'beta', 'beta', 'gamma'], list[str]()),
     ],
-    ids=['all', 'half', 'two-of-three', 'repeated-rest', 'two-of-five', 'two-pairs-of-nine', 'repeated', 'cache'],
+    ids=[
+        'all',
+        'half',
+        'two-of-three',
+        'repeated-rest',
+        'two-of-five',
+        'two-pairs-of-nine',
+        'repeated',
+        'one-pair-of-many',
+        'only-spellings',
+        'cache',
+    ],
 )
-def test_one_more_text_is_embedded_only_if_half_of_the_different_texts_share_a_vector(
-    texts: list[str], alone: set[str]
+def test_one_more_text_is_embedded_if_any_two_different_texts_share_a_vector(
+    texts: list[str], alone: list[str]
 ) -> None:
     model = Spellings()
 
     build = built(opened(MemoryStore(Database('m')), model), numbered(texts))
 
     assert build.counts is not None and build.counts.vectors == len(texts)
-    batch, *more = model.asked
-    assert batch == texts
-    assert [len(asked) for asked in more] == ([1] if alone else [])
-    assert all(asked[0] in alone for asked in more)
+    assert model.asked == [texts, *([alone] if alone else [])]
 
 
 def test_vectors_without_an_end_are_refused_and_leave_no_build() -> None:

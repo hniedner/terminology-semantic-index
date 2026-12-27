@@ -554,6 +554,10 @@ def assert_to_be_built_again(refused: IndexCompatibilityError, build_id: str, ru
     }
     for told in (build_id, rule or 'a candidate of 1.0.0', ANALYSER, 'made it', 'source', 'rebuild()'):
         assert told in str(refused)
+    # What always works comes first. The older version can use the build only as long as the collection is unchanged.
+    message = str(refused)
+    assert message.index('rebuild()') < message.index('made it')
+    assert 'only if' in message and 'not changed the collection' in message
 
 
 @pytest.mark.parametrize('standing', ['sample', 'admitted'])

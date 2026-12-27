@@ -87,11 +87,11 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 | Must never happen | Held by |
 | --- | --- |
 | Vectors so long or so short that a store multiplies them to 0 or to infinity, and gives a wrong order, are stored or searched | `test_embeddings.py`: `test_a_value_that_no_store_can_compare_is_refused`, `test_the_length_counts_and_not_each_number`; check `dot_products_of_very_short_and_very_long_vectors_are_exact` |
-| One array that the provider fills again for each text, and returns for all of them, gives every record the vector of the last text | `test_index_providers.py`: `test_one_array_that_stands_for_several_texts_ends_the_build` |
+| One array that the provider fills again for each text, and returns for all of them, gives every record the vector of the last text without an error, except as named below | `test_index_providers.py`: `test_one_array_that_stands_for_several_texts_ends_the_build` |
 | Vectors of another shape, number or width, or with a value that is no number, are stored or searched | `test_index_providers.py`: `test_a_query_answer_of_a_wrong_shape_is_incompatible`, `test_an_answer_of_a_wrong_shape_stops_a_build_as_incompatible`; `test_index_details.py`: `test_vectors_that_do_not_fit_the_texts_end_the_build` |
 | A build is searched, or written, with another model than its own | `test_index_search.py`: `test_another_model_is_refused_in_every_mode_before_anything_is_embedded`; `test_index_details.py`: `test_a_model_that_changes_while_it_embeds_the_query_gives_no_answer`; `test_index_providers.py`: `test_a_model_that_changes_during_the_first_batch_leaves_no_build` |
 | `from_dict` makes a page out of something that is none | `test_results.py`: `test_a_document_that_is_no_page_is_refused_without_its_text` |
 
-**Not noticed:** a model that changes and is the old one again before `embed` returns, and arrays that a list holds more than once, unless at least half of the different texts of a batch share an array, which ends the build. Give each text an array of its own, and take a new model only between two calls.
+**Not noticed:** a model that changes and is the old one again before `embed` returns, and arrays that a list holds more than once, if the one text for which the build asks alone has its right vector. Give each text an array of its own, and take a new model only between two calls.
 
 A row of this page that does not hold is a vulnerability: please [report it privately](../SECURITY.md).
