@@ -93,6 +93,11 @@ repos:
         language: system
         files: ^(src/|scripts/vulture_whitelist\.py$)
         pass_filenames: false
+      # The package is a project of its own: no file names the project that its first engine came from.
+      - id: independent
+        name: no reference to the project of the first engine
+        entry: (?i)nci[-_ .]?sip[-_ .]?mcp|CBII[T]/
+        language: pygrep
       - id: uv-lock
         name: uv.lock matches pyproject.toml
         entry: uv lock --check

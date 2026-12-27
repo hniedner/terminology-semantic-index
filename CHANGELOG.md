@@ -7,50 +7,83 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ## [Unreleased]
 
-**Security:** 1.0.0rc1 and 1.0.0rc2 are withdrawn (yanked) on PyPI. With PostgreSQL they lose a role or a time limit that `connect` set and did not commit: see the advisory [GHSA-p3h8-vwmx-wrx5](https://github.com/hniedner/terminology-semantic-index/security/advisories/GHSA-p3h8-vwmx-wrx5). 1.0.0rc3 repaired it.
+## [1.0.0] - 2026-12-29
 
-**Upgrade impact, if you tried a candidate:**
+The first release: a search index for versioned records of any terminology, ontology or registry, with any embedding model. It
+finds records by words, by meaning or by both, and every answer names the release that it comes from.
 
-- **Build your indexes again, also samples, and evaluate them again.** The rule for words has changed. A build of a candidate is refused with the new code `rebuild_required`, in every mode. Build it from the source or with `rebuild`. In an evaluation set, change `words` to `words-2` after you have measured it again.
-- **A candidate stops at the first change by this version,** also at the start of a build: it then refuses the collection with `unsupported_format`. If a candidate must go on serving meanwhile, build with this version into another file, schema or prefix.
+**Upgrade impact:** nothing for a new user. What changes for you depends on where you come from:
 
-### Changed
+| You come from | What changes for you | What to do |
+| --- | --- | --- |
+| **Nothing,** this is your first version | | Read [before you rely on it](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/README.md#before-you-rely-on-it) and the page [for adopters](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md) |
+| **1.0.0rc3** | More is refused, above all every build of a candidate, also a sample: see [the list below](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/CHANGELOG.md#refused-or-changed-since-100rc3). A candidate stops with `unsupported_format` at the first change by this version, also at the start of a build | Build your indexes again, so plan the time to embed, and evaluate them again: in an evaluation set, change `words` to `words-2` after you have measured it again. If a candidate must go on serving meanwhile, build into another file, schema or prefix. Pin 1.0.0. With PostgreSQL and a pool, compare your `connect` with the examples for [your pool](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-the-application-supplies) |
+| **1.0.0rc2** | More is refused, such as a blank query in the default mode | Read the table of [1.0.0rc3](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/CHANGELOG.md#100rc3---2026-12-26) too, and build your indexes again |
+| **1.0.0rc1** | More is refused, and some searches give other results | Read the tables of 1.0.0rc3 and of [1.0.0rc2](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/CHANGELOG.md#100rc2---2026-12-25), and build your indexes again |
+| **The repository,** before there was a version | Most calls have other names. SQLite files of schema 6 and lower, and those with a number above 1000, are refused. The default weights are 0.3 for words and 0.7 for the vector, where they were 0.55 and 0.45 | Follow the comments on [issue 53](https://github.com/hniedner/terminology-semantic-index/issues/53), and build again from the source |
 
-- **Words:** a soft hyphen, a zero-width joiner or non-joiner, a word joiner and a byte order mark (U+00AD, U+200D, U+200C, U+2060, U+FEFF) inside a word count as not there, in a search by words and for an exact name. A zero-width space (U+200B) still separates words. The identity of a ranking now says `words-2`.
-- **PostgreSQL with row-level security:** if a policy applies to the role of the index, every call raises an `IndexStorageError` that names the table. This also hits a policy that hides nothing. **Remove the policy from the tables of the index, or use a role to which none applies:** the owner of the tables without `FORCE ROW LEVEL SECURITY`, or one with `BYPASSRLS`. Who may see what belongs in a filter of your service.
-- **One array for several texts:** if `embed` returns an array that it filled again for another text, the build now ends with an `IndexCompatibilityError` in most cases, also if it takes a batch in parts and fills one array or one matrix again for each. **Return a copy for each text.** To tell this from a model that gives several texts the same vector, the build asks for one of them alone if different texts of a batch have the same vector: at most one more call of `embed` for each batch.
-- **A JSON key twice:** a record or a page of a source in which an object has a key twice is refused: `IngestError` with the code `invalid_record` or `invalid_page`, which names the key, and for a page also the place. **Correct the source, or make the records in Python.** An evaluation set was refused already.
-- **At most 65,536 values in a filter,** all attributes of `any_of` and `none_of` together, repeated ones counted once. More are refused with an `IndexQueryError`, code `invalid_query`, on every store and before anything is sent. **If you need more, give the records an attribute for it when you build, or use `none_of`.**
-- **A store of your own:** a word can hold marks, such as accents and vowel signs, beside letters and digits. The engine gives none yet.
+**Known limits:**
+
+- The package knows no users. A filter is a condition of a search and no protection, and a pin reaches every older build that is kept. [Who can send what](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/trust.md) says what your service has to do.
+- Each search compares every vector that passes the filter, so its time grows with the index. See [size and time](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#size-and-time).
+- A build is made whole. A record cannot be added, changed or removed later, except in a sample, which is written anew for that.
+- A value that somebody changed in the database while the rows stayed is not noticed.
+- The size of a page and the number of searches at once are not limited. Your service limits them. A filter has at most 65,536 values.
+- OpenSearch: only the first 1,000 records of a search compete and can be paged.
+- In `vector` and `hybrid` mode `total` is the number of records that pass the filter, not of relevant ones.
+- All known limits are on the page for adopters: [what fits, and what does not](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-fits-and-what-does-not).
+
+**What you can count on:** [what stays the same in 1.x](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-stays-the-same-after-100) names the public calls, codes, formats and rules that stay in 1.x, and the one exception, the repair of a wrong result. A later 1.x can write a newer format, so upgrade first what reads, then what builds.
+
+**Security:** 1.0.0rc1 and 1.0.0rc2 are withdrawn (yanked) on PyPI. With PostgreSQL they lose a role or a time limit that `connect` set and did not commit: see the advisory [GHSA-p3h8-vwmx-wrx5](https://github.com/hniedner/terminology-semantic-index/security/advisories/GHSA-p3h8-vwmx-wrx5). 1.0.0rc3 repaired it, and this release fixes no other known vulnerability. The [design](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/design.md) names the rights that each store needs, and what belongs on the search path of PostgreSQL.
 
 ### Added
 
-- The manifest of a build names the rule by which its words were made, in `words`.
+- **Three stores:** one SQLite file, a schema in PostgreSQL 15 or later with pgvector 0.8 or later, or indexes in OpenSearch 2.19.0 or later. One conformance suite holds all of them.
+- **Your model:** a provider of yours turns texts into vectors. A build stores the identity of the model, and a search with another one is refused.
+- **Safe releases:** a build is complete or not visible. A production build is served only after an evaluation, and `rollback` goes back to the build before.
+- **Search** by words, by meaning or both, with filters, pages and pins to a build or release. All vectors are compared, and the same query on the same build gives the same page.
+- **Evaluation and comparison:** floors that a build has to reach, and `compare` for other weights with questions of your own.
+- **Source files and the command `tsi`,** which read, build, evaluate, activate, compare and export without a program of your own.
+- **Export** of the vectors for NumPy.
+
+### Refused or changed since 1.0.0rc3
+
+- **A build of a candidate:** every search, evaluation and activation of it, also of a sample, ends with an `IndexCompatibilityError`, code `rebuild_required`, because its words were made by an older rule. Before, nothing told such a build apart, and a search in it could miss records without a sign. **Build it again, from the source or with `rebuild`.** The manifest of a build now names its rule, in `words`.
+- **One array for several texts:** if `embed` returns an array that it filled again for another text, the build now ends with an `IndexCompatibilityError` in most cases, also if it takes a batch in parts and fills one array or one matrix again for each. Before, such a text got the vector of another one, and a search by meaning found wrong records. **Return a copy for each text.** To tell this from a model that gives several texts the same vector, the build asks for one of them alone if different texts of a batch have the same vector: at most one more call of `embed` for each batch.
+- **A JSON key twice:** a record or a page of a source in which an object has a key twice is refused: `IngestError` with the code `invalid_record` or `invalid_page`, which names the key, and for a page also the place. Before, the last value counted, and the first was lost without a sign. **Correct the source, or make the records in Python.** An evaluation set was refused already.
+- **PostgreSQL with row-level security:** if a policy applies to the role of the index, every call raises an `IndexStorageError` that names the table. Before, a policy that came after an index had counted the rows of a build made hits go missing without a sign. This also hits a policy that hides nothing. **Remove the policy from the tables of the index, or use a role to which none applies:** the owner of the tables without `FORCE ROW LEVEL SECURITY`, or one with `BYPASSRLS`. Who may see what belongs in a filter of your service.
+- **At most 65,536 values in a filter,** all attributes of `any_of` and `none_of` together, repeated ones counted once. More are refused with an `IndexQueryError`, code `invalid_query`, on every store and before anything is sent. Before, several times as many could end a small OpenSearch. **If you need more, give the records an attribute for it when you build, or use `none_of`.**
+- **Words:** a soft hyphen, a zero-width joiner or non-joiner, a word joiner and a byte order mark (U+00AD, U+200D, U+200C, U+2060, U+FEFF) inside a word count as not there, in a search by words and for an exact name. Before, they split the word, and the plain word did not find it. A zero-width space (U+200B) still separates words. The identity of a ranking now says `words-2`.
+- **A store of your own:** a word can hold marks, such as accents and vowel signs, beside letters and digits. The engine gives none yet.
+
+### Added since 1.0.0rc3
+
 - SQLite: the event `index_store_at_risk` at the start of each build, if the version of SQLite has the WAL-reset bug, which can damage the file when two connections write at once.
 
-### Fixed
+### Fixed since 1.0.0rc3
 
-- **SQLite with cosine similarity:** a process no longer keeps memory for each search. In 1.0.0rc1, 1.0.0rc2 and 1.0.0rc3, each search by meaning and each hybrid search left about 130 bytes, so about 130 MB after a million of them. No answer was wrong, and a restart of the process frees the memory.
-- SQLite: several searches at once in the threads of one process take about as long as one after the other. You no longer need a lock of your own.
-- An activation, a rollback or a build confirms the catalog with one more write before it deletes the rows of a superseded build. If that write fails, nothing is deleted, and the event `index_build_removal_pending` names the builds.
-- The threads that share an index read a changed catalog once and no longer each for itself, which spares the memory of a small server.
-- SQLite: a build is found by its row and not through an index.
+- **SQLite with cosine similarity:** a process no longer keeps memory for each search. Before, in all three candidates, each search by meaning and each hybrid search left about 130 bytes, so about 130 MB after a million of them. No answer was wrong, and a restart of the process frees the memory.
+- SQLite: several searches at once in the threads of one process take about as long as one after the other. Before, 8 of them took more than ten times as long. For this speed you no longer need a lock of your own.
+- An activation, a rollback or a build confirms the catalog with one more write before it deletes the rows of a superseded build. If that write fails, nothing is deleted, and the event `index_build_removal_pending` names the builds. Before, OpenSearch with a full disk could show a change and lose it later, and the build that served after that could be deleted. This was only simulated, never seen on a server.
+- The threads that share an index read a changed catalog once and no longer each for itself, which spares the memory of a small server. Before, one change of a catalog of 33 MB could end an OpenSearch with 512 MB of heap.
+- SQLite: a build is found by its row and not through an index. Before, a damaged index on the names of the builds could make a search by words come back empty, or a removal take another build.
 - OpenSearch: the page on rights names `indices:monitor/stats*` for a reader too. Without it a lost catalog has the code `no_collection`, and the message now says so.
-- SQLite: if there is no room for the `-shm` file, the error says that the disk is probably full.
+- SQLite: if there is no room for the `-shm` file, the error says that the disk is probably full. Before, it said only `disk I/O error`.
 - PostgreSQL: `rebuild` and `upsert_records` read 64 records at once and no longer 2,048, so large payloads need far less memory.
-- SQLite: the rows of `read_vectors` can be taken in several threads, one after the other, such as with `asyncio.to_thread`.
-- A path, a schema or a prefix of a store that is None or of another wrong type raises a `ValueError`. So does a path without the name of a file, and a `connect` or `send` that is no function. `export_vectors`, `load_source`, `load_set` and `load_questions` take a path as text too, as `SqliteStore` does.
+- SQLite: the rows of `read_vectors` can be taken in several threads, one after the other, such as with `asyncio.to_thread`. Before, that raised an error of SQLite.
+- A path, a schema or a prefix of a store that is None or of another wrong type raises a `ValueError`. So does a path without the name of a file, and a `connect` or `send` that is no function. `export_vectors`, `load_source`, `load_set` and `load_questions` take a path as text too, as `SqliteStore` does. A type checker still asks for a `Path`.
 - OpenSearch: a large page is no longer lost if the server refuses only its last look into the catalog. Each request of that look is sent again like the ones before it.
-- PostgreSQL with psycopg_pool: a connection that the server closed goes back to its pool, which replaces it.
-- PostgreSQL with SQLAlchemy: the pool forgets a connection that cannot begin a transaction.
-- PostgreSQL: of two first builds at the same time, the later one continues also if its connection comes from a pool.
+- PostgreSQL with psycopg_pool: a connection that the server closed goes back to its pool, which replaces it. Before, its place stayed taken, and after some losses, such as in a restart of the server, every call ended with `store_timeout` until the application was started again.
+- PostgreSQL with SQLAlchemy: the pool forgets a connection that cannot begin a transaction. With pg8000, a lost one is no longer lent again and again.
+- PostgreSQL: of two first builds at the same time, the later one no longer fails with `relation "catalog" already exists` if its connection comes from a pool.
 - OpenSearch: if `index.max_script_fields` of an index was lowered, an export of its vectors names this setting, with the code `missing_capability`, as a search does. `tsi export` then ends with 5 and no longer with 3.
-- OpenSearch: a search reads only the version of the catalog, and the whole catalog only after a change. So a large evaluation set does not fill the memory of the server with each search.
-- OpenSearch: a build that is discarded while its index is being made ends with the code `build_gone` or `build_state`, as at every other moment.
+- OpenSearch: a search reads only the version of the catalog, and the whole catalog only after a change. So a large evaluation set does not fill the memory of the server with each search. Before, each search loaded all reports of the evaluations: with 512 MB of heap and about 100 questions, the server refused many searches.
+- OpenSearch: a build that is discarded while its index is being made ends with the code `build_gone` or `build_state`, as at every other moment. Before, it could be `storage`.
 - Type checkers see the types of the package: it holds `py.typed`.
 - OpenSearch 3.10.1: a search that `search.cancel_after_time_interval` ends is a `StoreTimeoutError` that names the setting, also while the documents of a page are read.
 
-### Documentation
+### Documentation since 1.0.0rc3
 
 - Words of scripts that write vowels as signs, such as Hindi and Thai, are split at these signs: use `vector` mode or the exact name.
 - What an installation without NumPy can do, what `embed` returns, how a container mounts a SQLite store, and what happens if a server closes the connections of a pool.

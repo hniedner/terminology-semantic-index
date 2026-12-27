@@ -116,7 +116,8 @@ This page lists what an application must supply, what stays the same after versi
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
    `embed_query`, do the same for a query.
 7. **Operation:** the command [`tsi`](command.md) builds, evaluates and activates. Publish and replace stores as in [Run a store safely](operations.md), with the
-   SHA-256 checked before each start.
+   SHA-256 checked before each start. Keep samples in a collection of their own: [an activation deletes](index.md#builds) every
+   other finished build that was never active, also if a sample is activated.
 
 ## Keep the coupling loose
 
@@ -308,7 +309,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | A query has at most 10,000 characters, and its first 64 words are searched | Bounds the work of a search | |
 | A filter has at most 65,536 values, all attributes together, also on a store that could take more | So many more can end a small OpenSearch, and every store answers the same searches | An attribute of the records in place of a long list |
 | A filter has at most 500 attributes | SQLite and OpenSearch cannot take a condition of about 1,000 parts | |
-| Stores that `nci-sip-mcp` wrote before are refused. Build again from the source | | |
+| Stores that an earlier engine wrote, before 1.0.0rc1, are refused. Build again from the source | | |
 
 **Stores**
 
@@ -345,6 +346,9 @@ same build in SQLite took between 1.6 and 3.2 minutes on three of them.
 | Export of all vectors | 16 s | 2 minutes | 3 minutes |
 | Memory of the application at most, before and after a hybrid search | 59 and 148 MB | 63 and 207 MB | 59 and 68 MB |
 
+- **SQLite is fastest when the operating system can hold the file in memory**, beside the memory of the application. Without a filter, a search by meaning and a hybrid search read all vectors of the build,
+  from the disk if they are not in memory any more. On another computer with 16 GB, where other programs left too little room for the file of 7.7 GB, searches by meaning of the same records took 7.2 to 7.4 s and hybrid searches 7.6 to 7.7 s
+  on 27 December 2026 (medians of 30 questions in two rounds). That includes about 0.23 s for the vector of the question, but not the loading of the model; about 3 s were time of the processor.
 - **The driver for PostgreSQL seems to matter more than parallel workers for a search by meaning.** pg8000 is written in Python. In two other runs of 100 searches, half of the searches by meaning took less than 1.1 s with the
   compiled driver of psycopg, against 1.5 s with pg8000. The two ran on different machines, so a part of the difference can be theirs. 4 workers in place of 2 saved less than 0.1 s. One hybrid search in twenty
   took 3.4 s or more with either driver, because very many texts hold one of its words.

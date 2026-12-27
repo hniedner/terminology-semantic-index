@@ -15,15 +15,13 @@ The name of a `schema` has 1 to 63 of the characters `a-z`, `0-9` and `_`, and d
 
 Search by words needs no other package. Search by meaning needs NumPy, which the extra `index` installs.
 
-> **Not finished:** this is the state on the way to version 1.0.0. The [design](design.md) says what 1.0.0 will be.
-
 ## Installation
 
 ```bash
-pip install 'terminology-semantic-index[index]==1.0.0rc3'
+pip install 'terminology-semantic-index[index]'
 ```
 
-Leave out `[index]` only where nothing but search by words runs, on an index that was built and activated elsewhere: every build needs an embedding provider, and a production build needs an evaluation before it can be activated, which needs NumPy. Python 3.12 or later is needed, and NumPy 2.5 or later for `[index]`. This installs the candidate, until 1.0.0 is on PyPI. A driver for PostgreSQL, an HTTP
+Leave out `[index]` only where nothing but search by words runs, on an index that was built and activated elsewhere: every build needs an embedding provider, and a production build needs an evaluation before it can be activated, which needs NumPy. Python 3.12 or later is needed, and NumPy 2.5 or later for `[index]`. A driver for PostgreSQL, an HTTP
 client and the library that runs your model are yours to choose and to install.
 
 ## Example
@@ -74,13 +72,13 @@ A **profile** says what a build indexes:
 A build stores its profile, so searches need none, and a changed profile affects only new builds.
 
 A **record** is a `SourceRecord` with a key, its texts as pairs of kind and text, attributes with one or more values each,
-and a payload that comes back with every hit. It is stored as JSON: a tuple comes back as a list, and everything else unchanged.
+and a payload, a dictionary that comes back with every hit. It is stored as JSON: a tuple comes back as a list, and everything else unchanged.
 
 - With several sources in one build, each record names its `source`. The same key in two sources is two records.
 - Blank texts are dropped. A text that a record repeats is stored once, under the first of its kinds; a later kind keeps
   a copy only if it has a use that no stored copy has.
 - Refused with `IndexBuildError`: a record twice (but `upsert_records`, and `tsi sample` with `--records`, keep the last one), an unknown kind, attribute or source, a missing required text, a second
-  text of a single kind, no text that is embedded, a payload that is not JSON or has a key that is no text, a NUL character or half a surrogate
+  text of a single kind, no text that is embedded, a payload that is no dictionary, is not JSON or has a key that is no text, a NUL character or half a surrogate
   pair in a key, a text or a value, and a key that has more than 2,048 bytes in UTF-8 together with its source.
 
 `reconcile_pages` turns pages of a source into records and gives them only after all pages fit to one release.
@@ -479,6 +477,9 @@ made for read-only storage: see [Run a store safely](operations.md).
 as well as the connection (`client_encoding`). The
 [design page](design.md#postgresql-format-1) lists the rights that a reader and a builder need.
 
+**Do not drop the extension `vector` with `CASCADE`:** PostgreSQL then deletes the vectors of every build. Installing it again does not bring them back, so build again from the source, and restart the programs that have the index open: until then
+`verify_active()` can still name search by meaning there, and such a search fails with the code `storage`.
+
 **OpenSearch:** tested on single servers of versions 2.19.0 and 3.10.1, and on two nodes of 3.10.1 with the security plugin.
 Amazon OpenSearch Service has not been tested yet. Its instances that use segment replication (OR1, OR2, OM2, OI2) are refused, and
 Serverless is not supported. Only the first 1,000 records of a search can be paged. The [design page](design.md#opensearch-format-1) lists the
@@ -542,7 +543,10 @@ Other errors are not of this class: those of your provider and of your records a
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
 `on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
-`index_build_unfinished` (an earlier build that has not ended: it still runs, or its process was killed), `index_store_at_risk` (at the start of each build: the version of SQLite can [damage the file](operations.md#sqlite-version)), `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
+`index_build_unfinished` (PostgreSQL and OpenSearch: an earlier build has not ended: it still runs, or its process was killed), `index_store_at_risk` (at the start of each build: the version of SQLite can [damage the file](operations.md#sqlite-version)), `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
+
+**`on_event` must not raise.** Its error ends the operation and arrives in your code unchanged. A build that has not ended is then lost. After `index_activated` the new build serves already, although `activate` raised, and the rows of the
+builds it replaced stay in the store until a later step removes them. Catch and log errors inside your function.
 
 **Give a user of a service only the `code`** and, for an `IndexStorageError`, the `public_message`. Every other message, the `details` and the data of an event are for the operator: they can hold a path, the
 name of a schema, the text of another error, or the name and revision of the model as your provider states them.

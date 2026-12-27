@@ -187,10 +187,10 @@ root_package = "terminology_semantic_index"
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "The standalone package does not import MCP or its SDK"
+name = "The standalone package does not import the SDK of MCP"
 type = "forbidden"
 source_modules = ["terminology_semantic_index"]
-forbidden_modules = ["nci_sip_mcp", "mcp"]
+forbidden_modules = ["mcp"]
 
 [[tool.importlinter.contracts]]
 name = "Only the SQLite store depends on SQLite, and the command, which opens every store"

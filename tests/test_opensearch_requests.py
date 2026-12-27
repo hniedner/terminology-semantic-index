@@ -928,8 +928,11 @@ def test_a_search_that_a_person_cancelled_is_stopped_and_names_no_setting() -> N
     assert 'search.' not in str(failed.value)
 
 
-def test_a_query_that_only_quotes_the_words_of_a_time_limit_is_no_timeout() -> None:
-    late = limit_of_the_server('query_shard_exception', 'No field [Time exceeded] or time_exceeded_exception', 400)
+@pytest.mark.parametrize(
+    'reason', ['No field [Time exceeded] or time_exceeded_exception', 'No field [Cancellation timeout]']
+)
+def test_a_query_that_only_quotes_the_words_of_a_time_limit_is_no_timeout(reason: str) -> None:
+    late = limit_of_the_server('query_shard_exception', reason, 400)
 
     with pytest.raises(IndexStorageError) as failed:
         _ = answering(late).read_catalog()
@@ -3794,8 +3797,12 @@ def test_a_copy_that_had_no_time_is_known_by_its_status_or_by_the_reason(failure
         OpenSearchStore(send, 'terms').finish(BUILD)
 
     assert failed.value.code == code
-    told = 'OpenSearch refused a part of a request: 429' if code == 'store_overloaded' else 'A copy of the shard failed'
-    assert told in str(failed.value)
+    told = str(failed.value)
+    if code == 'store_overloaded':
+        kind = cast('dict[str, dict[str, str]]', failure_of_a_copy)['reason']['type']
+        assert f'OpenSearch refused a part of a request: 429 {kind}' in told, 'the kind helps an operator'
+    else:
+        assert 'A copy of the shard failed' in told
 
 
 def test_groups_are_as_large_as_the_limits_allow_and_no_larger() -> None:

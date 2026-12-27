@@ -7,7 +7,6 @@ An example of a [source file](https://hniedner.github.io/terminology-semantic-in
 | `ncit.toml` | Where the parts of a concept are, and the pages of the EVS REST API |
 | `build.py` | Builds an index of the newest monthly release with your model |
 | `ncit-26.09d.json`, `ncit-26.11e.json` | Evaluation sets for these two releases, measured with SapBERT |
-| `ncit-26.11e-report.json` | The original measurement behind the floors of the second set, with the weights 0.55 and 0.45 |
 
 `build.py` prints the id of the build. Then evaluate and activate it:
 
@@ -23,14 +22,11 @@ model or store, measure floors of your own, as the
 
 ## The measured sets
 
-The questions and floors are those of
-[nci-sip-mcp 954ffd68](https://github.com/CBIIT/nci-sip-mcp/tree/954ffd687bb768a74010e9a64a9a916bcce1c10c/src/nci_sip_mcp/data),
-in the format of this package. The floors are engineering floors against regressions, not clinical or acceptance validation.
-The [26.11e report](https://github.com/CBIIT/nci-sip-mcp/blob/954ffd687bb768a74010e9a64a9a916bcce1c10c/docs/evaluation/ncit-26.11e-sapbert-v1.json)
-and the [26.09d notes](https://github.com/CBIIT/nci-sip-mcp/blob/954ffd687bb768a74010e9a64a9a916bcce1c10c/docs/evaluation/ncit-v1-notes.md)
-record the measurement, which was made with the original code and the weights 0.55 and 0.45.
+The questions and floors were copied from the project in which the first engine was written, and put into the format of this package.
+They were measured there with the first engine and the weights 0.55 and 0.45. The floors are engineering floors against regressions,
+not clinical or acceptance validation.
 
-It was repeated with this package on 23 December 2026, on both releases and with both pairs of weights. With 0.55 and 0.45 it gives the
+The measurement was repeated with this package on 23 December 2026, on both releases and with both pairs of weights. With 0.55 and 0.45 it gives the
 same figures. With the [default weights](https://hniedner.github.io/terminology-semantic-index/#default-weights) 0.3 and 0.7, which these sets name, both releases give:
 
 | Search | First hit is right | `hit_at_5` | `mrr_at_10` | Floors |
@@ -51,13 +47,13 @@ used in the measurement:
 
 | Parameter | Value | Where it comes from |
 | --- | --- | --- |
-| Normalisation | L2 | Set by the [provider](https://github.com/CBIIT/nci-sip-mcp/blob/241221a/src/ncit_index/embeddings.py#L70-L75) |
+| Normalisation | L2 | Set by the provider of the first engine |
 | Text prefix | none | The provider and the model set none |
 | Pooling | mean over the tokens | Library default, because the model has no pooling configuration at that commit |
 | Maximum length | 512 tokens | The model's `max_position_embeddings`, applied by the library |
 | Precision | float32 weights and stored vectors | The weight file and the provider |
 
-The original evidence records the library, sentence-transformers 6.3.0 for 26.11e and 6.1.0 for 26.09d, but
+The notes of the first measurement, which are not in this repository, name the library, sentence-transformers 6.3.0 for 26.11e and 6.1.0 for 26.09d, but
 not the last three values. They were established afterwards, by reading the sources and by loading
 the model at that commit with both library versions. The repeated measurement used them with version 6.3.0. A
 provider that uses other values, for example the `[CLS]` pooling in the model card's example, must
