@@ -9,6 +9,7 @@ from contextlib import closing
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
+import json
 import sqlite3
 from typing import TYPE_CHECKING
 from typing import Any
@@ -30,6 +31,7 @@ from index_subject import admit
 from index_subject import built
 from index_subject import edit
 from index_subject import fail
+from index_subject import made_by
 from index_subject import opened
 from index_subject import read
 from index_subject import record
@@ -60,6 +62,7 @@ from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import Layout
 from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import RecordRow
+from terminology_semantic_index.words import ANALYSER
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -1100,3 +1103,59 @@ def test_a_build_tells_the_operator_of_a_sqlite_that_can_damage_it(
         assert events[0] == ('index_store_at_risk', told[0]), 'before the work'
         assert told[0]['build_id'] == build.build_id
         assert '.'.join(map(str, version)) in str(told[0]['reason']) and 'WAL' in str(told[0]['reason'])
+
+
+def rules_in(database: Database) -> dict[str, object]:
+    """The rule for words of each build, as the stored catalog has it."""
+    assert database.catalog is not None
+    builds = json.loads(database.catalog.document)['builds']
+    return {build_id: build['manifest'].get('words') for build_id, build in builds.items()}
+
+
+@pytest.mark.parametrize('step', ['build', 'rebuild', 'upsert_records'])
+def test_every_new_build_has_the_rule_for_words_from_its_first_entry_on(step: str) -> None:
+    database = Database('m')
+    store = Hooked(database)
+    index = opened(store)
+    first = served(index).build_id
+    seen: list[dict[str, object]] = []
+    store.actions['replaced'] = lambda: seen.append(rules_in(database))
+
+    if step == 'build':
+        made = built(index)
+    elif step == 'rebuild':
+        made = index.rebuild(first)
+    else:
+        made = index.upsert_records([record('C5', 'delta')], [RELEASE], PROFILE)
+
+    entries = [rules[made.build_id] for rules in seen if made.build_id in rules]
+    assert len(entries) >= 2 and set(entries) == {ANALYSER}  # begun, and completed
+    assert made.to_dict().get('words') == ANALYSER
+
+
+def with_old_words(database: Database, build_id: str) -> None:
+    """Store for the first record what the first rule gave for a name with a soft hyphen: two words, and the sign."""
+    rows = database.builds[build_id].rows
+    identity = RecordId('C1', SOURCE)
+    name, *others = rows[identity].fields
+    old = replace(name, words=('co', 'operate'), name='co\u00adoperate')
+    rows[identity] = replace(rows[identity], fields=(old, *others))
+
+
+@pytest.mark.parametrize('rule', [None, 'words-1', 'words-3'])
+@pytest.mark.parametrize('step', ['rebuild', 'upsert_records'])
+def test_a_build_of_another_rule_for_words_is_made_again_with_that_of_today(step: str, rule: str | None) -> None:
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    old = served(index, [record('C1', 'co\u00adoperate'), record('C2', 'beta')]).build_id
+    with_old_words(database, old)
+    made_by(database, old, rule)
+
+    if step == 'rebuild':
+        made = index.activate(index.rebuild(old).build_id).manifest
+    else:
+        made = index.upsert_records([record('C3', 'gamma')], [RELEASE], PROFILE)
+
+    assert made.build_id != old and rules_in(database)[made.build_id] == ANALYSER
+    page = index.search_page('cooperate', mode='lexical')
+    assert ([hit.record.key for hit in page.hits], page.manifest.build_id) == (['C1'], made.build_id)

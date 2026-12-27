@@ -624,6 +624,43 @@ def test_a_page_with_an_object_that_has_a_key_twice_is_refused_by_the_name_of_th
     assert SENTINEL not in str(refusal.value) + repr(refusal.value.details)
 
 
+def test_a_key_that_is_twice_in_an_object_of_a_page_is_placed_among_the_objects_that_have_it() -> None:
+    """Each object counts once, also one that has another such object inside, and no object without the key."""
+    objects = [
+        json.dumps(raw('C1', note=1)),
+        json.dumps(raw('C2')),
+        json.dumps(raw('C3', note=1, of=[{'note': 2}])).removesuffix('}')
+        + f', "more": {{"note": "{SENTINEL}", "note": "b"}}}}',
+        json.dumps(raw('C4', note=1)),
+    ]
+    page = f'{{"found": {{"total": 4, "items": [{", ".join(objects)}]}}}}'.encode()
+
+    with pytest.raises(IngestError) as refusal, source_of().read_pages(RELEASE, lambda _: page):
+        pytest.fail('records of a refused page')
+
+    # C1, then C3 and the object in it, then the one that has the key twice.
+    assert "'note' twice" in str(refusal.value) and 'in object 4 of those with this key' in str(refusal.value)
+    assert refusal.value.code == 'invalid_page'
+    assert SENTINEL not in str(refusal.value) + repr(refusal.value.details)
+
+
+def test_a_key_that_is_twice_in_an_object_whose_place_is_taken_later_is_found_too() -> None:
+    page = b'{"found": {"note": 1, "note": 2}, "found": 3}'
+
+    with pytest.raises(IngestError, match="'note' twice in one object, in object 1 of those with this key"):
+        _ = source_of().read_pages(RELEASE, lambda _: page).__enter__()
+
+
+def test_a_page_with_a_key_twice_that_is_no_json_further_on_is_refused_as_such() -> None:
+    with pytest.raises(IngestError) as refusal, source_of().read_pages(RELEASE, lambda _: b'[{"a": 1, "a": 2}, '):
+        pytest.fail('records of a refused page')
+
+    assert (str(refusal.value), refusal.value.code) == (
+        'The answer of the source is not JSON in UTF-8',
+        'invalid_page',
+    )
+
+
 @pytest.mark.parametrize(
     ('section', 'other'), [('release = "version"\n', 'version'), ('source = "origin.name"\n', 'origin')]
 )

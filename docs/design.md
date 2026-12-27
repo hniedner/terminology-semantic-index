@@ -87,9 +87,12 @@ So a store needs no transaction over several documents, and the lifecycle rules 
 **Cost for each search:** two reads of the catalog's version, a few bytes. The parsed catalog is kept in
 memory for each version, so manifests and reports are read only after a change. No store loads the document to give
 its version, so the size of an evaluation set does not slow a search. After a change, one thread of an index reads it and the
-others wait for that, at most 4 seconds. One exception: a catalog on OpenSearch that a candidate of 1.0.0 changed last is loaded about twice for each search, until 1.0.0 changes it.
+others wait for that, at most 4 seconds.
 
 ### How each store keeps them
+
+The document of the catalog has a format of its own, now 2, which is the same in every store. The tables or indexes
+around it have another one, with a number for each store. Either of them, if this version does not know it, is refused with `unsupported_format`.
 
 Based on the official documentation, read on 22 December 2026, and for OpenSearch on
 [measurements](https://github.com/hniedner/terminology-semantic-index/issues/56) on 2.19.0, 2.19.9 and 3.10.1.
@@ -260,6 +263,10 @@ The times at the size of NCIt are on the page [Adopt this package](adopting.md#s
     - Which characters are letters depends on the Unicode version of Python. A letter that is newer than that version
       separates words. This is not part of the ranking identity, because every new Python version would then stop a
       production build from being served. Whoever has texts in such new scripts builds and serves with one Python version.
+    - Each build keeps the name of the analyser that made its words and its exact names, in `words` of its manifest. A build of another
+      one is refused with the code `rebuild_required` in every mode, before it is searched, evaluated or activated. A search by
+      vector alone would be right, but a build is admitted for the whole ranking. It can still be listed, exported, discarded and
+      built again, and a sample can be extended, which makes all its words again.
     - 1.0.0 has this one analyser. It has a name and a version in the ranking identity, so that another one, for example for
       scripts without spaces, can be added without a change in any store.
 
@@ -487,7 +494,7 @@ the index is opened:
 | `get_record_snapshot` | key, source, pin | Manifest and record, or nothing for a key that the build does not hold. Raises if no build is active |
 | `search_page` | query, limit, mode (`lexical`, `vector` or `hybrid`), offset, condition, pin | Page: hits, total, window, manifest |
 | `search_build` | build id, query, limit, mode, condition | Page |
-| `list_builds` | | Every build with state, start, last activation, the mark of a rollback, reports, whether it is admitted under the ranking of this index and, if known, whether its builder is dead |
+| `list_builds` | | Every build with state, start, last activation, the mark of a rollback, reports, whether it is admitted under the ranking of this index, which one of another rule for words never is, and, if known, whether its builder is dead |
 | `build` | records, releases, profile, kind | Manifest |
 | `rebuild` | build id | Manifest |
 | `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |

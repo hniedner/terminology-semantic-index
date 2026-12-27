@@ -37,6 +37,7 @@ from .catalog import discard
 from .catalog import find_complete
 from .catalog import is_admitted
 from .catalog import record_report
+from .catalog import require_own_words
 from .catalog import rollback
 from .catalog import start
 from .collection import Collection
@@ -83,6 +84,7 @@ from .store import Filter
 from .store import RecordId
 from .store import VectorSearch
 from .store import Waiting
+from .words import ANALYSER
 from .words import is_storable
 
 if TYPE_CHECKING:
@@ -268,7 +270,7 @@ class SemanticIndex:
     ) -> Page:
         """Search one complete build, also one that is not active or not admitted, such as one to be evaluated."""
         asked = Query(text=query, limit=limit, mode=mode, offset=0, condition=condition)
-        return self._page(find_complete(self._collection.read(), build_id), asked)
+        return self._page(self._searchable(build_id), asked)
 
     def _page(self, build: Build, query: Query) -> Page:
         self._require_model_of(build.manifest)
@@ -280,10 +282,17 @@ class SemanticIndex:
     def _serving(self, pin: Pin) -> Build:
         _require_pin(pin)
         build = choose(self._collection.read(), pin)
+        require_own_words(build.manifest)
         if not is_admitted(build, self._identity):
             raise IndexEvaluationError(
                 f'Build {build.manifest.build_id} has not passed an evaluation with the ranking of this index'
             )
+        return build
+
+    def _searchable(self, build_id: str) -> Build:
+        """A complete build, also one that is not admitted."""
+        build = find_complete(self._collection.read(), build_id)
+        require_own_words(build.manifest)
         return build
 
     @property
@@ -515,7 +524,7 @@ class SemanticIndex:
 
         The keys ``model``, ``profile`` and ``ranking``, as plain data in the form of the file of a set.
         """
-        return binding(find_complete(self._collection.read(), build_id).manifest, self._identity)
+        return binding(self._searchable(build_id).manifest, self._identity)
 
     def evaluate(self, build_id: str, judged: EvaluationSet) -> Report:
         """Ask a complete build every question of the set in every mode, and store the report. It activates nothing.
@@ -530,7 +539,7 @@ class SemanticIndex:
         """
         _ = self._require_provider()
         _ = load_numpy()
-        build, ranking = find_complete(self._collection.read(), build_id), self._identity
+        build, ranking = self._searchable(build_id), self._identity
         self._require_model_of(build.manifest)
         require_same_binding(judged, build.manifest, ranking)
         held = self._read(build, lambda: self.store.read(build.manifest.build_id, expected_records(judged)))
@@ -555,7 +564,7 @@ class SemanticIndex:
         """
         provider = self._require_provider()
         _ = load_numpy()
-        build, ranking = find_complete(self._collection.read(), build_id), self._identity
+        build, ranking = self._searchable(build_id), self._identity
         self._require_model_of(build.manifest)
         measured = Measured(self.store, build.manifest, self.ranking, provider, embedding_of(provider, 0))
         report = self._read(build, lambda: compare_rankings(measured, questions, final=final))
@@ -642,6 +651,7 @@ def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: Bui
         releases=_own_releases(releases),
         started_at=utc_now(),
         profile=deepcopy(profile),
+        words=ANALYSER,
     )
 
 

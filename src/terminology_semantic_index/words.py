@@ -23,7 +23,9 @@ __all__ = [
     'split_words',
 ]
 
-# Part of the identity of a ranking. Raise the number with every change of the words that a text gives.
+# The rule for words, which a build keeps and which is a part of the identity of a ranking. A build of another rule is
+# refused. Raise the number with every change of the words that a text gives, also of ``LONGEST_WORD``, and of
+# ``name_key``.
 ANALYSER = 'words-2'
 
 # In characters, so at most 1,020 bytes. PostgreSQL refuses a word of more than 2,046 bytes.

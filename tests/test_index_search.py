@@ -381,6 +381,8 @@ def test_a_filter_with_too_many_values_is_refused_before_anything_is_sent(mode: 
         with pytest.raises(IndexQueryError, match=r'at most 65536 values.*65537') as refused:
             _ = search()
         assert (refused.value.code, refused.value.details) == ('invalid_query', {'limit': 65_536, 'values': 65_537})
+        told = str(refused.value)  # and what to do instead
+        assert 'at the build' in told and 'none_of' in told
     assert model.calls == asked
 
 
@@ -462,6 +464,30 @@ def test_the_threads_of_an_index_read_a_changed_catalog_once() -> None:
         time.sleep(0.05)
         store.enough.set()
         assert {page.result(20).manifest.build_id for page in pages} == {latest}
+
+    assert store.reads == 1
+
+
+def test_the_first_searches_of_an_index_read_the_catalog_once() -> None:
+    """As after the start of a service, when no thread has read a catalog yet."""
+    database = Database('m')
+    build = served(opened(MemoryStore(database))).build_id
+    store = SlowCatalog(database)
+    index = opened(store)
+    together = threading.Barrier(8)
+
+    def first_search() -> str:
+        _ = together.wait(20)
+        return index.search_page('alpha', mode='lexical').manifest.build_id
+
+    with ThreadPoolExecutor(8) as pool:
+        pages = [pool.submit(first_search) for _ in range(8)]
+        end = time.monotonic() + 20
+        while not store.reads and time.monotonic() < end:
+            time.sleep(0.001)
+        time.sleep(0.05)
+        store.enough.set()
+        assert {page.result(20) for page in pages} == {build}
 
     assert store.reads == 1
 

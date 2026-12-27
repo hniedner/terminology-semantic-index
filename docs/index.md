@@ -154,7 +154,7 @@ An operator can do all of this with the command [`tsi`](command.md).
 | `activate` | Serves a build from now on and keeps the builds that were active last, one by default |
 | `rollback` | Leaves the active build, which is its argument, and serves the one before it |
 | `discard_build` | Deletes a build that is neither active nor kept, such as one whose process was killed. In SQLite the next build removes that one. In PostgreSQL and OpenSearch nobody can tell whether its builder still runs, so it stays until you discard it, and every new build reports it with the event `index_build_unfinished` |
-| `list_builds` | Every build with its state and evaluations. `admitted` says whether the build has the evaluation that it needs under the ranking of this index. It does not look at the state or the model. A sample needs none, so it is always admitted, and still never takes the place of a production build |
+| `list_builds` | Every build with its state and evaluations. `admitted` says whether the build has the evaluation that it needs under the ranking of this index. It does not look at the state or the model. A build of another [rule for words](design.md#rules-for-every-store) never is. A sample needs no evaluation, so any other sample is admitted, and still never takes the place of a production build |
 
 **An activation deletes every complete build that it does not keep**, also one that was never activated and one that waits for its
 evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one. To activate the
@@ -410,7 +410,7 @@ class Encoder(EmbeddingProvider):
         return self._loaded.encode(list(texts)).tolist()
 ```
 
-`embed` returns a list with one vector for each text, and not a generator. Each vector is an array of its own: if all texts of a batch get the same vector, the build asks for one of them alone, and ends with an `IndexCompatibilityError` if that vector is another one.
+`embed` returns a list with one vector for each text, and not a generator. Each vector is an array of its own: if at least half of the different texts of a batch share their vector with another one, the build asks for one of them alone, and ends with an `IndexCompatibilityError` if that vector is another one.
 
 **Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
 found by meaning. The package neither cuts nor refuses such a text. A provider that can tell overrides two things:

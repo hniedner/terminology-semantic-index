@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Sequence
+import json
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import override
@@ -213,6 +214,24 @@ def edit(database: Database, step: Callable[[Catalog], Catalog]) -> None:
     stored = store.read_catalog()
     assert stored is not None
     _ = store.replace_catalog(catalog.encode(step(catalog.decode(stored.document))), stored.version)
+
+
+def made_by(database: Database, build_id: str, rule: str | None) -> None:
+    """Change the stored catalog as another version would have written this build, with its rule for words.
+
+    None stands for a candidate of 1.0.0, which wrote no rule, and format 1.
+    """
+    store = MemoryStore(database)
+    stored = store.read_catalog()
+    assert stored is not None
+    document = json.loads(stored.document)
+    manifest = document['builds'][build_id]['manifest']
+    _ = manifest.pop('words', None)
+    if rule is not None:
+        manifest['words'] = rule
+    has_rules = any('words' in build['manifest'] for build in document['builds'].values())
+    document['format'] = 2 if has_rules else 1
+    _ = store.replace_catalog(json.dumps(document), stored.version)
 
 
 # The weights of the original code, under which its scores and reports were recorded.

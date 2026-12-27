@@ -32,10 +32,11 @@ jobs:
           $M results --all true > results.txt 2>&1
           for name in $(python3 probe/names.py plain "$PART" 14); do grep -F "${name%%\**}" results.txt; done > mine.txt
           sed 's/.*: //' mine.txt | sort | uniq -c
-          if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
+          whole=1; if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then whole=0; fi
+          grep 'not checked' mine.txt | sed 's/^ */UNTESTED /'
           python3 probe/codes.py; echo "PART OF $(grep -c __mutmut_ results.txt)"
-          grep -vE ': killed' mine.txt | sed 's/^ *//' | while IFS= read -r l; do m=${l%%: *}; echo "@@ $m [${l##*: }]"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
-          true
+          grep -vE ': (killed|not checked)' mine.txt | sed 's/^ *//' | while IFS= read -r l; do m=${l%%: *}; echo "@@ $m [${l##*: }]"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
+          if [ $whole = 0 ]; then echo 'NOT WHOLE'; exit 1; fi
   opensearch:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -71,17 +72,18 @@ jobs:
           $M results --all true > results.txt 2>&1
           for name in $(python3 probe/names.py opensearch "$PART" 12); do grep -F "${name%%\**}" results.txt; done > mine.txt
           sed 's/.*: //' mine.txt | sort | uniq -c
-          if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
+          whole=1; if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then whole=0; fi
+          grep 'not checked' mine.txt | sed 's/^ */UNTESTED /'
           python3 probe/codes.py; echo "PART OF $(grep -c __mutmut_ results.txt)"
-          grep -vE ': killed' mine.txt | sed 's/^ *//' | while IFS= read -r l; do m=${l%%: *}; echo "@@ $m [${l##*: }]"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
-          true
+          grep -vE ': (killed|not checked)' mine.txt | sed 's/^ *//' | while IFS= read -r l; do m=${l%%: *}; echo "@@ $m [${l##*: }]"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
+          if [ $whole = 0 ]; then echo 'NOT WHOLE'; exit 1; fi
   postgres:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     services:
       postgres:
         image: docker.io/pgvector/pgvector:1.0.0-pg19
@@ -104,15 +106,16 @@ jobs:
           export CI=
           M="uv run --frozen --with mutmut==3.10.0 mutmut"
           date
-          timeout 9000 $M run --max-children 1 $(python3 probe/names.py postgres "$PART" 12) > run.txt 2>&1; echo "exit $?"; date
+          timeout 9000 $M run --max-children 1 $(python3 probe/names.py postgres "$PART" 20) > run.txt 2>&1; echo "exit $?"; date
           tr '\r' '\n' < run.txt | grep -vE '^SKIPPED|^\s*$' | tail -5 | cut -c1-300
           $M results --all true > results.txt 2>&1
-          for name in $(python3 probe/names.py postgres "$PART" 12); do grep -F "${name%%\**}" results.txt; done > mine.txt
+          for name in $(python3 probe/names.py postgres "$PART" 20); do grep -F "${name%%\**}" results.txt; done > mine.txt
           sed 's/.*: //' mine.txt | sort | uniq -c
-          if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then echo 'NOTHING TESTED'; exit 1; fi
+          whole=1; if grep -q 'not checked' mine.txt || [ ! -s mine.txt ]; then whole=0; fi
+          grep 'not checked' mine.txt | sed 's/^ */UNTESTED /'
           python3 probe/codes.py; echo "PART OF $(grep -c __mutmut_ results.txt)"
-          grep -vE ': killed' mine.txt | sed 's/^ *//' | while IFS= read -r l; do m=${l%%: *}; echo "@@ $m [${l##*: }]"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
-          true
+          grep -vE ': (killed|not checked)' mine.txt | sed 's/^ *//' | while IFS= read -r l; do m=${l%%: *}; echo "@@ $m [${l##*: }]"; $M show "$m" 2>/dev/null | grep -E '^[-+@]' | grep -vE '^(---|\+\+\+)'; done
+          if [ $whole = 0 ]; then echo 'NOT WHOLE'; exit 1; fi
   decorated:
     name: ${{ matrix.group }} ${{ matrix.part }} of ${{ matrix.parts }}
     runs-on: ubuntu-24.04
@@ -149,10 +152,12 @@ jobs:
         env: { GROUP: '${{ matrix.group }}' }
         run: |
           if [ "$GROUP" = opensearch ]; then
+            for pause in 20 60 120; do docker pull -q docker.io/opensearchproject/opensearch:3.10.1 && break; sleep $pause; done
             docker run -d --name os -p 9200:9200 -e discovery.type=single-node -e DISABLE_SECURITY_PLUGIN=true -e DISABLE_INSTALL_DEMO_CONFIG=true -e OPENSEARCH_JAVA_OPTS='-Xms3g -Xmx3g' docker.io/opensearchproject/opensearch:3.10.1
             timeout 180 bash -c 'until curl -sf http://127.0.0.1:9200/_cluster/health; do sleep 3; done'
             echo TSI_TEST_OPENSEARCH=http://tsi:only-for-the-tests@127.0.0.1:9200 >> "$GITHUB_ENV"
           else
+            for pause in 20 60 120; do docker pull -q docker.io/pgvector/pgvector:1.0.0-pg19 && break; sleep $pause; done
             docker run -d --name pg -p 5432:5432 -e POSTGRES_USER=tsi -e POSTGRES_PASSWORD=only-for-the-tests docker.io/pgvector/pgvector:1.0.0-pg19
             timeout 90 bash -c 'until docker exec pg pg_isready -h 127.0.0.1 -U tsi; do sleep 2; done'
             echo TSI_TEST_POSTGRES=postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi >> "$GITHUB_ENV"

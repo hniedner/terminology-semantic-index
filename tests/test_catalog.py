@@ -48,6 +48,7 @@ from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import Profile
 from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
+from terminology_semantic_index.words import ANALYSER
 
 type Kind = Literal['sample', 'production']
 
@@ -84,6 +85,7 @@ def manifest(
         releases=tuple(SourceRelease(source, version) for source, version in named.items()),
         started_at=started_at,
         profile=profile(*named),
+        words=ANALYSER,
     )
 
 
@@ -1042,7 +1044,7 @@ def test_the_document_is_json_and_gives_back_an_equal_catalog(build_catalog: Cal
 
     document = encode(catalog)
 
-    assert json.loads(document)['format'] == 1
+    assert json.loads(document)['format'] == 2
     assert decode(document) == catalog
 
 
@@ -1079,6 +1081,26 @@ def test_the_document_keeps_the_profile_the_similarity_and_the_words_left_out() 
     assert read == done
     assert (read.profile.digest, read.words_left_out) == (stored.digest, 3)
     assert read.embedding is not None and read.embedding.similarity == 'dot'
+
+
+@pytest.mark.parametrize('version', [1, 2])
+def test_a_manifest_without_a_rule_for_words_is_read_as_one_that_names_none(version: int) -> None:
+    document = json.loads(encode(rich_catalog()))
+    document['format'] = version
+    for build in document['builds'].values():
+        _ = build['manifest'].pop('words', None)
+
+    read = decode(json.dumps(document))
+
+    assert [build.manifest.to_dict().get('words', 'no key') for build in read.builds.values()] == [None] * 6
+
+
+def test_the_document_keeps_a_rule_for_words_that_this_version_does_not_have() -> None:
+    document = changed(('builds', A, 'manifest', 'words'), put('words-7'))
+
+    read = decode(encode(decode(document)))
+
+    assert read.builds[A].manifest.to_dict()['words'] == 'words-7'
 
 
 def assert_refused_without_quoting(document: str, *stored: str) -> None:
@@ -1169,8 +1191,10 @@ def test_a_document_with_a_boolean_for_a_number_is_refused() -> None:
 
 
 def test_a_document_that_misses_a_key_is_refused() -> None:
-    # A key whose value is null or empty says nothing, so an encoder or decoder may treat it as optional.
-    needed = [path for path, value, record in all_places() if record and value not in (None, [], {})]
+    # A key whose value is null or empty says nothing, so an encoder or decoder may treat it as optional. A manifest
+    # without a rule for words is that of a candidate.
+    said = [path for path, value, record in all_places() if record and value not in (None, [], {})]
+    needed = [path for path in said if path[-2:] != ('manifest', 'words')]
     assert needed
 
     for path in needed:
@@ -1283,6 +1307,8 @@ NEW_DAMAGE: dict[str, tuple[Place, object]] = {
     'negative-texts': (('texts', 'name'), -1),
     'texts-of-an-unknown-kind': (('texts', 'SENTINEL attribute'), 1),
     'texts-without-a-kind': (('texts',), {'name': 1}),
+    'words-that-are-a-number': (('words',), 2),
+    'words-that-are-a-list': (('words',), ['SENTINEL-words']),
 }
 
 
@@ -1290,7 +1316,9 @@ NEW_DAMAGE: dict[str, tuple[Place, object]] = {
 def test_a_document_with_a_damaged_profile_or_result_is_refused(path: Place, value: object) -> None:
     document = changed(('builds', A, 'manifest', *path), put(value))
 
-    assert_refused_without_quoting(document, 'SENTINEL attribute', 'SENTINEL-source', 'SENTINEL-similarity')
+    assert_refused_without_quoting(
+        document, 'SENTINEL attribute', 'SENTINEL-source', 'SENTINEL-similarity', 'SENTINEL-words'
+    )
 
 
 def test_a_document_of_a_building_build_with_words_left_out_is_refused() -> None:
@@ -1351,12 +1379,12 @@ def test_a_document_of_a_build_that_was_not_complete_with_a_count_of_shortened_t
     assert_refused_without_quoting(changed(('builds', build_id, 'manifest', 'shortened'), put(zeros)))
 
 
-@pytest.mark.parametrize('version', [0, 2])
+@pytest.mark.parametrize('version', [0, 3])
 def test_a_document_of_another_format_names_both_formats(version: int) -> None:
     with pytest.raises(IndexCompatibilityError) as refusal:
         _ = decode(json.dumps({'format': version, 'something': 'new'}))
 
-    assert str(refusal.value) == f'The catalog has format {version}; this version of the package reads 1'
+    assert str(refusal.value).startswith(f'The catalog has format {version}; this version of the package reads ')
     assert refusal.value.code == 'unsupported_format'
 
 

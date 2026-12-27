@@ -658,8 +658,11 @@ def _number(conn: sqlite3.Connection, build_id: str) -> int:
 
 
 def _known_number(conn: sqlite3.Connection, build_id: str) -> int | None:
-    """Not through the index: if that is damaged, it can lead to another build, or to one without rows."""
-    found = _row(conn, 'SELECT id FROM builds NOT INDEXED WHERE name = ?', (build_id,))
+    """Not through the index: if that is damaged, it can lead to another build, or to one without rows.
+
+    The plus keeps SQLite 3.37 from it too, which searches this index in spite of ``NOT INDEXED``.
+    """
+    found = _row(conn, 'SELECT id FROM builds NOT INDEXED WHERE +name = ?', (build_id,))
     return None if found is None else cast('int', found[0])
 
 

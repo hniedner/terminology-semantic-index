@@ -92,6 +92,6 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 | A build is searched, or written, with another model than its own | `test_index_search.py`: `test_another_model_is_refused_in_every_mode_before_anything_is_embedded`; `test_index_details.py`: `test_a_model_that_changes_while_it_embeds_the_query_gives_no_answer`; `test_index_providers.py`: `test_a_model_that_changes_during_the_first_batch_leaves_no_build` |
 | `from_dict` makes a page out of something that is none | `test_results.py`: `test_a_document_that_is_no_page_is_refused_without_its_text` |
 
-**Not noticed:** a model that changes and is the old one again before `embed` returns, and arrays that a list holds more than once, unless one array stands for all texts of a batch, which ends the build. Give each text an array of its own, and take a new model only between two calls.
+**Not noticed:** a model that changes and is the old one again before `embed` returns, and arrays that a list holds more than once, unless at least half of the different texts of a batch share an array, which ends the build. Give each text an array of its own, and take a new model only between two calls.
 
 A row of this page that does not hold is a vulnerability: please [report it privately](../SECURITY.md).
