@@ -806,7 +806,10 @@ def by_letter(text: str) -> Sequence[float]:
     return [float(text[0] == letter) for letter in 'abcz']
 
 
-@pytest.mark.parametrize('texts', [('alpha', 'beta'), ('alpha', 'beta', 'beta'), ('zeta', 'alpha'), ('none', 'alpha')])
+@pytest.mark.parametrize(
+    'texts',
+    [('alpha', 'beta'), ('alpha', 'beta', 'beta'), ('zeta', 'alpha'), ('none', 'alpha'), ('alpha', 'beta', 'alpha')],
+)
 def test_one_array_that_stands_for_several_texts_ends_the_build(texts: tuple[str, ...]) -> None:
     index = opened(MemoryStore(Database('m')), OneArray(by_letter))
 
@@ -839,6 +842,116 @@ def test_texts_that_have_the_same_vector_also_alone_are_accepted(
 
     assert build.counts is not None and build.counts.vectors == len(texts)
     assert model.asked == [[*texts], *asked]
+
+
+class InParts(Model):
+    """Takes a batch in parts, with one array for each part, which it fills again for each text of the part."""
+
+    def __init__(self, size: int) -> None:
+        super().__init__()
+        self.size: int = size
+        self.asked: list[list[str]] = []
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Any:
+        self.asked.append(list(texts))
+        vectors: list[Any] = []
+        for part in itertools.batched(self.asked[-1], self.size):
+            row = np.zeros(128, dtype=np.float32)
+            for text in part:
+                row[:] = by_name(text)
+            vectors += [row] * len(part)
+        return vectors
+
+
+def by_name(text: str) -> Sequence[float]:
+    """One vector for all spellings of a name, and another one for another name."""
+    [vector] = HashingEmbeddingProvider(128).embed([text.casefold()])
+    return vector
+
+
+def names(count: int) -> list[str]:
+    return [f'name {number}' for number in range(count)]
+
+
+def numbered(texts: Sequence[str]) -> list[SourceRecord]:
+    return [record(f'C{number}', text) for number, text in enumerate(texts)]
+
+
+FOUR = ['alpha', 'beta', 'gamma', 'delta']
+# Two spellings of one name, which the model rightly gives one vector, beside a larger part that has one array.
+SPELLINGS = ['zeta', 'Zeta', 'zeta', 'Zeta']
+
+
+@pytest.mark.parametrize(
+    ('size', 'texts'),
+    [
+        (2, FOUR),
+        (4, names(8)),
+        (16, names(32)),
+        (2, names(5)),
+        (2, ['alpha', 'beta', 'beta', 'gamma', 'gamma', 'delta']),
+        (4, [*SPELLINGS, *FOUR]),
+        (4, [*FOUR, 'zeta', 'Zeta']),
+    ],
+    ids=['of-2', 'of-4', 'of-16', 'one-left-over', 'texts-repeat', 'small-group-first', 'small-group-last'],
+)
+def test_one_array_for_each_part_of_a_batch_ends_the_build(size: int, texts: list[str]) -> None:
+    model = InParts(size)
+    index = opened(MemoryStore(Database('m')), model)
+
+    with pytest.raises(IndexCompatibilityError, match='array of its own') as refused:
+        _ = built(index, numbered(texts))
+
+    assert [len(asked) for asked in model.asked] == [len(texts), 1]
+    assert not any(text in str(refused.value) for text in texts)
+    assert index.list_builds() == ()
+
+
+class Spellings(Model):
+    """Gives all spellings of a name one vector, and keeps it: the same text gets the same array again."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asked: list[list[str]] = []
+        self.kept: dict[str, Any] = {}
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Any:
+        self.asked.append(list(texts))
+        return [self.kept.setdefault(text, np.array(by_name(text), dtype=np.float32)) for text in self.asked[-1]]
+
+
+@pytest.mark.parametrize(
+    ('texts', 'alone'),
+    [
+        # At least half of the different texts share their vector: one more is embedded, of a largest group of them,
+        # and not the last of that group.
+        (['alpha', 'Alpha', 'beta', 'Beta'], {'alpha', 'beta'}),
+        (['alpha', 'Alpha', 'beta', 'gamma'], {'alpha'}),
+        (['alpha', 'Alpha', 'beta'], {'alpha'}),
+        (['alpha', 'Alpha', 'beta', 'beta', 'beta', 'beta'], {'alpha'}),
+        # Fewer than half, also if most texts of the batch are one of the two spellings.
+        (['alpha', 'Alpha', 'beta', 'gamma', 'delta'], set[str]()),
+        (['alpha', 'Alpha', 'beta', 'Beta', 'c', 'd', 'e', 'f', 'g'], set[str]()),
+        (['alpha', 'Alpha', 'alpha', 'Alpha', 'alpha', 'Alpha', 'beta', 'gamma', 'delta'], set[str]()),
+        # The same text shares nothing with another one.
+        (['alpha', 'alpha', 'beta', 'beta', 'gamma'], set[str]()),
+    ],
+    ids=['all', 'half', 'two-of-three', 'repeated-rest', 'two-of-five', 'two-pairs-of-nine', 'repeated', 'cache'],
+)
+def test_one_more_text_is_embedded_only_if_half_of_the_different_texts_share_a_vector(
+    texts: list[str], alone: set[str]
+) -> None:
+    model = Spellings()
+
+    build = built(opened(MemoryStore(Database('m')), model), numbered(texts))
+
+    assert build.counts is not None and build.counts.vectors == len(texts)
+    batch, *more = model.asked
+    assert batch == texts
+    assert [len(asked) for asked in more] == ([1] if alone else [])
+    assert all(asked[0] in alone for asked in more)
 
 
 def test_vectors_without_an_end_are_refused_and_leave_no_build() -> None:

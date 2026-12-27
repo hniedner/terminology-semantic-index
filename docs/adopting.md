@@ -181,12 +181,13 @@ connection of its own. It runs no Python and no program out of records, stores, 
 - **Files** with `format = 1`, which are source files, deployment files, evaluation sets and files of questions, are read by every later 1.x. A later version can allow more keys. An older
   one refuses a file with a key that it does not know. An evaluation set stays valid: the digest of an unchanged profile and the identity of an unchanged ranking stay the same.
 - **Exports** keep their three files and what they mean. `manifest.json` and the lines of `texts.jsonl` only get more fields.
-- **Stored collections:** a later 1.x reads what an earlier one wrote. It can write new builds in a newer format. An older version that meets a newer format refuses it with the code
+- **Stored collections:** a later 1.x reads what an earlier one wrote, with the one exception under "Ranking". It can write new builds in a newer format. An older version that meets a newer format refuses it with the code
   `unsupported_format` and never misreads it. The format belongs to the whole collection: after the first build in a newer one, an older version refuses the old builds too. **So upgrade the readers first, then what builds.** A new major version can refuse the format of the one before it. Nothing is ever converted silently:
   builds are made again from the source, so keep the source.
 - **Ranking:** a ranking that you use keeps its rules in all of 1.x. A better rule comes as another ranking with an [identity](design.md#identity-of-a-ranking) of its own, which you choose. So an upgrade
   does not make an admitted build need a new evaluation. For the same reason the [default weights](index.md#default-weights) of `Ranking()` change only in a major version. The exception is the repair of a wrong result, which the notes of the version announce. A result is wrong only if it does not follow the [rules](design.md#rules-for-every-store) that the documentation of that version states. A rule that could be better is not wrong. Such a repair
   changes the identity: an upgraded application refuses its production builds until they are evaluated again, with a set for the new identity. So evaluate with the new version before you upgrade what serves.
+  If such a repair changes the rule for words, the builds have to be made again too: until then every search, evaluation and activation of them, also of a sample, ends with `rebuild_required`. Each manifest names its rule in `words`.
 - **Scores:** the same build, query and vector of the query give the same scores and pages in one installation, that is with the same versions of everything on the same kind of processor. If your model does not give the same vector each time, records can repeat or be missing
   between two pages. With another version of this package, of NumPy, SQLite or pgvector, or another minor version of PostgreSQL or OpenSearch, the similarities and the scores by words are equal within rounding, so records
   that are that close can change places. If all similarities of a search are close together, the scaling to 0 to 1 enlarges the rounding, and scores and order can change more. A new major version of PostgreSQL or OpenSearch needs a new evaluation. Another version of Python can know more letters, so words in scripts that are
@@ -209,6 +210,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `incompatible` | `IndexCompatibilityError` | Another model than that of the build, another profile for a sample that is to grow, or a provider whose answers do not fit |
 | `unreadable_answer` | `IndexCompatibilityError` | `from_dict` cannot read the document |
 | `unsupported_format` | `IndexCompatibilityError` | The collection has another format |
+| `rebuild_required` | `IndexCompatibilityError` | The build holds its words by another [rule](design.md#rules-for-every-store) than that by which this version searches. Use the version that made it, or build it again, from the source or with `rebuild` |
 | `unknown_similarity` | `IndexCompatibilityError` | The similarity of the provider is neither `cosine` nor `dot` |
 | `model_revision_mismatch` | `IndexModelRevisionError` | Another revision of the same model |
 | `invalid_build` | `IndexBuildError` | A record or a release that cannot be built |

@@ -12,6 +12,7 @@ import pytest
 
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.errors import IndexCompatibilityError
+from terminology_semantic_index.vectors import is_alike
 from terminology_semantic_index.vectors import vector_bytes
 
 
@@ -93,3 +94,20 @@ def test_the_length_counts_and_not_each_number() -> None:
     with pytest.raises(IndexCompatibilityError, match='length of an embedding'):
         _ = vector_bytes([9e14, 9e14])
     assert vector_bytes([1.0, 1e-25]) == struct.pack('<ff', 1.0, 1e-25)
+
+
+@pytest.mark.parametrize(
+    ('one', 'other', 'alike'),
+    [
+        ([30.0, 0.0], [30.0, 0.1], True),
+        ([30.0, 0.0], [30.0, 10.0], False),
+        ([0.03, 0.0], [0.03, 0.01], False),
+        ([1.0, 0.0], [1.0, 0.0, 0.0], False),
+        ([0.0, 0.0], [0.0, 0.0], True),
+        ([0.0, 0.0], [0.0, 1.0], False),
+    ],
+)
+def test_vectors_of_any_length_are_alike_if_their_directions_are(
+    one: list[float], other: list[float], alike: bool
+) -> None:
+    assert is_alike(vector_bytes(one), vector_bytes(other)) is alike

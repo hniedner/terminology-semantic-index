@@ -100,10 +100,11 @@ def test_a_process_that_was_forked_while_a_thread_took_rows_can_search() -> None
         assert took.wait(PATIENCE)
         child = os.fork()
         if not child:  # nothing of the test may run on in the child
-            answered = threading.Thread(target=taken, args=(Rows([[(1,)]]),), daemon=True)
-            answered.start()
-            answered.join(5)
-            os._exit(int(answered.is_alive()))
+            found = list[Any]()
+            search = threading.Thread(target=lambda: found.extend(taken(Rows([[(1,)]]))), daemon=True)
+            search.start()
+            search.join(5)
+            os._exit(int(found != [(1,)]))
         _, status = os.waitpid(child, 0)
         go_on.set()
         assert other.result(PATIENCE) == []

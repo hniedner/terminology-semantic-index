@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Generator
 from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import Field
@@ -12,6 +13,7 @@ import json
 import math
 import re
 from typing import ClassVar
+from typing import NamedTuple
 from typing import cast
 
 from .errors import IndexCompatibilityError
@@ -44,6 +46,35 @@ def read_written_json(document: str) -> object:
         'object',
         json.loads(document, parse_constant=_finite, parse_float=_finite, object_pairs_hook=_once),
     )
+
+
+class _Whole(NamedTuple):
+    """An object of a JSON document with everything that it holds, also what a later key of the same name replaces."""
+
+    names: list[str]
+    held: list[object]
+
+
+def _whole(pairs: list[tuple[str, object]]) -> _Whole:
+    return _Whole([name for name, _ in pairs], [value for _, value in pairs])
+
+
+def _names(document: str) -> Generator[list[str]]:
+    """The keys of each object of a JSON document, in the order in which the objects begin."""
+    left = [cast('object', json.loads(document, object_pairs_hook=_whole))]
+    while left:
+        value = left.pop()
+        if isinstance(value, _Whole):
+            yield value.names
+            value = value.held
+        if isinstance(value, list):
+            left.extend(reversed(cast('list[object]', value)))
+
+
+def place_of_repeated_key(document: str, key: str) -> int:
+    """The number of the first object that has the key twice, among those with this key in the order of the document."""
+    with_key = (names for names in _names(document) if key in names)
+    return next(number for number, names in enumerate(with_key, 1) if names.count(key) > 1)
 
 
 def _once(pairs: list[tuple[str, object]]) -> dict[str, object]:

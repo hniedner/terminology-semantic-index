@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import dataclass
+import json
+from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 from typing import override
 
 import pytest
 
+from index_subject import ORIGINAL
 from index_subject import SOURCE
 from index_subject import VERSION
 from index_subject import Events
@@ -15,6 +21,7 @@ from index_subject import admit
 from index_subject import built
 from index_subject import edit
 from index_subject import fail
+from index_subject import made_by
 from index_subject import opened
 from index_subject import read
 from index_subject import served
@@ -22,13 +29,25 @@ from memory_store import Database
 from memory_store import MemoryStore
 from terminology_semantic_index import catalog
 from terminology_semantic_index.engine import SemanticIndex
+from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexEvaluationError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.evaluation_sets import read_questions
+from terminology_semantic_index.evaluation_sets import read_set
 from terminology_semantic_index.fusion import Ranking
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import StoredCatalog
+from terminology_semantic_index.words import ANALYSER
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from terminology_semantic_index.catalog import BuildKind
+    from terminology_semantic_index.evaluation_sets import EvaluationSet
+    from terminology_semantic_index.evaluation_sets import Questions
+    from terminology_semantic_index.fusion import Mode
 
 
 def held(index: SemanticIndex) -> set[str]:
@@ -385,6 +404,23 @@ def test_a_removal_takes_the_builds_of_the_catalog_that_it_confirmed() -> None:
     assert index.rollback(second).manifest.build_id == first
 
 
+def test_a_removal_that_other_writers_never_let_through_says_so_for_each_build() -> None:
+    database = Database('m')
+    store = Hooked(database)
+    events = Events()
+    index = opened(store, on_event=events)
+    first, second, third = three(index)
+    store.actions['replaced'] = lambda: store.actions.update(replace=lambda: edit(database, lambda held: held))
+
+    activation = index.activate(third)
+
+    assert (activation.pending, set(database.builds)) == ((first,), {first, second, third})
+    [told] = events.named('index_build_removal_pending')
+    reasons = cast('dict[str, str]', told['reasons'])
+    assert reasons.keys() == {first}
+    assert 'Other writers changed the catalog' in reasons[first]
+
+
 def test_a_removal_is_confirmed_again_if_another_writer_was_faster() -> None:
     database = Database('m')
     store = Hooked(database)
@@ -400,3 +436,220 @@ def test_a_removal_is_confirmed_again_if_another_writer_was_faster() -> None:
 
     assert (activation.pending, held(index)) == ((), {second, third})
     assert first not in database.builds
+
+
+# A build that another rule for words made. No rule at all stands for a candidate of 1.0.0.
+
+OTHER_RULES = [None, 'words-1', 'words-3']
+ASKED = {
+    'alpha': 'C1',
+    'alpha twin': 'C2',
+    'beta': 'C3',
+    'gamma': 'C4',
+    'alpha delta': 'C1',
+    'beta epsilon': 'C3',
+    'gamma twin': 'C4',
+    'alpha epsilon': 'C4',
+}
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What an operation names, made while the build was still one of this version."""
+
+    build_id: str
+    active: str | None
+    judged: EvaluationSet
+    questions: Questions
+
+
+def queries() -> list[dict[str, object]]:
+    return [{'query': query, 'category': 'any', 'expected': [key]} for query, key in ASKED.items()]
+
+
+def evaluation_set(index: SemanticIndex, build_id: str, rule: str = ANALYSER) -> EvaluationSet:
+    """A set that fits the build, with this rule for words in the ranking that it names."""
+    bound: Any = index.evaluation_binding(build_id)
+    bound['ranking']['words'] = rule
+    floors = {'hit_at_5': 1e-9, 'mrr_at_10': 1e-9}
+    document = {
+        'format': 1,
+        'version': 'set-1',
+        'test_only': False,
+        'releases': {SOURCE: [VERSION]},
+        **bound,
+        'floors': {'vector': floors, 'hybrid': floors},
+        'queries': queries(),
+    }
+    return read_set(json.dumps(document).encode())
+
+
+def searching(mode: Mode) -> Callable[[SemanticIndex, Asked], object]:
+    return lambda index, _: index.search_page('alpha', mode=mode)
+
+
+def searching_build(mode: Mode) -> Callable[[SemanticIndex, Asked], object]:
+    return lambda index, asked: index.search_build(asked.build_id, 'alpha', mode=mode)
+
+
+# These read the build that is active.
+SERVING: dict[str, Callable[[SemanticIndex, Asked], object]] = {
+    'search_page-lexical': searching('lexical'),
+    'search_page-vector': searching('vector'),
+    'search_page-hybrid': searching('hybrid'),
+    'search_page-without-a-model': lambda index, _: SemanticIndex(index.store, ranking=index.ranking).search_page(
+        'alpha', mode='lexical'
+    ),
+    'get_record_snapshot': lambda index, _: index.get_record_snapshot('C1'),
+    'verify_active': lambda index, _: index.verify_active(),
+}
+OPERATIONS: dict[str, Callable[[SemanticIndex, Asked], object]] = SERVING | {
+    'search_build-lexical': searching_build('lexical'),
+    'search_build-vector': searching_build('vector'),
+    'search_build-hybrid': searching_build('hybrid'),
+    'evaluate': lambda index, asked: index.evaluate(asked.build_id, asked.judged),
+    'evaluation_binding': lambda index, asked: index.evaluation_binding(asked.build_id),
+    'compare': lambda index, asked: index.compare(asked.build_id, asked.questions),
+    'activate': lambda index, asked: index.activate(asked.build_id),
+    'rollback': lambda index, asked: index.rollback(str(asked.active)),
+}
+
+
+def prepared(database: Database, operation: str, standing: str) -> tuple[SemanticIndex, Asked]:
+    """A handle and a build for the operation, which is active or kept for a rollback if the operation needs that.
+
+    A sample needs no evaluation. An ``admitted`` production build has passed one with the ranking of the handle, and
+    an ``unevaluated`` one has not: it was never evaluated, or, if it has been active, only with another ranking.
+    """
+    builder = opened(MemoryStore(database))
+    kind = 'sample' if standing == 'sample' else 'production'
+    was_active = operation in SERVING or operation == 'rollback'
+
+    def make(*, passing: bool) -> str:
+        build_id = built(builder, kind=kind).build_id
+        if passing:
+            admit(database, build_id)
+        return build_id
+
+    build_id = make(passing=standing == 'admitted' or (was_active and kind == 'production'))
+    active = None
+    if was_active:
+        _ = builder.activate(build_id)
+    if operation == 'rollback':
+        active = make(passing=kind == 'production')
+        _ = builder.activate(active)
+    other_ranking = was_active and standing == 'unevaluated'
+    index = opened(MemoryStore(database), ranking=ORIGINAL if other_ranking else Ranking())
+    questions = read_questions(
+        json.dumps({'format': 1, 'version': 'questions-1', 'sources': [SOURCE], 'queries': queries()}).encode()
+    )
+    return index, Asked(build_id, active, evaluation_set(index, build_id), questions)
+
+
+def assert_to_be_built_again(refused: IndexCompatibilityError, build_id: str, rule: str | None) -> None:
+    assert refused.code == 'rebuild_required'
+    assert refused.details == {
+        'build_id': build_id,
+        'differences': {'words': {'build': rule, 'package': ANALYSER}},
+    }
+    for told in (build_id, rule or 'a candidate of 1.0.0', ANALYSER, 'made it', 'source', 'rebuild()'):
+        assert told in str(refused)
+
+
+@pytest.mark.parametrize('standing', ['sample', 'admitted'])
+@pytest.mark.parametrize('operation', OPERATIONS)
+def test_every_operation_on_a_build_of_today_succeeds(operation: str, standing: str) -> None:
+    """The control of the tests below: it is the rule for words alone that they are refused for."""
+    index, asked = prepared(Database('first'), operation, standing)
+
+    assert OPERATIONS[operation](index, asked) is not None
+
+
+@pytest.mark.parametrize('rule', OTHER_RULES)
+@pytest.mark.parametrize('operation', OPERATIONS)
+def test_a_build_of_another_rule_for_words_is_refused_and_nothing_changes(operation: str, rule: str | None) -> None:
+    database = Database('first')
+    index, asked = prepared(database, operation, 'admitted')
+    made_by(database, asked.build_id, rule)
+    before = database.catalog, set(database.builds)
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = OPERATIONS[operation](index, asked)
+
+    assert_to_be_built_again(refused.value, asked.build_id, rule)
+    assert (database.catalog, set(database.builds)) == before
+
+
+@pytest.mark.parametrize('standing', ['sample', 'unevaluated'])
+@pytest.mark.parametrize('operation', OPERATIONS)
+def test_the_rule_for_words_is_told_whatever_the_kind_and_the_evaluation(operation: str, standing: str) -> None:
+    database = Database('first')
+    index, asked = prepared(database, operation, standing)
+    made_by(database, asked.build_id, None)
+    before = database.catalog
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = OPERATIONS[operation](index, asked)
+
+    assert_to_be_built_again(refused.value, asked.build_id, None)
+    assert database.catalog == before
+
+
+@pytest.mark.parametrize('operation', OPERATIONS)
+def test_the_rule_for_words_is_told_before_the_rows_are_counted(operation: str) -> None:
+    database = Database('first')
+    index, asked = prepared(database, operation, 'admitted')
+    made_by(database, asked.build_id, None)
+    database.lose_record(asked.build_id, RecordId('C4', SOURCE))
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = OPERATIONS[operation](index, asked)
+
+    assert_to_be_built_again(refused.value, asked.build_id, None)
+
+
+@pytest.mark.parametrize('standing', ['admitted', 'unevaluated'])
+def test_a_set_that_names_the_rule_of_an_old_build_does_not_get_it_evaluated(standing: str) -> None:
+    database = Database('first')
+    index, asked = prepared(database, 'evaluate', standing)
+    old = evaluation_set(index, asked.build_id, 'words-1')
+    made_by(database, asked.build_id, 'words-1')
+
+    with pytest.raises(IndexCompatibilityError) as refused:
+        _ = index.evaluate(asked.build_id, old)
+
+    assert_to_be_built_again(refused.value, asked.build_id, 'words-1')
+
+
+@pytest.mark.parametrize('rule', OTHER_RULES)
+@pytest.mark.parametrize('kind', ['sample', 'production'])
+def test_the_list_admits_no_build_of_another_rule_for_words(kind: BuildKind, rule: str | None) -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    old, current = built(index, kind=kind).build_id, built(index, kind=kind).build_id
+    for build_id in (old, current):
+        admit(database, build_id)
+
+    made_by(database, old, rule)
+
+    assert {one.manifest.build_id: one.admitted for one in index.list_builds()} == {old: False, current: True}
+
+
+@pytest.mark.parametrize('rule', OTHER_RULES)
+def test_a_build_of_another_rule_for_words_can_still_be_listed_exported_and_discarded(
+    rule: str | None, tmp_path: Path
+) -> None:
+    database = Database('first')
+    index = opened(MemoryStore(database))
+    active, waiting = served(index).build_id, built(index).build_id
+    for build_id in (active, waiting):
+        made_by(database, build_id, rule)
+
+    manifest = index.get_active_manifest()
+    assert manifest is not None and manifest.build_id == active
+    assert manifest.to_dict().get('words') == rule
+    assert held(index) == {active, waiting}
+    assert len(list(index.read_vectors(active))) == 12
+    assert index.export_vectors(active, tmp_path / 'out') == manifest
+    index.discard_build(waiting)
+    assert held(index) == set(database.builds) == {active}

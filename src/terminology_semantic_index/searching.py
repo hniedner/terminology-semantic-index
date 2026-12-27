@@ -128,7 +128,8 @@ def _own_condition(condition: Filter) -> Filter:
     count = sum(map(len, chain(own.any_of.values(), own.none_of.values())))
     if count > MOST_VALUES:
         raise IndexQueryError(
-            f'A filter can have at most {MOST_VALUES} values, all attributes together, and this one has {count}',
+            f'A filter can have at most {MOST_VALUES} values, all attributes together, and this one has {count}: '
+            'give the records an attribute for it at the build, or use none_of',
             limit=MOST_VALUES,
             values=count,
         )
