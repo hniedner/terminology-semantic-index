@@ -160,8 +160,8 @@ The version belongs to the Python that runs the package, not to the package:
 python -c "import sqlite3; print(sqlite3.sqlite_version)"
 ```
 
-- **Minimum:** 3.37.2. An older version is refused when a store is opened.
-- **Tested:** the tests of the store pass with 3.37.2 and 3.40.0 (Python 3.14 of Amazon Linux 2023), and in CI with the
+- **Minimum:** 3.37.2. An older version is refused when a store is opened. Before 3.38 the JSON functions are an option of the build of SQLite, and the store needs them.
+- **Tested:** the tests of the store pass with 3.37.2, 3.40.0 and 3.45.1, each built from its source, and in CI with the
   version that the job `tests` prints.
 - **WAL-reset bug:** SQLite describes [a rare bug](https://sqlite.org/wal.html#the_wal_reset_bug)
   that can damage a database in WAL mode when two connections write or run a checkpoint at the same
