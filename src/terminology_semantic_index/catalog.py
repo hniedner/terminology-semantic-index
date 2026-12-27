@@ -186,7 +186,8 @@ def require_own_words(manifest: Manifest) -> None:
         made = 'of a candidate of 1.0.0' if manifest.words is None else manifest.words
         raise IndexCompatibilityError(
             f'Build {manifest.build_id} holds its words by the rule {made}, and this version searches by {ANALYSER}. '
-            'Use the version that made it, or build it again, from the source or with rebuild()',
+            'Build it again, from the source or with rebuild(). The version that made it can use it only if this '
+            'version has not changed the collection yet',
             code='rebuild_required',
             build_id=manifest.build_id,
             differences={'words': {'build': manifest.words, 'package': ANALYSER}},

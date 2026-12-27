@@ -123,7 +123,7 @@ Python both use it. On a read-only root file system, mount a small writable volu
 
 **Full disk:** a build stops with `IndexStorageError` and `database or disk is full`. The active
 build is not lost, but searches in the build store can fail too until there is space, because SQLite
-may have to create its `-shm` file. Such a search or activation says `disk I/O error: no room for the -shm file, so the disk is probably full`. The unfinished build is removed at once if that is possible, and otherwise by the next
+may have to create its `-shm` file. Such a search or activation says `disk I/O error: no room for the -shm file, so the disk is probably full`. On macOS it can also say only `disk I/O error`, or `unable to open database file` if nothing at all is free. The unfinished build is removed at once if that is possible, and otherwise by the next
 build; an activation may leave it. The event `index_build_removal_pending` says so. Add space and build again.
 On a server a full disk looks like this:
 

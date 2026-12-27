@@ -210,7 +210,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `incompatible` | `IndexCompatibilityError` | Another model than that of the build, another profile for a sample that is to grow, or a provider whose answers do not fit |
 | `unreadable_answer` | `IndexCompatibilityError` | `from_dict` cannot read the document |
 | `unsupported_format` | `IndexCompatibilityError` | The collection has another format |
-| `rebuild_required` | `IndexCompatibilityError` | The build holds its words by another [rule](design.md#rules-for-every-store) than that by which this version searches. Use the version that made it, or build it again, from the source or with `rebuild` |
+| `rebuild_required` | `IndexCompatibilityError` | The build holds its words by another [rule](design.md#rules-for-every-store) than that by which this version searches. Build it again, from the source or with `rebuild`. The version that made it can use it only if this version has not changed the collection yet, and the start of a build is already a change |
 | `unknown_similarity` | `IndexCompatibilityError` | The similarity of the provider is neither `cosine` nor `dot` |
 | `model_revision_mismatch` | `IndexModelRevisionError` | Another revision of the same model |
 | `invalid_build` | `IndexBuildError` | A record or a release that cannot be built |
