@@ -217,8 +217,7 @@ def _products(matrix: np.ndarray[tuple[int, int], np.dtype[np.float32]], query: 
 def _cosines(blobs: bytes, query: Array[np.float32]) -> Array[np.float32]:
     numpy = load_numpy()
     width = len(query)
-    float32_le = numpy.dtype(numpy.float32).newbyteorder('<')
-    matrix = numpy.frombuffer(blobs, dtype=float32_le).reshape(-1, width)
+    matrix = numpy.frombuffer(blobs, dtype='<f4').reshape(-1, width)
     if not numpy.isfinite(matrix).all():
         raise IndexStorageError('Stored vectors contain non-finite values')
     scores = numpy.zeros(len(matrix), dtype=numpy.float32)
@@ -232,8 +231,8 @@ def _cosines(blobs: bytes, query: Array[np.float32]) -> Array[np.float32]:
 
 def _unit(values: Sequence[float] | Array[np.float32]) -> Array[np.float32]:
     numpy = load_numpy()
-    float32_le = numpy.dtype(numpy.float32).newbyteorder('<')
-    query = numpy.asarray(values, dtype=float32_le)
+    # Not a type made anew with `newbyteorder`: the norm below would keep it in memory after every search.
+    query: Array[np.float32] = numpy.asarray(values, dtype='<f4')
     if not numpy.isfinite(query).all():
         raise IndexCompatibilityError('The query embedding contains non-finite values')
     norm = numpy.linalg.norm(query)

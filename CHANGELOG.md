@@ -30,6 +30,7 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ### Fixed
 
+- **SQLite with cosine similarity:** a process no longer keeps memory for each search. In 1.0.0rc1, 1.0.0rc2 and 1.0.0rc3, each search by meaning and each hybrid search left about 130 bytes, so about 130 MB after a million of them. No answer was wrong, and a restart of the process frees the memory.
 - SQLite: several searches at once in the threads of one process take about as long as one after the other. You no longer need a lock of your own.
 - An activation, a rollback or a build confirms the catalog with one more write before it deletes the rows of a superseded build. If that write fails, nothing is deleted, and the event `index_build_removal_pending` names the builds.
 - The threads that share an index read a changed catalog once and no longer each for itself, which spares the memory of a small server.
