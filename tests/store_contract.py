@@ -1000,6 +1000,12 @@ def characters() -> tuple[str, ...]:
     return tuple(sorted({one for text in everything for word in split_words(text) for one in word}))
 
 
+@functools.cache
+def marks() -> tuple[str, ...]:
+    """Every accent, vowel sign and other mark that this version of Python knows. No word of ``words-2`` holds one."""
+    return tuple(one for one in map(chr, range(sys.maxunicode + 1)) if unicodedata.category(one)[0] == 'M')
+
+
 def parts(size: int) -> list[str]:
     return [''.join(some) for some in itertools.batched(characters(), size)]
 
@@ -1025,6 +1031,21 @@ def every_word_finds_its_field(subject: Subject) -> None:
 
     for some in queries(store, words):
         assert len(finds(store, *some)) == len(some), ascii(some)
+
+
+@check
+def a_word_with_a_mark_is_kept_whole(subject: Subject) -> None:
+    """So that a later analyser can keep the marks in the words of Hindi or Thai, without a change in any store."""
+    rows = [
+        record(f'K{at}', cell(' '.join(f'a{one}b' for one in some)))
+        for at, some in enumerate(itertools.batched(marks(), 1000))
+    ]
+    store = filled(subject, *rows)
+
+    assert finds(store, 'a', 'b', 'ab') == set()
+    for at, some in enumerate(itertools.batched(marks(), 1000)):
+        for one in (some[0], some[-1]):
+            assert finds(store, f'a{one}b') == {f'K{at}'}, ascii(one)
 
 
 @check

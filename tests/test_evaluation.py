@@ -484,7 +484,7 @@ def test_a_set_for_tests_only_measures_every_build_and_admits_no_production_buil
         ('fusion', True, {'set': True, 'build': 1}),
         ('fusion', 1.0, {'set': 1.0, 'build': 1}),
         ('window', 'all', {'set': 'all'}),
-        ('words', None, {'build': 'words-1'}),
+        ('words', None, {'build': 'words-2'}),
     ],
     ids=['true-is-not-1', 'nor-is-a-float', 'one-part-more', 'one-part-less'],
 )

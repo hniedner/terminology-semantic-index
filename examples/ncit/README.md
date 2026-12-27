@@ -39,6 +39,9 @@ same figures. With the [default weights](https://hniedner.github.io/terminology-
 | **Hybrid, 0.3 and 0.7** | 10 of 12 | 1.0 | 0.917 | 0.917 and 0.908 |
 | Vector alone | 10 of 12 | 0.917 | 0.885 | 0.833 and 0.835 |
 
+These figures were measured before the rule for words became `words-2`, which ignores five signs that do not show, such as the soft
+hyphen. No text of 26.09d or 26.11e holds one, so they stay as they are.
+
 The difference is one question: "kinase inhibition" finds its concept second and not first, because the vector alone puts it eighth. The
 floors were not changed. So little is left above the second one that a further question that falls from the first place to the second fails the evaluation.
 

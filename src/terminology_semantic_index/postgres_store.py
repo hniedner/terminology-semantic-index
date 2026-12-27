@@ -68,6 +68,8 @@ MINIMUM_VECTOR = (0, 8)
 # Records in one statement: a vector of 768 numbers is about 10,000 characters long.
 CHUNK = 200
 _FETCHED = 2048
+# Records with their payloads that are fetched at once: as many as a build holds in memory anyway while it writes.
+_WHOLE = 64
 # Of one word in one tsvector.
 _MOST_PLACES = 256
 
@@ -443,7 +445,7 @@ class PostgresStore:
                 '(SELECT json_agg(json_build_array(f.kind, f.text, f.name) ORDER BY f.position)::text '
                 'FROM {fields} f WHERE f.record = r.number) FROM {records} r ORDER BY r.key, r.source'
             )
-            yield from map(_record, cast('Iterator[tuple[str, str, str, str, str | None]]', _fetched(run)))
+            yield from map(_record, cast('Iterator[tuple[str, str, str, str, str | None]]', _fetched(run, _WHOLE)))
 
     def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
         with self._read(build_id) as run:
@@ -585,9 +587,9 @@ def _totals(run: Statements) -> dict[str, object]:
     return cast('dict[str, object]', json.loads(totals))
 
 
-def _fetched(run: Statements) -> Iterator[Sequence[object]]:
+def _fetched(run: Statements, size: int = _FETCHED) -> Iterator[Sequence[object]]:
     """The rows of the declared query, in pieces."""
-    while chunk := run.rows(f'FETCH {_FETCHED} FROM answer'):
+    while chunk := run.rows(f'FETCH {size} FROM answer'):
         yield from chunk
 
 

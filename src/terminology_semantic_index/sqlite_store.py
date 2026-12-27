@@ -27,9 +27,11 @@ from .errors import StoreLockedError
 from .sqlite_errors import repeated
 from .sqlite_errors import require_sqlite
 from .sqlite_errors import storage_errors
+from .sqlite_errors import wal_reset_bug
 from .sqlite_scan import NO_SLOT
 from .sqlite_scan import Selection
 from .sqlite_scan import scan
+from .sqlite_turns import rows_of
 from .store import CatalogConflictError
 from .store import FieldRow
 from .store import RecordId
@@ -54,7 +56,6 @@ SCHEMA_VERSION = 7
 _DEVELOPMENT = 1000
 # Raised by every change that alters a score or the order of equal scores.
 _RANKING_VERSION = 1
-_CHUNK = 2048
 # No vector has as many numbers. SQLite could not take their bytes as a value of a statement.
 _NO_WIDTH = 2**31
 # How long a writer waits for another one. The longest transaction removes a build, which takes seconds.
@@ -136,6 +137,9 @@ class SqliteStore:
     @property
     def window(self) -> int | None:
         return None
+
+    def danger(self) -> str | None:
+        return wal_reset_bug()
 
     # The catalog
 
@@ -345,7 +349,8 @@ class SqliteStore:
         """Remember that rows are missing: in the file for every process, and here if the file cannot be written."""
         self._failed.add(build_id)
         with suppress(IndexStorageError), self._write() as conn:
-            _ = conn.execute("UPDATE builds SET state = 'spoiled' WHERE name = ? AND state = 'open'", (build_id,))
+            build = _known_number(conn, build_id)
+            _ = conn.execute("UPDATE builds SET state = 'spoiled' WHERE id = ? AND state = 'open'", (build,))
 
     def _require_open(self, conn: sqlite3.Connection, build_id: str) -> int:
         build = _number(conn, build_id)
@@ -376,12 +381,10 @@ class SqliteStore:
     def remove(self, build_id: str) -> None:
         table = _words(build_id)
         with self._write() as conn:
+            build = _known_number(conn, build_id)
             for name in _TABLES:
-                _ = conn.execute(
-                    f'DELETE FROM {name} WHERE build = (SELECT id FROM builds WHERE name = ?)',  # noqa: S608
-                    (build_id,),
-                )
-            _ = conn.execute('DELETE FROM builds WHERE name = ?', (build_id,))
+                _ = conn.execute(f'DELETE FROM {name} WHERE build = ?', (build,))  # noqa: S608
+            _ = conn.execute('DELETE FROM builds WHERE id = ?', (build,))
             _ = conn.execute(f'DROP TABLE IF EXISTS {table}')
         if self.is_abandoned(build_id):
             _delete(self._lease_file(build_id))
@@ -463,9 +466,8 @@ class SqliteStore:
             rows = conn.execute(
                 f'SELECT r.key, r.source, f.kind, -bm25({table}) {_matches(table, passes)}', (_match(words), *values)
             )
-            while chunk := cast('list[tuple[str, str, int, float]]', rows.fetchmany(_CHUNK)):
-                for key, source, kind, score in chunk:
-                    yield RecordId(key, source), kind, score
+            for key, source, kind, score in cast('Iterable[tuple[str, str, int, float]]', rows_of(rows)):
+                yield RecordId(key, source), kind, score
 
     def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
         table = _words(build_id)
@@ -495,7 +497,9 @@ class SqliteStore:
             hits: Iterator[tuple[int, int, int, float]] = iter(())
             if words:
                 query = f'SELECT f.record, f.id, coalesce(f.slot, {NO_SLOT}), -bm25({table}) {_matches(table, passes)}'
-                hits = cast('Iterator[tuple[int, int, int, float]]', conn.execute(query, (_match(words), *values)))
+                hits = cast(
+                    'Iterator[tuple[int, int, int, float]]', rows_of(conn.execute(query, (_match(words), *values)))
+                )
             return scan(Selection(conn, build, passes, values), vector, similarity, hits)
 
 
@@ -647,10 +651,16 @@ def _row(
 
 
 def _number(conn: sqlite3.Connection, build_id: str) -> int:
-    found = _row(conn, 'SELECT id FROM builds WHERE name = ?', (build_id,))
-    if found is None:
+    number = _known_number(conn, build_id)
+    if number is None:
         raise gone(build_id)
-    return cast('int', found[0])
+    return number
+
+
+def _known_number(conn: sqlite3.Connection, build_id: str) -> int | None:
+    """Not through the index: if that is damaged, it can lead to another build, or to one without rows."""
+    found = _row(conn, 'SELECT id FROM builds NOT INDEXED WHERE name = ?', (build_id,))
+    return None if found is None else cast('int', found[0])
 
 
 def _words(build_id: str) -> str:

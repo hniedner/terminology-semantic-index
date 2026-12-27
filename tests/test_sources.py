@@ -596,6 +596,34 @@ def test_a_line_that_is_no_json_object_is_refused_by_its_number(bad: bytes, told
     assert SENTINEL not in str(refusal.value) + repr(refusal.value.details)
 
 
+# Behind the last key of a record that is right otherwise.
+REPEATED = [f', "note": "{SENTINEL}", "note": "b"}}', ', "of": [{"note": 1, "note": 1}]}']
+
+
+@pytest.mark.parametrize('bad', REPEATED, ids=['at-the-top', 'inside-and-equal'])
+def test_a_key_that_an_object_has_twice_is_refused_by_its_name(bad: str) -> None:
+    """Python keeps the last value alone, so the first one would be lost without a sign."""
+    second = json.dumps(raw('C2')).removesuffix('}') + bad
+
+    with pytest.raises(IngestError, match=r"Record 2 .*'note' twice") as refusal:
+        _ = list(source_of().read_lines([line(raw('C1')), second.encode()], RELEASE))
+
+    assert (refusal.value.code, refusal.value.details['record']) == ('invalid_record', 2)
+    assert SENTINEL not in str(refusal.value) + repr(refusal.value.details)
+
+
+@pytest.mark.parametrize('bad', REPEATED, ids=['at-the-top', 'inside-and-equal'])
+def test_a_page_with_an_object_that_has_a_key_twice_is_refused_by_the_name_of_the_key(bad: str) -> None:
+    only = json.dumps(raw('C1')).removesuffix('}') + bad
+    page = f'{{"found": {{"total": 1, "items": [{only}]}}}}'.encode()
+
+    with pytest.raises(IngestError, match="'note' twice") as refusal, source_of().read_pages(RELEASE, lambda _: page):
+        pytest.fail('records of a refused page')
+
+    assert refusal.value.code == 'invalid_page'
+    assert SENTINEL not in str(refusal.value) + repr(refusal.value.details)
+
+
 @pytest.mark.parametrize(
     ('section', 'other'), [('release = "version"\n', 'version'), ('source = "origin.name"\n', 'origin')]
 )

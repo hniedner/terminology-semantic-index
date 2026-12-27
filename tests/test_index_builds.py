@@ -1066,3 +1066,37 @@ def test_a_probe_notices_that_a_table_of_an_sqlite_file_is_gone(tmp_path: Path, 
 
     with pytest.raises(IndexStorageError):
         _ = index.verify_active()
+
+
+@pytest.mark.parametrize(
+    ('version', 'affected'),
+    [
+        ((3, 37, 2), True),
+        ((3, 44, 5), True),
+        ((3, 44, 6), False),
+        ((3, 45, 0), True),
+        ((3, 46, 1), True),
+        ((3, 50, 6), True),
+        ((3, 50, 7), False),
+        ((3, 51, 0), True),
+        ((3, 51, 2), True),
+        ((3, 51, 3), False),
+        ((3, 53, 0), False),
+    ],
+)
+def test_a_build_tells_the_operator_of_a_sqlite_that_can_damage_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: tuple[int, int, int], affected: bool
+) -> None:
+    monkeypatch.setattr(sqlite3, 'sqlite_version_info', version)
+    monkeypatch.setattr(sqlite3, 'sqlite_version', '.'.join(map(str, version)))
+    events = Events()
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'), on_event=events)
+
+    build = built(index)
+
+    told = events.named('index_store_at_risk')
+    assert len(told) == affected
+    if affected:
+        assert events[0] == ('index_store_at_risk', told[0]), 'before the work'
+        assert told[0]['build_id'] == build.build_id
+        assert '.'.join(map(str, version)) in str(told[0]['reason']) and 'WAL' in str(told[0]['reason'])

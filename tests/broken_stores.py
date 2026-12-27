@@ -1224,6 +1224,13 @@ class IndexesTheBasicPlaneOnly(MemoryStore):
         return [word for word in super()._tokens(text) if max(word) <= '\uffff']
 
 
+@breaks('a_word_with_a_mark_is_kept_whole')
+class SplitsAtMarks(MemoryStore):
+    @override
+    def _tokens(self, text: str) -> list[str]:
+        return ''.join(' ' if unicodedata.category(one)[0] == 'M' else one for one in text).split()
+
+
 def folding(fold: Callable[[str], str]) -> Subject:
     class Folds(MemoryStore):
         """Compares words in another form, both of a field and of a query."""

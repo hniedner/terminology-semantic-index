@@ -1320,7 +1320,7 @@ def test_a_catalog_of_a_later_format_without_a_routing_is_told_as_that(version: 
     _ = pretended.send('PUT', '/terms-catalog-write/_doc/catalog', body)
 
     for ask in (store.catalog_version, store.read_catalog):
-        with pytest.raises(IndexCompatibilityError, match='has format 2') as refused:
+        with pytest.raises(IndexCompatibilityError, match=r'^OpenSearch indexes terms-\* has format 2') as refused:
             _ = ask()
         assert refused.value.code == 'unsupported_format'
 
@@ -3256,6 +3256,21 @@ def test_an_export_waits_at_each_request_for_the_vectors_of_one_record(naps: lis
     assert naps == [1]
 
 
+def test_an_export_asks_for_the_vectors_of_100_records_at_once() -> None:
+    """Each of them can have many texts, and the server holds the vectors of all in its memory."""
+    keeping, _ = kept([record(f'K{number:03}', cell('alpha')) for number in range(250)])
+    asked = list[str]()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search' in path and 'script_fields' in json.loads(body or b'{}'):
+            asked.append((body or b'').decode())
+        return keeping.send(method, path, body)
+
+    assert len(list(OpenSearchStore(send, 'terms').embedded(BUILD))) == 250
+
+    assert [len({*re.findall(r'K\d{3}', body)}) for body in asked] == [100, 100, 50]
+
+
 @pytest.mark.parametrize(('number', 'pauses'), [(1, None), (2, [1])], ids=['first', 'later'])
 def test_only_the_first_question_for_sizes_is_refused_at_once(
     naps: list[float], monkeypatch: pytest.MonkeyPatch, number: int, pauses: list[float] | None
@@ -3317,6 +3332,67 @@ def test_a_large_page_waits_out_a_full_memory_at_its_last_look_into_the_catalog(
     page = SemanticIndex(OpenSearchStore(send, 'terms')).search_page('alpha', limit=12, mode='lexical')
 
     assert (len(page.hits), left, naps) == (12, [0], [1, 2, 4][:times])
+
+
+def as_a_candidate_wrote_it(answered: Answer) -> Answer:
+    """Its catalog does not say the version in the routing."""
+    status, content = answered
+    return status, json.dumps({key: one for key, one in json.loads(content).items() if key != '_routing'}).encode()
+
+
+@pytest.mark.parametrize('refused', [1, 2], ids=['the-version', 'the-whole'])
+@pytest.mark.parametrize('case', ['changed-meanwhile', 'written-by-a-candidate'])
+def test_a_large_page_waits_at_each_request_of_its_last_look_into_the_catalog(
+    naps: list[float], case: str, refused: int
+) -> None:
+    """The look is two requests then: the version, and the whole catalog."""
+    keeping = Keeping()
+    large = [SourceRecord(f'K{at:02}', (('name', 'alpha'),), payload={'x': 'x' * 1_000_000}) for at in range(12)]
+    builder = SemanticIndex(OpenSearchStore(keeping.send, 'terms'), Limited(None))
+    build_id = builder.activate(builder.build(large, [RELEASE], PROFILE, kind='sample').build_id).manifest.build_id
+    read, looks = list[int](), list[int]()
+
+    def look(method: str, path: str) -> Answer:
+        if not looks and case == 'changed-meanwhile':
+            with ThreadPoolExecutor(1) as other:
+                _ = other.submit(builder.build, large[:1], [RELEASE], PROFILE, kind='sample').result()
+            naps.clear()
+        looks.append(1)
+        if len(looks) == refused:
+            return failure(429, 'circuit_breaking_exception')
+        return keeping.send(method, path, None)
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        is_look = '-catalog/_doc/' in path
+        answered = look(method, path) if is_look and len(read) == 3 else keeping.send(method, path, body)
+        read.extend([1] if '/_mget' in path and b'totals' not in (body or b'') else [])
+        is_old = is_look and case == 'written-by-a-candidate' and answered[0] == 200
+        return as_a_candidate_wrote_it(answered) if is_old else answered
+
+    naps.clear()
+    page = SemanticIndex(OpenSearchStore(send, 'terms')).search_page('alpha', limit=12, mode='lexical')
+
+    assert (len(page.hits), page.manifest.build_id, len(looks), naps) == (12, build_id, 3, [1])
+
+
+def test_only_the_look_after_a_large_read_waits_and_not_the_next_one(naps: list[float]) -> None:
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    refuse = [False]
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        return failure(429, FULL_QUEUE) if refuse[0] else keeping.send(method, path, body)
+
+    store = OpenSearchStore(send, 'terms')
+    _ = store.read(BUILD, [row.id for row in rows])
+    assert store.catalog_version() == store.catalog_version()  # that of the page, and that of the next search
+    refuse[0] = True
+
+    for look in (store.read_catalog, store.catalog_version):
+        with pytest.raises(IndexStorageError):
+            _ = look()
+
+    assert naps == []
 
 
 def test_only_the_first_request_after_a_large_read_waits(naps: list[float]) -> None:
