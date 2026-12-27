@@ -47,8 +47,8 @@ BLOCKED = 'cluster_block_exception'
 _CANCELLED = 'task_cancelled_exception'
 # The pauses of this thread. Others can search through the same handle meanwhile.
 _pauses: ContextVar[tuple[int, ...]] = ContextVar('pauses', default=())
-# Those of its next request alone.
-_once: ContextVar[tuple[int, ...]] = ContextVar('once', default=())
+# Those of its next look into the catalog: for the version, and for the whole catalog if that is another one.
+_look: ContextVar[tuple[tuple[int, ...], tuple[int, ...]]] = ContextVar('look', default=((), ()))
 # How the server names a full queue and a full memory.
 _FULL = {'es_rejected_execution_exception', 'rejected_execution_exception', 'circuit_breaking_exception'}
 # Where an answer names the first cause of a failure. Some have an empty list of causes, or none.
@@ -162,16 +162,23 @@ class Requests:
         finally:
             _pauses.reset(before)
 
-    def wait_once(self, pauses: tuple[int, ...]) -> None:
-        """The next request of this thread is sent again after these pauses, and no later one."""
-        _ = _once.set(pauses)
+    def wait_at_next_look(self, pauses: tuple[int, ...]) -> None:
+        """If this thread looks into the catalog next, those requests are sent again after these pauses."""
+        _ = _look.set((pauses, pauses))
+
+    @contextmanager
+    def looking(self, *, whole: bool) -> Generator[None]:
+        """A look for the version of the catalog, or for the whole of it, which can follow the first one."""
+        version, all_of_it = _look.get()
+        with self.waiting(all_of_it if whole else version):
+            yield
+        _ = _look.set(((), () if whole else version))
 
     def ask(self, method: str, path: str, body: object = None) -> Json:
         """The JSON of a successful answer. ``RefusedRequestError`` for every other one."""
         content = None if body is None else json.dumps(body).encode()
-        pauses = max(_once.get(), _pauses.get(), key=len)
-        _ = _once.set(())
-        for pause in pauses:
+        _ = _look.set(((), ()))
+        for pause in _pauses.get():
             answer = self._answer_unless_busy(method, path, content)
             if answer is not None:
                 return answer

@@ -1470,7 +1470,8 @@ def test_an_error_of_the_package_keeps_its_code_also_out_of_a_function(
 
     assert 'the reason' in plain.failed(exit_code, code)
     assert plain.events[-1]['details']['cause'] == 'object'
-    assert f'{name}: the reason' in shown.err.partition('{')[0]
+    trace = '\n'.join(line for line in shown.err.splitlines() if not line.startswith('{'))  # without the events
+    assert f'{name}: the reason' in trace
 
 
 @pytest.mark.parametrize(

@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextlib import contextmanager
 from contextlib import suppress
+from dataclasses import dataclass
 from dataclasses import replace
 from enum import Enum
 import math
@@ -923,6 +924,21 @@ def test_a_high_number_of_a_record_takes_no_memory(made: Server, store: Postgres
     assert most < 10_000_000
 
 
+def test_a_scan_of_large_payloads_holds_few_of_them_in_memory(store: PostgresStore) -> None:
+    """Up to 2,048 records came at once, so a new build from an old one could need some GB."""
+    payload = f'"{"x" * 200_000}"'
+    built(store, [replace(record(f'K{at:03}', cell('alpha')), payload=payload) for at in range(300)])
+
+    tracemalloc.start()
+    try:
+        assert sum(len(row.payload) for row in store.scan(BUILD)) == 300 * len(payload)
+        _, most = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    assert most < 300 * len(payload)
+
+
 def test_a_build_that_loses_its_row_during_a_write_is_named(made: Server, store: PostgresStore) -> None:
     collection(store).create(BUILD, layout())
 
@@ -1503,6 +1519,86 @@ def test_a_wrapped_connection_of_pg8000_tells_its_transaction(made: Server, open
         refused_in_a_transaction(store.read_catalog)
     else:
         assert store.read_catalog() == handle.read_catalog() is not None
+
+
+@dataclass(frozen=True)
+class Secured:
+    """A collection with row-level security on all its tables, and a role that uses it."""
+
+    made: Server
+    role: str
+
+    def store(self, **settings: str) -> PostgresStore:
+        return of_the_collection(self.made, role=self.role, **settings)
+
+    def tables(self) -> list[str]:
+        found = self.made.execute('SELECT tablename FROM pg_tables WHERE schemaname = %s', (self.made.schemas[0],))
+        return [name for (name,) in found]
+
+    def on_each(self, *statements: str) -> None:
+        for name in self.tables():
+            for statement in statements:
+                _ = sql(self.made, statement.replace('{table}', f'{{schema}}.{name}').replace('{role}', self.role))
+
+
+@pytest.fixture
+def secured(made: Server, reader: tuple[PostgresStore, str]) -> Secured:
+    _, role = reader
+    some = Secured(made, role)
+    some.on_each('GRANT ALL ON {table} TO {role}')
+    return some
+
+
+ENABLED = 'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY'
+HIDES_ALL = 'CREATE POLICY hides ON {table} USING (false)'
+HIDES_NONE = 'CREATE POLICY shows ON {table} USING (true)'
+OWNED = 'ALTER TABLE {table} OWNER TO {role}'
+FORCED = 'ALTER TABLE {table} FORCE ROW LEVEL SECURITY'
+# What reads or changes a row that is there already.
+ON_ROWS = {name: OPERATIONS[name] for name in (*BUILD_READS, 'catalog_version', 'read_catalog', 'replace_catalog')}
+
+
+@pytest.mark.parametrize('operation', ON_ROWS)
+@pytest.mark.parametrize(
+    'statements',
+    [(ENABLED,), (ENABLED, HIDES_ALL), (ENABLED, HIDES_NONE), (ENABLED, HIDES_ALL, OWNED, FORCED)],
+    ids=['without-a-policy', 'hides-all', 'hides-none', 'forced-on-the-owner'],
+)
+def test_a_role_from_which_a_policy_could_hide_rows_gets_an_error_and_not_fewer_rows(
+    secured: Secured, statements: tuple[str, ...], operation: str
+) -> None:
+    secured.on_each(*statements)
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = ON_ROWS[operation](secured.store(row_security='on'))
+
+    said = str(refused.value)
+    assert (type(refused.value), refused.value.code) == (IndexStorageError, 'storage'), said
+    assert 'row-level security' in said and 'BYPASSRLS' in said, said
+
+
+def test_a_policy_that_comes_after_the_first_search_does_not_hide_rows_in_silence(secured: Secured) -> None:
+    store = secured.store()
+    assert store.total(BUILD, None, None, ALL) == len(SAMPLE)
+
+    secured.on_each(ENABLED, HIDES_ALL)
+
+    with pytest.raises(IndexStorageError, match='row-level security'):
+        _ = store.total(BUILD, None, None, ALL)
+
+
+@pytest.mark.parametrize('kind', ['owner', 'bypassrls'])
+def test_a_role_to_which_no_policy_applies_uses_the_index_as_before(secured: Secured, kind: str) -> None:
+    usual = of_the_collection(secured.made)
+    secured.on_each(ENABLED, HIDES_ALL, *([OWNED] if kind == 'owner' else []))
+    if kind == 'bypassrls':
+        _ = secured.made.execute(f'ALTER ROLE {secured.role} BYPASSRLS')
+    store = secured.store()
+
+    assert store.read_catalog() == usual.read_catalog()
+    assert store.counts(BUILD) == usual.counts(BUILD)
+    assert list(store.scan(BUILD)) == list(usual.scan(BUILD))
+    assert table(store, ['alpha']) == table(usual, ['alpha'])
 
 
 def missing_right(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:

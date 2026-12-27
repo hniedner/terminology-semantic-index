@@ -12,6 +12,8 @@ from typing import cast
 from .arrays import load_numpy
 from .errors import IndexCompatibilityError
 from .errors import IndexStorageError
+from .sqlite_turns import blocks
+from .sqlite_turns import rows_of
 from .store import Candidates
 from .store import RecordId
 
@@ -113,7 +115,7 @@ def _records(selection: Selection) -> tuple[list[RecordId], _Places]:
     rows = selection.rows(
         'SELECT r.id, r.key, r.source FROM records r WHERE r.build = ? AND {condition} ORDER BY r.key, r.source'
     )
-    for number, key, source in cast('Iterable[tuple[int, str, str]]', rows):
+    for number, key, source in cast('Iterable[tuple[int, str, str]]', rows_of(rows)):
         numbers.append(number)
         # One text for each source, not one for each record: a large build has very many records.
         records.append(RecordId(key, sys.intern(source)))
@@ -133,7 +135,7 @@ def _plain(selection: Selection) -> Iterable[tuple[int, int, int]]:
         'SELECT f.record, f.id, f.kind FROM fields f INDEXED BY fields_plain CROSS JOIN records r ON r.id = f.record '
         'WHERE f.build = ? AND f.slot IS NULL AND {condition} ORDER BY f.id'
     )
-    return cast('Iterable[tuple[int, int, int]]', rows)
+    return cast('Iterable[tuple[int, int, int]]', rows_of(rows))
 
 
 def _compare(selection: Selection, places: _Places, plain: int, query: Array[np.float32], similarity: str) -> _Fields:
@@ -178,7 +180,7 @@ def _similarities(blobs: bytes, query: Array[np.float32], similarity: str) -> Ar
 def _batches(
     rows: sqlite3.Cursor, width: int
 ) -> Iterator[tuple[tuple[int, ...], tuple[bytes, ...], tuple[bytes, ...]]]:
-    while chunk := cast('list[tuple[int, bytes, bytes]]', rows.fetchmany(_ROWS)):
+    for chunk in cast('Iterable[list[tuple[int, bytes, bytes]]]', blocks(rows, _ROWS)):
         numbers, kinds, blobs = cast(
             'tuple[tuple[int, ...], tuple[bytes, ...], tuple[bytes, ...]]', tuple(zip(*chunk, strict=True))
         )

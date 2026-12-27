@@ -55,6 +55,8 @@ __all__ = ['Query', 'Search', 'find_page', 'find_record', 'read_payload']
 MAX_QUERY_LENGTH = 10_000
 # SQLite and OpenSearch refuse a condition of about 1,000 parts.
 MOST_ATTRIBUTES = 500
+# Of all attributes together. Several times as many can end a small OpenSearch for lack of memory, minutes later.
+MOST_VALUES = 65_536
 # The owner-approved 64-word prefix bounds the work of a word search, not the vector input.
 _MOST_WORDS = 64
 
@@ -123,6 +125,13 @@ def _own_condition(condition: Filter) -> Filter:
     own = Filter(any_of=_own(condition.any_of), none_of=_own(condition.none_of))
     if len(own.any_of) + len(own.none_of) > MOST_ATTRIBUTES:
         raise IndexQueryError(f'A filter can have at most {MOST_ATTRIBUTES} attributes')
+    count = sum(map(len, chain(own.any_of.values(), own.none_of.values())))
+    if count > MOST_VALUES:
+        raise IndexQueryError(
+            f'A filter can have at most {MOST_VALUES} values, all attributes together, and this one has {count}',
+            limit=MOST_VALUES,
+            values=count,
+        )
     return own
 
 

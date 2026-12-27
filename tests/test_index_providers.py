@@ -785,6 +785,62 @@ def test_an_array_that_is_filled_again_for_each_text_gives_each_text_its_own_vec
     assert len(set(store.written)) == 4
 
 
+class OneArray(Model):
+    """Returns one array for all texts. The model fills it again for each text, or gives every text the same vector."""
+
+    def __init__(self, fill: Callable[[str], Sequence[float]]) -> None:
+        super().__init__(4)
+        self.fill: Callable[[str], Sequence[float]] = fill
+        self.asked: list[list[str]] = []
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Any:
+        self.asked.append(list(texts))
+        row = np.zeros(4, dtype=np.float32)
+        for text in self.asked[-1]:
+            row[:] = self.fill(text)
+        return [row] * len(self.asked[-1])
+
+
+def by_letter(text: str) -> Sequence[float]:
+    return [float(text[0] == letter) for letter in 'abcz']
+
+
+@pytest.mark.parametrize('texts', [('alpha', 'beta'), ('alpha', 'beta', 'beta'), ('zeta', 'alpha'), ('none', 'alpha')])
+def test_one_array_that_stands_for_several_texts_ends_the_build(texts: tuple[str, ...]) -> None:
+    index = opened(MemoryStore(Database('m')), OneArray(by_letter))
+
+    with pytest.raises(IndexCompatibilityError, match='array of its own') as refused:
+        _ = built(index, [record(f'C{number}', text) for number, text in enumerate(texts)])
+
+    assert not any(text in str(refused.value) for text in texts)
+    assert index.list_builds() == ()
+
+
+@pytest.mark.parametrize(
+    ('fill', 'texts', 'asked'),
+    [
+        (lambda _: [1.0, 0.0, 0.0, 0.0], ('alpha', 'beta', 'gamma'), [['alpha']]),
+        (lambda _: [0.0, 0.0, 0.0, 0.0], ('alpha', 'beta', 'gamma'), [['alpha']]),
+        (lambda text: by_letter(text.lower()), ('alpha', 'Alpha'), [['alpha']]),
+        # A model gives a text of a batch other last digits than a text alone.
+        (lambda text: [1.0, 0.0, 0.0, 0.05 * (text == 'beta')], ('alpha', 'beta'), [['alpha']]),
+        (by_letter, ('alpha',), []),
+        (by_letter, ('alpha', 'alpha'), []),
+    ],
+    ids=['stub', 'zeros', 'without-case', 'rounding', 'one-text', 'equal-texts'],
+)
+def test_texts_that_have_the_same_vector_also_alone_are_accepted(
+    fill: Callable[[str], Sequence[float]], texts: tuple[str, ...], asked: list[list[str]]
+) -> None:
+    model = OneArray(fill)
+
+    build = built(opened(MemoryStore(Database('m')), model), [record(f'C{n}', text) for n, text in enumerate(texts)])
+
+    assert build.counts is not None and build.counts.vectors == len(texts)
+    assert model.asked == [[*texts], *asked]
+
+
 def test_vectors_without_an_end_are_refused_and_leave_no_build() -> None:
     class Endless(Model):
         @override

@@ -13,9 +13,10 @@ the catalog again at the end.
 Texts, words, names, keys, sources and the names and values of attributes are data. A store binds or quotes them, so
 that no character in them has a meaning. No error names a credential.
 
-The engine splits texts and queries into words, not the database. A word has 1 to 255 letters and digits. A store
-indexes exactly the words it gets and compares them by code point: it splits and folds nothing, and knows no stems and
-no stop words. So a query matches the same fields in every store. No operation asks for a phrase.
+The engine splits texts and queries into words, not the database. A word has 1 to 255 letters, digits and marks, such as
+accents and vowel signs. The words of today hold no mark, but a later analyser may keep them. A store indexes exactly
+the words it gets and compares them by code point: it splits and folds nothing, and knows no stems and no stop words. So
+a query matches the same fields in every store. No operation asks for a phrase.
 
 The engine keeps to these rules, and what a store does otherwise is not defined: the collection exists before a build is
 created; one builder creates, writes and finishes a build, one call after another; a build id is never used again after
@@ -347,6 +348,15 @@ class Waiting(Protocol):
 
     def waiting(self) -> AbstractContextManager[None]:
         """Inside, in this thread, a refused request is sent again after a pause, so that it does not cost a build."""
+        ...
+
+
+@runtime_checkable
+class Endangered(Protocol):
+    """A store that knows of a danger which it cannot prevent, such as a fault of the database."""
+
+    def danger(self) -> str | None:
+        """What can happen to a build here and what helps, in a sentence for the operator, or None."""
         ...
 
 

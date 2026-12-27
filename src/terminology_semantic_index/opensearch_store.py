@@ -323,12 +323,12 @@ class OpenSearchStore:
     # The catalog
 
     def catalog_version(self) -> str | None:
-        with self._answers():
+        with self._answers(), self._requests.looking(whole=False):
             stored = self._catalog_head()
             return None if stored is None else _version_of(stored)
 
     def read_catalog(self) -> StoredCatalog | None:
-        with self._answers():
+        with self._answers(), self._requests.looking(whole=True):
             stored = self._catalog()
             if stored is None:
                 return None
@@ -768,7 +768,7 @@ class OpenSearchStore:
             yield records
         if parts > 1:
             # The index looks into its catalog next, and a refusal of that would lose the whole answer.
-            self._requests.wait_once(SHORT_PAUSES)
+            self._requests.wait_at_next_look(SHORT_PAUSES)
 
     def _part(self, name: str, texts: list[str], what: str) -> list[tuple[str, Json]]:
         stored = dict(self._stored_under(name, list(map(digest, texts)), what))

@@ -59,6 +59,29 @@ def test_an_accent_without_a_composed_letter_is_ignored(accent: str) -> None:
     assert split_words(f'x{accent}y') == ('xy',)
 
 
+# The soft hyphen, the zero-width non-joiner and joiner, the word joiner and the byte order mark.
+INSIDE_A_WORD = '\u00ad\u200c\u200d\u2060\ufeff'
+
+
+@pytest.mark.parametrize('sign', INSIDE_A_WORD)
+@pytest.mark.parametrize('text', ['col{}our', '{}colour', 'colour{}', 'c{0}{0}olour', 'cólo{}ur', 'colo{}\u0301ur'])
+def test_a_sign_that_does_not_show_and_ends_no_word_is_ignored(text: str, sign: str) -> None:
+    hidden, plain = text.format(sign), text.format('')
+
+    assert split_words(hidden) == split_words(plain) == ('colour',)
+    assert name_key(hidden) == name_key(plain)
+
+
+def test_a_zero_width_space_separates_words() -> None:
+    assert split_words('tam\u200btam') == ('tam', 'tam')
+    assert name_key('tam\u200btam') != name_key('tamtam')
+
+
+def test_a_run_is_measured_without_the_signs_that_are_ignored() -> None:
+    longest = 'a' * LONGEST_WORD
+    assert split_words(f'{longest}\u00ad') == (longest,)
+
+
 def test_repeated_words_stay_in_their_order() -> None:
     assert split_words('b a b') == ('b', 'a', 'b')
 

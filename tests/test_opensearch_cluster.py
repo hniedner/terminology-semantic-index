@@ -137,6 +137,15 @@ def test_the_documented_rights_of_a_reader_are_enough_to_read(made: Cluster) -> 
         assert read(reading, BUILD) != nothing, name
 
 
+def test_a_reader_with_the_documented_rights_is_told_that_the_catalog_is_lost(made: Cluster) -> None:
+    prefix = made.prefix()
+    built(OpenSearchStore(made.send, prefix), SAMPLE)
+    _ = made.ask('DELETE', f'/{prefix}-catalog/_doc/catalog?refresh=true')
+
+    with pytest.raises(IndexStorageError, match='has lost its catalog'):
+        _ = OpenSearchStore(cluster('tsi-reader').send, prefix).read_catalog()
+
+
 @pytest.mark.parametrize('change', ['replace_catalog', 'create', 'write', 'finish', 'remove'])
 def test_a_reader_changes_nothing(change: str, made: Cluster) -> None:
     prefix = made.prefix()

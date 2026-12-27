@@ -20,7 +20,7 @@
     "lexical_weight": 0.3,
     "store": "sqlite/1 search=exact",
     "vector_weight": 0.7,
-    "words": "words-1"
+    "words": "words-2"
   },
   "floors": {
     "vector": {

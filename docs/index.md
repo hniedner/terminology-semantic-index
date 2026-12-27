@@ -148,7 +148,7 @@ An operator can do all of this with the command [`tsi`](command.md).
 
 | Operation | What it does |
 | --- | --- |
-| `build` | Embeds and stores records as a new build. It is complete, but not active. One that fails is discarded |
+| `build` | Embeds and stores records as a new build. It is complete, but not active. One that fails is discarded, unless the store cannot note that, such as on a [full disk](operations.md#space-and-time) or a lost server: then it stays as `building` until `discard_build` |
 | `rebuild` | Embeds the stored records of a build again, for example with another model |
 | `upsert_records` | Adds records to the active sample or replaces them there, and activates the result. If no sample of the same release is active, the given records alone become the new active sample |
 | `activate` | Serves a build from now on and keeps the builds that were active last, one by default |
@@ -186,7 +186,7 @@ passes if vector and hybrid search both reach their floors and every expected re
   },
   "profile": "4bd3...",
   "ranking": {
-    "fusion": 1, "lexical_weight": 0.3, "store": "sqlite/1 search=exact", "vector_weight": 0.7, "words": "words-1"
+    "fusion": 1, "lexical_weight": 0.3, "store": "sqlite/1 search=exact", "vector_weight": 0.7, "words": "words-2"
   },
   "floors": {
     "vector": {"hit_at_5": 0.8, "mrr_at_10": 0.7},
@@ -331,7 +331,7 @@ second = index.search_page(
 - **A blank query** is refused in vector and hybrid mode, because a model would give any records for it. So do not search while a field is empty. In lexical mode it finds nothing. Blank is what holds only white space, control characters,
   signs of format (the Unicode categories Cc and Cf, without the few of them that show, such as the Arabic sign for the end of a verse), such as a zero-width space, and what else shows nothing, such as the fillers of Hangul, the empty pattern of Braille and signs that choose a variation. A text of a record that is blank in this sense is dropped. A query only of signs, such as `+++`, is answered, because a record can have that name; its hits by meaning can be without sense.
 - **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but `lutes` and `lut` do not find `lute`. There are no stems, no prefixes and no phrases, and a record that holds one of several words is found. What is no
-  letter or digit separates words, so `tam tam` finds `tam-tam`, and `tamtam` does not. This also holds for signs that do not show, such as a soft hyphen or a zero-width space inside a word: they come with copied text, and `colour` does not find such a word. Remove the soft hyphen (U+00AD) and the zero-width space (U+200B) from your texts before you build. The zero-width joiner and non-joiner (U+200D, U+200C) split a word too, but leave them: they carry meaning in Persian and in several scripts of India.
+  letter or digit separates words, so `tam tam` finds `tam-tam`, and `tamtam` does not. Five signs that do not show count as not there, in a search by words and for an exact name: the soft hyphen (U+00AD), the zero-width non-joiner and joiner (U+200C, U+200D), the word joiner (U+2060) and the byte order mark (U+FEFF). They come with copied text, and `colour` finds a word that holds one. A zero-width space (U+200B) separates words, because that is its meaning: if your texts hold one inside a word, remove it before you build. The stored and the embedded text keep all of them.
 - **Condition:** a `Filter` with values of which a record needs one (`any_of`) and values that it must not have (`none_of`), for
   each attribute. The values are texts in a tuple, a list or a set. A dictionary is refused. To search without a condition, leave the argument out: `None` is refused.
 - **Pin:** `Pin(build_id=...)` keeps the next pages on the build of the first one. `Pin(releases={'source': 'version'})` asks for
@@ -349,7 +349,7 @@ second = index.search_page(
 - **As JSON:** a page, a hit, a record, a snapshot, a readiness and a manifest have `to_dict`, and `from_dict` on their class reads it back, so
   that a service can send them. A client ignores fields that a later version added. Anything else that does not fit raises
   `IndexCompatibilityError` with the code `unreadable_answer`. An activation and a build status have only `to_dict`.
-- **Limits:** a query has at most 10,000 characters, and its first 64 words are searched. The time grows with the store and
+- **Limits:** a query has at most 10,000 characters, and its first 64 words are searched. A filter has at most 65,536 values, all attributes together, and at most 500 attributes. If you need more, give the records an attribute for it when you build, or use `none_of`. The time grows with the store and
   with how common the words are. With 214,000 records and 932,000 texts, a hybrid search takes 1.4 to 2.9 seconds, depending on the store ([size and time](adopting.md#size-and-time)). In SQLite on a laptop, a search with
   64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` that your `connect` sets and commits ends each statement that takes longer, but not the ranking after it, and in OpenSearch a
   time limit in `send` ends only the wait ([what the application supplies](adopting.md#what-the-application-supplies)), so a service should
@@ -410,7 +410,7 @@ class Encoder(EmbeddingProvider):
         return self._loaded.encode(list(texts)).tolist()
 ```
 
-`embed` returns a list with one vector for each text, and not a generator.
+`embed` returns a list with one vector for each text, and not a generator. Each vector is an array of its own: if all texts of a batch get the same vector, the build asks for one of them alone, and ends with an `IndexCompatibilityError` if that vector is another one.
 
 **Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
 found by meaning. The package neither cuts nor refuses such a text. A provider that can tell overrides two things:
@@ -542,7 +542,7 @@ Other errors are not of this class: those of your provider and of your records a
 as a profile without kinds, is a plain `ValueError`, and a missing temporary directory for the files of Python is an `OSError`.
 
 `on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
-`index_build_unfinished` (an earlier build that has not ended: it still runs, or its process was killed), `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
+`index_build_unfinished` (an earlier build that has not ended: it still runs, or its process was killed), `index_store_at_risk` (at the start of each build: the version of SQLite can [damage the file](operations.md#sqlite-version)), `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
 
 **Give a user of a service only the `code`** and, for an `IndexStorageError`, the `public_message`. Every other message, the `details` and the data of an event are for the operator: they can hold a path, the
 name of a schema, the text of another error, or the name and revision of the model as your provider states them.

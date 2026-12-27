@@ -381,6 +381,7 @@ def test_a_collection_that_does_not_exist_has_a_code_of_its_own_and_is_not_creat
         _ = getattr(SemanticIndex(store), step)(*arguments)
 
     assert refused.value.code == 'no_collection'
+    assert 'does not exist' in str(refused.value) and 'indices:monitor/stats*' in str(refused.value)
     assert store.location in str(refused.value)
     assert store.read_catalog() is None
 

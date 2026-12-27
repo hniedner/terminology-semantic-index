@@ -7,8 +7,11 @@ from contextlib import contextmanager
 from datetime import UTC
 from datetime import datetime
 from functools import partial
+import threading
 from typing import TYPE_CHECKING
 from typing import NamedTuple
+from typing import final
+from typing import override
 
 from .catalog import REMOVABLE
 from .catalog import Catalog
@@ -35,8 +38,35 @@ __all__ = ['Collection', 'Notify']
 
 type Notify = Callable[[str, dict[str, object]], None]
 
+# In seconds, for the thread that reads the catalog.
+_PATIENCE = 4
 # How often a step is repeated after another writer won the race.
 _ATTEMPTS = 10
+
+
+@final
+class _Loading:
+    """After a change all threads want the whole catalog at once, which can fill the memory of a small server.
+
+    A copy has a lock of its own, so that an index can still be handed to another process.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()  # one thread can take it twice, because a signal can start a search
+
+    @override
+    def __reduce__(self) -> tuple[type[_Loading], tuple[()]]:
+        return _Loading, ()
+
+    @contextmanager
+    def one_at_a_time(self) -> Generator[None]:
+        """Whoever waits too long goes on too, such as in a forked process, in which nobody gives the lock back."""
+        is_mine = self._lock.acquire(timeout=_PATIENCE)
+        try:
+            yield
+        finally:
+            if is_mine:
+                self._lock.release()
 
 
 class _Held(NamedTuple):
@@ -44,6 +74,7 @@ class _Held(NamedTuple):
     catalog: Catalog
 
 
+@final
 class Collection:
     """What the engine does with the catalog of a store. The rules of each step are in ``catalog``."""
 
@@ -51,12 +82,25 @@ class Collection:
         self.store: Store = store
         self.notify: Notify = notify
         self._held: _Held | None = None
+        self._loading = _Loading()
 
     def read(self) -> Catalog:
         """The latest catalog. It is parsed once for each version, so nobody may change it."""
         held = self._held
-        if held is not None and held.version == self.store.catalog_version():
+        version = None if held is None else self.store.catalog_version()
+        if held is not None and held.version == version:
             return held.catalog
+        with self._loading.one_at_a_time():
+            return self._read_since(held, version)
+
+    def _read_since(self, before: _Held | None, version: str | None) -> Catalog:
+        """The catalog that another thread has read meanwhile, if it has the version that this one has seen."""
+        held = self._held
+        if held is not None and held is not before and held.version == (version or self.store.catalog_version()):
+            return held.catalog
+        return self._loaded()
+
+    def _loaded(self) -> Catalog:
         stored = self.store.read_catalog()
         if self._is_missing(stored) or stored is None:
             raise self._absent()
@@ -82,7 +126,12 @@ class Collection:
 
     def _absent(self) -> IndexStorageError:
         """There is none at this place, such as before the first build. One that was read before is damage instead."""
-        return IndexStorageError('The collection does not exist', location=self.store.location, code='no_collection')
+        return IndexStorageError(
+            'The collection does not exist (in OpenSearch also: it was lost, and this role may not read '
+            '`indices:monitor/stats*`)',
+            location=self.store.location,
+            code='no_collection',
+        )
 
     def damage(self, message: str) -> IndexStorageError:
         return IndexStorageError(message, location=self.store.location)
@@ -96,7 +145,7 @@ class Collection:
             stored = self._stored(creates)
             before = Catalog() if stored is None else self._parsed(stored)
             after = change(before)
-            if after == before or self._is_replaced(after, stored):
+            if after == before or self._is_replaced(encode(after), stored):
                 return before, after
         raise CatalogConflictError(f'Other writers changed the catalog {_ATTEMPTS} times meanwhile; try again')
 
@@ -106,10 +155,10 @@ class Collection:
             raise self._absent()
         return stored
 
-    def _is_replaced(self, catalog: Catalog, stored: StoredCatalog | None) -> bool:
+    def _is_replaced(self, document: str, stored: StoredCatalog | None) -> bool:
         """Whether nobody else was faster."""
         try:
-            _ = self.store.replace_catalog(encode(catalog), None if stored is None else stored.version)
+            _ = self.store.replace_catalog(document, None if stored is None else stored.version)
         except CatalogConflictError:
             return False
         return True
@@ -134,9 +183,30 @@ class Collection:
 
         It takes the catalog that a step gave, so that no failure to read it again hides the success of the step.
         """
-        failures = {build_id: error for build_id in removable(catalog) if (error := self._removal_error(build_id))}
+        failures = self._failed_removals(removable(catalog))
         self._report(failures)
         return tuple(failures)
+
+    def _failed_removals(self, superseded: list[str]) -> dict[str, Exception]:
+        if not superseded:
+            return {}
+        try:
+            confirmed = self._confirmed()
+        except (IndexStorageError, IndexStateError) as error:
+            return dict.fromkeys(superseded, error)
+        return {build_id: error for build_id in removable(confirmed) if (error := self._removal_error(build_id))}
+
+    def _confirmed(self) -> Catalog:
+        """The catalog, written once more as it is.
+
+        A server can show a change that it could not write to its disk, and lose it later. What such a change
+        superseded can be the build that serves then. This write succeeds only if every change before it is kept.
+        """
+        for _ in range(_ATTEMPTS):
+            stored = self._stored(may_be_missing=False)
+            if stored is not None and self._is_replaced(stored.document, stored):
+                return decode(stored.document)
+        raise CatalogConflictError(f'Other writers changed the catalog {_ATTEMPTS} times meanwhile')
 
     def _removal_error(self, build_id: str) -> Exception | None:
         try:

@@ -9,16 +9,38 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 **Security:** 1.0.0rc1 and 1.0.0rc2 are withdrawn (yanked) on PyPI. With PostgreSQL they lose a role or a time limit that `connect` set and did not commit: see the advisory [GHSA-p3h8-vwmx-wrx5](https://github.com/hniedner/terminology-semantic-index/security/advisories/GHSA-p3h8-vwmx-wrx5). 1.0.0rc3 repaired it.
 
+**Upgrade impact:** build your indexes again and evaluate them again, also if you tried a candidate. The rule for words has changed, so an evaluation or an evaluation set of a candidate does not admit a build of this version: in a set, change `words` to `words-2` after you have measured it again.
+
+### Changed
+
+- **Words:** a soft hyphen, a zero-width joiner or non-joiner, a word joiner and a byte order mark (U+00AD, U+200D, U+200C, U+2060, U+FEFF) inside a word count as not there, in a search by words and for an exact name. A zero-width space (U+200B) still separates words. The identity of a ranking now says `words-2`.
+- **PostgreSQL with row-level security:** if a policy applies to the role of the index, every call raises an `IndexStorageError` that names the table. This also hits a policy that hides nothing. **Remove the policy from the tables of the index, or use a role to which none applies:** the owner of the tables without `FORCE ROW LEVEL SECURITY`, or one with `BYPASSRLS`. Who may see what belongs in a filter of your service.
+- **One array for all texts:** if `embed` returns one array several times, which it filled again for each text, the build ends with an `IndexCompatibilityError`. **Return a copy for each text.** To tell this from a model that gives several texts the same vector, the build then asks for one more text alone.
+- **A JSON key twice:** a record or a page of a source in which an object has a key twice is refused: `IngestError` with the code `invalid_record` or `invalid_page`, which names the key. **Correct the source, or make the records in Python.** An evaluation set was refused already.
+- **At most 65,536 values in a filter,** all attributes of `any_of` and `none_of` together, repeated ones counted once. More are refused with an `IndexQueryError`, code `invalid_query`, on every store and before anything is sent. **If you need more, give the records an attribute for it when you build, or use `none_of`.**
+- **A store of your own:** a word can hold marks, such as accents and vowel signs, beside letters and digits. The engine gives none yet.
+
+### Added
+
+- SQLite: the event `index_store_at_risk` at the start of each build, if the version of SQLite has the WAL-reset bug, which can damage the file when two connections write at once.
+
 ### Fixed
 
+- SQLite: several searches at once in the threads of one process take about as long as one after the other. You no longer need a lock of your own.
+- An activation, a rollback or a build confirms the catalog with one more write before it deletes the rows of a superseded build. If that write fails, nothing is deleted, and the event `index_build_removal_pending` names the builds.
+- The threads that share an index read a changed catalog once and no longer each for itself, which spares the memory of a small server.
+- SQLite: a build is found by its row and not through an index.
+- OpenSearch: the page on rights names `indices:monitor/stats*` for a reader too. Without it a lost catalog has the code `no_collection`, and the message now says so.
+- SQLite: if there is no room for the `-shm` file, the error says that the disk is probably full.
+- PostgreSQL: `rebuild` and `upsert_records` read 64 records at once and no longer 2,048, so large payloads need far less memory.
 - SQLite: the rows of `read_vectors` can be taken in several threads, one after the other, such as with `asyncio.to_thread`.
 - A path, a schema or a prefix of a store that is None or of another wrong type raises a `ValueError`. So does a path without the name of a file, and a `connect` or `send` that is no function. `export_vectors`, `load_source`, `load_set` and `load_questions` take a path as text too, as `SqliteStore` does.
-- OpenSearch: a large page is no longer lost if the server refuses only its last request, the look into the catalog. It is sent again like the ones before it.
+- OpenSearch: a large page is no longer lost if the server refuses only its last look into the catalog. Each request of that look is sent again like the ones before it.
 - PostgreSQL with psycopg_pool: a connection that the server closed goes back to its pool, which replaces it.
 - PostgreSQL with SQLAlchemy: the pool forgets a connection that cannot begin a transaction.
 - PostgreSQL: of two first builds at the same time, the later one continues also if its connection comes from a pool.
-- OpenSearch: if `index.max_script_fields` of an index was lowered, an export of its vectors names this setting, with the code `missing_capability`, as a search does.
-- OpenSearch: a search reads only the version of the catalog, and the whole catalog only after a change. So a large evaluation set does not fill the memory of the server with each search. For a catalog that a candidate of 1.0.0 wrote, this holds after its next change.
+- OpenSearch: if `index.max_script_fields` of an index was lowered, an export of its vectors names this setting, with the code `missing_capability`, as a search does. `tsi export` then ends with 5 and no longer with 3.
+- OpenSearch: a search reads only the version of the catalog, and the whole catalog only after a change. So a large evaluation set does not fill the memory of the server with each search. **A catalog that a candidate of 1.0.0 changed last is loaded about twice for each search,** until this version changes it: evaluate or activate once with it, also after each change by a candidate that still runs beside it.
 - OpenSearch: a build that is discarded while its index is being made ends with the code `build_gone` or `build_state`, as at every other moment.
 - Type checkers see the types of the package: it holds `py.typed`.
 - OpenSearch 3.10.1: a search that `search.cancel_after_time_interval` ends is a `StoreTimeoutError` that names the setting, also while the documents of a page are read.
@@ -27,6 +49,7 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 - Words of scripts that write vowels as signs, such as Hindi and Thai, are split at these signs: use `vector` mode or the exact name.
 - What an installation without NumPy can do, what `embed` returns, how a container mounts a SQLite store, and what happens if a server closes the connections of a pool.
+- What a full disk looks like in each store, what PgBouncer does after a restart of the server and with options of the connection, and what an activation on OpenSearch that ended with an error can have done.
 - `connect` with SQLAlchemy, pg8000 and `pool_pre_ping=True`: an example that gives a lost connection back.
 - `connect` with psycopg_pool: an example that looks at a connection before it is lent, and which pool and option do not fit.
 
