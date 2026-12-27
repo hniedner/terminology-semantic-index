@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import replace
 from functools import partial
+import gc
 import gzip
 import math
 import multiprocessing
@@ -55,6 +56,7 @@ from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.searching import MOST_ATTRIBUTES
 from terminology_semantic_index.sqlite_errors import storage_errors
 from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
@@ -1813,3 +1815,43 @@ def test_a_database_of_another_program_with_a_table_of_our_name_is_told_as_such(
 
     with pytest.raises(IndexStorageError, match='database of something else'):
         _ = SqliteStore(path).read_catalog()
+
+
+def held_blocks() -> int:
+    """The memory blocks the process holds, without what the interpreter keeps in caches of its own.
+
+    Its cache of looked-up names holds texts, so it would grow for some thousand searches and then stop.
+    """
+    # Python 3.12 has only the second.
+    clear = getattr(sys, '_clear_internal_caches', None) or getattr(sys, '_clear_type_cache')  # noqa: B009
+    clear()
+    _ = gc.collect()
+    return sys.getallocatedblocks()
+
+
+def test_a_search_keeps_no_memory(tmp_path: Path) -> None:
+    """A process that serves searches runs for weeks: what each one keeps, if only one small block, adds up."""
+    path = tmp_path / 'index.sqlite3'
+    model = Model(8)
+    assert model.similarity == 'cosine'  # only this one scales the question to unit length in the store
+    index = opened(SqliteStore(path), model)
+    _ = served(index)
+    searches = {mode: partial(index.search_page, 'alpha', mode=mode) for mode in MODES}
+    times = 334  # more than 1,000 searches in all
+    kept = dict[str, int]()
+
+    # Another reader keeps the file open, or each search would make and remove its log, four times as slow.
+    with closing(sqlite3.connect(path)) as reader:
+        _ = reader.execute('SELECT name FROM builds').fetchall()
+        assert held_blocks() > 0, 'this Python does not count its blocks, as with PYTHONMALLOC=malloc'
+        for search in searches.values():
+            for _ in range(100):  # what the first searches set up stays
+                assert search().hits
+        for mode, search in searches.items():
+            before = held_blocks()
+            for _ in range(times):
+                assert search().hits  # no name may hold a page over the second count
+            kept[mode] = held_blocks() - before
+
+    # A block for each search would be 334.
+    assert all(blocks < times / 10 for blocks in kept.values()), f'blocks kept by {times} searches of each mode: {kept}'
