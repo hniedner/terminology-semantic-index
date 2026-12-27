@@ -757,9 +757,10 @@ def detailed(key: str, source: str, name: str) -> SourceRecord:
     )
 
 
-def test_an_emptied_vector_is_damage_when_the_vectors_are_read(tmp_path: Path) -> None:
+@pytest.mark.parametrize('width', [1, 128])
+def test_an_emptied_vector_is_damage_when_the_vectors_are_read(tmp_path: Path, width: int) -> None:
     store = SqliteStore(tmp_path / 'index.sqlite3')
-    index = opened(store)
+    index = opened(store, Model(width))
     build_id = served(index, [record('C1', 'alpha')]).build_id
     with closing(sqlite3.connect(store.path)) as connection, connection:
         assert connection.execute("UPDATE vectors SET vector = x''").rowcount

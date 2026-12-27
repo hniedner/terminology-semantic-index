@@ -1,8 +1,7 @@
 # Design for 1.0.0
 
 This page is the design of version 1.0.0.
-"Today" and "as today" mean the first engine, which `nci-sip-mcp` uses at its pinned commit and which this package no
-longer contains.
+"Today" and "as today" mean the first engine, an earlier one that this package no longer contains.
 
 The goal: any embedding model, any store and any terminology, ontology or registry, with the same
 rules for identity, evaluation and activation everywhere.
@@ -349,8 +348,8 @@ are still compared before a build is first served.
 
 ## Source configuration
 
-What is specific to a terminology is data that an operator supplies. The package contains no such data. The
-repository holds an NCIt configuration in `examples/`, which is not part of the wheel.
+What is specific to a terminology is data that an operator supplies. The package contains no such data, so it is
+tied to no terminology. The repository holds a configuration for NCIt as an example in `examples/`, which is not part of the wheel.
 
 A configuration is a TOML file, which Python reads without a dependency:
 
@@ -552,8 +551,8 @@ search, an evaluation and a comparison need NumPy.
 format = 1
 sources = ["ncit.toml"]                      # all sources of the collection
 evaluation = "ncit-26.11e.json"
-provider = "evs_index.model:provider"
-fetch = "evs_index.http:fetch"
+provider = "your_package.model:provider"
+fetch = "your_package.http:fetch"
 keep = 1                                     # earlier builds that an activation keeps
 
 [store]

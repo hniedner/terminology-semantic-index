@@ -322,6 +322,8 @@ def test_an_unknown_key_is_refused_by_name_and_its_value_is_not_repeated(after: 
         'https://source.test/x?from={offset}#{release}',
         'https://{release}/x',
         'https://data{release}.source.test/x',
+        'https://data{.source.test/x',
+        'https://data}.source.test/x',
         'https://source.test:{offset}/x',
         ' https://source.test/x',
         'https://source.test/x\\ny',

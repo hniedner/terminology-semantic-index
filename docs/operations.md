@@ -7,7 +7,9 @@ storage. The file is called `index.sqlite3` here; the application chooses the na
 ## Publish a store
 
 1. **Build:** run the build with `umask 077`. Build, evaluate and activate in the build store, and
-   note the build id in the manifest that `activate` returns.
+   note the build id in the manifest that `activate` returns. **Activate no other build in between, also no sample:** an
+   activation deletes every other finished build that was never active, whatever its kind and `keep`, and `upsert_records` and
+   `tsi sample` activate too. Keep samples in a store of their own.
 2. **Copy** the store into a new, empty directory with the Python that runs the package:
 
     ```bash
@@ -139,8 +141,8 @@ If the server cannot even note that a build failed, the build stays in the list 
 
 
 **A process that is killed** during a build leaves its unfinished build and a file named `index.sqlite3.<build id>.lease`,
-sometimes with a second one that ends with `-journal`. The next build removes them. A process that is killed just before it lists its build can leave an empty file of this kind;
-delete it when no build is running.
+sometimes with a second one that ends with `-journal`. The next build removes them. A process that is killed just before it lists its build can leave an empty file of this kind,
+often with its `-journal` file; delete both when no build is running.
 
 **Locks:** a write that finds the store locked by another connection waits 60 seconds, then raises
 `StoreLockedError` with the code `store_locked`. A build can take some minutes until then, because its clean-up waits for the lock too. Repeat it later. In WAL mode searches do not wait for
@@ -182,4 +184,4 @@ Not tested: network file systems, also for the read-only copy, and Windows.
 - **`store_timeout`, `store_locked`, `store_overloaded` and `build_state` mean "not now".** Ask again later. `build_state` from `verify_active` means that the build was replaced and removed during the call. If one of them stays, or another error comes, somebody has to look.
 - **Do not ask every second, and use a pool.** On a laptop with 10,000 records one call took about 5 ms in SQLite, 95 ms in PostgreSQL with a new connection for each of 7 calls of `connect`, and 27 ms in OpenSearch, where it now takes 16 requests with a new handle.
 - **On OpenSearch it does not see limits of the cluster that somebody lowers later,** such as `indices.query.bool.max_clause_count`, `search.default_search_timeout` or `search.cancel_after_time_interval`: its own question is too small to meet them. The error of a search then names the setting.
-- **It does not notice everything:** the rows of a build are counted once while an index is open, so rows that are lost later show only when a search meets the gap. The same holds for a column, or an index of an SQLite file, that somebody drops by hand.
+- **It does not notice everything:** the rows of a build are counted once while an index is open, so rows that are lost later show only when a search meets the gap. The same holds for a column, or an index of an SQLite file, that somebody drops by hand. Nor does it notice a value that somebody changed inside a row. In SQLite a search raises an error if the value cannot be right, such as a vector of another length, but a vector set to zeros is served without a warning.

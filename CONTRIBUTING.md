@@ -64,7 +64,7 @@ podman stop tsi-test-os
 
 ### Required checks
 
-After the CodeQL switch, ruleset `30165827` requires these GitHub Actions contexts:
+Ruleset `30165827` requires these GitHub Actions contexts:
 
 | Exact context | Producer |
 | --- | --- |
@@ -76,10 +76,3 @@ After the CodeQL switch, ruleset `30165827` requires these GitHub Actions contex
 [CodeQL](.github/workflows/codeql.yml) runs the default suite for Actions and Python on pull
 requests, pushes to `main`, and weekly. The workflow is separate from CI so the release workflow's
 CI call does not need `security-events: write`.
-
-For the [#1399 switch](https://github.com/CBIIT/nci-sip-mcp/issues/1399), the Coordinator waits
-for Advisor PASS with the introducing PR open, disables default setup, and reruns both jobs.
-Before editing the ruleset, confirm both uploads for the current PR merge commit under analysis
-key `.github/workflows/codeql.yml:analyze`. Then add the two `Analyze` contexts to `30165827`
-without changing `gate`, `dependency-review`, or `code_scanning`. Merge after the edit and normal
-clearance.

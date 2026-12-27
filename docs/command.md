@@ -78,6 +78,10 @@ used as they are, like the arguments of the same name in Python.
 | `rebuild` | build id | The new build, with the same records and the model of the file |
 | `sample` | the records as below; of several with one key in a file of `--records` the last one counts | The sample, which is active |
 
+**`activate` and `sample` delete every other finished build that was never active,** also a production build that waits for its evaluation,
+and `--keep` does not save it: it counts only builds that were active before. So keep samples in
+[a collection of their own](index.md#builds). Once a production build is active, `sample` is refused in its collection.
+
 **Records** come over HTTPS if the source file has `[pages]`: the newest release, or the one of `--release SOURCE=VERSION`. To read a
 file of JSON lines instead, give `--records SOURCE=FILE` and `--release SOURCE=VERSION`, and `--retrieved SOURCE=TIME` if you know
 when it was retrieved. `SOURCE=` can be left out if there is only one source and the value has no `=`.
