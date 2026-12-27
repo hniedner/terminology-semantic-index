@@ -410,7 +410,7 @@ class Encoder(EmbeddingProvider):
         return self._loaded.encode(list(texts)).tolist()
 ```
 
-`embed` returns a list with one vector for each text, and not a generator. Each vector is an array of its own: if at least half of the different texts of a batch share their vector with another one, the build asks for one of them alone, and ends with an `IndexCompatibilityError` if that vector is another one.
+`embed` returns a list with one vector for each text, and not a generator. Each vector is an array of its own: if different texts of a batch have the same vector, the build asks for one of them alone, in a second call of `embed`, and ends with an `IndexCompatibilityError` if that vector is another one. This finds most arrays that were filled again, not all.
 
 **Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
 found by meaning. The package neither cuts nor refuses such a text. A provider that can tell overrides two things:

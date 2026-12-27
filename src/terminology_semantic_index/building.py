@@ -324,17 +324,23 @@ def _shared(texts: list[str], vectors: list[bytes]) -> dict[bytes, list[str]]:
     return {vector: list(same) for vector, same in holders.items() if len(same) > 1}
 
 
-def _require_vectors_of_their_own(provider: EmbeddingProvider, texts: list[str], vectors: list[bytes]) -> None:
-    """Refuse one array that stands for all texts, or for all of a part of them: it holds the vector of the last one.
+def _to_ask(same: list[str]) -> str:
+    """The text whose vector is most likely wrong, if one array held them all: that array has the vector of the last."""
+    *others, last = same
+    return next((text for text in others if text.casefold() != last.casefold()), others[0])
 
-    A right model can give several texts one vector too, such as ``IL-2`` and ``il-2``. So ask it for one text alone,
-    but only if at least half of the different texts share their vector with another one.
+
+def _require_vectors_of_their_own(provider: EmbeddingProvider, texts: list[str], vectors: list[bytes]) -> None:
+    """Refuse an array that the provider filled again for another text: it stands for both, with the vector of the last.
+
+    A right model can give several texts one vector too, such as ``IL-2`` and ``il-2``. So ask it for one text alone, of
+    the vector whose texts differ most in more than case. One question finds most such arrays, and not all.
     """
     shared = _shared(texts, vectors)
-    if not shared or 2 * sum(map(len, shared.values())) < len(set(texts)):
+    if not shared:
         return
-    given = max(shared, key=lambda vector: len(shared[vector]))
-    [alone], _ = _embed(provider, shared[given][:1])
+    given = max(shared, key=lambda vector: len({text.casefold() for text in shared[vector]}))
+    [alone], _ = _embed(provider, [_to_ask(shared[given])])
     if not is_alike(alone, given):
         raise IndexCompatibilityError(
             'Embedding provider gave several texts one vector, and gives one of them alone another one. Perhaps it '
