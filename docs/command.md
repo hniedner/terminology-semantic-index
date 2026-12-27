@@ -76,7 +76,7 @@ used as they are, like the arguments of the same name in Python.
 | `discard` | build id | `null` |
 | `export` | build id, `--to FOLDER` | The folder with [the embedded texts and their vectors](index.md#vectors-for-other-programs), and the manifest |
 | `rebuild` | build id | The new build, with the same records and the model of the file |
-| `sample` | the records as below | The sample, which is active |
+| `sample` | the records as below; of several with one key in a file of `--records` the last one counts | The sample, which is active |
 
 **Records** come over HTTPS if the source file has `[pages]`: the newest release, or the one of `--release SOURCE=VERSION`. To read a
 file of JSON lines instead, give `--records SOURCE=FILE` and `--release SOURCE=VERSION`, and `--retrieved SOURCE=TIME` if you know

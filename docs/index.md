@@ -79,7 +79,7 @@ and a payload that comes back with every hit. It is stored as JSON: a tuple come
 - With several sources in one build, each record names its `source`. The same key in two sources is two records.
 - Blank texts are dropped. A text that a record repeats is stored once, under the first of its kinds; a later kind keeps
   a copy only if it has a use that no stored copy has.
-- Refused with `IndexBuildError`: a record twice, an unknown kind, attribute or source, a missing required text, a second
+- Refused with `IndexBuildError`: a record twice (but `upsert_records`, and `tsi sample` with `--records`, keep the last one), an unknown kind, attribute or source, a missing required text, a second
   text of a single kind, no text that is embedded, a payload that is not JSON or has a key that is no text, a NUL character or half a surrogate
   pair in a key, a text or a value, and a key that has more than 2,048 bytes in UTF-8 together with its source.
 
@@ -150,7 +150,7 @@ An operator can do all of this with the command [`tsi`](command.md).
 | --- | --- |
 | `build` | Embeds and stores records as a new build. It is complete, but not active. One that fails is discarded, unless the store cannot note that, such as on a [full disk](operations.md#space-and-time) or a lost server: then it stays as `building` until `discard_build` |
 | `rebuild` | Embeds the stored records of a build again, for example with another model |
-| `upsert_records` | Adds records to the active sample or replaces them there, and activates the result. If no sample of the same release is active, the given records alone become the new active sample |
+| `upsert_records` | Adds records to the active sample or replaces them there, and activates the result. Of several given records with one key the last one counts. If no sample of the same release is active, the given records alone become the new active sample |
 | `activate` | Serves a build from now on and keeps the builds that were active last, one by default |
 | `rollback` | Leaves the active build, which is its argument, and serves the one before it |
 | `discard_build` | Deletes a build that is neither active nor kept, such as one whose process was killed. In SQLite the next build removes that one. In PostgreSQL and OpenSearch nobody can tell whether its builder still runs, so it stays until you discard it, and every new build reports it with the event `index_build_unfinished` |
