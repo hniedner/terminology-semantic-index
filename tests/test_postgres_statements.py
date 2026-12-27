@@ -443,6 +443,14 @@ def test_every_transaction_on_a_build_sets_first_what_an_answer_depends_on(opera
         assert rest[:1] == ['SETTLE'], transactions
 
 
+def test_a_schema_with_a_name_like_that_of_the_server_is_not_taken_for_it() -> None:
+    path = '\tpg_catalog pg_catalog public'
+    pretended = server(set_config=[[(*['on'] * 7, path)]])
+
+    with pytest.raises(IndexCapabilityError, match='before pg_catalog'):
+        _ = store_on(pretended).total(BUILD, None, None, ALL)
+
+
 def test_the_settings_of_an_answer_hold_only_until_the_end_of_the_transaction() -> None:
     pretended = server()
 

@@ -86,7 +86,8 @@ So a store needs no transaction over several documents, and the lifecycle rules 
 
 **Cost for each search:** two reads of the catalog's version, a few bytes. The parsed catalog is kept in
 memory for each version, so manifests and reports are read only after a change. No store loads the document to give
-its version, so the size of an evaluation set does not slow a search.
+its version, so the size of an evaluation set does not slow a search. After a change, one thread of an index reads it and the
+others wait for that, at most 4 seconds. One exception: a catalog on OpenSearch that a candidate of 1.0.0 changed last is loaded about twice for each search, until 1.0.0 changes it.
 
 ### How each store keeps them
 
@@ -127,6 +128,8 @@ Based on the official documentation, read on 22 December 2026, and for OpenSearc
   leaves empty tables or an empty index that the catalog does not name.
 - **Interrupted removal:** every start of a build, before it checks the sources, and every activation also remove the
   builds that are `superseded` or `discarded`. A failure there is reported as an event and does not undo the step, as today.
+- **Before a removal** the catalog is written once more as it is, and the builds to delete are taken from that catalog. A server can show
+  a change that it then loses, such as OpenSearch on a full disk. Without this write, the build that serves after the loss could have no rows.
 
 ## The store interface
 
@@ -238,10 +241,13 @@ The times at the size of NCIt are on the page [Adopt this package](adopting.md#s
 10. **Words are made by the engine, not by the database.** Databases disagree about single characters: the word index of
     SQLite, for example, splits at letters that are newer than Unicode 6.1. So the engine splits texts and queries with
     one analyser, and a store compares the words it gets by code point. It splits nothing, folds nothing, and knows no
-    stems and no stop words. The conformance suite checks this for every character that a word can hold.
+    stems and no stop words. The conformance suite checks this for every character that a word can hold, and that a word with a mark, such as
+    a vowel sign, is kept whole, which a later analyser may need.
     - A word is a run of letters and digits, compared without case and without stemming, as today. Two forms of one
       letter are the same: the two small sigmas, or the micro sign and the Greek mu.
-    - Text and query are first brought to composed characters (NFC). The stored and the embedded text stay as supplied.
+    - Five signs that do not show are left out first: U+00AD, U+200C, U+200D, U+2060 and U+FEFF. In the
+      [rules of Unicode](https://www.unicode.org/reports/tr29/) they end no word. U+200B, the zero-width space, does.
+    - Text and query are then brought to composed characters (NFC). The stored and the embedded text stay as supplied.
     - A single accent on a Latin letter is ignored. So is an accent that is a character of its own and has no composed
       letter. Other accents, and letters such as `ø`, `ł` and `ß`, count.
     - Compared with today, no two characters that are equal in a search become different. More are equal, for example
@@ -645,6 +651,7 @@ create, because that can need more rights.
   psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Time
   limits, such as `lock_timeout` for a removal, are settings of the connection. A connection in the middle of a transaction has an old snapshot, and undoing the transaction would lose what was set there. So the store refuses it:
   `connect` has to [commit a `SET`](adopting.md#what-the-application-supplies). If the driver does not show its state, the store rolls back.
+- **Row-level security:** every transaction begins with `SET LOCAL row_security = off`. If a policy applies to the role, the statement fails, so no answer lacks a row without a sign.
 - **Settings that change an answer:** a server, a database, a role or a client can set how NULL is read in an array (`array_nulls`), that an index gives only a sample (`gin_fuzzy_search_limit`), how many digits a number has, and more. Every transaction that writes, and every one that reads a build, first sets all of these itself, until its end.
 - **Repeated statements:** psycopg 3 prepares a statement that one connection repeats, so with a pool PostgreSQL could take
   one plan for all values, which made some searches slower. Each read of a build therefore asks for plans
@@ -714,7 +721,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
 
   | Role | On the cluster | On `<prefix>-*` |
   | --- | --- | --- |
-  | Reader | `cluster:monitor/main`, `indices:data/read/mget` | `indices:data/read/search`, `indices:data/read/get`, `indices:data/read/mget*`, `indices:admin/mappings/get`. Better also `indices:monitor/settings/get`: without it only the mapping is compared, and a changed setting is not noticed |
+  | Reader | `cluster:monitor/main`, `indices:data/read/mget` | `indices:data/read/search`, `indices:data/read/get`, `indices:data/read/mget*`, `indices:admin/mappings/get`. Better also `indices:monitor/settings/get`: without it only the mapping is compared, and a changed setting is not noticed; and `indices:monitor/stats*`: without it a lost catalog looks as if there were no collection |
   | Builder, in addition | `indices:data/write/bulk` | `indices:admin/create`, `indices:admin/aliases`, `indices:admin/delete`, `indices:admin/refresh*`, `indices:admin/block/add*`, `indices:admin/flush*`, `indices:admin/forcemerge*`, `indices:monitor/stats*`, `indices:monitor/settings/get`, `indices:data/write/index`, `indices:data/write/bulk*` |
 - **Refused** when the collection is created: a server that does not call itself OpenSearch, as in its compatibility
   mode; an older version; and one without the k-NN plugin. Refused at the start of each build, before a record is stored: a server without
@@ -730,14 +737,14 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   - **If a finished index is refused:** set back what was changed, which loses nothing. If that is not possible, `rebuild` makes a new build from the stored records, and is refused if the change hides some of them.
   - `verify_active`, `activate` and `rollback` compare again each time, and a search once for each `SemanticIndex`. For a finished build it accepts what was only added, because a newer server can show more than the one before: OpenSearch 3.10 shows `doc_values` for a vector and 2.19 does not. A `search_analyzer`, `norms` or `boost` that somebody added is refused. In a build of 1.0.0rc1 or 1.0.0rc2, which was not compared when it was made, everything added to the mapping is refused. What counts only while documents are written is not compared then: the limits of a mapping (`mapping.*`), `translog.*`, `default_pipeline` and `final_pipeline`.
   - This was tried on 2.19.0 and 3.10.1, and not on Amazon OpenSearch Service. If a service adds a setting by itself, a build is refused there although nothing is wrong: please [report it](https://github.com/hniedner/terminology-semantic-index/issues) with the message.
-- **A lost catalog:** if the document of the catalog is gone while its index is there, the statistics of the index still tell that something was written. The store then says that the catalog is lost, and begins no new collection beside the old indexes. A role that may not read the statistics gets `no_collection`.
+- **A lost catalog:** if the document of the catalog is gone while its index is there, the statistics of the index still tell that something was written. The store then says that the catalog is lost, and begins no new collection beside the old indexes. A role that may not read the statistics gets `no_collection`, and the message says that this can be the reason.
   If the whole index `<prefix>-catalog` is gone, nothing tells of the old builds: delete the indexes `<prefix>-` with 32 hexadecimal digits before you build again.
 - **Replicas** are not set, so the default of the cluster or an index template decides. A replica that is missing at the end of a
   build is made from the primary shard later.
 - **One primary shard** holds a build, because the weight of a word is counted for each shard. OpenSearch advises at most some tens of
   gigabytes for a shard. NCIt has about 3 GB of vectors.
 - **Too much to do:** a server with a full queue refuses single documents of a request, or all of it. While a build is made, the store sends every request that was refused again, five times
-  in 31 seconds, and then raises `IndexStorageError` with the code `store_overloaded`. If the server stays full, the build then cleans up, which waits in the same way. A search gets this error at once, unless it has read a part of its answer: between the parts of a large page or an export, which can have filled the memory of the server themselves, a request is sent again three times in 7 seconds, and the error comes if the server is still full. The look into the catalog after the last of several parts is sent again in the same way; after a page of one part it is not. If that look does not come, because the caller was interrupted or used the store directly, the next request of the same thread takes its place, also one of another handle: on a full server it waits up to 7 seconds before the error, and the requests after it do not wait. A full disk has the same status, and is told
+  in 31 seconds, and then raises `IndexStorageError` with the code `store_overloaded`. If the server stays full, the build then cleans up, which waits in the same way. A search gets this error at once, unless it has read a part of its answer: between the parts of a large page or an export, which can have filled the memory of the server themselves, a request is sent again three times in 7 seconds, and the error comes if the server is still full. The look into the catalog after the last of several parts is sent again in the same way, each of its requests: the version, and the whole catalog if it has changed or a candidate wrote it. After a page of one part it is not. If that look does not come, because the caller was interrupted or used the store directly, the next request of the same thread ends this patience, unless it is such a look, also one of another handle: on a full server that one waits up to 7 seconds before the error. A full disk has the same status, and is told
   at once as `cluster_block_exception`. One request writes or reads at most 5 MiB of documents, unless one document is
   larger. For that each record says how many bytes it stores. A build of 1.0.0rc1 or 1.0.0rc2 does not, so 50 of its records are read at once.
 - **A write** first stores how many records and fields follow. `finish` compares these numbers with the documents that a search finds,

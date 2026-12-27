@@ -15,6 +15,7 @@ from typing import ClassVar
 from typing import cast
 
 from .errors import IndexCompatibilityError
+from .errors import shown
 
 EACH = '*'
 
@@ -24,13 +25,21 @@ _MOST_CHARACTERS, _MOST_TIMES = 100_000_000, 100
 _SMALL, _LONG = 32, 1_000
 
 
+class RepeatedKeyError(ValueError):
+    """An object of a JSON document has a key twice. Python alone would keep the last value and lose the other one."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f'the key {shown(key)} is there twice')
+        self.key: str = key
+
+
 def read_json(document: str) -> object:
     """The value of a JSON text. ``ValueError`` if it is not JSON, and ``RecursionError`` if it is nested too deeply."""
     return cast('object', json.loads(document, parse_constant=_finite, parse_float=_finite))
 
 
 def read_written_json(document: str) -> object:
-    """As ``read_json``, for a text that a person wrote: a key that an object has twice is refused."""
+    """As ``read_json``, for a text from outside: a key that an object has twice is refused."""
     return cast(
         'object',
         json.loads(document, parse_constant=_finite, parse_float=_finite, object_pairs_hook=_once),
@@ -41,7 +50,7 @@ def _once(pairs: list[tuple[str, object]]) -> dict[str, object]:
     found: dict[str, object] = {}
     for key, value in pairs:
         if key in found:
-            raise ValueError(f'the key {key!r} is there twice')
+            raise RepeatedKeyError(key)
         found[key] = value
     return found
 

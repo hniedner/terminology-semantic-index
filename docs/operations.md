@@ -123,8 +123,20 @@ Python both use it. On a read-only root file system, mount a small writable volu
 
 **Full disk:** a build stops with `IndexStorageError` and `database or disk is full`. The active
 build is not lost, but searches in the build store can fail too until there is space, because SQLite
-may have to create its `-shm` file. The unfinished build is removed at once if that is possible, and otherwise by the next
+may have to create its `-shm` file. Such a search or activation says `disk I/O error: no room for the -shm file, so the disk is probably full`. The unfinished build is removed at once if that is possible, and otherwise by the next
 build; an activation may leave it. The event `index_build_removal_pending` says so. Add space and build again.
+On a server a full disk looks like this:
+
+- **PostgreSQL:** `IndexStorageError` with `DiskFull`. Searches usually go on, but now and then all of them fail with it until there is space, because the server can have to write a small file for a read.
+- **OpenSearch with its usual limits for the disk:** a build or an activation is refused with `429 cluster_block_exception`, and searches go on. The server lifts this block by itself, in a trial about a minute after there was space. If nothing at all is left, an activation can fail after up to a minute with `503 cluster_manager_not_discovered_exception`.
+- **OpenSearch without these limits,** as in many test setups: a build fails with `500 i_o_exception`, and then every search with `503` until there is space. Leave the limits on.
+
+**A large catalog and a small OpenSearch:** the catalog holds the manifests and the reports of evaluations, and every process that searches reads it whole after a change. In a trial with 512 MB of heap and a catalog of 33 MB (two builds, each with five evaluations of 60 long questions), one activation ended a server of version 2.19.0 in 2 of 3 tries while 8 threads searched; with 5.5 MB it lived, and some searches were refused for a moment. Threads that share one `SemanticIndex` now read it once together; in that trial each read it for itself. So share one index in a process, keep the evaluations few and small, and give the server at least 1 GB of heap.
+
+If the server cannot even note that a build failed, the build stays in the list as `building`, and its rows stay too. The events `index_build_removal_pending` and `index_build_unfinished` say so. When there is space, remove it with `discard_build`.
+
+**An activation on OpenSearch that ends with an error** may have taken place all the same, or can be seen for a moment and then be gone: the server shows a change before it has written it to the disk. The rows of the builds before it are kept: a build is deleted only after one more write has confirmed the catalog. When the server is well again, repeat `activate`, and then look at `get_active_manifest()`. An activation that returned without an error stays, unless it only repeated one that had ended with an error: such a repetition can find itself done without a write.
+
 
 **A process that is killed** during a build leaves its unfinished build and a file named `index.sqlite3.<build id>.lease`,
 sometimes with a second one that ends with `-journal`. The next build removes them. A process that is killed just before it lists its build can leave an empty file of this kind;
@@ -153,7 +165,8 @@ python -c "import sqlite3; print(sqlite3.sqlite_version)"
   version that the job `tests` prints.
 - **WAL-reset bug:** SQLite describes [a rare bug](https://sqlite.org/wal.html#the_wal_reset_bug)
   that can damage a database in WAL mode when two connections write or run a checkpoint at the same
-  instant. It affects 3.7.0 to 3.51.2. It is fixed in 3.51.3 and later, and in 3.44.6 and 3.50.7.
+  instant. It affects 3.7.0 to 3.51.2. It is fixed in 3.51.3 and later, and in 3.44.6 and 3.50.7. With an affected
+  version each build begins with the event `index_store_at_risk`. A system can have repaired its SQLite without another number; the event comes there too.
 - **Amazon Linux 2023** ships 3.40.0, which is in the affected range. The change log of its package
   `3.40.0-1.amzn2023.0.10` names no fix for this bug.
 - **With an affected version**, serve the published copy: it is not in WAL mode. Use the build store

@@ -37,7 +37,7 @@ DOCUMENT: dict[str, Any] = {
     'releases': {'ncit': ['26.09d', '26.11e']},
     'model': {'provider': 'hashing', 'model': 'h-128', 'revision': 'v1', 'dimensions': 128, 'similarity': 'cosine'},
     'profile': 'ab12',
-    'ranking': {'words': 'words-1', 'store': 'sqlite/1', 'fusion': 1, 'lexical_weight': 0.55, 'vector_weight': 0.45},
+    'ranking': {'words': 'words-2', 'store': 'sqlite/1', 'fusion': 1, 'lexical_weight': 0.55, 'vector_weight': 0.45},
     'floors': {'vector': {'hit_at_5': 1, 'mrr_at_10': 0.95}, 'hybrid': {'hit_at_5': 0.8, 'mrr_at_10': 0}},
     'queries': [
         {'query': ' Neoplasm ', 'category': 'name', 'expected': ['C1', {'source': 'ncit', 'key': 'C3262'}]},
@@ -90,7 +90,7 @@ def test_a_file_gives_the_set_that_it_states(tmp_path: Path) -> None:
             releases={'ncit': ('26.09d', '26.11e')},
             model=Embedding(provider='hashing', model='h-128', revision='v1', dimensions=128, similarity='cosine'),
             profile='ab12',
-            ranking='{"fusion":1,"lexical_weight":0.55,"store":"sqlite/1","vector_weight":0.45,"words":"words-1"}',
+            ranking='{"fusion":1,"lexical_weight":0.55,"store":"sqlite/1","vector_weight":0.45,"words":"words-2"}',
             vector=Floor(hit_at_5=1, mrr_at_10=0.95),
             hybrid=Floor(hit_at_5=0.8, mrr_at_10=0),
             judgments=(

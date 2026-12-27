@@ -24,11 +24,15 @@ __all__ = [
 ]
 
 # Part of the identity of a ranking. Raise the number with every change of the words that a text gives.
-ANALYSER = 'words-1'
+ANALYSER = 'words-2'
 
 # In characters, so at most 1,020 bytes. PostgreSQL refuses a word of more than 2,046 bytes.
 LONGEST_WORD = 255
 _PAIR = 2
+
+# Signs that do not show and that end no word in the rules of Unicode for the borders of words: the soft hyphen, the
+# zero-width non-joiner and joiner, the word joiner and the byte order mark. A zero-width space does end a word.
+_IGNORED = dict.fromkeys(map(ord, '\u00ad\u200c\u200d\u2060\ufeff'))
 
 _WORD = re.compile(r'[^\W_]+')
 # Every accent and other mark is among these signs, which are no letters, digits or blanks.
@@ -96,14 +100,15 @@ def split_words(text: str) -> tuple[str, ...]:
 
     A word is a run of letters and digits, compared without case. Two forms of one letter, such as the two small sigmas,
     are the same. A single accent on a Latin letter is ignored, and so is an accent that no composed letter has. Other
-    accents, and letters such as ``ø``, count. A run longer than ``LONGEST_WORD`` is left out.
+    accents, and letters such as ``ø``, count. Signs of ``_IGNORED`` count as not there. A run longer than
+    ``LONGEST_WORD`` is left out.
     """
     return find_words(text)[0]
 
 
 def find_words(text: str) -> tuple[tuple[str, ...], int]:
     """The words as ``split_words`` gives them, and the number of those that were left out."""
-    composed = _composed(text.lower().translate(_FORMS))
+    composed = _composed(text.translate(_IGNORED).lower().translate(_FORMS))
     # A dropped accent can have kept two parts of a letter apart.
     words: list[str] = _WORD.findall(_composed(composed.translate(_PLAIN)))
     kept = tuple(word for word in words if len(word) <= LONGEST_WORD)
@@ -111,8 +116,8 @@ def find_words(text: str) -> tuple[tuple[str, ...], int]:
 
 
 def name_key(text: str) -> str:
-    """The form in which two names are compared: composed characters, without case and with single spaces."""
-    return ' '.join(_composed(text).casefold().split())
+    """The form in which two names are compared: composed, without case and ``_IGNORED``, and with single spaces."""
+    return ' '.join(_composed(text.translate(_IGNORED)).casefold().split())
 
 
 def is_storable(text: str) -> bool:

@@ -7,14 +7,21 @@ from collections.abc import Callable
 from collections.abc import Iterable
 from collections.abc import Mapping
 from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from copy import deepcopy
 from functools import partial
 import json
 import math
+import multiprocessing
 from pathlib import Path
+import pickle
 import re
 import sqlite3
 import sys
+import threading
+import time
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 from typing import Any
@@ -46,6 +53,7 @@ from memory_store import MemoryStore
 from terminology_semantic_index import catalog
 from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.catalog import Pin
+from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
@@ -70,6 +78,7 @@ from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import RecordId
+from terminology_semantic_index.store import StoredCatalog
 from with_keys import WITH_KEYS
 
 if TYPE_CHECKING:
@@ -346,6 +355,138 @@ def test_a_search_that_cannot_be_answered_as_asked_is_refused(case: str) -> None
     if 'offset' not in asked:
         with pytest.raises(IndexQueryError, match=told):
             _ = index.search_build(build, query, **asked)
+
+
+def some_values(count: int, start: int = 0) -> tuple[str, ...]:
+    return tuple(f'v{number}' for number in range(start, start + count))
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_a_filter_with_too_many_values_is_refused_before_anything_is_sent(mode: Mode) -> None:
+    """All values count: of each attribute, and those that a record needs together with those that it must not have."""
+    model = Model()
+    database = Database('m')
+    index = opened(MemoryStore(database), model)
+    build = served(index).build_id
+    condition = Filter(
+        any_of={'status': some_values(40_000), 'other': some_values(20_000)}, none_of={'status': some_values(5_537)}
+    )
+    asked = model.calls
+    database.catalog = None  # so that every question to the store ends with another error
+
+    for search in (
+        lambda: index.search_page('alpha', mode=mode, condition=condition),
+        lambda: index.search_build(build, 'alpha', mode=mode, condition=condition),
+    ):
+        with pytest.raises(IndexQueryError, match=r'at most 65536 values.*65537') as refused:
+            _ = search()
+        assert (refused.value.code, refused.value.details) == ('invalid_query', {'limit': 65_536, 'values': 65_537})
+    assert model.calls == asked
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_a_filter_with_as_many_values_as_allowed_is_answered_and_repeated_ones_do_not_count(mode: Mode) -> None:
+    index = opened(MemoryStore(Database('m')))
+    _ = served(index)
+    condition = Filter(
+        any_of={'status': ('Active', *some_values(65_000), *some_values(65_000), 'Active')},
+        none_of={'status': some_values(535, 65_000)},
+    )
+
+    assert index.search_page('alpha', mode=mode, condition=condition).total == 3
+
+
+class SlowCatalog(MemoryStore):
+    """Counts how often the whole catalog is read, which waits until ``enough`` is set."""
+
+    def __init__(self, database: Database) -> None:
+        super().__init__(database)
+        self.reads: int = 0
+        self.looks: int = 0
+        self.enough: threading.Event = threading.Event()
+
+    @override
+    def catalog_version(self) -> str | None:
+        self.looks += 1
+        return None if self._db.catalog is None else self._db.catalog.version
+
+    @override
+    def read_catalog(self) -> StoredCatalog | None:
+        self.reads += 1
+        assert self.enough.wait(20)
+        return super().read_catalog()
+
+
+def total_of(index: SemanticIndex) -> int:
+    return index.search_page('alpha').total
+
+
+def in_a_new_process(index: SemanticIndex) -> int:
+    """As on macOS and Windows, where the arguments of a process are pickled."""
+    with ProcessPoolExecutor(1, multiprocessing.get_context('spawn')) as pool:
+        return pool.submit(total_of, index).result(60)
+
+
+@pytest.mark.parametrize(
+    'use',
+    [
+        lambda index: total_of(pickle.loads(pickle.dumps(index))),  # noqa: S301 - made here
+        lambda index: total_of(deepcopy(index)),
+        in_a_new_process,
+    ],
+    ids=['pickled', 'copied', 'in-a-new-process'],
+)
+def test_an_index_can_be_handed_to_another_process(tmp_path: Path, use: Callable[[SemanticIndex], int]) -> None:
+    index = SemanticIndex(SqliteStore(tmp_path / 'index.sqlite3'), HashingEmbeddingProvider())
+    _ = served(index)
+
+    assert use(index) == total_of(index) == 4
+
+
+def test_the_threads_of_an_index_read_a_changed_catalog_once() -> None:
+    """Each reading it at the same moment can fill the memory of a small server."""
+    database = Database('m')
+    store = SlowCatalog(database)
+    store.enough.set()
+    index = opened(store)
+    _ = served(index)
+    latest = served(opened(MemoryStore(database))).build_id
+    store.enough.clear()
+    store.reads = store.looks = 0
+
+    with ThreadPoolExecutor(8) as pool:
+        pages = [pool.submit(index.search_page, 'alpha', mode='lexical') for _ in range(8)]
+        end = time.monotonic() + 20
+        while (store.looks < 8 or not store.reads) and time.monotonic() < end:
+            time.sleep(0.001)
+        time.sleep(0.05)
+        store.enough.set()
+        assert {page.result(20).manifest.build_id for page in pages} == {latest}
+
+    assert store.reads == 1
+
+
+def test_a_search_does_not_wait_for_ever_for_a_catalog_that_another_thread_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr('terminology_semantic_index.collection._PATIENCE', 0.05)
+    database = Database('m')
+    store = SlowCatalog(database)
+    store.enough.set()
+    index = opened(store)
+    _ = served(index)
+    _ = served(opened(MemoryStore(database)))
+    store.enough.clear()
+    store.reads = 0
+
+    with ThreadPoolExecutor(2) as pool:
+        pages = [pool.submit(index.search_page, 'alpha', mode='lexical') for _ in range(2)]
+        end = time.monotonic() + 20
+        while store.reads < 2 and time.monotonic() < end:
+            time.sleep(0.001)
+        assert store.reads == 2, 'the second one reads the catalog itself'
+        store.enough.set()
+        assert all(page.result(20).total == 4 for page in pages)
 
 
 def test_a_filter_narrows_the_page_and_the_total_in_every_mode() -> None:

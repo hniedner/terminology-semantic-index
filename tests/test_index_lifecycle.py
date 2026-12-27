@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from typing import override
 
 import pytest
 
@@ -27,6 +28,7 @@ from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.fusion import Ranking
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import RecordId
+from terminology_semantic_index.store import StoredCatalog
 
 
 def held(index: SemanticIndex) -> set[str]:
@@ -304,3 +306,97 @@ def test_a_handle_with_another_ranking_cannot_roll_back_to_a_build_it_does_not_a
         _ = opened(MemoryStore(database), ranking=other_ranking).rollback(second)
 
     assert active_id(index) == second
+
+
+class Unsteady(MemoryStore):
+    """As a server that shows a change before it is on the disk: ``trouble`` lets every write fail that is seen anyway.
+
+    ``recover`` brings back what was there when the trouble began.
+    """
+
+    def __init__(self, database: Database) -> None:
+        super().__init__(database)
+        self.trouble: bool = False
+        self._kept: StoredCatalog | None = None
+
+    def begin(self) -> None:
+        self.trouble, self._kept = True, self._db.catalog
+
+    def recover(self) -> None:
+        self.trouble, self._db.catalog = False, self._kept
+
+    @override
+    def replace_catalog(self, document: str, expected: str | None) -> str:
+        version = super().replace_catalog(document, expected)
+        if self.trouble:
+            raise IndexStorageError('The disk is full')
+        return version
+
+
+def test_changes_that_were_seen_and_lost_do_not_delete_the_build_that_serves() -> None:
+    store = Unsteady(Database('m'))
+    events = Events()
+    index = opened(store, on_event=events)
+    first, second, third = three(index)
+    store.begin()
+    for change in (lambda: index.rollback(second), lambda: index.activate(third)):
+        with pytest.raises(IndexStorageError, match='full'):
+            _ = change()
+
+    again = index.activate(third)  # finds itself done, and must delete nothing on that word
+
+    assert (again.manifest.build_id, again.pending) == (third, (second,))
+    assert [told['build_ids'] for told in events.named('index_build_removal_pending')] == [[second]]
+    store.recover()
+    assert opened(store).search_page('alpha').manifest.build_id == second
+    assert index.rollback(second).manifest.build_id == first
+
+
+def test_an_activation_that_was_seen_and_lost_leaves_the_builds_that_it_superseded() -> None:
+    store = Unsteady(Database('m'))
+    index = opened(store)
+    first, second, third = three(index)
+    store.begin()
+    with pytest.raises(IndexStorageError, match='full'):
+        _ = index.activate(third)
+    with pytest.raises(IndexStorageError, match='full'):
+        _ = built(opened(store))  # which removes leftovers before it begins
+
+    store.recover()
+
+    assert index.rollback(second).manifest.build_id == first
+    assert index.search_build(third, 'alpha').total == 4
+
+
+def test_a_removal_takes_the_builds_of_the_catalog_that_it_confirmed() -> None:
+    """A change that is lost between the step and the removal has superseded nothing."""
+    store = Unsteady(Database('m'))
+    index = opened(store)
+    first, second, third = three(index)
+    store.begin()
+    with pytest.raises(IndexStorageError, match='full'):
+        _ = index.activate(third)
+    seen = read(store)
+    store.recover()
+
+    assert index._collection.remove_leftovers(seen) == ()  # pyright: ignore[reportPrivateUsage]
+
+    assert held(index) == {first, second, third}
+    assert index.rollback(second).manifest.build_id == first
+
+
+def test_a_removal_is_confirmed_again_if_another_writer_was_faster() -> None:
+    database = Database('m')
+    store = Hooked(database)
+    index = opened(store)
+    first, second, third = three(index)
+    store.actions['replaced'] = lambda: store.actions.update(replace=once)
+
+    def once() -> None:
+        store.actions.clear()
+        edit(database, lambda held: held)
+
+    activation = index.activate(third)
+
+    assert (activation.pending, held(index)) == ((), {second, third})
+    assert first not in database.builds

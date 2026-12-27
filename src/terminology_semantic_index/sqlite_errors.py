@@ -46,6 +46,18 @@ def require_sqlite() -> None:
         )
 
 
+def wal_reset_bug() -> str | None:
+    """The versions stand at https://sqlite.org/wal.html#the_wal_reset_bug. All that this package takes have WAL."""
+    found = sqlite3.sqlite_version_info
+    is_repaired = found >= (3, 51, 3) or (3, 50, 7) <= found < (3, 51) or (3, 44, 6) <= found < (3, 45)
+    if is_repaired:
+        return None
+    return (
+        f'SQLite {sqlite3.sqlite_version} has the WAL-reset bug: two connections that write at the same instant can '
+        'damage the file. Use SQLite 3.51.3 or later, or build in one process and one thread and serve a published copy'
+    )
+
+
 # What SQLite says without a code of its own when its header or its schema is damaged: a table, an index, a column or a
 # part of a full-text table that the store created is gone or has another name. Other failures of a statement are bugs.
 # A wrong name in the SQL of this package would look like damage here too; the message and the cause show it. Not in the
@@ -67,6 +79,7 @@ _DAMAGED = (
     'vtable constructor failed: ',
 )
 _NO_FULL_TEXT = 'no such module: fts5'  # this SQLite was built without it, and the store is whole
+_NO_ROOM = ': no room for the -shm file, so the disk is probably full'
 _UNDECODABLE = 'The store holds text that is not valid UTF-8'
 
 
@@ -82,11 +95,16 @@ def _kind(error: sqlite3.Error | UnicodeDecodeError) -> type[IndexStorageError]:
     return StoreLockedError if _result_code(error) in _LOCKED else IndexStorageError
 
 
+def _more(error: sqlite3.Error | UnicodeDecodeError) -> str:
+    """What only the whole result code tells."""
+    return _NO_ROOM if getattr(error, 'sqlite_errorcode', None) == sqlite3.SQLITE_IOERR_SHMSIZE else ''
+
+
 def _storage_failure(error: sqlite3.Error | UnicodeDecodeError) -> str | None:
     """What an error says about the store, or nothing if it is a bug."""
     message = str(error)
     if _result_code(error) in _STORAGE_ERROR_CODES:
-        return message
+        return message + _more(error)
     # The second one is of Python, which cannot decode a message of SQLite that quotes a damaged name.
     if message.startswith(('Could not decode to UTF-8', "'utf-8' codec can't decode")):
         return _UNDECODABLE

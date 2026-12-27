@@ -59,6 +59,7 @@ from terminology_semantic_index.searching import MOST_ATTRIBUTES
 from terminology_semantic_index.sqlite_errors import storage_errors
 from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
 from terminology_semantic_index.sqlite_store import SqliteStore
+from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import Layout
@@ -520,6 +521,40 @@ DAMAGE: dict[str, tuple[Damage, tuple[str, ...]]] = {
         ('counts',),
     ),
 }
+
+
+def test_a_damaged_index_on_the_names_of_the_builds_hides_no_build(tmp_path: Path) -> None:
+    """One wrong byte in it led to build 0, which has no rows: a search by words found nothing, without an error."""
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+    right = {name: search(store) for name, search in SEARCHES.items()}
+    content = store.path.read_bytes()
+    entry = b'\x03\x4d%c' + BUILD.encode()  # its header has 3 bytes: a text of 32 characters, and the number 1 or 0
+    assert content.count(entry % 9) == 1
+
+    _ = store.path.write_bytes(content.replace(entry % 9, entry % 8))
+
+    assert {name: search(store) for name, search in SEARCHES.items()} == right
+
+
+def test_a_damaged_index_on_the_names_of_the_builds_never_removes_another_build(tmp_path: Path) -> None:
+    """An activation removes old builds by itself, and one wrong byte would lead it to the one that serves."""
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    built(store, DAMAGE_SAMPLE)
+    right = {name: search(store) for name, search in SEARCHES.items()}
+    store.create(OTHER_BUILD, layout())
+    store.write(OTHER_BUILD, DAMAGE_SAMPLE)
+    store.finish(OTHER_BUILD)
+    content = store.path.read_bytes()
+    entry = b'\x03\x4d\x01' + OTHER_BUILD.encode()  # and then the number of the build
+    assert content.count(entry + b'\x02') == 1
+    _ = store.path.write_bytes(content.replace(entry + b'\x02', entry + b'\x01'))
+
+    store.remove(OTHER_BUILD)
+
+    assert {name: search(store) for name, search in SEARCHES.items()} == right
+    with pytest.raises(BuildGoneError):
+        _ = store.counts(OTHER_BUILD)
 
 
 @pytest.mark.parametrize(
@@ -1284,6 +1319,27 @@ def test_another_failure_of_a_new_file_is_a_storage_error(
         _ = store.replace_catalog('{}', None)
 
     assert raised.value.code == code
+
+
+@pytest.mark.parametrize(('result', 'full'), [(sqlite3.SQLITE_IOERR_SHMSIZE, True), (sqlite3.SQLITE_IOERR_READ, False)])
+def test_a_full_disk_is_named_also_if_sqlite_speaks_of_an_input_output_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, result: int, full: bool
+) -> None:
+    """So it does if there is no room for the ``-shm`` file, and that sounds like broken hardware."""
+    store = stored_store(tmp_path)
+    failure = sqlite3.OperationalError('disk I/O error')
+    failure.sqlite_errorcode = result
+
+    def refuse(*_: object, **_options: object) -> sqlite3.Connection:
+        raise failure
+
+    monkeypatch.setattr(sqlite3, 'connect', refuse)
+
+    with pytest.raises(IndexStorageError, match=r'^disk I/O error') as raised:
+        _ = store.read_catalog()
+
+    assert raised.value.code == 'storage'
+    assert ('the disk is probably full' in str(raised.value)) == full
 
 
 def test_a_first_catalog_that_fails_at_its_last_step_leaves_no_half_collection(

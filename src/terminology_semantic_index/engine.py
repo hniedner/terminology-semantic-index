@@ -78,6 +78,7 @@ from .spool import stored_entries
 from .store import BuildGoneError
 from .store import Checking
 from .store import Compacting
+from .store import Endangered
 from .store import Filter
 from .store import RecordId
 from .store import VectorSearch
@@ -407,11 +408,17 @@ class SemanticIndex:
             except IndexStorageError as error:
                 self._notify('index_build_not_compacted', {'build_id': build_id, 'reason': str(error)})
 
+    def _tell_danger(self, build_id: str) -> None:
+        danger = self.store.danger() if isinstance(self.store, Endangered) else None
+        if danger is not None:
+            self._notify('index_store_at_risk', {'build_id': build_id, 'reason': danger})
+
     def _build(
         self, manifest: Manifest, entries: Iterable[Entry], publish: Callable[[Catalog, Manifest], Catalog]
     ) -> tuple[Catalog, Catalog]:
         """Write the entries, and give the catalog before and after ``publish``, the last step."""
         provider, collection = self._require_provider(), self._collection
+        self._tell_danger(manifest.build_id)
         with self.store.lease(manifest.build_id):
             collection.tidy()
             with collection.giving_up(manifest.build_id):

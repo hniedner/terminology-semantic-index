@@ -28,6 +28,7 @@ from .errors import IndexModelRevisionError
 from .errors import IndexStateError
 from .errors import shown
 from .store import Layout
+from .vectors import is_alike
 from .vectors import vector_bytes
 
 if TYPE_CHECKING:
@@ -310,7 +311,26 @@ def _embed(provider: EmbeddingProvider, texts: list[str]) -> tuple[list[bytes], 
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
     _require_one_width(set(map(len, vectors)))
+    if len(set(vectors)) == 1:
+        _require_vectors_of_their_own(provider, texts, vectors[0])
     return vectors, model
+
+
+def _require_vectors_of_their_own(provider: EmbeddingProvider, texts: list[str], given: bytes) -> None:
+    """Refuse one array that stands for all texts, because it holds the vector of the last one.
+
+    A right model can give several texts one vector too, such as ``IL-2`` and ``il-2``. So ask it for one text alone.
+    """
+    other = next((text for text in texts if text != texts[-1]), None)
+    if other is None:
+        return
+    [alone], _ = _embed(provider, [other])
+    if not is_alike(alone, given):
+        raise IndexCompatibilityError(
+            'Embedding provider gave several texts one vector, and gives one of them alone another one. Perhaps it '
+            'fills one array again for each text and returns that array several times: each text needs an array of its '
+            'own, such as a copy'
+        )
 
 
 def _require_one_width(widths: set[int]) -> None:

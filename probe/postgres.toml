@@ -3,5 +3,5 @@
 # Restarts the server.
 pytest_add_cli_args = ["--deselect", "tests/test_postgres_pools.py::test_services_go_on_after_the_server_was_restarted_while_they_searched"]
 source_paths = ["src/"]
-pytest_add_cli_args_test_selection = ["tests/test_postgres_statements.py", "tests/test_postgres_store.py", "tests/test_index_postgres.py", "tests/test_postgres_pools.py"]
+pytest_add_cli_args_test_selection = ["tests/test_postgres_statements.py", "tests/test_postgres_store.py", "tests/test_index_postgres.py", "tests/test_postgres_pools.py", "tests/test_store_contract.py"]
 also_copy = ["README.md", "LICENSE", "docs", "scripts", "examples"]

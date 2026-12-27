@@ -383,7 +383,7 @@ def test_a_record_without_any_similarity_is_not_on_a_page_in_vector_mode() -> No
 def test_the_identity_of_the_default_ranking_does_not_change_unnoticed() -> None:
     """Every stored admission hangs on this text. Another one needs a new evaluation of every production build."""
     assert Ranking().identity('store') == (
-        '{"fusion":1,"lexical_weight":0.3,"store":"store","vector_weight":0.7,"words":"words-1"}'
+        '{"fusion":1,"lexical_weight":0.3,"store":"store","vector_weight":0.7,"words":"words-2"}'
     )
 
 

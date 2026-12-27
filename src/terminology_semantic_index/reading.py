@@ -8,11 +8,13 @@ from typing import TYPE_CHECKING
 from typing import cast
 from urllib.parse import quote
 
-from .decoding import read_json
+from .decoding import RepeatedKeyError
 from .decoding import read_list
 from .decoding import read_positive
 from .decoding import read_text
+from .decoding import read_written_json
 from .errors import ConfigurationError
+from .errors import shown
 from .ingest import IngestError
 from .ingest import SourcePage
 from .ingest import SourceRelease
@@ -127,7 +129,11 @@ class Source:
 
 def _line(line: bytes, number: int) -> object:
     try:
-        return read_json(line.decode())
+        return read_written_json(line.decode())
+    except RepeatedKeyError as error:
+        raise IngestError(
+            f'Record {number} has the key {shown(error.key)} twice in one object', code='invalid_record', record=number
+        ) from None
     except (ValueError, RecursionError):
         raise IngestError(f'Record {number} is not JSON in UTF-8', code='invalid_record', record=number) from None
 
@@ -136,7 +142,11 @@ def _answer(content: bytes) -> object:
     if not isinstance(cast('object', content), bytes):
         raise IngestError('The function that fetches must return the bytes of the answer', code='invalid_page')
     try:
-        return read_json(content.decode())
+        return read_written_json(content.decode())
+    except RepeatedKeyError as error:
+        raise IngestError(
+            f'The answer of the source has the key {shown(error.key)} twice in one object', code='invalid_page'
+        ) from None
     except (ValueError, RecursionError):
         raise IngestError('The answer of the source is not JSON in UTF-8', code='invalid_page') from None
 

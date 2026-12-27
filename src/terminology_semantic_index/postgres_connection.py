@@ -33,6 +33,9 @@ __all__ = ['READ', 'WRITE', 'Connect', 'Connection', 'Cursor', 'Statements', 'se
 READ = 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'
 WRITE = 'SET TRANSACTION ISOLATION LEVEL READ COMMITTED READ WRITE'
 
+# A statement from which a policy could hide a row then fails, instead of an answer that lacks the row without a sign.
+_EVERY_ROW = 'SET LOCAL row_security = off'
+
 # Every setting on which the meaning of a statement or the answer to it depends, until the end of the transaction. A
 # database, a role or the client can bring along another value of each. In this order: NULL in an array is no text, and
 # `= NULL` is never true; a backslash in a text is one; an index gives all rows and not a sample; one plan is not kept
@@ -101,6 +104,10 @@ _LOCKED = frozenset({'55P03', '40P01'})
 _STOPPED = frozenset({'57014', '25P04', '25P03', '57P05'})
 # The errors without such a state: of Python and SQLAlchemy, of psycopg, and of psycopg_pool.
 _LATE = frozenset({'TimeoutError', 'ConnectionTimeout', 'PoolTimeout'})
+_ADVICE = (
+    '. The index needs every row, so no policy may apply to its role: remove the policy from the tables of the index, '
+    'or give the role BYPASSRLS. Who may see what belongs in a filter of your service'
+)
 # How psycopg and psycopg2 number an open and a failed transaction.
 _UNFINISHED = (2, 3)
 
@@ -213,7 +220,7 @@ def _reason(error: BaseException) -> str:
         case _:
             said = str(error)
     first, _, _ = said.partition('\n')
-    return f' - {first}'
+    return f' - {first}{_ADVICE if "row-level security" in first else ""}'
 
 
 class _StorageErrors(AbstractContextManager[None]):
@@ -328,6 +335,7 @@ def _begin(connection: Connection, mode: str, names: dict[str, str]) -> Statemen
         _ = connection.rollback()
         statements = Statements(connection.cursor(), names)
         _ = statements.run(mode)  # with which some connections of a pool connect
+        _ = statements.run(_EVERY_ROW)
         _require_utf8(statements)
     except Exception:
         _discard(connection)

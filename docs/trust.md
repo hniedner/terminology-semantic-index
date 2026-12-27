@@ -22,8 +22,11 @@ This can be anybody on the internet, through your service. Nothing here is trust
 | A condition that the build cannot answer is ignored, such as an attribute that it does not have, or a limit that is no whole number is taken for one | `test_index_search.py`: `test_a_search_that_cannot_be_answered_as_asked_is_refused` |
 | For a page of a few records, the application gets every record that has the query as its name from the store | `test_index_search.py`: `test_a_name_that_very_many_records_share_costs_no_more_of_them_than_the_page`, `test_a_page_that_a_shared_name_fills_reads_no_field_by_words`; check `exact_gives_only_the_first_records_in_their_order` |
 | A long query makes more work than the longest one that is allowed: 10,000 characters, of which 64 words are searched | `test_index_search.py`: `test_a_query_of_the_longest_length_is_answered`, `test_only_the_first_64_words_of_a_query_are_searched`, `test_a_search_that_cannot_be_answered_as_asked_is_refused` |
+| A filter holds so many values that the search ends the server: 65,536 for all attributes together. More are refused before anything is sent | `test_index_search.py`: `test_a_filter_with_too_many_values_is_refused_before_anything_is_sent` |
 
-**Not limited here:** how many records a page has, how far one can page, how many values a filter has and how long they are, and how many searches run at once. A filter with 1,000,000 values stopped an OpenSearch 2.19.0 with 1 GB of heap. Six searches with 300,000 values were answered, but in 2 of 6 runs the server then ended for lack of memory, up to 5 minutes later. With 65,536 values a search took 0.8 seconds, and the server lived in the one run. **Set a limit of your own, well below 300,000 values,** such as 10,000. On SQLite, a few searches in several threads can take far longer than the same ones one after the other. A search compares every vector that passes the filter, so each one is work for the server. In PostgreSQL the work for a filter grows with the number of its values times the number of values that a record has. Your service sets these limits, and a
+**At 65,536 values an OpenSearch with 1 GB of heap has little room left:** 28 of 28 such servers lived after six searches of each of 1 to 4 clients, and on 3.10.1 the heap was filled to between 76 and 99 percent at its peak, against 68 with 10 values. If many clients send long filters, set a lower limit in your service.
+
+**Not limited here:** how many records a page has, how far one can page, how long the values of a filter are, and how many searches run at once. On SQLite, several searches at once in one process take about as long as the same ones one after the other. A search compares every vector that passes the filter, so each one is work for the server. In PostgreSQL the work for a filter grows with the number of its values times the number of values that a record has. Your service sets these limits, and a
 [limit of time](adopting.md#what-the-application-supplies).
 
 **Your service decides who may see which record.** The package knows no users. A filter is a condition of a search and no protection: whoever can choose the filter can leave it out. If some records are not for everybody, add the condition in your service, or keep them
@@ -39,10 +42,11 @@ The publisher of a terminology, and whoever can change its files or answers on t
 | Must never happen | Held by |
 | --- | --- |
 | Of a source that is read in pages, a record that is refused, twice there or missing is left out in silence | `test_ingest_properties.py`: `test_any_pages_give_a_complete_release_or_are_refused`; `test_sources.py`: `test_an_entry_of_a_page_that_is_no_record_is_refused_and_not_left_out` |
+| Of a key that an object of the source has twice, one value is lost without a sign | `test_sources.py`: `test_a_key_that_an_object_has_twice_is_refused_by_its_name`, `test_a_page_with_an_object_that_has_a_key_twice_is_refused_by_the_name_of_the_key` |
 | Pages of two releases become one build, if the source file says where a record names its release (`must_equal`) | `test_sources.py`: `test_a_recorded_page_with_a_concept_of_another_release_stops_the_build`, `test_a_total_that_changes_between_pages_stops_the_release` |
 | A text, a key or a payload is run, or changed by a store | checks `scan_gives_the_fields_as_written_and_in_their_order`, `keys_with_any_characters_stay_apart`, `a_payload_comes_back_to_the_byte` |
 | A payload that is nested very deeply ends the process | `test_ingest.py`: `test_a_payload_that_is_nested_too_deeply_for_the_temporary_file_is_refused` |
-| An error shows the content of a refused record, beyond 200 characters of its key, or of a name that is wrong | `test_sources.py`: `test_a_refused_record_is_named_with_its_path_and_without_its_content` |
+| An error shows the content of a refused record, beyond 200 characters of its key, of a key that it has twice, or of a name that is wrong | `test_sources.py`: `test_a_refused_record_is_named_with_its_path_and_without_its_content` |
 
 **Not noticed:**
 
@@ -83,10 +87,11 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 | Must never happen | Held by |
 | --- | --- |
 | Vectors so long or so short that a store multiplies them to 0 or to infinity, and gives a wrong order, are stored or searched | `test_embeddings.py`: `test_a_value_that_no_store_can_compare_is_refused`, `test_the_length_counts_and_not_each_number`; check `dot_products_of_very_short_and_very_long_vectors_are_exact` |
+| One array that the provider fills again for each text, and returns for all of them, gives every record the vector of the last text | `test_index_providers.py`: `test_one_array_that_stands_for_several_texts_ends_the_build` |
 | Vectors of another shape, number or width, or with a value that is no number, are stored or searched | `test_index_providers.py`: `test_a_query_answer_of_a_wrong_shape_is_incompatible`, `test_an_answer_of_a_wrong_shape_stops_a_build_as_incompatible`; `test_index_details.py`: `test_vectors_that_do_not_fit_the_texts_end_the_build` |
 | A build is searched, or written, with another model than its own | `test_index_search.py`: `test_another_model_is_refused_in_every_mode_before_anything_is_embedded`; `test_index_details.py`: `test_a_model_that_changes_while_it_embeds_the_query_gives_no_answer`; `test_index_providers.py`: `test_a_model_that_changes_during_the_first_batch_leaves_no_build` |
 | `from_dict` makes a page out of something that is none | `test_results.py`: `test_a_document_that_is_no_page_is_refused_without_its_text` |
 
-**Not noticed:** a model that changes and is the old one again before `embed` returns, and one array that a list holds in place of several vectors. Give each text an array of its own, and take a new model only between two calls.
+**Not noticed:** a model that changes and is the old one again before `embed` returns, and arrays that a list holds more than once, unless one array stands for all texts of a batch, which ends the build. Give each text an array of its own, and take a new model only between two calls.
 
 A row of this page that does not hold is a vulnerability: please [report it privately](../SECURITY.md).
