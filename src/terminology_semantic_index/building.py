@@ -311,20 +311,30 @@ def _embed(provider: EmbeddingProvider, texts: list[str]) -> tuple[list[bytes], 
     if len(vectors) != len(texts):
         raise IndexCompatibilityError('Embedding provider returned an unexpected vector count')
     _require_one_width(set(map(len, vectors)))
-    if len(set(vectors)) == 1:
-        _require_vectors_of_their_own(provider, texts, vectors[0])
+    _require_vectors_of_their_own(provider, texts, vectors)
     return vectors, model
 
 
-def _require_vectors_of_their_own(provider: EmbeddingProvider, texts: list[str], given: bytes) -> None:
-    """Refuse one array that stands for all texts, because it holds the vector of the last one.
+def _shared(texts: list[str], vectors: list[bytes]) -> dict[bytes, list[str]]:
+    """Each vector of several different texts with these texts, in the order in which each was there last."""
+    holders: dict[bytes, dict[str, None]] = {}
+    for text, vector in zip(texts, vectors, strict=True):
+        same = holders.setdefault(vector, {})
+        same[text] = same.pop(text, None)
+    return {vector: list(same) for vector, same in holders.items() if len(same) > 1}
 
-    A right model can give several texts one vector too, such as ``IL-2`` and ``il-2``. So ask it for one text alone.
+
+def _require_vectors_of_their_own(provider: EmbeddingProvider, texts: list[str], vectors: list[bytes]) -> None:
+    """Refuse one array that stands for all texts, or for all of a part of them: it holds the vector of the last one.
+
+    A right model can give several texts one vector too, such as ``IL-2`` and ``il-2``. So ask it for one text alone,
+    but only if at least half of the different texts share their vector with another one.
     """
-    other = next((text for text in texts if text != texts[-1]), None)
-    if other is None:
+    shared = _shared(texts, vectors)
+    if not shared or 2 * sum(map(len, shared.values())) < len(set(texts)):
         return
-    [alone], _ = _embed(provider, [other])
+    given = max(shared, key=lambda vector: len(shared[vector]))
+    [alone], _ = _embed(provider, shared[given][:1])
     if not is_alike(alone, given):
         raise IndexCompatibilityError(
             'Embedding provider gave several texts one vector, and gives one of them alone another one. Perhaps it '

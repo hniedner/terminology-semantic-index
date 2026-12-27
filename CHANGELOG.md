@@ -9,19 +9,23 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 **Security:** 1.0.0rc1 and 1.0.0rc2 are withdrawn (yanked) on PyPI. With PostgreSQL they lose a role or a time limit that `connect` set and did not commit: see the advisory [GHSA-p3h8-vwmx-wrx5](https://github.com/hniedner/terminology-semantic-index/security/advisories/GHSA-p3h8-vwmx-wrx5). 1.0.0rc3 repaired it.
 
-**Upgrade impact:** build your indexes again and evaluate them again, also if you tried a candidate. The rule for words has changed, so an evaluation or an evaluation set of a candidate does not admit a build of this version: in a set, change `words` to `words-2` after you have measured it again.
+**Upgrade impact, if you tried a candidate:**
+
+- **Build your indexes again, also samples, and evaluate them again.** The rule for words has changed. A build of a candidate is refused with the new code `rebuild_required`, in every mode. Build it from the source or with `rebuild`. In an evaluation set, change `words` to `words-2` after you have measured it again.
+- **A candidate stops at the first change by this version,** also at the start of a build: it then refuses the collection with `unsupported_format`. If a candidate must go on serving meanwhile, build with this version into another file, schema or prefix.
 
 ### Changed
 
 - **Words:** a soft hyphen, a zero-width joiner or non-joiner, a word joiner and a byte order mark (U+00AD, U+200D, U+200C, U+2060, U+FEFF) inside a word count as not there, in a search by words and for an exact name. A zero-width space (U+200B) still separates words. The identity of a ranking now says `words-2`.
 - **PostgreSQL with row-level security:** if a policy applies to the role of the index, every call raises an `IndexStorageError` that names the table. This also hits a policy that hides nothing. **Remove the policy from the tables of the index, or use a role to which none applies:** the owner of the tables without `FORCE ROW LEVEL SECURITY`, or one with `BYPASSRLS`. Who may see what belongs in a filter of your service.
-- **One array for all texts:** if `embed` returns one array several times, which it filled again for each text, the build ends with an `IndexCompatibilityError`. **Return a copy for each text.** To tell this from a model that gives several texts the same vector, the build then asks for one more text alone.
-- **A JSON key twice:** a record or a page of a source in which an object has a key twice is refused: `IngestError` with the code `invalid_record` or `invalid_page`, which names the key. **Correct the source, or make the records in Python.** An evaluation set was refused already.
+- **One array for several texts:** if `embed` returns one array several times, which it filled again for each text, the build ends with an `IndexCompatibilityError`, also if it takes a batch in parts with one array for each. **Return a copy for each text.** To tell this from a model that gives several texts the same vector, the build asks for one more text alone if at least half of the different texts of a batch share a vector.
+- **A JSON key twice:** a record or a page of a source in which an object has a key twice is refused: `IngestError` with the code `invalid_record` or `invalid_page`, which names the key, and for a page also the place. **Correct the source, or make the records in Python.** An evaluation set was refused already.
 - **At most 65,536 values in a filter,** all attributes of `any_of` and `none_of` together, repeated ones counted once. More are refused with an `IndexQueryError`, code `invalid_query`, on every store and before anything is sent. **If you need more, give the records an attribute for it when you build, or use `none_of`.**
 - **A store of your own:** a word can hold marks, such as accents and vowel signs, beside letters and digits. The engine gives none yet.
 
 ### Added
 
+- The manifest of a build names the rule by which its words were made, in `words`.
 - SQLite: the event `index_store_at_risk` at the start of each build, if the version of SQLite has the WAL-reset bug, which can damage the file when two connections write at once.
 
 ### Fixed
@@ -40,7 +44,7 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 - PostgreSQL with SQLAlchemy: the pool forgets a connection that cannot begin a transaction.
 - PostgreSQL: of two first builds at the same time, the later one continues also if its connection comes from a pool.
 - OpenSearch: if `index.max_script_fields` of an index was lowered, an export of its vectors names this setting, with the code `missing_capability`, as a search does. `tsi export` then ends with 5 and no longer with 3.
-- OpenSearch: a search reads only the version of the catalog, and the whole catalog only after a change. So a large evaluation set does not fill the memory of the server with each search. **A catalog that a candidate of 1.0.0 changed last is loaded about twice for each search,** until this version changes it: evaluate or activate once with it, also after each change by a candidate that still runs beside it.
+- OpenSearch: a search reads only the version of the catalog, and the whole catalog only after a change. So a large evaluation set does not fill the memory of the server with each search.
 - OpenSearch: a build that is discarded while its index is being made ends with the code `build_gone` or `build_state`, as at every other moment.
 - Type checkers see the types of the package: it holds `py.typed`.
 - OpenSearch 3.10.1: a search that `search.cancel_after_time_interval` ends is a `StoreTimeoutError` that names the setting, also while the documents of a page are read.

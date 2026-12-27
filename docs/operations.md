@@ -128,10 +128,10 @@ build; an activation may leave it. The event `index_build_removal_pending` says 
 On a server a full disk looks like this:
 
 - **PostgreSQL:** `IndexStorageError` with `DiskFull`. Searches usually go on, but now and then all of them fail with it until there is space, because the server can have to write a small file for a read.
-- **OpenSearch with its usual limits for the disk:** a build or an activation is refused with `429 cluster_block_exception`, and searches go on. The server lifts this block by itself, in a trial about a minute after there was space. If nothing at all is left, an activation can fail after up to a minute with `503 cluster_manager_not_discovered_exception`.
+- **OpenSearch with its usual limits for the disk:** a build or an activation is refused with `429 cluster_block_exception`, and searches go on. The server lifts this block by itself, in a trial about a minute after there was space. If nothing at all is left, an activation can fail after up to a minute with `503 cluster_manager_not_discovered_exception`. If the disk fills faster than the server looks, there is no block: in 3 of 4 trials an activation failed with `500 i_o_exception`, and then every search with `503`, until up to 57 seconds after there was space. Nothing was lost.
 - **OpenSearch without these limits,** as in many test setups: a build fails with `500 i_o_exception`, and then every search with `503` until there is space. Leave the limits on.
 
-**A large catalog and a small OpenSearch:** the catalog holds the manifests and the reports of evaluations, and every process that searches reads it whole after a change. In a trial with 512 MB of heap and a catalog of 33 MB (two builds, each with five evaluations of 60 long questions), one activation ended a server of version 2.19.0 in 2 of 3 tries while 8 threads searched; with 5.5 MB it lived, and some searches were refused for a moment. Threads that share one `SemanticIndex` now read it once together; in that trial each read it for itself. So share one index in a process, keep the evaluations few and small, and give the server at least 1 GB of heap.
+**A large catalog and a small OpenSearch:** the catalog holds the manifests and the reports of evaluations, and every process that searches reads it whole after a change. In a trial with 512 MB of heap and a catalog of 33 MB (two builds, each with five evaluations of 60 long questions), one activation ended a server of version 2.19.0 in 2 of 3 tries while 8 threads searched; with 5.5 MB it lived, and some searches were refused for a moment. Threads that share one `SemanticIndex` now read it once together; in that trial each read it for itself. An activation that also removes a build writes the catalog three times, and with 33 MB and 512 MB of heap even a small build after it ended a server of version 2.19.0. So share one index in a process, keep the evaluations few and small, and give the server at least 1 GB of heap.
 
 If the server cannot even note that a build failed, the build stays in the list as `building`, and its rows stay too. The events `index_build_removal_pending` and `index_build_unfinished` say so. When there is space, remove it with `discard_build`.
 
@@ -160,8 +160,8 @@ The version belongs to the Python that runs the package, not to the package:
 python -c "import sqlite3; print(sqlite3.sqlite_version)"
 ```
 
-- **Minimum:** 3.37.2. An older version is refused when a store is opened.
-- **Tested:** the tests of the store pass with 3.37.2 and 3.40.0 (Python 3.14 of Amazon Linux 2023), and in CI with the
+- **Minimum:** 3.37.2. An older version is refused when a store is opened. Before 3.38 the JSON functions are an option of the build of SQLite, and the store needs them.
+- **Tested:** the tests of the store pass with 3.37.2, 3.40.0 and 3.45.1, each built from its source, and in CI with the
   version that the job `tests` prints.
 - **WAL-reset bug:** SQLite describes [a rare bug](https://sqlite.org/wal.html#the_wal_reset_bug)
   that can damage a database in WAL mode when two connections write or run a checkpoint at the same

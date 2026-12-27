@@ -104,6 +104,20 @@ def test_a_client_ignores_the_fields_that_a_later_version_adds(ask: Callable[[Se
     assert type(answer).from_dict(newer) == answer
 
 
+@pytest.mark.parametrize('name', ['manifest', 'page', 'no-record', 'readiness'])
+def test_a_document_of_a_candidate_is_read_as_one_that_names_no_rule_for_words(name: str) -> None:
+    answer = ANSWERS[name](small_index())
+    sent: Any = answer.to_dict()
+    manifest = sent if name == 'manifest' else sent['manifest']
+    _ = manifest.pop('words', None)
+
+    read: Any = type(answer).from_dict(sent).to_dict()
+
+    assert (read if name == 'manifest' else read['manifest']).get('words', 'no key') is None
+    manifest['words'] = None
+    assert read == sent
+
+
 def _with_payload(hit: dict[str, Any], value: object) -> dict[str, Any]:
     return hit | {'record': hit['record'] | {'payload': {'value': value}}}
 

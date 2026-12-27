@@ -3395,6 +3395,25 @@ def test_only_the_look_after_a_large_read_waits_and_not_the_next_one(naps: list[
     assert naps == []
 
 
+def test_the_next_search_after_a_large_page_does_not_wait_at_its_look(naps: list[float]) -> None:
+    rows = LARGE['payloads']()
+    keeping, _ = kept(rows)
+    looks = list[int]()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        looks.extend([1] if '-catalog/_doc/' in path else [])
+        return failure(429, FULL_QUEUE) if len(looks) > 1 else keeping.send(method, path, body)
+
+    store = OpenSearchStore(send, 'terms')
+    _ = store.read(BUILD, [row.id for row in rows])
+    assert store.catalog_version() is not None  # the last look of the page
+
+    with pytest.raises(IndexStorageError):
+        _ = store.catalog_version()
+
+    assert naps == []
+
+
 def test_only_the_first_request_after_a_large_read_waits(naps: list[float]) -> None:
     rows = LARGE['payloads']()
     keeping, _ = kept(rows)

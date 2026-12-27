@@ -9,6 +9,7 @@ from typing import cast
 from urllib.parse import quote
 
 from .decoding import RepeatedKeyError
+from .decoding import place_of_repeated_key
 from .decoding import read_list
 from .decoding import read_positive
 from .decoding import read_text
@@ -142,13 +143,17 @@ def _answer(content: bytes) -> object:
     if not isinstance(cast('object', content), bytes):
         raise IngestError('The function that fetches must return the bytes of the answer', code='invalid_page')
     try:
-        return read_written_json(content.decode())
-    except RepeatedKeyError as error:
-        raise IngestError(
-            f'The answer of the source has the key {shown(error.key)} twice in one object', code='invalid_page'
-        ) from None
+        try:
+            return read_written_json(content.decode())
+        except RepeatedKeyError as error:
+            key, place = error.key, place_of_repeated_key(content.decode(), error.key)
     except (ValueError, RecursionError):
         raise IngestError('The answer of the source is not JSON in UTF-8', code='invalid_page') from None
+    raise IngestError(
+        f'The answer of the source has the key {shown(key)} twice in one object, in object {place} of those '
+        'with this key',
+        code='invalid_page',
+    )
 
 
 def _read[Value](path: Path, answer: object, read: Callable[[list[object]], Value]) -> Value:
