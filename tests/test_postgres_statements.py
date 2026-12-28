@@ -9,11 +9,13 @@ from __future__ import annotations
 import binascii
 from collections.abc import Callable
 from collections.abc import Sequence
+from contextlib import ExitStack
 from contextlib import nullcontext
 from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import field
 from enum import IntEnum
+import gc
 import itertools
 import json
 import re
@@ -24,10 +26,12 @@ from types import SimpleNamespace
 from typing import Any
 from typing import cast
 from typing import override
+from weakref import ref
 
 import numpy as np
 import pytest
 
+from postgres_client import OWNER
 from store_contract import ALIGNED
 from store_contract import ALL
 from store_contract import BUILD
@@ -38,14 +42,20 @@ from store_contract import layout
 from store_contract import pack
 from store_contract import record
 from store_contract import rid
+from terminology_semantic_index import postgres_connection
 from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.errors import StoreRoleError
 from terminology_semantic_index.errors import StoreTimeoutError
+from terminology_semantic_index.postgres_connection import READ
+from terminology_semantic_index.postgres_connection import Access
+from terminology_semantic_index.postgres_connection import transaction
 from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Candidates
+from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import Filter
 
 
@@ -106,8 +116,9 @@ def server(**answers: list[list[Any]]) -> Pretended:
     """A primary server with a finished build. An answer is named by its key, or by the text of a statement."""
     totals = {'records': 2, 'fields': 3, 'written': 3, 'vectors': 2, 'statistics': [3, 4]}
     usual: dict[str, list[list[Any]]] = {
+        'SHOW role': [[(OWNER,)]],
         'SHOW': [[('UTF8',)]],
-        'set_config': [[(*['on'] * 7, 'pg_temp_3 pg_catalog public')]],
+        'set_config': [[(*['on'] * 7, OWNER, '0', 'pg_temp_3 pg_catalog public')]],
         'pg_is_in_recovery': [[(False,)]],
         'to_regclass': [[(True,)]],
         'FOR UPDATE': [[('open', 2, 'cosine')]],
@@ -119,11 +130,11 @@ def server(**answers: list[list[Any]]) -> Pretended:
         'SELECT count(*) FROM': [[(0,)]],
         'SELECT format': [[(1, 'v', 'document')]],
     }
-    return Pretended(usual | answers)
+    return Pretended(answers | {text: rows for text, rows in usual.items() if text not in answers})
 
 
 def store_on(pretended: Pretended) -> PostgresStore:
-    return PostgresStore(pretended.connect, 'terms')
+    return PostgresStore(pretended.connect, 'terms', role=OWNER)
 
 
 class Noting(Pretended):
@@ -165,11 +176,6 @@ def pg8000_shape(inside: Any, in_transaction: bool) -> Stated:
     return Stated(inside, _in_transaction=in_transaction)
 
 
-def sqlalchemy(driver_connection: Any) -> Stated:
-    """``raw_connection()``: its own ``info`` is a dictionary, and what it lacks it asks the driver's connection."""
-    return Stated(driver_connection, info={}, driver_connection=driver_connection)
-
-
 # The state of a connection in each shape: outside of a transaction, in an open one, and in a failed one.
 SHAPES: dict[str, tuple[Callable[[Any], Any], bool]] = {
     'psycopg-idle': (lambda inside: psycopg(inside, Status.IDLE), False),
@@ -178,11 +184,8 @@ SHAPES: dict[str, tuple[Callable[[Any], Any], bool]] = {
     'psycopg2-idle': (lambda inside: psycopg(inside, 0), False),
     'psycopg2-open': (lambda inside: psycopg(inside, 2), True),
     'psycopg2-failed': (lambda inside: psycopg(inside, 3), True),
-    'sqlalchemy-psycopg-idle': (lambda inside: sqlalchemy(psycopg(inside, 0)), False),
-    'sqlalchemy-psycopg-open': (lambda inside: sqlalchemy(psycopg(inside, 2)), True),
-    'sqlalchemy-psycopg-failed': (lambda inside: sqlalchemy(psycopg(inside, 3)), True),
-    'sqlalchemy-pg8000-idle': (lambda inside: sqlalchemy(pg8000_shape(inside, False)), False),
-    'sqlalchemy-pg8000-in-transaction': (lambda inside: sqlalchemy(pg8000_shape(inside, True)), True),
+    'pg8000-idle': (lambda inside: pg8000_shape(inside, False), False),
+    'pg8000-in-transaction': (lambda inside: pg8000_shape(inside, True), True),
 }
 
 
@@ -205,17 +208,25 @@ class Awaited(OfAsyncpg):
 )
 def test_what_is_no_connection_of_the_db_api_is_refused_with_what_is_needed(given: object) -> None:
     with pytest.raises(IndexStorageError, match='connection of the Python DB-API, such as of psycopg') as refused:
-        _ = PostgresStore(lambda: cast('Any', given), 'terms').read_catalog()
+        _ = PostgresStore(lambda: cast('Any', given), 'terms', role=OWNER).read_catalog()
 
     text = str(refused.value)
     assert type(given).__name__ in text
-    assert 'asyncpg' in text and 'raw_connection' in text
+    assert 'asyncpg' in text
     assert 'postgresql://' not in text
+
+
+@pytest.mark.parametrize('missing', ['cursor', 'commit', 'rollback', 'close'])
+def test_each_method_that_the_store_calls_is_asked_for(missing: str) -> None:
+    methods = dict.fromkeys(('cursor', 'commit', 'rollback', 'close'), print) | {missing: None}
+
+    with pytest.raises(IndexStorageError, match='connection of the Python DB-API'):
+        _ = PostgresStore(lambda: cast('Any', SimpleNamespace(**methods)), 'terms', role=OWNER).read_catalog()
 
 
 @pytest.mark.parametrize('fails', [False, True], ids=['closes', 'close-fails'])
 def test_what_is_refused_as_no_connection_is_closed(fails: bool) -> None:
-    """``engine.connect()`` of SQLAlchemy would keep its place in the pool."""
+    """It can have a place in a pool."""
     closed = list[int]()
 
     def close() -> None:
@@ -226,48 +237,9 @@ def test_what_is_refused_as_no_connection_is_closed(fails: bool) -> None:
     given: Any = SimpleNamespace(commit=print, rollback=print, close=close)
 
     with pytest.raises(IndexStorageError, match='connection of the Python DB-API'):
-        _ = PostgresStore(lambda: given, 'terms').read_catalog()
+        _ = PostgresStore(lambda: given, 'terms', role=OWNER).read_catalog()
 
     assert closed == [1]
-
-
-def test_the_check_of_a_pool_that_leaves_a_transaction_open_is_named() -> None:
-    """The one setup of a common pool that is refused although nobody forgot anything."""
-    lent: Any = sqlalchemy(pg8000_shape(server(), True))
-    lent.__dict__['invalidate'] = lambda: lent.__dict__.update(driver_connection=None)  # as SQLAlchemy does
-    own: Any = pg8000_shape(server(), True)
-
-    with pytest.raises(IndexStorageError, match='pool_pre_ping'):
-        _ = PostgresStore(lambda: lent, 'terms').read_catalog()
-    with pytest.raises(IndexStorageError) as refused:
-        _ = PostgresStore(lambda: own, 'terms').read_catalog()
-
-    assert 'pool_pre_ping' not in str(refused.value)
-
-
-def test_a_pool_does_not_lend_a_refused_connection_again() -> None:
-    """A pool cleans what it gets back. What it set when it connected is gone then, and the next loan looks well."""
-    said = list[str]()
-    inside: Any = sqlalchemy(psycopg(server(), 2))
-    inside.__dict__.update(invalidate=lambda: said.append('invalidate'), close=lambda: said.append('close'))
-
-    with pytest.raises(IndexStorageError, match='in the middle of a transaction'):
-        _ = PostgresStore(lambda: inside, 'terms').read_catalog()
-
-    assert said == ['invalidate', 'close']
-
-
-@pytest.mark.parametrize('failing', ['SET TRANSACTION', 'SHOW'])
-def test_a_pool_does_not_lend_a_lost_connection_again(failing: str) -> None:
-    """The rollback of pg8000 sends nothing outside of a transaction, so SQLAlchemy would not notice the loss."""
-    said = list[str]()
-    lent: Any = sqlalchemy(pg8000_shape(server(**{failing: [[DatabaseError('network error')]]}), False))
-    lent.__dict__.update(invalidate=lambda: said.append('invalidate'), close=lambda: said.append('close'))
-
-    with pytest.raises(IndexStorageError, match='cannot begin a transaction'):
-        _ = PostgresStore(lambda: lent, 'terms').read_catalog()
-
-    assert said == ['invalidate', 'close']
 
 
 class OfPool(Pretended):
@@ -291,18 +263,23 @@ class OfPool(Pretended):
         ('SELECT format', True, 'returned'),
         ('', True, 'close'),
         ('SELECT format', False, 'close'),
+        ('SELECT format', None, 'close'),
     ],
-    ids=['lost-before', 'lost-meanwhile', 'alive', 'of-a-pool-that-wants-no-close'],
+    ids=['lost-before', 'lost-meanwhile', 'alive', 'of-a-pool-that-wants-no-close', 'of-a-pool-before-close-returns'],
 )
-def test_a_lost_connection_goes_back_to_the_pool_of_psycopg(lost_at: str, close_returns: bool, said: str) -> None:
+def test_a_lost_connection_goes_back_to_the_pool_of_psycopg(
+    lost_at: str, close_returns: bool | None, said: str
+) -> None:
     """Or else its place in the pool stays taken, and after some losses no connection is left."""
     ends = list[tuple[str, object]]()
     lent: Any = OfPool(server().answers)
-    pool = SimpleNamespace(close_returns=close_returns, putconn=lambda given: ends.append(('returned', given)))
+    pool = SimpleNamespace(putconn=lambda given: ends.append(('returned', given)))
+    if close_returns is not None:
+        pool.close_returns = close_returns
     lent.__dict__.update(lost_at=lost_at, _pool=pool, close=lambda: ends.append(('close', lent)))
 
     with pytest.raises(IndexStorageError) if lost_at else nullcontext():
-        _ = PostgresStore(lambda: lent, 'terms').read_catalog()
+        _ = PostgresStore(lambda: lent, 'terms', role=OWNER).read_catalog()
 
     assert ends == [(said, lent)]
 
@@ -312,7 +289,7 @@ def test_a_connection_in_a_transaction_is_refused_before_anything_is_sent(
     shape: Callable[[Any], Any], busy: bool
 ) -> None:
     pretended = Noting(server().answers)
-    store = PostgresStore(lambda: shape(pretended), 'terms')
+    store = PostgresStore(lambda: shape(pretended), 'terms', role=OWNER)
 
     if busy:
         with pytest.raises(IndexStorageError, match='transaction') as refused:
@@ -343,7 +320,7 @@ def test_a_driver_that_does_not_tell_its_autocommit_mode_is_accepted() -> None:
     def connect() -> Any:
         return Silent()
 
-    store = PostgresStore(connect, 'terms')
+    store = PostgresStore(connect, 'terms', role=OWNER)
     store.write(BUILD, SAMPLE)
 
     assert pretended.statements('INSERT INTO')
@@ -445,7 +422,7 @@ def test_every_transaction_on_a_build_sets_first_what_an_answer_depends_on(opera
 
 def test_a_schema_with_a_name_like_that_of_the_server_is_not_taken_for_it() -> None:
     path = '\tpg_catalog pg_catalog public'
-    pretended = server(set_config=[[(*['on'] * 7, path)]])
+    pretended = server(set_config=[[(*['on'] * 7, OWNER, '0', path)]])
 
     with pytest.raises(IndexCapabilityError, match='before pg_catalog'):
         _ = store_on(pretended).total(BUILD, None, None, ALL)
@@ -546,7 +523,10 @@ def test_no_driver_has_to_write_an_array() -> None:
 
 
 def test_counts_compares_the_rows_with_those_at_the_end_of_the_build() -> None:
-    assert store_on(server()).counts(BUILD) == Counts(records=2, fields=3, vectors=2)
+    pretended = server()
+    assert store_on(pretended).counts(BUILD) == Counts(records=2, fields=3, vectors=2)
+    before = [query for query, _ in pretended.sent].index(pretended.statements('WITH held')[0][0]) - 1
+    assert pretended.sent[before][0] == 'SET LOCAL max_parallel_workers_per_gather = 0'
     totals = {'records': 2, 'fields': 3, 'vectors': 2, 'statistics': [2, 3]}
 
     with pytest.raises(IndexStorageError, match=f'^Build {BUILD} has lost rows since it was finished'):
@@ -668,6 +648,14 @@ def test_an_exhausted_pool_is_a_storage_error(driver: Any) -> None:
     assert re.search(r"No connection( to PostgreSQL schema terms)?: PoolError'\)$", text), text
 
 
+def test_an_interface_error_is_one_of_the_driver_also_without_a_base_class_that_says_so() -> None:
+    pretended = server()
+    pretended.failures = [named('InterfaceError', Exception)]
+
+    with pytest.raises(IndexStorageError, match='No connection'):
+        _ = store_on(pretended).read_catalog()
+
+
 def test_an_error_of_another_module_with_the_same_name_is_passed_on() -> None:
     pretended = server()
     pretended.failures = [
@@ -679,6 +667,14 @@ def test_an_error_of_another_module_with_the_same_name_is_passed_on() -> None:
 
 
 # The answer of a word search.
+
+
+# A server on which a collection can be created.
+NEW_ENOUGH: dict[str, list[list[Any]]] = {
+    'server_version_num': [[(190_000,)]],
+    'server_encoding': [[('UTF8',)]],
+    'pg_extension': [[('1.0.0', True)]],
+}
 
 
 def test_word_search_takes_its_answer_in_pieces() -> None:
@@ -694,6 +690,32 @@ def test_word_search_takes_its_answer_in_pieces() -> None:
     assert list(found) == [(rid(key), kind, score) for key, _, kind, score in rows[1:]]
     [(query, _)] = pretended.statements('@@')
     assert query.startswith('DECLARE')
+    assert pretended.sent[pretended.sent.index((query, _)) - 1][0] == 'SET LOCAL cursor_tuple_fraction = 1'
+
+
+# How a server tells that the collection is there: to the session, or only in its list of tables.
+@pytest.mark.parametrize(('known', 'listed'), [(True, []), (False, [(1,)])], ids=['known', 'only-listed'])
+def test_a_collection_that_another_one_has_just_created_is_not_created_again(known: bool, listed: list[Any]) -> None:
+    """A session of a pool can still remember that the table was not there."""
+    pretended = server(**NEW_ENOUGH, to_regclass=[[(known,)]], pg_tables=[listed])
+
+    with pytest.raises(CatalogConflictError, match='exists already'):
+        _ = store_on(pretended).replace_catalog('{}', None)
+
+    [(_, asked)] = pretended.statements('pg_tables')
+    assert asked == ['terms', 'catalog']
+    assert not pretended.statements('CREATE')
+
+
+def test_whoever_creates_a_collection_waits_for_the_same_lock_in_every_version() -> None:
+    """Two versions of 1.x with different keys would create it at the same time."""
+    pretended = server(**NEW_ENOUGH, to_regclass=[[(False,)]])
+
+    _ = store_on(pretended).replace_catalog('{}', None)
+
+    [(query, asked)] = pretended.statements('advisory')
+    assert query == 'SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))'
+    assert asked == ['"terms".catalog']
 
 
 def failed(state: str, driver: str) -> DatabaseError:
@@ -730,7 +752,7 @@ def test_a_lock_and_a_timeout_have_codes_of_their_own(driver: str, state: str, c
     pretended = server(to_regclass=[[failed(state, driver)]])
 
     with pytest.raises(IndexStorageError, match='what it says') as refused:
-        _ = PostgresStore(pretended.connect, 'terms').read_catalog()
+        _ = PostgresStore(pretended.connect, 'terms', role=OWNER).read_catalog()
 
     assert refused.value.code == code
     if code == 'store_timeout':
@@ -748,14 +770,14 @@ def named(name: str, base: type[Exception] = DatabaseError) -> BaseException:
         TimeoutError('password=hunter2'),
         named('ConnectionTimeout'),  # of psycopg
         named('PoolTimeout'),  # of psycopg_pool
-        named('TimeoutError', Exception),  # of SQLAlchemy, whose pool is empty
+        named('TimeoutError', Exception),  # of another pool that is empty
     ],
-    ids=['network', 'psycopg', 'psycopg-pool', 'sqlalchemy'],
+    ids=['network', 'psycopg', 'psycopg-pool', 'another-pool'],
 )
 def test_a_connection_that_does_not_come_in_time_is_a_timeout(late: BaseException) -> None:
     pretended = server()
     pretended.failures = [late, late]
-    store = PostgresStore(pretended.connect, 'terms')
+    store = PostgresStore(pretended.connect, 'terms', role=OWNER)
 
     with pytest.raises(StoreTimeoutError, match='No connection') as refused:
         _ = store.read_catalog()
@@ -770,7 +792,7 @@ def test_a_driver_that_stops_waiting_for_a_statement_is_a_timeout() -> None:
     late.__cause__ = TimeoutError('timed out')
 
     with pytest.raises(StoreTimeoutError):
-        _ = PostgresStore(server(to_regclass=[[late]]).connect, 'terms').read_catalog()
+        _ = PostgresStore(server(to_regclass=[[late]]).connect, 'terms', role=OWNER).read_catalog()
 
 
 def test_a_timeout_keeps_its_code_and_asks_the_server_nothing_more() -> None:
@@ -784,7 +806,7 @@ def test_a_timeout_keeps_its_code_and_asks_the_server_nothing_more() -> None:
         return pretended
 
     with pytest.raises(StoreTimeoutError):
-        _ = PostgresStore(connect, 'terms').candidates(BUILD, [], pack(ALIGNED), ALL)
+        _ = PostgresStore(connect, 'terms', role=OWNER).candidates(BUILD, [], pack(ALIGNED), ALL)
 
     assert not asked
 
@@ -829,13 +851,25 @@ def test_an_error_of_a_statement_gives_its_first_line_also_if_the_connection_can
         def close(self) -> None:
             raise ValueError('cannot be closed')
 
-    pretended = Broken({'SHOW': [[('UTF8',)]], 'pg_is_in_recovery': [[error]]})
+    pretended = Broken({'SHOW role': [[(OWNER,)]], 'SHOW': [[('UTF8',)]], 'pg_is_in_recovery': [[error]]})
 
-    with pytest.raises(ValueError, match='cannot be closed') as raised:
+    with pytest.raises(IndexStorageError, match='disk full') as raised:
         _ = store_on(pretended).read_catalog()
 
     shown = ''.join(traceback.format_exception(raised.value))
-    assert 'disk full' in shown and 'SENTINEL' not in shown
+    assert 'could not be closed either: ValueError' in shown and 'SENTINEL' not in shown
+
+
+@pytest.mark.parametrize('failing', ['close', 'invalidate'])
+def test_a_refused_role_stays_the_error_if_the_connection_cannot_be_given_back(failing: str) -> None:
+    def fails() -> None:
+        raise DatabaseError('no connection')
+
+    lent: Any = server(**{'SHOW role': [[('another',)]]})
+    setattr(lent, failing, fails)
+
+    with pytest.raises(StoreRoleError):
+        _ = PostgresStore(lambda: lent, 'terms', role=OWNER).read_catalog()
 
 
 @pytest.mark.parametrize('failing', ['rollback', 'SET', 'SHOW'])
@@ -858,3 +892,243 @@ def test_a_connection_that_fails_as_a_transaction_begins_is_told_without_the_wor
         _ = store_on(Refusing(server().answers)).read_catalog()
 
     assert 'hunter2' not in ''.join(traceback.format_exception(failed.value))
+
+
+@pytest.mark.parametrize('found', [('another',), ('none',), None], ids=['another', 'none', 'no-row'])
+def test_a_server_that_names_another_role_than_that_of_the_store_is_asked_nothing_more(found: Any) -> None:
+    pretended = server(**{'SHOW role': [[found] if found else []]})
+    named = found[0] if found else 'none'
+
+    with pytest.raises(StoreRoleError, match=f"works with the role '{named}', and the store needs '{OWNER}'"):
+        _ = store_on(pretended).read_catalog()
+
+    assert 'SHOW role' in pretended.sent[-1][0]
+
+
+@pytest.mark.parametrize(
+    ('state', 'said'),
+    [('42704', f"refuses the role '{OWNER}'"), ('25P01', f"The role '{OWNER}' holds only inside of a transaction")],
+    ids=['refused', 'no-transaction'],
+)
+def test_an_error_about_the_role_names_it(state: str, said: str) -> None:
+    pretended = server(**{'SET TRANSACTION': [[failed(state, 'psycopg')]]})
+
+    with pytest.raises(StoreRoleError, match=said):
+        _ = store_on(pretended).read_catalog()
+
+
+class Several(Pretended):
+    """Has the way to the next answer, and nothing that tells whether this one has rows."""
+
+    def nextset(self) -> bool:
+        return False
+
+
+def test_a_cursor_that_does_not_describe_its_answer_is_read_at_its_last_one() -> None:
+    assert store_on(Several(server().answers)).read_catalog() is not None
+
+
+def test_a_connection_that_is_lost_at_the_answer_is_not_taken_for_a_wrapper_that_hides_something() -> None:
+    class Lost(Several):
+        @override
+        def fetchone(self) -> Any:
+            if ';' in self.sent[-1][0]:
+                raise DatabaseError('gone away')
+            return super().fetchone()
+
+    with pytest.raises(IndexStorageError, match='The connection cannot begin a transaction') as lost:
+        _ = store_on(Lost(server().answers)).read_catalog()
+
+    assert 'nextset' not in str(lost.value)
+
+
+def test_a_cursor_that_hides_how_to_come_to_the_last_answer_is_told_what_is_missing() -> None:
+    """A wrapper with too little around psycopg, which stands at the first answer."""
+
+    class Plain(Pretended):
+        @override
+        def fetchone(self) -> Any:
+            if ';' in self.sent[-1][0]:
+                raise DatabaseError("the last operation didn't produce records")
+            return super().fetchone()
+
+    with pytest.raises(IndexStorageError, match='`nextset` and `description`'):
+        _ = store_on(Plain(server().answers)).read_catalog()
+
+
+def test_a_driver_that_prepares_every_statement_is_refused_and_told_why() -> None:
+    pretended = server(**{'SET TRANSACTION': [[failed('42601', 'psycopg')]]})
+
+    with pytest.raises(IndexStorageError, match='prepare_threshold=0'):
+        _ = store_on(pretended).read_catalog()
+
+    assert len(pretended.statements('SET')) == 1
+
+
+def test_a_role_that_comes_as_bytes_is_the_same_role() -> None:
+    """psycopg gives bytes in a database without an encoding. Building refuses that one, as what it is."""
+    pretended = server(**{'SHOW role': [[(OWNER.encode(),)]]})
+
+    assert store_on(pretended).read_catalog() is not None
+
+
+def test_a_role_in_bytes_that_are_no_text_is_another_role() -> None:
+    pretended = server(**{'SHOW role': [[(b'\xff',)]]})
+
+    with pytest.raises(StoreRoleError, match='works with the role'):
+        _ = store_on(pretended).read_catalog()
+
+
+def names_of_savepoints(pretended: Pretended) -> set[str]:
+    return set(re.findall('SAVEPOINT (tsi_[0-9]+)', ' '.join(query for query, _ in pretended.sent)))
+
+
+def test_only_calls_that_run_at_once_have_different_savepoints() -> None:
+    """A new name each time would fill the statistics of statements of an older server."""
+    _ = gc.collect()  # calls of other tests that failed, and whose number would be free in the middle of this one
+    in_turn, at_once = server(), [server() for _ in range(3)]
+    store = store_on(in_turn)
+
+    for _ in range(50):
+        _ = store.read_catalog()
+    with ExitStack() as calls:
+        for one in at_once:
+            _ = calls.enter_context(transaction(Access(one.connect, OWNER, None), READ, {}, 'here'))
+
+    assert len(names_of_savepoints(in_turn)) == 1
+    assert len(set.union(*map(names_of_savepoints, at_once))) == len(at_once)
+
+
+class Closed(Pretended):
+    """Counts how often it is closed."""
+
+    times = 0
+
+    @override
+    def close(self) -> None:
+        self.times += 1
+
+
+@pytest.mark.parametrize(
+    'raised', [KeyboardInterrupt, SystemExit, GeneratorExit, ValueError, OSError, DatabaseError, IndexStateError, None]
+)
+def test_a_connection_is_closed_once_however_its_call_ends(raised: type[BaseException] | None) -> None:
+    lent = Closed(server().answers)
+
+    with (
+        nullcontext() if raised is None else pytest.raises((raised, IndexStorageError)),
+        transaction(Access(lent.connect, OWNER, None), READ, {}, 'here'),
+    ):
+        if raised is not None:
+            raise raised('ended')
+
+    assert lent.times == 1
+
+
+def test_a_connection_is_refused_while_another_call_uses_it_and_free_after_that() -> None:
+    one = Closed(server().answers)
+    assert store_on(server()).read_catalog() is not None  # so that this is not the first call of the process
+
+    with transaction(Access(one.connect, OWNER, None), READ, {}, 'here'):
+        with pytest.raises(IndexStorageError, match='`connect` returned a connection that another call is using'):
+            _ = store_on(one).read_catalog()
+        assert one.times == 0, 'the other call still needs it'
+
+    assert store_on(one).read_catalog() is not None
+
+
+def test_a_connection_is_free_after_a_call_that_failed_also_if_its_error_is_kept() -> None:
+    """As a log or an error tracker keeps it, with everything that the call held."""
+    one = server()
+
+    with pytest.raises(IndexStateError) as kept, transaction(Access(one.connect, OWNER, None), READ, {}, 'here'):
+        raise IndexStateError('failed')
+
+    assert store_on(one).read_catalog() is not None
+    assert kept.value.__traceback__ is not None
+
+
+@pytest.mark.parametrize('raised', [KeyboardInterrupt, ValueError])
+def test_an_interrupt_while_the_role_is_looked_at_after_an_error_is_passed_on(raised: type[BaseException]) -> None:
+    """The time limit of a worker would be lost otherwise."""
+
+    class Interrupted(Closed):
+        limit = False
+
+        @override
+        def execute(self, query: str, values: Sequence[Any] = ()) -> None:
+            if self.limit:
+                raise raised
+            super().execute(query, values)
+
+    lent = Interrupted(server().answers)
+
+    with pytest.raises(raised), transaction(Access(lent.connect, OWNER, None), READ, {}, 'here'):
+        lent.limit = True
+        raise CatalogConflictError('changed')
+
+    assert lent.times == 1
+
+
+@pytest.mark.parametrize(
+    'second',
+    [DatabaseError('aborted'), TimeoutError(), IndexStorageError('no rows')],
+    ids=['driver', 'network', 'store'],
+)
+def test_an_error_stays_if_the_server_cannot_tell_the_role_any_more(second: Exception) -> None:
+    class Silent(Pretended):
+        silent = False
+
+        @override
+        def execute(self, query: str, values: Sequence[Any] = ()) -> None:
+            if self.silent:
+                raise second
+            super().execute(query, values)
+
+    lent = Silent(server().answers)
+
+    with (
+        pytest.raises(CatalogConflictError, match='changed'),
+        transaction(Access(lent.connect, OWNER, None), READ, {}, 'here'),
+    ):
+        lent.silent = True
+        raise CatalogConflictError('changed')
+
+
+def test_nothing_is_kept_of_a_connection_after_its_call() -> None:
+    """A service that opens a new connection for each call would else keep something of every one."""
+    _ = gc.collect()  # calls of other tests that failed
+    kept = postgres_connection._IN_USE  # pyright: ignore[reportPrivateUsage]
+    before = dict(kept)
+
+    for one in [server() for _ in range(3)]:
+        _ = store_on(one).read_catalog()
+
+    assert kept == before
+
+
+def test_what_an_interrupt_has_left_of_a_call_does_not_keep_its_connection() -> None:
+    """Another connection can get the number of that one, and is refused neither once nor for ever."""
+
+    class Gone:
+        pass
+
+    one = server()
+    kept = cast('dict[int, Any]', postgres_connection._IN_USE)  # pyright: ignore[reportPrivateUsage]
+    kept[id(one)] = ref(Gone())
+
+    assert store_on(one).read_catalog() is not None
+    assert id(one) not in kept
+
+
+def test_an_interrupt_at_the_end_of_a_call_leaves_nothing_of_its_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupted(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    one = server()
+
+    with suppress(KeyboardInterrupt), transaction(Access(one.connect, OWNER, None), READ, {}, 'here'):
+        monkeypatch.setattr(postgres_connection, '_forget', interrupted)
+    _ = gc.collect()
+
+    assert id(one) not in postgres_connection._IN_USE  # pyright: ignore[reportPrivateUsage]

@@ -12,6 +12,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from dataclasses import field
 import functools
+import gc
 import os
 from typing import TYPE_CHECKING
 from typing import Any
@@ -22,6 +23,7 @@ import uuid
 import pg8000.dbapi  # pyright: ignore[reportMissingTypeStubs] - it has none
 import pytest
 
+from postgres_client import OWNER
 from postgres_client import connect
 from store_contract import Subject
 from terminology_semantic_index.postgres_store import PostgresStore
@@ -128,8 +130,8 @@ class Server:
         return self.schemas[-1]
 
     def execute(self, statement: str, values: tuple[object, ...] = ()) -> list[Any]:
-        """One statement of an operator, outside of the store."""
-        with closing(connect(self.address)) as connection:
+        """One statement of an operator, outside of the store. It fails if a lock that a test left stops it for long."""
+        with closing(connect(self.address, lock_timeout='60s')) as connection:
             connection.autocommit = True
             cursor = connection.cursor()
             cursor.execute(statement, values)
@@ -140,6 +142,8 @@ class Server:
         assert self.execute('SELECT pg_terminate_backend(%s, 10000)', (number,)) == [(True,)]
 
     def close(self) -> None:
+        # An interrupt just before a connection is closed can leave it open, with its locks, in a cycle of its error.
+        _ = gc.collect()
         for schema in self.schemas:
             _ = self.execute(f'DROP SCHEMA IF EXISTS {schema} CASCADE')
 
@@ -154,12 +158,10 @@ class Server:
         self.before = end
 
     def during_next_read(self, action: Callable[[], None]) -> None:
-        """Before the second statement of the next reader. It has no lock yet, so a removal does not wait for it."""
-        statements: list[str] = []
+        """Before the lock of the next reader. It has no lock yet, so a removal does not wait for it."""
 
         def act(_: int, query: str) -> None:
-            statements.append(query)
-            if len(statements) == 2:
+            if query.startswith('LOCK'):
                 self.before = None
                 action()
 
@@ -175,8 +177,8 @@ def postgres_subject() -> Subject:
         _ = made.execute(f'DELETE FROM {first}.records_{build} WHERE key = %s AND source = %s', tuple(record))  # noqa: S608
 
     return Subject(
-        open=lambda: PostgresStore(made.connect, first),
-        other=lambda: PostgresStore(made.connect, second),
+        open=lambda: PostgresStore(made.connect, first, role=OWNER),
+        other=lambda: PostgresStore(made.connect, second, role=OWNER),
         tells_abandoned=False,
         secrets=(unquote(urlsplit(made.address).password or ''),),
         fail_next_write=made.fail_next_write,

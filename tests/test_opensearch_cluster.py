@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from dataclasses import field
 import itertools
+import json
 import os
 from pathlib import Path
 import random
@@ -43,6 +44,7 @@ from store_contract import pack
 from store_contract import record
 from store_contract import table
 from terminology_semantic_index import opensearch_compact
+from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.opensearch_requests import RefusedRequestError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
@@ -80,24 +82,29 @@ def documented_rights() -> dict[str, tuple[list[str], list[str]]]:
     return {role: (re.findall('`(.*?)`', first), re.findall('`(.*?)`', second)) for role, first, second in rows}
 
 
+def grant(name: str, on_cluster: list[str], on_indexes: dict[str, Any]) -> None:
+    """Make a user with the role of the same name."""
+    admin, security = cluster(), '/_plugins/_security/api'
+    role = {'cluster_permissions': on_cluster, 'index_permissions': [on_indexes]}
+    _ = admin.ask('PUT', f'{security}/roles/{name}', role)
+    _ = admin.ask('PUT', f'{security}/internalusers/{name}', {'password': PASSWORD})
+    _ = admin.ask('PUT', f'{security}/rolesmapping/{name}', {'users': [name]})
+
+
 @pytest.fixture(scope='module', autouse=True)
 def roles() -> None:
     rights = documented_rights()
     reader, more = rights['Reader'], rights['Builder, in addition']
     builder = sorted({*reader[1], *more[1]})
-    admin = cluster()
     for name, on_cluster, on_indexes in (
         ('tsi-reader', reader[0], reader[1]),
+        ('tsi-unsettled', reader[0], [one for one in reader[1] if 'settings' not in one]),
         ('tsi-builder', reader[0] + more[0], builder),
         ('tsi-unmerging', reader[0] + more[0], [one for one in builder if 'forcemerge' not in one]),
     ):
         # Wider than the page says, which is `<prefix>-*`: each test has a prefix of its own.
         allowed = {'index_patterns': ['tsi-test-*'], 'allowed_actions': on_indexes}
-        security = '/_plugins/_security/api'
-        role = {'cluster_permissions': on_cluster, 'index_permissions': [allowed]}
-        _ = admin.ask('PUT', f'{security}/roles/{name}', role)
-        _ = admin.ask('PUT', f'{security}/internalusers/{name}', {'password': PASSWORD})
-        _ = admin.ask('PUT', f'{security}/rolesmapping/{name}', {'users': [name]})
+        grant(name, on_cluster, allowed)
 
 
 @pytest.fixture
@@ -125,6 +132,21 @@ def test_the_documented_rights_of_a_builder_are_enough_for_every_promise(check: 
     )
 
 
+@pytest.mark.parametrize('rule', [{'match_all': {}}, {'bool': {'must_not': {'term': {'nowhere': 'x'}}}}])
+def test_a_rule_that_hides_no_document_is_refused_because_it_changes_the_scores(
+    made: Cluster, rule: dict[str, Any]
+) -> None:
+    prefix = made.prefix()
+    built(OpenSearchStore(made.send, prefix), SAMPLE)
+    on_cluster, on_indexes = documented_rights()['Reader']
+    limited = {'index_patterns': [f'{prefix}-*'], 'allowed_actions': on_indexes, 'dls': json.dumps(rule)}
+    grant('tsi-limited', on_cluster, limited)
+    reading = OpenSearchStore(cluster('tsi-limited').send, prefix)
+
+    with pytest.raises(IndexCapabilityError, match='document-level security'):
+        _ = reading.counts(BUILD)
+
+
 def test_the_documented_rights_of_a_reader_are_enough_to_read(made: Cluster) -> None:
     prefix = made.prefix()
     built(OpenSearchStore(made.send, prefix), SAMPLE)
@@ -135,6 +157,15 @@ def test_the_documented_rights_of_a_reader_are_enough_to_read(made: Cluster) -> 
     assert reading.counts(BUILD).records == len(SAMPLE)
     for name, (read, nothing) in READS.items():
         assert read(reading, BUILD) != nothing, name
+
+
+def test_a_reader_without_the_right_to_the_settings_is_told_which_one_is_missing(made: Cluster) -> None:
+    prefix = made.prefix()
+    built(OpenSearchStore(made.send, prefix), SAMPLE)
+
+    OpenSearchStore(cluster('tsi-reader').send, prefix).require_as_made(BUILD)
+    with pytest.raises(IndexCapabilityError, match='indices:monitor/settings/get'):
+        OpenSearchStore(cluster('tsi-unsettled').send, prefix).require_as_made(BUILD)
 
 
 def test_a_reader_with_the_documented_rights_is_told_that_the_catalog_is_lost(made: Cluster) -> None:

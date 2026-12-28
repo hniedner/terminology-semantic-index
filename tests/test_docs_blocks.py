@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
@@ -81,7 +80,12 @@ HELD: dict[tuple[str, str], str] = {
     ('docs/adopting.md', 'import psycopg\n\n'): (
         'test_the_connect_of_the_page_for_adopters_has_its_settings_in_every_transaction'
     ),
-    ('docs/adopting.md', 'import sqlalchemy'): 'test_the_connect_for_pg8000_gives_a_lost_connection_back',
+    ('docs/adopting.md', '# With psycopg 3 and a pool'): (
+        'test_an_application_with_an_engine_gives_the_store_connections_of_its_own'
+    ),
+    ('docs/adopting.md', '# Or with a new connection each time'): (
+        'test_an_application_with_an_engine_gives_the_store_connections_of_its_own'
+    ),
     ('docs/adopting.md', 'import pytest'): 'test_the_checks_for_a_store_run_as_the_page_for_adopters_says',
     ('docs/command.md', 'tsi build'): 'test_the_steps_of_the_command_run_with_the_deployment_file_of_the_page',
     ('docs/command.md', 'format = 1'): 'test_the_steps_of_the_command_run_with_the_deployment_file_of_the_page',
@@ -167,36 +171,46 @@ def test_the_servers_for_the_tests_are_those_of_ci() -> None:
         assert code.endswith(f'podman stop tsi-test-{store}\n')
 
 
-@pytest.mark.parametrize(
-    ('lost', 'called'), [(False, ['rollback']), (True, ['rollback', 'invalidate', 'close'])], ids=['good', 'lost']
-)
-def test_the_connect_for_pg8000_gives_a_lost_connection_back(lost: bool, called: list[str]) -> None:
-    connection = Mock(spec=['rollback', 'invalidate', 'close'])
-    connection.rollback.side_effect = ConnectionResetError if lost else None
-    page: dict[str, Any] = {}
-    exec(block('docs/adopting.md', 'import sqlalchemy'), page)  # noqa: S102 - our own page
-    page['engine'] = Mock(raw_connection=lambda: connection)
+class Lent:
+    """A connection of a pool. Notes a change of its mode, which the pool does not undo."""
 
-    with pytest.raises(ConnectionResetError) if lost else nullcontext():
-        assert page['connect']() is connection
+    def __init__(self, fails: type[BaseException] | None = None) -> None:
+        self._fails = fails
+        self.done = list[str]()
 
-    assert [name for name, _, _ in connection.method_calls] == called
+    @property
+    def autocommit(self) -> bool:
+        return False
+
+    @autocommit.setter
+    def autocommit(self, value: bool) -> None:
+        self.done.append(f'autocommit {value}')
+
+    def execute(self, _query: str) -> None:
+        self.done.append('look')
+        if self._fails is not None:
+            raise self._fails
+
+    def rollback(self) -> None:
+        self.done.append('rollback')
 
 
 def test_the_connect_for_psycopg_pool_lends_the_first_connection_that_lives(monkeypatch: pytest.MonkeyPatch) -> None:
-    pool, checked = Mock(spec=['getconn', 'putconn']), Mock(spec=['check_connection'])
-    pool.getconn.side_effect = ['lost', 'good', 'interrupted']
-    checked.check_connection.side_effect = [psycopg.OperationalError, None, KeyboardInterrupt]
-    checked.return_value = pool
-    monkeypatch.setattr(psycopg_pool, 'ConnectionPool', checked)
+    """An interrupt between two changes of the mode would leave the pool a connection that keeps every statement."""
+    lost, good, interrupted = Lent(psycopg.OperationalError), Lent(), Lent(KeyboardInterrupt)
+    pool = Mock(spec=['getconn', 'putconn'])
+    pool.getconn.side_effect = [lost, good, interrupted]
+    pools = Mock(return_value=pool, check_connection=psycopg_pool.ConnectionPool.check_connection)
+    monkeypatch.setattr(psycopg_pool, 'ConnectionPool', pools)
     page: dict[str, Any] = {}
     exec(block('docs/adopting.md', 'import psycopg\nfrom psycopg_pool'), page)  # noqa: S102 - our own page
 
-    assert page['connect']() == 'good'
-    assert [call.args for call in pool.putconn.call_args_list] == [('lost',)]
+    assert page['connect']() is good
+    assert [call.args for call in pool.putconn.call_args_list] == [(lost,)]
     with pytest.raises(KeyboardInterrupt):
         page['connect']()
-    assert [call.args for call in pool.putconn.call_args_list] == [('lost',), ('interrupted',)]
+    assert [call.args for call in pool.putconn.call_args_list] == [(lost,), (interrupted,)]
+    assert [one.done for one in (lost, good, interrupted)] == [['look'], ['look', 'rollback'], ['look']]
 
 
 def test_the_checks_for_a_store_run_as_the_page_for_adopters_says(tmp_path: Path) -> None:

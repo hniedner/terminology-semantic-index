@@ -34,6 +34,7 @@ from .store import LONGEST_ID
 from .store import Filter
 from .store import RecordId
 from .vectors import vector_bytes
+from .words import find_words
 from .words import is_blank
 from .words import is_storable
 from .words import name_key
@@ -50,7 +51,7 @@ if TYPE_CHECKING:
     from .store import Candidates
     from .store import Store
 
-__all__ = ['Query', 'Search', 'find_page', 'find_record', 'read_payload']
+__all__ = ['Query', 'Search', 'find_page', 'find_record', 'read_payload', 'words_not_searched']
 
 MAX_QUERY_LENGTH = 10_000
 # SQLite and OpenSearch refuse a condition of about 1,000 parts.
@@ -171,7 +172,20 @@ def find_page(
         raise IndexCapabilityError('This index has no embedding provider, so it can only search by words')
     else:
         ranked, total = search.by_vector(provider, ranking)
-    return _hits(store, manifest, ranked, query.offset), total
+    hits = _hits(store, manifest, ranked, query.offset)
+    _require_as_many(store, query, len(hits), total)
+    return hits, total
+
+
+def _require_as_many(store: Store, query: Query, hits: int, total: int) -> None:
+    """Refuse a page that lacks records which its own total counts, such as those that a user may not see."""
+    expected = min(query.limit, max(0, total - query.offset))
+    if hits != expected:
+        raise IndexStorageError(
+            f'The store gives {hits} of {expected} records of this page. Something hides or cuts them, such as the '
+            'rights of its user, or rows are lost',
+            location=store.location,
+        )
 
 
 def _require_answerable(store: Store, manifest: Manifest, query: Query) -> None:
@@ -181,6 +195,13 @@ def _require_answerable(store: Store, manifest: Manifest, query: Query) -> None:
             raise IndexQueryError(f'The build has no attribute {shown(name)}', attributes=known)
     if store.window is not None and query.offset + query.limit > store.window:
         raise IndexQueryError(f'Only the first {store.window} records can be paged', window=store.window)
+
+
+def words_not_searched(query: Query) -> int:
+    if query.mode == 'vector':
+        return 0
+    words, too_long = find_words(query.text)
+    return max(0, len(words) - _MOST_WORDS) + too_long
 
 
 @dataclass(frozen=True, slots=True)

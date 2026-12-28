@@ -52,6 +52,7 @@ from .errors import IndexQueryError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
+from .errors import StoreRoleError
 from .errors import StoreTimeoutError
 from .evaluation import DEPTH
 from .evaluation import binding
@@ -74,6 +75,7 @@ from .results import RecordSnapshot
 from .searching import Query
 from .searching import find_page
 from .searching import find_record
+from .searching import words_not_searched
 from .spool import spooled
 from .spool import stored_entries
 from .store import BuildGoneError
@@ -215,7 +217,7 @@ class SemanticIndex:
         """If some seem to be lost, a change of how the store keeps the build can be the reason."""
         try:
             self._collection.require_rows(build.manifest)
-        except (StoreTimeoutError, StoreLockedError):
+        except (StoreTimeoutError, StoreLockedError, StoreRoleError):
             raise  # and the next question could take as long
         except IndexStorageError as error:
             if error.code == 'store_overloaded':
@@ -277,7 +279,13 @@ class SemanticIndex:
         hits, total = self._read(
             build, lambda: find_page(self.store, build.manifest, query, self.ranking, self.provider)
         )
-        return Page(hits=hits, total=total, window=self.store.window, manifest=deepcopy(build.manifest))
+        return Page(
+            hits=hits,
+            total=total,
+            window=self.store.window,
+            words_not_searched=words_not_searched(query),
+            manifest=deepcopy(build.manifest),
+        )
 
     def _serving(self, pin: Pin) -> Build:
         _require_pin(pin)
@@ -317,7 +325,7 @@ class SemanticIndex:
         build_id = build.manifest.build_id
         try:
             yield
-        except (StoreLockedError, StoreTimeoutError):
+        except (StoreLockedError, StoreTimeoutError, StoreRoleError):
             raise  # nothing is lost, and the check below would meet the same
         except (BuildGoneError, IndexStorageError) as error:
             self._require_kept(build_id)

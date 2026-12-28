@@ -2230,7 +2230,8 @@ def test_the_error_for_an_answer_of_another_form_says_so_and_quotes_nothing() ->
         _ = OpenSearchStore(send, 'terms').exact(BUILD, 'alpha', Filter(), EVERY)
 
     assert 'zebra' not in shown(refused.value)
-    assert refused.value.__context__ is not None
+    cause = refused.value.__context__
+    assert cause is not None and f'({type(cause).__name__})' in str(refused.value)
 
 
 class DefectError(ValueError):
@@ -2709,7 +2710,7 @@ def test_a_setting_for_writing_that_was_changed_during_the_build_ends_it(setting
 
 
 @pytest.mark.parametrize('status', [401, 403])
-def test_without_the_right_to_read_settings_only_the_mapping_is_compared(status: int) -> None:
+def test_a_reader_without_the_right_to_read_settings_is_told_which_right_it_needs(status: int) -> None:
     pretended = Pretended()
     _ = finished(pretended)
 
@@ -2717,12 +2718,8 @@ def test_without_the_right_to_read_settings_only_the_mapping_is_compared(status:
         forbidden = '/_settings' in path
         return failure(status, 'security_exception') if forbidden else pretended.send(method, path, body)
 
-    reader = OpenSearchStore(send, 'terms')
-    require_as_made(reader)
-    in_mapping('properties/attributes/doc_values', True)(pretended.indexes[f'terms-{BUILD}'])
-
-    with pytest.raises(SemanticIndexError, match='doc_values'):
-        require_as_made(reader)
+    with pytest.raises(IndexCapabilityError, match='indices:monitor/settings/get'):
+        require_as_made(OpenSearchStore(send, 'terms'))
 
 
 # A server that keeps the documents of builds.

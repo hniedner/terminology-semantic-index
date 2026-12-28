@@ -59,6 +59,7 @@ from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.searching import MOST_ATTRIBUTES
 from terminology_semantic_index.sqlite_errors import storage_errors
+from terminology_semantic_index.sqlite_scan import require_right_products
 from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import BuildGoneError
@@ -1855,3 +1856,61 @@ def test_a_search_keeps_no_memory(tmp_path: Path) -> None:
 
     # A block for each search would be 334.
     assert all(blocks < times / 10 for blocks in kept.values()), f'blocks kept by {times} searches of each mode: {kept}'
+
+
+# How the products of two rows or more differ from the right ones in a broken library.
+BROKEN: dict[str, Callable[[Any], Any]] = {
+    'only-the-first-row-is-right': lambda right: right + (np.arange(len(right)) > 0),
+    'only-the-last-row-is-right': lambda right: right + (np.arange(len(right)) < len(right) - 1),
+    'the-rows-are-exchanged': lambda right: right[::-1],
+}
+
+
+@pytest.fixture
+def unproved() -> Iterator[None]:
+    """No search has looked at the products of NumPy yet, and none keeps what this test makes of them."""
+    require_right_products.cache_clear()
+    yield
+    require_right_products.cache_clear()
+
+
+@pytest.mark.usefixtures('unproved')
+@pytest.mark.parametrize('fault', BROKEN)
+def test_a_numpy_with_wrong_products_is_refused_and_only_word_search_is_offered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """As with OpenBLAS 0.3.33 on Linux with an ARM processor, where two rows were wrong and one was right, without an error."""
+    index, vecdot = opened(SqliteStore(tmp_path / 'index.sqlite3')), np.vecdot
+    _ = served(index)
+    right = {mode: index.search_page('alpha', mode=mode) for mode in MODES}
+    require_right_products.cache_clear()
+
+    with monkeypatch.context() as broken:
+        broken.setattr(np, 'vecdot', lambda matrix, vector: BROKEN[fault](vecdot(matrix, vector)))
+        for mode in ('vector', 'hybrid', 'vector'):
+            with pytest.raises(IndexCapabilityError, match=r'OpenBLAS.* Install numpy>=2\.5\.2 from PyPI') as refused:
+                _ = index.search_page('alpha', mode=mode)
+            assert refused.value.code == 'missing_capability'
+            assert refused.value.details == {'capability': 'semantic/hybrid index scoring'}
+        assert index.verify_active().modes == ('lexical',)
+        assert index.search_page('alpha', mode='lexical') == right['lexical']
+
+    assert index.verify_active().modes == MODES
+    assert {mode: index.search_page('alpha', mode=mode) for mode in MODES} == right
+
+
+@pytest.mark.usefixtures('unproved')
+def test_the_products_of_numpy_are_looked_at_once_in_a_process(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With numbers of 32 bits, as in a search: with those of 64 bits the faulty library was right."""
+    vecdot, asked = np.vecdot, list[tuple[object, ...]]()
+
+    def watched(matrix: Any, vector: Any) -> Any:
+        asked.append((matrix.shape, matrix.dtype, vector.dtype))
+        return vecdot(matrix, vector)
+
+    monkeypatch.setattr(np, 'vecdot', watched)
+
+    require_right_products()
+    require_right_products()
+
+    assert asked == [((2, 1024), np.dtype('<f4'), np.dtype('<f4'))]

@@ -9,7 +9,9 @@ from dataclasses import dataclass
 import json
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import ClassVar
 from typing import cast
+from typing import override
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 import uuid
@@ -29,8 +31,11 @@ from index_subject import records
 from index_subject import served
 from operator_site import Operator
 from operator_site import installed
+from postgres_client import OWNER
 from postgres_client import connect
 from postgres_subject import Server
+from postgres_subject import WatchedConnection
+from postgres_subject import WatchedCursor
 from postgres_subject import server
 from terminology_semantic_index import evaluation_sets
 from terminology_semantic_index import store as store_interface
@@ -63,7 +68,7 @@ def database() -> Iterator[Server]:
 
 @pytest.fixture
 def store(database: Server) -> PostgresStore:
-    return PostgresStore(database.connect, database.schema())
+    return PostgresStore(database.connect, database.schema(), role=OWNER)
 
 
 def builds_with_tables(database: Server) -> set[str]:
@@ -94,6 +99,53 @@ def test_a_page_holds_the_same_records_with_the_same_scores_as_on_sqlite(
         ]
         assert [hit.score for hit in ours.hits] == pytest.approx([hit.score for hit in theirs.hits])
         assert (ours.total, ours.window) == (theirs.total, None)
+
+
+class ExplainingCursor(WatchedCursor):
+    """Asks the server for its plan of each query before it runs."""
+
+    plans: ClassVar[dict[str, str]] = {}
+
+    @override
+    def execute(self, query: str, values: Any = ()) -> None:
+        if query.lstrip().startswith(('SELECT', 'WITH', 'DECLARE')):
+            self._cursor.execute(f'EXPLAIN {query}', values)
+            self.plans[query] = '\n'.join(line for (line,) in self._cursor.fetchall())
+        super().execute(query, values)
+
+
+class Explaining(WatchedConnection):
+    @override
+    def cursor(self) -> Any:
+        return ExplainingCursor(self._connection.cursor(), self._before)
+
+
+def test_the_count_before_the_first_search_uses_no_workers(database: Server) -> None:
+    """Each thread counts, and with the workers of a few counts the 64 MB of shared memory of a container are full.
+
+    The server wants them here, as the other statements of the same searches show.
+    """
+    eager = dict.fromkeys(('min_parallel_table_scan_size', 'parallel_setup_cost', 'parallel_tuple_cost'), '0')
+    settings = eager | dict.fromkeys(('enable_nestloop', 'enable_mergejoin'), 'off')
+    schema = database.schema()
+    build = served(
+        opened(PostgresStore(database.connect, schema, role=OWNER)),
+        [record(f'C{number}', f'alpha delta {number}') for number in range(500)],
+    )
+    for table in ('records', 'fields', 'vectors', 'words'):
+        _ = database.execute(f'ANALYZE {schema}.{table}_{build.build_id}')
+    plans = ExplainingCursor.plans
+    plans.clear()
+
+    def explaining() -> Any:
+        return Explaining(connect(database.address, **settings), lambda _: None)
+
+    index = opened(PostgresStore(explaining, schema, role=OWNER))
+    assert {index.search_page('alpha', mode=mode).total for mode in MODES} == {500}
+
+    [counted] = [plan for query, plan in plans.items() if 'WITH held' in query]
+    assert 'Workers Planned' not in counted
+    assert any('Workers Planned' in plan for plan in plans.values()), plans
 
 
 def test_builds_are_updated_activated_rolled_back_and_removed(database: Server, store: PostgresStore) -> None:
@@ -169,11 +221,11 @@ class Elsewhere:
         if cause == 'usage':
             _ = self.execute(f'REVOKE USAGE ON SCHEMA vec FROM {self.role}')
         path = {} if cause == 'search-path' else {'search_path': 'vec'}
-        return {'role': self.role} | path
+        return path
 
     def store(self, cause: str = '') -> PostgresStore:
         settings = self.settings(cause)
-        return PostgresStore(lambda: connect(self.server.address, self.database, **settings), 'terms')
+        return PostgresStore(lambda: connect(self.server.address, self.database, **settings), 'terms', role=self.role)
 
     def index(self, cause: str = '') -> SemanticIndex:
         return opened(self.store(cause))
@@ -312,7 +364,7 @@ def test_the_first_failure_is_told_if_nobody_can_ask_for_its_reason(elsewhere: E
         return connect(elsewhere.server.address, elsewhere.database, **settings)
 
     with pytest.raises(IndexStorageError, match='"vector" does not exist'):
-        _ = PostgresStore(failing, 'terms').candidates(build_id, (), bytes(4 * 128), Filter())
+        _ = PostgresStore(failing, 'terms', role=OWNER).candidates(build_id, (), bytes(4 * 128), Filter())
 
     assert left == [-1]
 
@@ -329,7 +381,11 @@ def test_a_time_limit_and_a_lock_keep_their_codes_on_a_connection_without_the_ty
     settings = elsewhere.settings(cause) | {limit: '200'}
 
     def handle() -> SemanticIndex:
-        return opened(PostgresStore(lambda: connect(elsewhere.server.address, elsewhere.database, **settings), 'terms'))
+        return opened(
+            PostgresStore(
+                lambda: connect(elsewhere.server.address, elsewhere.database, **settings), 'terms', role=elsewhere.role
+            )
+        )
 
     def held(table: str, lock: str, operation: Callable[[], object]) -> str:
         """The code of the error while another program holds the table."""
@@ -380,7 +436,7 @@ def test_a_postgresql_store_says_whether_it_can_compare_vectors(elsewhere: Elsew
         raise pg8000.dbapi.InterfaceError('the server went away')
 
     with pytest.raises(IndexStorageError):
-        cast('Any', PostgresStore(refuse, 'terms')).require_vectors(build_id)
+        cast('Any', PostgresStore(refuse, 'terms', role=OWNER)).require_vectors(build_id)
 
 
 @pytest.mark.parametrize('lost', ['records', 'fields', 'vectors'])
@@ -433,7 +489,7 @@ def test_tsi_check_names_words_alone_and_ends_with_5_for_a_mode_by_vector(
             'from postgres_client import connect\n\n\ndef make():\n'
             f'    return connect({elsewhere.server.address!r}, {elsewhere.database!r}, **{settings!r})\n',
         )
-        store = f'kind = "postgresql"\nschema = "terms"\nconnect = "{function}"'
+        store = f'kind = "postgresql"\nschema = "terms"\nrole = "{elsewhere.role}"\nconnect = "{function}"'
         return operator.deployment(store=store, sources=None, name=f'{name}.toml')
 
     able = tsi('check', deployment('able', elsewhere.settings()), '--mode', 'hybrid')

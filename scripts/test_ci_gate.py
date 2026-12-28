@@ -22,6 +22,15 @@ def test_gate_needs_every_other_job() -> None:
     assert set(jobs) - {'gate'} == set(jobs['gate']['needs'])
 
 
+def test_an_edit_of_a_closed_pull_request_starts_no_job() -> None:
+    """Its branch can be gone, and a red run would stand there without a reason. No other event has this state."""
+    jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
+    is_open = "github.event.pull_request.state != 'closed'"
+    assert {name: job['if'] for name, job in jobs.items()} == dict.fromkeys(jobs, is_open) | {
+        'gate': f'always() && {is_open}'
+    }
+
+
 def test_codeql_scans_pull_requests_main_and_weekly_with_job_scoped_permissions() -> None:
     path = ROOT / '.github/workflows/codeql.yml'
     assert path.is_file(), 'CodeQL advanced setup needs a separate codeql.yml'
@@ -247,10 +256,22 @@ def test_tag_job_checks_release_before_reporting_the_owner_candidate() -> None:
     ]
 
 
+def test_the_tests_run_on_arm_beside_all_that_run_on_x86() -> None:
+    """Without a key ``runner`` of its own, GitHub would turn the job of 3.14 into the one on ARM."""
+    jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
+    assert jobs['tests']['strategy']['matrix'] == {
+        'python': ['3.12', '3.13', '3.14', '3.15'],
+        'runner': ['ubuntu-latest'],
+        'include': [{'python': '3.14', 'runner': 'ubuntu-24.04-arm'}],
+    }
+    assert jobs['minimum-versions']['strategy']['matrix'] == {'runner': ['ubuntu-latest', 'ubuntu-24.04-arm']}
+    assert {jobs[name]['runs-on'] for name in ('tests', 'minimum-versions')} == {'${{ matrix.runner }}'}
+
+
 def test_coverage_consumes_the_single_ci_data_file_and_keeps_the_diff_gate() -> None:
     jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
     upload = jobs['tests']['steps'][-1]
-    assert upload['if'] == "matrix.python == '3.14'"
+    assert upload['if'] == "matrix.python == '3.14' && matrix.runner == 'ubuntu-latest'"
     assert upload['with'] == {
         'name': 'coverage-tests',
         'path': '.coverage',

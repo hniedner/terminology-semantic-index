@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import partial
 from importlib import import_module
 from itertools import count
 from itertools import islice
-import os
 import re
 import struct
 from typing import TYPE_CHECKING
@@ -16,6 +17,7 @@ from typing import NamedTuple
 from typing import cast
 from typing import override
 
+from .addresses import is_no_file
 from .building import embedding_of
 from .building import of_one_model
 from .building import require_kept_model
@@ -27,6 +29,8 @@ from .evaluation_sets import load_questions
 from .evaluation_sets import load_set
 from .fusion import Ranking
 from .opensearch_store import OpenSearchStore
+from .postgres_connection import milliseconds
+from .postgres_connection import role_name
 from .postgres_connection import storage_error_of
 from .postgres_store import PostgresStore
 from .sources import load_source
@@ -53,8 +57,6 @@ if TYPE_CHECKING:
 
 __all__ = ['Deployment', 'OperatorFunctionError', 'load_deployment']
 
-# An address of a server, also without its slashes, or the settings of a connection. `C:/` is the disk of a path.
-_ADDRESS = re.compile(r'://|^[a-z][\w+.-]+:/|^(?![a-z]:[/\\]).*:.*@|(?:password|pwd)\s*=', re.IGNORECASE)
 _FUNCTION = re.compile(r'[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*:[A-Za-z_]\w*', re.ASCII)
 
 
@@ -300,7 +302,10 @@ def _deployment(content: bytes, folder: pathlib.Path) -> Deployment:
         content, needed=('store',), optional=('sources', 'evaluation', 'provider', 'fetch', 'keep', 'ranking')
     )
     store = read_table(
-        table['store'], 'store.', needed=('kind',), optional=('path', 'schema', 'connect', 'prefix', 'send')
+        table['store'],
+        'store.',
+        needed=('kind',),
+        optional=('path', 'schema', 'role', 'statement_timeout', 'connect', 'prefix', 'send'),
     )
     provider, fetch = _function(table, 'provider'), _function(table, 'fetch')
     connect, send = _function(store, 'connect', 'store.'), _function(store, 'send', 'store.')
@@ -319,10 +324,9 @@ def _deployment(content: bytes, folder: pathlib.Path) -> Deployment:
 
 def _path(folder: pathlib.Path, name: str, key: str) -> pathlib.Path:
     """An address can hold a password, and errors name the path. A file that is there is none, whatever its name is."""
-    path = folder / name
-    if _ADDRESS.search(name) and not os.path.lexists(path):
+    if is_no_file(name, folder):
         raise ConfigurationError(f'{key} must be the path of a file and no address')
-    return path
+    return folder / name
 
 
 def _optional_text(table: Mapping[str, object], key: str, name: str = '') -> str | None:
@@ -377,9 +381,7 @@ def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Pa
         return partial(SqliteStore, _path(folder, path, 'store.path'))
     if kind not in _REMOTE:
         raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
-    name, key, opened = _REMOTE[kind]
-    chosen, _ = _exactly(table, name, key)
-    return opened(partial(_Named, cast('str', function)), chosen)
+    return _REMOTE[kind](partial(_Named, cast('str', function)), table)
 
 
 def _exactly(table: Mapping[str, object], *keys: str) -> list[str]:
@@ -388,17 +390,31 @@ def _exactly(table: Mapping[str, object], *keys: str) -> list[str]:
     return [text_of(settings, key, 'store.') for key in keys]
 
 
-def _postgres(connect: Callable[[str], _Named], schema: str) -> Callable[[], Store]:
+def _postgres(connect: Callable[[str], _Named], table: Mapping[str, object]) -> Callable[[], Store]:
+    needed = dict(table)
+    statement_timeout = cast('float | None', needed.pop('statement_timeout', None))
+    schema, role, _ = _exactly(needed, 'schema', 'role', 'connect')
     named = connect('store.connect must name a function without arguments that returns a DB-API connection')
-    try:
-        _ = PostgresStore(partial(_connection, dict), schema)  # which loads and connects nothing
-    except ValueError as error:
-        raise ConfigurationError(f'store.schema: {error}') from error
+    with _wrong('store.role'):
+        _ = role_name(role)
+    with _wrong('store.statement_timeout'):
+        _ = milliseconds(statement_timeout)
+    with _wrong('store.schema'):
+        _ = PostgresStore(partial(_connection, dict), schema, role=role)  # which loads and connects nothing
 
     def opened() -> Store:
-        return PostgresStore(named.connecting(partial(_connection, named.connecting(named.loaded)())), schema)
+        connecting = named.connecting(partial(_connection, named.connecting(named.loaded)()))
+        return PostgresStore(connecting, schema, role=role, statement_timeout=statement_timeout)
 
     return opened
+
+
+@contextmanager
+def _wrong(key: str) -> Generator[None]:
+    try:
+        yield
+    except ValueError as error:
+        raise ConfigurationError(f'{key}: {error}') from error
 
 
 def _connection(function: Callable[[], object]) -> Connection:
@@ -408,16 +424,15 @@ def _connection(function: Callable[[], object]) -> Connection:
     return cast('Connection', made)
 
 
-def _opensearch(send: Callable[[str], _Named], prefix: str) -> Callable[[], Store]:
+def _opensearch(send: Callable[[str], _Named], table: Mapping[str, object]) -> Callable[[], Store]:
+    prefix, _ = _exactly(table, 'prefix', 'send')
     named = send(
         'store.send must name a function that takes a method, a path and a body and returns a status and bytes'
     )
-    try:
+    with _wrong('store.prefix'):
         _ = OpenSearchStore(lambda _method, _path, _body: (0, b''), prefix)  # which sends nothing
-    except ValueError as error:
-        raise ConfigurationError(f'store.prefix: {error}') from error
     return lambda: OpenSearchStore(named.sending(named.connecting(named.loaded)()), prefix)
 
 
-# The kinds of store on a server: the key for the name of the collection, the key for the function, and what opens it.
-_REMOTE = {'postgresql': ('schema', 'connect', _postgres), 'opensearch': ('prefix', 'send', _opensearch)}
+# What opens the kinds of store on a server.
+_REMOTE = {'postgresql': _postgres, 'opensearch': _opensearch}

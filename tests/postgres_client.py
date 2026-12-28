@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 
 import pg8000.dbapi  # pyright: ignore[reportMissingTypeStubs] - it has none
+
+# The login of the test server, which is also the role of a store, unless a test names another one.
+OWNER = unquote(urlsplit(os.environ.get('TSI_TEST_POSTGRES', '')).username or 'owner')
 
 
 def connect(address: str, database: str = '', **settings: str) -> Any:

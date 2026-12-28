@@ -27,7 +27,7 @@ SOURCE = {
     'release': {'address': 'https://source.test/', 'version': '[].version', 'date': '[].date'},
     'pages': {'address': 'https://source.test/{release}', 'size': 2, 'total': 'total', 'records': 'records'},
 }
-_POSTGRES = {'kind': 'postgresql', 'schema': 'terms', 'connect': 'own.database:connect'}
+_POSTGRES = {'kind': 'postgresql', 'schema': 'terms', 'role': 'reader', 'connect': 'own.database:connect'}
 _DEPLOYMENT = {
     'format': 1,
     'sources': ['a.toml', 'b.toml'],

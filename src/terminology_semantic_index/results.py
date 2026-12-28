@@ -69,11 +69,15 @@ class Page(Answer):
 
     In vector and hybrid mode every record that passes the filter matches. So ``total`` is no number of relevant hits,
     and is not to be shown as one. In lexical mode a record also holds a word of the query, or has it as its exact name.
+
+    ``words_not_searched`` is the number of words of the query that a search by words left out, because there were too
+    many or because they are too long. In vector mode it is 0: the model gets the whole query.
     """
 
     hits: tuple[Hit, ...]
     total: int
     window: int | None
+    words_not_searched: int
     manifest: Manifest
 
     @classmethod
@@ -140,17 +144,24 @@ class BuildStatus(Answer):
 # The keys of each answer and of the objects in it.
 _RECORD: Mapping[str, object] = dict.fromkeys(('key', 'source', 'release', 'payload'))
 _HIT: Mapping[str, object] = {**dict.fromkeys(('rank', 'score', 'lexical', 'vector', 'matched_on')), 'record': _RECORD}
-_PAGE: Mapping[str, object] = {'hits': _HIT, 'total': None, 'window': None, 'manifest': KNOWN_OF_MANIFEST}
+_PAGE: Mapping[str, object] = {
+    **dict.fromkeys(('total', 'window', 'words_not_searched')),
+    'hits': _HIT,
+    'manifest': KNOWN_OF_MANIFEST,
+}
 _SNAPSHOT: Mapping[str, object] = {'manifest': KNOWN_OF_MANIFEST, 'record': _RECORD}
 _READINESS: Mapping[str, object] = {'manifest': KNOWN_OF_MANIFEST, 'modes': None}
 
 
 def _page(value: object) -> Page:
-    hits, total, window, manifest = read_values(value, 'hits', 'total', 'window', 'manifest')
+    hits, total, window, left_out, manifest = read_values(
+        value, 'hits', 'total', 'window', 'words_not_searched', 'manifest'
+    )
     return Page(
         hits=tuple(_hit(hit) for hit in read_list(hits)),
         total=read_number(total),
         window=read_optional(read_number, window),
+        words_not_searched=read_number(left_out),
         manifest=read_manifest(manifest),
     )
 

@@ -26,6 +26,7 @@ __all__ = [
     'NoActiveIndexError',
     'SemanticIndexError',
     'StoreLockedError',
+    'StoreRoleError',
     'StoreTimeoutError',
 ]
 
@@ -166,6 +167,12 @@ class StoreTimeoutError(IndexStorageError):
     """
 
     code: str = 'store_timeout'
+
+
+class StoreRoleError(IndexStorageError):
+    """The database does not work with the rights of the role that the store was given, so nothing was asked of it."""
+
+    code: str = 'store_role'
 
 
 class IndexCapabilityError(SemanticIndexError):

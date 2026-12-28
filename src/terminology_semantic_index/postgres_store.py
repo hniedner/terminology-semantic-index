@@ -24,10 +24,14 @@ from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
+from .errors import StoreRoleError
 from .errors import StoreTimeoutError
 from .postgres_connection import READ
 from .postgres_connection import WRITE
+from .postgres_connection import Access
 from .postgres_connection import is_unknown_name
+from .postgres_connection import milliseconds
+from .postgres_connection import role_name
 from .postgres_connection import settle
 from .postgres_connection import transaction
 from .postgres_scan import Part
@@ -168,20 +172,25 @@ class PostgresStore:
 
     ``connect`` returns a DB-API connection to the primary server whose driver takes ``%s`` parameters, outside of
     autocommit mode and with rows as sequences. Each operation takes one, uses it alone and closes it, so a pool can
-    lend it if ``close`` gives it back. Time limits are settings of the connection, and so is the search path, on which
-    the type ``vector`` has to be.
+    lend it if ``close`` gives it back. The search path is a setting of the connection, and has to hold the type
+    ``vector``.
+
+    ``role`` is the role of PostgreSQL with whose rights every transaction runs: the login of the connection, or a role
+    that was granted to it. The store sets it itself and looks at it, and raises ``StoreRoleError`` if it does not hold.
+    ``statement_timeout`` ends each statement that takes longer than this many seconds. Without it, the store promises
+    no limit: what ``connect`` has set can be lost without a sign.
 
     A removal waits for the reads of that build that already began.
     """
 
-    def __init__(self, connect: Connect, schema: str) -> None:
+    def __init__(self, connect: Connect, schema: str, *, role: str, statement_timeout: float | None = None) -> None:
         if not isinstance(schema, str) or not re.fullmatch(r'[a-z_][a-z0-9_]{0,62}', schema):  # pyright: ignore[reportUnnecessaryIsInstance] - None from settings
             raise ValueError(
                 'The name of a schema has 1 to 63 of the characters a-z, 0-9 and _, and starts with no digit'
             )
         if not callable(connect):
             raise ValueError('`connect` must be a function that returns a connection')  # pyright: ignore[reportUnreachable]
-        self._connect: Connect = connect
+        self._access: Access = Access(connect, role_name(role), milliseconds(statement_timeout))
         self._schema: str = plain(schema)
         self._failed: set[str] = set()
 
@@ -207,7 +216,7 @@ class PostgresStore:
         names['schema'] = f'"{self._schema}"'
         if build is not None:
             names |= {name: self._table(f'{name}_{build}') for name in ('records', 'fields', 'vectors', 'words')}
-        return transaction(self._connect, mode, names, self.location)
+        return transaction(self._access, mode, names, self.location)
 
     def require_vectors(self, build_id: str) -> None:
         """The type ``vector`` belongs to the connection and not to a build: it has to be on its search path.
@@ -255,7 +264,7 @@ class PostgresStore:
         try:
             with self._transaction(mode, build) as run:
                 yield run
-        except (StoreLockedError, StoreTimeoutError):
+        except (StoreLockedError, StoreTimeoutError, StoreRoleError):
             raise
         except IndexStorageError:
             with self._transaction(READ) as run:
@@ -414,6 +423,9 @@ class PostgresStore:
     def counts(self, build_id: str) -> Counts:
         with self._read(build_id) as run:
             (written,) = cast('tuple[str | None]', _entry(run, build_id, 'totals'))
+            # Each thread of a service counts a new build. With workers, one count took 23 MB of shared memory, and a
+            # container has 64 MB of it unless somebody gives it more.
+            _ = run.run('SET LOCAL max_parallel_workers_per_gather = 0')
             totals = _totals(run)
         if _read_totals(written) != totals:
             raise IndexStorageError(f'Build {build_id} has lost rows since it was finished', location=self.location)
@@ -459,6 +471,7 @@ class PostgresStore:
                     'ORDER BY r.key, r.source, f.position',
                     [number for (number,) in some],
                 )
+                run.require_same()
                 for key, source, kind, text, vector in cast('list[tuple[str, str, int, str, str]]', rows):
                     yield RecordId(key, source), kind, text, _packed(vector)
 
@@ -590,6 +603,7 @@ def _totals(run: Statements) -> dict[str, object]:
 def _fetched(run: Statements, size: int = _FETCHED) -> Iterator[Sequence[object]]:
     """The rows of the declared query, in pieces."""
     while chunk := run.rows(f'FETCH {size} FROM answer'):
+        run.require_same()  # now, because whoever stops early does not come to the end of the transaction
         yield from chunk
 
 

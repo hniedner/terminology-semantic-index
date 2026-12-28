@@ -4,6 +4,8 @@ This page is for the operator of a service that builds or serves a store in SQLi
 two places: a store that is built on writable storage, and a copy that is served from read-only
 storage. The file is called `index.sqlite3` here; the application chooses the name.
 
+For PostgreSQL and OpenSearch, see [space and time](#space-and-time): a full disk, memory after an activation, and an activation that ends with an error.
+
 ## Publish a store
 
 1. **Build:** run the build with `umask 077`. Build, evaluate and activate in the build store, and
@@ -129,7 +131,7 @@ may have to create its `-shm` file. Such a search or activation says `disk I/O e
 build; an activation may leave it. The event `index_build_removal_pending` says so. Add space and build again.
 On a server a full disk looks like this:
 
-- **PostgreSQL:** `IndexStorageError` with `DiskFull`. Searches usually go on, but now and then all of them fail with it until there is space, because the server can have to write a small file for a read.
+- **PostgreSQL:** `IndexStorageError` with `DiskFull`. If the message speaks of a shared memory segment, the shared memory of the server is full and not the disk; a container has 64 MB of it unless you give it more. See [many searches at once](adopting.md#many-searches-at-once). Searches usually go on, but now and then all of them fail with it until there is space, because the server can have to write a small file for a read.
 - **OpenSearch with its usual limits for the disk:** a build or an activation is refused with `429 cluster_block_exception`, and searches go on. The server lifts this block by itself, in a trial about a minute after there was space. If nothing at all is left, an activation can fail after up to a minute with `503 cluster_manager_not_discovered_exception`. If the disk fills faster than the server looks, there is no block: in 3 of 4 trials an activation failed with `500 i_o_exception`, and then every search with `503`, until up to 57 seconds after there was space. Nothing was lost.
 - **OpenSearch without these limits,** as in many test setups: a build fails with `500 i_o_exception`, and then every search with `503` until there is space. Leave the limits on.
 
@@ -137,8 +139,20 @@ On a server a full disk looks like this:
 
 If the server cannot even note that a build failed, the build stays in the list as `building`, and its rows stay too. The events `index_build_removal_pending` and `index_build_unfinished` say so. When there is space, remove it with `discard_build`.
 
+**After an activation on PostgreSQL,** each `SemanticIndex` counts the rows of the new build before its first search there. If several threads or processes search at that moment, each of them counts. Each count at the same moment took about 15 MB of the server's memory, measured with 20,000 records. So plan its memory for as many of them as can come at once.
+
+**An activation on PostgreSQL that ends with an error or an interrupt** can have taken place all the same, if it was stopped just after the database had kept it. Look at `get_active_manifest()`, or `tsi list`, before you repeat it.
+
 **An activation on OpenSearch that ends with an error** may have taken place all the same, or can be seen for a moment and then be gone: the server shows a change before it has written it to the disk. The rows of the builds before it are kept: a build is deleted only after one more write has confirmed the catalog. When the server is well again, repeat `activate`, and then look at `get_active_manifest()`. An activation that returned without an error stays, unless it only repeated one that had ended with an error: such a repetition can find itself done without a write.
 
+
+**A build on OpenSearch that is interrupted,** such as with Ctrl-C, can leave an empty index that neither `list_builds()` nor `tsi list` shows and that no later build removes. It holds no data, but takes a shard. To find it, while no build is running:
+
+1. Ask the server for the indexes: `GET /_cat/indices/<prefix>-*?h=index,docs.count`.
+2. **Only after that,** ask for the builds with `list_builds()` or `tsi list`. If that fails or shows no build, delete nothing.
+3. An index can be deleted if its name is `<prefix>-` and 32 hexadecimal digits, it has 0 documents, and the digits are the id of no build in the list. Delete it by its whole name, never with a `*`.
+
+The order matters: a build that is running shows 0 documents too, but it is in the list before it has an index.
 
 **A process that is killed** during a build leaves its unfinished build and a file named `index.sqlite3.<build id>.lease`,
 sometimes with a second one that ends with `-journal`. The next build removes them. A process that is killed just before it lists its build can leave an empty file of this kind,
