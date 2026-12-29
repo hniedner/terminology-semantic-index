@@ -262,10 +262,26 @@ def test_the_tests_run_on_arm_beside_all_that_run_on_x86() -> None:
     assert jobs['tests']['strategy']['matrix'] == {
         'python': ['3.12', '3.13', '3.14', '3.15'],
         'runner': ['ubuntu-latest'],
-        'include': [{'python': '3.14', 'runner': 'ubuntu-24.04-arm'}],
+        'include': [
+            {'python': '3.14', 'runner': 'ubuntu-24.04-arm'},
+            {'python': '3.15', 'runner': 'ubuntu-latest', 'numpy': '2.6.0'},
+        ],
     }
     assert jobs['minimum-versions']['strategy']['matrix'] == {'runner': ['ubuntu-latest', 'ubuntu-24.04-arm']}
     assert {jobs[name]['runs-on'] for name in ('tests', 'minimum-versions')} == {'${{ matrix.runner }}'}
+
+
+def test_the_numpy_of_the_matrix_stays_until_the_tests_have_run() -> None:
+    """``uv run`` would bring back the version of the lock before the tests, and they would pass without the other."""
+    tests = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']['tests']
+    assert tests['env']['UV_NO_SYNC'] == '1'
+    commands = [step.get('run', '') for step in tests['steps']]
+    installed = commands.index('uv pip install "numpy==$NUMPY"')
+    assert tests['steps'][installed]['if'] == 'matrix.numpy'
+    assert tests['steps'][installed]['env'] == {'NUMPY': '${{ matrix.numpy }}'}
+    checked = next(at for at, command in enumerate(commands) if "os.environ['NUMPY']" in command)
+    assert commands.index('uv sync --locked') < installed < checked < commands.index('uv run --frozen pytest')
+    assert tests['steps'][checked]['env']['NUMPY'] == '${{ matrix.numpy }}'
 
 
 def test_coverage_consumes_the_single_ci_data_file_and_keeps_the_diff_gate() -> None:

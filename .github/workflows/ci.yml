@@ -80,6 +80,10 @@ jobs:
         include:
           - python: '3.14'
             runner: ubuntu-24.04-arm
+          # No job of its own: it gives the one of 3.15 a newer NumPy than uv.lock, the one that new users get.
+          - python: '3.15'
+            runner: ubuntu-latest
+            numpy: '2.6.0'
     # The newest supported PostgreSQL, pgvector and OpenSearch; `minimum-versions` runs the same tests on the lowest.
     services:
       # Port 5432 answers only when the server is ready: the image runs its first setup without a network.
@@ -105,6 +109,7 @@ jobs:
           --health-timeout 5s --health-retries 60
     env:
       UV_PYTHON: ${{ matrix.python }}
+      UV_NO_SYNC: '1' # or `uv run` would bring back the NumPy of uv.lock
       TSI_TEST_POSTGRES: postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
       TSI_TEST_OPENSEARCH: http://tsi:only-for-the-tests@127.0.0.1:9200
     steps:
@@ -115,15 +120,22 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
-      - name: The environment runs the matrix Python
+      - if: matrix.numpy
+        env:
+          NUMPY: ${{ matrix.numpy }}
+        run: uv pip install "numpy==$NUMPY"
+      - name: The environment runs the Python and the NumPy of the matrix
         env:
           PY: ${{ matrix.python }}
+          NUMPY: ${{ matrix.numpy }}
         run: |
           uv run --frozen python - <<'EOF'
           import os, sqlite3, sys
+          import numpy
           version = sys.version.split()[0]
-          print('python', version, 'sqlite', sqlite3.sqlite_version)
+          print('python', version, 'sqlite', sqlite3.sqlite_version, 'numpy', numpy.__version__)
           assert version.startswith(os.environ['PY'] + '.'), version
+          assert numpy.__version__ == (os.environ['NUMPY'] or numpy.__version__), numpy.__version__
           EOF
       - name: Import the engine and the stores with NumPy installed but not loaded
         run: |
