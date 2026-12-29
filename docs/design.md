@@ -251,7 +251,7 @@ The times at the size of NCIt are on the page [Adopt this package](adopting.md#s
       [rules of Unicode](https://www.unicode.org/reports/tr29/) they end no word. U+200B, the zero-width space, does.
     - Text and query are then brought to composed characters (NFC). The stored and the embedded text stay as supplied.
     - A single accent on a Latin letter is ignored. So is an accent that is a character of its own and has no composed
-      letter. Other accents, and letters such as `ø`, `ł` and `ß`, count.
+      letter. Other accents, and letters such as `ø` and `ł`, count. `ß` is found as `ss`, because words are compared without case.
     - Compared with today, no two characters that are equal in a search become different. More are equal, for example
       Georgian letters with and without case. Texts change only if they hold accents typed as characters of their own,
       private characters, characters newer than Unicode 6.1, or one of the few letters that NFC takes apart, for example
@@ -639,7 +639,7 @@ expected values: the same records, built with schema 7, must give them to the la
 
 ## PostgreSQL format 1
 
-`PostgresStore(connect, schema)` keeps a collection in one schema. The first catalog creates the schema, or uses one
+`PostgresStore(connect, schema, role=..., statement_timeout=None)` keeps a collection in one schema. The first catalog creates the schema, or uses one
 that an administrator made. The database needs the encoding UTF8 and the extension `vector`, which the store does not
 create, because that can need more rights.
 
@@ -654,10 +654,14 @@ create, because that can need more rights.
 
 - **Connection:** the function `connect` returns a DB-API connection. Each transaction takes one and closes it, so a
   pool can lend them if `close` gives them back. Its driver takes `%s` parameters. The conformance suite passed with
-  psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Time
-  limits, such as `lock_timeout` for a removal, are settings of the connection. A connection in the middle of a transaction has an old snapshot, and undoing the transaction would lose what was set there. So the store refuses it:
+  psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Other
+  settings, such as `lock_timeout` for a removal, belong to the connection. A connection in the middle of a transaction has an old snapshot, and undoing the transaction would lose what was set there. So the store refuses it:
   `connect` has to [commit a `SET`](adopting.md#what-the-application-supplies). If the driver does not show its state, the store rolls back.
-- **Row-level security:** every transaction begins with `SET LOCAL row_security = off`. If a policy applies to the role, the statement fails, so no answer lacks a row without a sign.
+- **Role and time limit:** the application has to name the role, because a connection does not tell which one was meant. Each transaction begins with one message: isolation, time limit, row security, `SAVEPOINT`, `SET LOCAL ROLE`, `SHOW role`. They are never sent one by one, because one of them alone could get into another transaction. So a driver that prepares every statement does not fit.
+  `SAVEPOINT` fails outside of a transaction, where `SET LOCAL` would do nothing. `SHOW role` takes no snapshot, which `SELECT current_user` would do before the locks of a read. The isolation is changed in the message, which the server refuses inside of a savepoint, so a transaction does not begin inside of another one.
+  The store looks at the role again with the first query of a build, before it gives the rows of each piece that it fetches, and at the end, where it also releases the savepoint. That has a name that no other call of the process has at that time, so it is there only if the transaction is still the same.
+- **One connection for one transaction:** a connection has one role at a time. The store notes the connection of the driver for the whole process and refuses one that is in use, before it sends anything.
+- **Row-level security:** every transaction sets `SET LOCAL row_security = off`. If a policy applies to the role, the statement fails, so no answer lacks a row without a sign.
 - **Settings that change an answer:** a server, a database, a role or a client can set how NULL is read in an array (`array_nulls`), that an index gives only a sample (`gin_fuzzy_search_limit`), how many digits a number has, and more. Every transaction that writes, and every one that reads a build, first sets all of these itself, until its end.
 - **Repeated statements:** psycopg 3 prepares a statement that one connection repeats, so with a pool PostgreSQL could take
   one plan for all values, which made some searches slower. Each read of a build therefore asks for plans
@@ -722,12 +726,14 @@ Each index has an alias `<index>-write`. Every write goes through it and require
     request may be repeated soon after: a document has the same id each time and one that is there stays, and an index and the catalog
     say which call made them. A creation that arrives after the build was removed leaves an empty index that no catalog names.
 - **Rights** in the terms of OpenSearch's security plugin. Every check of the store passes with them in CI, on two nodes of 3.10.1. A trial on
-  2.19.0 and 3.10.1 showed that a step fails without any one of those on the indexes. No request holds a wildcard. Rights on `ncit-*` also cover a collection
+  2.19.0 and 3.10.1 showed that a step fails without any one of those on the indexes, except for four rights of the builder (seen on 3.10.1). Without `indices:admin/flush*`,
+  `indices:admin/forcemerge*` or `indices:monitor/stats*` a large build stays larger than it has to be, and only the event `index_build_not_compacted` says so. Without
+  `indices:admin/delete` the rows of removed builds stay, with the event `index_build_removal_pending`. So a trial with a small build does not show that they are missing. No request holds a wildcard. Rights on `ncit-*` also cover a collection
   with the prefix `ncit-internal`, so give collections that need separate rights prefixes of which none begins with another one and `-`.
 
   | Role | On the cluster | On `<prefix>-*` |
   | --- | --- | --- |
-  | Reader | `cluster:monitor/main`, `indices:data/read/mget` | `indices:data/read/search`, `indices:data/read/get`, `indices:data/read/mget*`, `indices:admin/mappings/get`. Better also `indices:monitor/settings/get`: without it only the mapping is compared, and a changed setting is not noticed; and `indices:monitor/stats*`: without it a lost catalog looks as if there were no collection |
+  | Reader | `cluster:monitor/main`, `indices:data/read/mget` | `indices:data/read/search`, `indices:data/read/get`, `indices:data/read/mget*`, `indices:admin/mappings/get`, `indices:monitor/settings/get`. Better also `indices:monitor/stats*`: without it a lost catalog looks as if there were no collection |
   | Builder, in addition | `indices:data/write/bulk` | `indices:admin/create`, `indices:admin/aliases`, `indices:admin/delete`, `indices:admin/refresh*`, `indices:admin/block/add*`, `indices:admin/flush*`, `indices:admin/forcemerge*`, `indices:monitor/stats*`, `indices:monitor/settings/get`, `indices:data/write/index`, `indices:data/write/bulk*` |
 - **Refused** when the collection is created: a server that does not call itself OpenSearch, as in its compatibility
   mode; an older version; and one without the k-NN plugin. Refused at the start of each build, before a record is stored: a server without

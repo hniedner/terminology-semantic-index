@@ -5,11 +5,13 @@ from __future__ import annotations
 from array import array
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cache
 import sys
 from typing import TYPE_CHECKING
 from typing import cast
 
 from .arrays import load_numpy
+from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStorageError
 from .sqlite_turns import blocks
@@ -26,7 +28,7 @@ if TYPE_CHECKING:
 
     from .arrays import Array
 
-__all__ = ['NO_SLOT', 'Selection', 'scan']
+__all__ = ['NO_SLOT', 'Selection', 'require_right_products', 'scan']
 
 _ROWS = 256
 # Vectors of which the lengths are computed at once.
@@ -141,6 +143,7 @@ def _plain(selection: Selection) -> Iterable[tuple[int, int, int]]:
 def _compare(selection: Selection, places: _Places, plain: int, query: Array[np.float32], similarity: str) -> _Fields:
     """Every embedded field, and after them room for the plain ones, so that no array is copied to append them."""
     numpy = load_numpy()
+    require_right_products()
     joined = 'FROM vectors v CROSS JOIN records r ON r.id = v.record WHERE v.build = ? AND {condition}'
     (size,) = cast('tuple[int]', selection.rows(f'SELECT coalesce(sum(length(v.kinds)), 0) {joined}').fetchone())
     fields = _Fields(
@@ -204,6 +207,24 @@ def _lexical(
     last = _Places(plain, numpy.arange(len(lexical) - len(plain), len(lexical)))
     lexical[last.of(others['field'])] = others['score']
     return lexical
+
+
+@cache  # which keeps no error, so a wrong one is found each time
+def require_right_products() -> None:
+    """Refuse a NumPy whose products are wrong without an error, as with OpenBLAS 0.3.33 on Linux with an ARM processor.
+
+    There, products were wrong from 2 rows of 64 numbers on. It takes wider ones, because another processor can begin
+    later. The rows differ, or the fault could hide. 32 bits hold these whole numbers and their sums without rounding.
+    """
+    numpy = load_numpy()
+    rows, query = numpy.arange(1, 2049).reshape(2, 1024) % 1009 + 1, numpy.arange(1024) % 11 + 1
+    matrix = numpy.frombuffer(rows.astype('<f4').tobytes(), dtype='<f4').reshape(2, 1024)
+    if not numpy.array_equal(_products(matrix, query.astype(numpy.float32)), (rows * query).sum(axis=1)):
+        raise IndexCapabilityError(
+            'NumPy, or the library OpenBLAS that it uses, computes wrong similarities on this machine. Install '
+            'numpy>=2.5.2 from PyPI, or another version of OpenBLAS',
+            capability='semantic/hybrid index scoring',
+        )
 
 
 def _products(matrix: np.ndarray[tuple[int, int], np.dtype[np.float32]], query: Array[np.float32]) -> Array[np.float32]:

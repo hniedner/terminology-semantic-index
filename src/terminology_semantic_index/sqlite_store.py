@@ -10,6 +10,7 @@ from contextlib import suppress
 from itertools import count
 from itertools import groupby
 import json
+import os
 from pathlib import Path
 import sqlite3
 from typing import TYPE_CHECKING
@@ -17,6 +18,7 @@ from typing import Literal
 from typing import cast
 from uuid import uuid4
 
+from .addresses import is_no_file
 from .catalog import Counts
 from .embeddings import SIMILARITIES
 from .errors import IndexCapabilityError
@@ -30,6 +32,7 @@ from .sqlite_errors import storage_errors
 from .sqlite_errors import wal_reset_bug
 from .sqlite_scan import NO_SLOT
 from .sqlite_scan import Selection
+from .sqlite_scan import require_right_products
 from .sqlite_scan import scan
 from .sqlite_turns import rows_of
 from .store import CatalogConflictError
@@ -121,6 +124,8 @@ class SqliteStore:
             named = Path(path)
         except TypeError:
             raise ValueError('The path of a store is a `Path` or a text') from None
+        if is_no_file(os.fspath(path), Path()):  # or else an error, and a new file, would have it as its name
+            raise ValueError('The path of a store is that of a file, and this is the address of a server')
         if not named.name:
             raise ValueError('The path of a store names a file')
         self.path: Path = named.absolute()
@@ -442,7 +447,8 @@ class SqliteStore:
                 yield RecordId(key, source), kind, text, vector or b''  # `substr` gives None for a part of nothing
 
     def require_vectors(self, build_id: str) -> None:
-        """Every version of SQLite can do what the comparison needs, so only the table can be missing."""
+        """Every version of SQLite can do what the comparison needs, so only NumPy or the table can be at fault."""
+        require_right_products()
         with self._read(build_id) as (conn, build):
             _ = _row(conn, 'SELECT EXISTS (SELECT vector FROM vectors WHERE build = ?)', (build,))
 

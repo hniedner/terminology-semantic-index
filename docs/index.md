@@ -8,12 +8,12 @@ records by words, by meaning, or by both, and every answer names the release tha
 | Store | For | Needs |
 | --- | --- | --- |
 | `SqliteStore(path)` | One file on a local disk. `:memory:` is the name of a file too | Nothing else |
-| `PostgresStore(connect, schema)` | A schema in PostgreSQL 15 or later with pgvector 0.8 or later | A function of yours that returns a DB-API connection |
+| `PostgresStore(connect, schema, role=...)` | A schema in PostgreSQL 15 or later with pgvector 0.8 or later | A function of yours that returns a DB-API connection, and the [role](adopting.md#what-the-application-supplies) with whose rights the store works |
 | `OpenSearchStore(send, prefix)` | Indexes in OpenSearch 2.19.0 or later with the k-NN plugin | A function of yours that sends one HTTP request |
 
 The name of a `schema` has 1 to 63 of the characters `a-z`, `0-9` and `_`, and does not start with a digit. A `prefix` can also have `-`, and starts with a letter.
 
-Search by words needs no other package. Search by meaning needs NumPy, which the extra `index` installs.
+Search by words needs no other package. Search by meaning needs NumPy 2.5.2 or later, which the extra `index` installs.
 
 ## Installation
 
@@ -21,7 +21,7 @@ Search by words needs no other package. Search by meaning needs NumPy, which the
 pip install 'terminology-semantic-index[index]'
 ```
 
-Leave out `[index]` only where nothing but search by words runs, on an index that was built and activated elsewhere: every build needs an embedding provider, and a production build needs an evaluation before it can be activated, which needs NumPy. Python 3.12 or later is needed, and NumPy 2.5 or later for `[index]`. A driver for PostgreSQL, an HTTP
+Leave out `[index]` only where nothing but search by words runs, on an index that was built and activated elsewhere: every build needs an embedding provider, and a production build needs an evaluation before it can be activated, which needs NumPy. Python 3.12 or later is needed, and NumPy 2.5.2 or later for `[index]`: NumPy 2.5.0 and 2.5.1 from PyPI, which bring OpenBLAS 0.3.33, computed wrong similarities in our tests on Linux with an ARM processor, and 2.5.2 and later computed right ones. **A NumPy from elsewhere, such as conda or a Linux distribution, can bring that OpenBLAS with a newer version of NumPy too.** So before the first search by meaning in SQLite, the package looks once whether the similarities are right. If not, such a search ends with an `IndexCapabilityError`, and a search by words works. A driver for PostgreSQL, an HTTP
 client and the library that runs your model are yours to choose and to install.
 
 ## Example
@@ -324,7 +324,7 @@ second = index.search_page(
 - **`search_page`** takes the query, a `limit`, an `offset`, a `mode` (`lexical`, `vector` or `hybrid`), a `condition` and a
   `pin`. The page holds the hits, the exact number of all matches, and the manifest of the build that answered. **In vector and hybrid mode every record that passes the condition is a match,** with a more or less similar text. So only the `total` of a
   search by words counts what fits the query: do not show the other one as a number of hits.
-- **Fields:** a `Page` has `hits`, `total`, `window` (how many records can be paged, or `None` for all) and `manifest`. A `Hit` has `record` (with `key`, `source`, `release` and `payload`), `rank`, `score`,
+- **Fields:** a `Page` has `hits`, `total`, `window` (how many records can be paged, or `None` for all), `words_not_searched` and `manifest`. **If `words_not_searched` is not 0,** a search by words left out so many words of the query, because it had more than 64 or because they were longer than 255 characters; tell your user. A `Hit` has `record` (with `key`, `source`, `release` and `payload`), `rank`, `score`,
   `lexical`, `vector` and `matched_on`, the kind of its best text. `activate` and `rollback` return the `manifest` and `pending`, the superseded builds whose rows could not be deleted yet.
 - **A blank query** is refused in vector and hybrid mode, because a model would give any records for it. So do not search while a field is empty. In lexical mode it finds nothing. Blank is what holds only white space, control characters,
   signs of format (the Unicode categories Cc and Cf, without the few of them that show, such as the Arabic sign for the end of a verse), such as a zero-width space, and what else shows nothing, such as the fillers of Hangul, the empty pattern of Braille and signs that choose a variation. A text of a record that is blank in this sense is dropped. A query only of signs, such as `+++`, is answered, because a record can have that name; its hits by meaning can be without sense.
@@ -337,7 +337,7 @@ second = index.search_page(
   not break off. An application that accepts only the active build searches without a pin and compares the `manifest` of the page with
   the build that it expects. If the build is gone, the search raises instead of answering from another one.
 - **`get_record_snapshot`** gives one record. **`verify_active`** checks the build that serves without computing a vector, with a search by words each time, for
-  [a readiness probe](operations.md#probe-a-service), and names the modes that can be served. `vector` and `hybrid` are missing there without a provider or NumPy, and if the store cannot compare vectors: with PostgreSQL if the connection does not
+  [a readiness probe](operations.md#probe-a-service), and names the modes that can be served. `vector` and `hybrid` are missing there without a provider or NumPy, with SQLite also if NumPy computes wrong similarities on this machine, and if the store cannot compare vectors: with PostgreSQL if the connection does not
   find the type `vector`, and with OpenSearch if the server refuses scripts. The search then raises `IndexCapabilityError`, whose message says what to do. So the role of a probe needs the rights of a search. A service that searches only by words is ready without them if its index has no provider.
 - **Score:** a number from 0 to 1 that orders the hits of one query. It is not a probability, and not comparable between two queries: the
   scores by words and by meaning, `lexical` and `vector`, are scaled in each search, so that the best text that was found has 1 and the weakest one 0; if all are
@@ -349,7 +349,7 @@ second = index.search_page(
   `IndexCompatibilityError` with the code `unreadable_answer`. An activation and a build status have only `to_dict`.
 - **Limits:** a query has at most 10,000 characters, and its first 64 words are searched. A filter has at most 65,536 values, all attributes together, and at most 500 attributes. If you need more, give the records an attribute for it when you build, or use `none_of`. The time grows with the store and
   with how common the words are. With 214,000 records and 932,000 texts, a hybrid search takes 1.4 to 2.9 seconds, depending on the store ([size and time](adopting.md#size-and-time)). In SQLite on a laptop, a search with
-  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL a `statement_timeout` that your `connect` sets and commits ends each statement that takes longer, but not the ranking after it, and in OpenSearch a
+  64 words took 1.8 seconds. In SQLite nothing stops a search that runs, in PostgreSQL the `statement_timeout` of the store ends each statement that takes longer, but not the ranking after it, and in OpenSearch a
   time limit in `send` ends only the wait ([what the application supplies](adopting.md#what-the-application-supplies)), so a service should
   set a lower limit on the length of a query.
 
@@ -408,7 +408,7 @@ class Encoder(EmbeddingProvider):
         return self._loaded.encode(list(texts)).tolist()
 ```
 
-`embed` returns a list with one vector for each text, and not a generator. Each vector is an array of its own: if different texts of a batch have the same vector, the build asks for one of them alone, in a second call of `embed`, and ends with an `IndexCompatibilityError` if that vector is another one. This finds most arrays that were filled again, not all.
+`embed` returns a list with one vector for each text, and not a generator: the build does not notice one, and the first search by meaning then fails. Each vector is an array of its own: if different texts of a batch have the same vector, the build asks for one of them alone, in a second call of `embed`, and ends with an `IndexCompatibilityError` if that vector is another one. This finds most arrays that were filled again, not all.
 
 **Long texts.** A model takes a text only up to a limit, and the provider shortens a longer one, so only its first part can be
 found by meaning. The package neither cuts nor refuses such a text. A provider that can tell overrides two things:
@@ -444,8 +444,9 @@ Embedding a terminology takes long, so another program can take the vectors of a
 - **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
   array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end. It does not notice a text
   that somebody changed in the database. **Read to the end or call `close()`:** in PostgreSQL an unfinished reader keeps its connection, and an activation that
-  removes this build waits for it, also in the same thread.
-- **`index.export_vectors(build_id, folder)`** and `tsi export` write them into a new folder, whose files appear all at once:
+  removes this build waits for it, also in the same thread. Such a reader still gives every text, and then ends with `build_state`: read the build that is active now.
+- **`index.export_vectors(build_id, folder)`** and `tsi export` write three files into a new folder. They appear all at once, but on Linux and macOS
+  the folder is there a moment earlier, and empty. **So another program has to wait for `manifest.json`,** not for the folder:
 
 | File | Holds |
 | --- | --- |
@@ -461,6 +462,7 @@ Embedding a terminology takes long, so another program can take the vectors of a
   zeros stays one. For `dot` the vectors are as the model gave them. Two stores agree to the precision of 32-bit numbers, not to the last bit.
 - **Use them only with the same model:** a query, or a text of the other program, needs the model, revision and parameters that the manifest names.
 - **Size:** 930,000 vectors of 768 numbers take 2.9 GB. If the process is killed, a hidden folder `.<name>-...` beside the target stays and can be deleted.
+  If that happens in the moment before the files appear, the target stays too, empty, and the next export to it is refused with a `FileExistsError`. Delete the empty folder, and export again.
 
 It needs NumPy, but not the model.
 
@@ -501,11 +503,13 @@ def send(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
         connection.close()
 ```
 
+**Send with one user that sees every document whole:** no document-level security, no field-level security and no masked field on the indexes of the collection. Otherwise records can be missing from an answer without an error. A rule that hides no document does harm too: it changes the scores, and so the hits and their order. The store refuses a reader with such a rule when it counts the records of a build, with an `IndexCapabilityError` or an `IndexStorageError`, but does not notice a rule that comes later. **A masked field is not noticed reliably,** whichever it is and whenever it is switched on, also not by `verify_active`: hits can be wrong, or a record seems not to be there. A builder with such a rule is refused with another error: `build_state`, "was discarded while it began", or `storage`, "has lost its catalog". The unfinished build stays in the list until a user without the rule discards it. Who may see what belongs in a [filter](#search) that your service sets itself, or in one collection for each group. Which setups fit is on the page for adopters, under [OpenSearch](adopting.md#what-the-application-supplies).
+
 Each call has to return the answer to its own request and never that of another one, for example from a cache or from a connection that several threads share. The store
 cannot notice every exchange, and then a page can be wrong.
 
 The example opens a connection for each request, which is simple and safe. A busy service keeps one connection for each thread, or a
-pool that gives a connection to one thread at a time: otherwise its computer can run out of ports. Close a kept connection after every error, and the next
+pool that gives a connection to one thread at a time: otherwise its computer can run out of ports. Close a kept connection after every error and interrupt (`except BaseException`), and the next
 request opens it again. If the server or a load balancer closed connections while nobody used them, one search fails for each such connection with the code `storage`, and the next one on that thread succeeds.
 
 `authorization` is yours, and so is a signature that AWS needs instead. An `OSError` means that no
@@ -518,7 +522,7 @@ written. A build that has lost rows is refused with `IndexStorageError`. **Not f
 stayed, such as a letter of a text. To exclude that in SQLite, [publish a copy](operations.md#publish-a-store) and compare
 its SHA-256.
 
-An `IndexStorageError` shows no password, and neither does its traceback. After the connection was made, it quotes the first line of what PostgreSQL says about a statement. The error of the driver, or of your `send`, or what did not fit in an answer of the server, stays in `__context__`, where a tool that dumps objects can find what they hold. If the message begins with `No connection` or `The connection cannot begin a transaction`, the reason, such as a wrong password, is only there. Look at it with `print(repr(error.__context__))`, or with `--show-errors` of `tsi`, but only on your own screen and never in a log: it can hold the address with the password.
+An `IndexStorageError` shows no password, and neither does its traceback. If you give the address of a server where the path of a `SqliteStore` or the `role` of a `PostgresStore` belongs, a `ValueError` refuses it and does not show it. **Not refused, and shown as it was given:** an address as an argument of `tsi` or as the path for `load_deployment`, `load_set`, `load_questions`, `load_source` or `export_vectors`, and the name of a store file that is there already. After the connection was made, an `IndexStorageError` quotes the first line of what PostgreSQL says about a statement. The error of the driver, or of your `send`, or what did not fit in an answer of the server, stays in `__context__`, where a tool that dumps objects can find what they hold. If the message begins with `No connection` or `The connection cannot begin a transaction`, the reason, such as a wrong password, is only there. With `ConnectionPool` of psycopg_pool it is not there either, but only in the log of `psycopg.pool`: the store then sees `PoolTimeout` and raises `store_timeout`, so that code can also mean a wrong password. Look at it with `print(repr(error.__context__))`, or with `--show-errors` of `tsi`, but only on your own screen and never in a log: it can hold the address with the password.
 
 What the index refuses or cannot do is a `SemanticIndexError` with a `code` that does not change, and `details` as plain
 data:
@@ -526,7 +530,7 @@ data:
 | Error | Meaning |
 | --- | --- |
 | `IndexQueryError` | The search cannot be answered as it is asked. Also a `ValueError` |
-| `IndexCapabilityError` | Something is missing here: the provider, NumPy, a newer SQLite, or what the server needs to compare vectors |
+| `IndexCapabilityError` | Something is missing here: the provider, NumPy, a NumPy that computes right, a newer SQLite, or what the server needs to compare vectors |
 | `NoActiveIndexError` | No build is active. If there is no collection at this place, such as before the first build, it is an `IndexStorageError` with the code `no_collection`. If this index has read the collection before and it is gone now, the code is `storage` |
 | `IndexReleaseError`, `IndexCursorError` | The pinned release is not kept, or the pinned build is not served: it was removed, was never activated, or never existed. To page, start again without the pin. The details name what is served |
 | `IndexCompatibilityError`, `IndexModelRevisionError` | The model is not the one of the build, the file has another schema, or a document is not the answer that `from_dict` was asked to read |
@@ -535,6 +539,7 @@ data:
 | `ConfigurationError` | A source file is wrong, or lacks what a step needs. Also a `ValueError` |
 | `IngestError` | A record or a page of a source does not fit. Also a `ValueError` |
 | `IndexBuildError`, `IndexStateError` | Wrong records, or a step that the state of a build does not allow |
+| `StoreRoleError` | PostgreSQL does not work with the `role` of the store. An `IndexStorageError`; nothing was answered |
 | `StoreLockedError` | Another connection locks the store. An `IndexStorageError`; the same call can succeed when the lock is gone |
 | `StoreTimeoutError` | A time limit or a person stopped the store before its end. An `IndexStorageError`. A search may be repeated once, after a pause; after a step that writes, [look at the builds first](adopting.md#what-the-application-supplies) |
 | `IndexStorageError` | The store cannot be used or is damaged. `location` names it; `public_message` has no path |

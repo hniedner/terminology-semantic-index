@@ -33,8 +33,10 @@ concurrency:
   cancel-in-progress: true
 
 # Bound every job rather than letting a lost runner consume GitHub's six-hour limit.
+# An edit of a pull request that is closed starts no job: its branch and commit can be gone. Opening it again runs all.
 jobs:
   lint:
+    if: github.event.pull_request.state != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -54,6 +56,7 @@ jobs:
       - run: uv run --frozen pre-commit run dead-code --all-files
 
   types:
+    if: github.event.pull_request.state != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -64,13 +67,19 @@ jobs:
       - run: uv sync --locked
       - run: uv run --frozen basedpyright
 
+  # Also on ARM, where a library below NumPy can compute other numbers than on x86. So does `minimum-versions`.
   tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    if: github.event.pull_request.state != 'closed'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
         python: ['3.12', '3.13', '3.14', '3.15']
+        runner: [ubuntu-latest]
+        include:
+          - python: '3.14'
+            runner: ubuntu-24.04-arm
     # The newest supported PostgreSQL, pgvector and OpenSearch; `minimum-versions` runs the same tests on the lowest.
     services:
       # Port 5432 answers only when the server is ready: the image runs its first setup without a network.
@@ -142,7 +151,7 @@ jobs:
           TSI_TEST_POSTGRES_RESTART: docker restart ${{ job.services.postgres.id }}
           TSI_TEST_OPENSEARCH_RESTART: docker restart ${{ job.services.opensearch.id }}
         run: uv run --frozen pytest --cov=terminology_semantic_index --cov=scripts --cov-branch --cov-report=
-      - if: matrix.python == '3.14'
+      - if: matrix.python == '3.14' && matrix.runner == 'ubuntu-latest'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-tests
@@ -154,6 +163,7 @@ jobs:
   # Every pre-commit hook on every file. gitleaks' hook scans staged changes only, which here is nothing; the `secrets`
   # job scans the history.
   pre-commit:
+    if: github.event.pull_request.state != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -167,6 +177,7 @@ jobs:
   # Check the contributor commit range and, on pull requests, the title that becomes the squash subject.
   # A push checks before..after; if the base is absent, use the head's first parent.
   commits:
+    if: github.event.pull_request.state != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -194,6 +205,7 @@ jobs:
   # A version change in a pull request to main needs git-cliff's version and a dated changelog entry.
   # Apply the condition to the step, not the job: gate must not pass a skipped job.
   release-version:
+    if: github.event.pull_request.state != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -213,6 +225,7 @@ jobs:
   # The documentation site builds in strict mode: a link to a missing page or heading fails it (scripts/docs_site.py).
   # Nothing is uploaded or deployed here; release.yml builds the site again from the tag and deploys it.
   docs-site:
+    if: github.event.pull_request.state != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -227,6 +240,7 @@ jobs:
   # nothing; this job scans what a push publishes. The release binary is checked against its published SHA-256.
   # GITLEAKS_VERSION, GITLEAKS_SHA256 and the gitleaks rev in .pre-commit-config.yaml move together.
   secrets:
+    if: github.event.pull_request.state != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -247,6 +261,7 @@ jobs:
       - run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner --log-opts=--all .'
 
   install-isolation:
+    if: github.event.pull_request.state != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -302,6 +317,7 @@ jobs:
   # dependencies are installed unpinned and run in this job, so `dist-check` judges the files from a job they never
   # ran in.
   dist:
+    if: github.event.pull_request.state != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -329,6 +345,7 @@ jobs:
   # wheel must install into an empty environment and import from there. Nothing here builds the project, so the
   # build backend does not run in this job.
   dist-check:
+    if: github.event.pull_request.state != 'closed'
     needs: dist
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -373,8 +390,13 @@ jobs:
 
   # With no runtime dependencies, Python, PostgreSQL, pgvector and OpenSearch are the only supported minimums.
   minimum-versions:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    if: github.event.pull_request.state != 'closed'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
     services:
       # Port 5432 answers only when the server is ready: the image runs its first setup without a network.
       postgres:
@@ -407,7 +429,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv venv -p 3.12 .venv-min
       # With the lowest NumPy that the extra `index` allows. In one command, so that it fails when the extra asks for more.
-      - run: uv pip install -p .venv-min -e '.[index]' numpy==2.5.0 --group dev --group release
+      - run: uv pip install -p .venv-min -e '.[index]' numpy==2.5.2 --group dev --group release
       - run: uv pip check -p .venv-min
       - name: Check the minimum interpreter and zero base runtime dependencies
         run: |
@@ -430,6 +452,7 @@ jobs:
 
   # The store with only the rights that the design page names, over two nodes and a replica.
   opensearch-cluster:
+    if: github.event.pull_request.state != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -468,6 +491,7 @@ jobs:
         run: for node in one two; do docker logs "$node" 2>&1 | tail -40; done
 
   coverage:
+    if: github.event.pull_request.state != 'closed'
     needs: tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -510,7 +534,7 @@ jobs:
   # The required status check on main. Runs even when a needed job failed, was cancelled or was skipped; passes only
   # if every needed job (every matrix leg included) succeeded.
   gate:
-    if: always()
+    if: always() && github.event.pull_request.state != 'closed'
     needs:
       [lint, types, tests, pre-commit, commits, release-version, docs-site, secrets, install-isolation, dist, dist-check,
        minimum-versions, opensearch-cluster, coverage]

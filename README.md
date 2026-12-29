@@ -30,7 +30,7 @@ How a release of your data gets to its users:
 pip install 'terminology-semantic-index[index]'
 ```
 
-The extra `index` installs NumPy, which search by vectors and the evaluation need. Leave out `[index]` only where nothing but search by words runs, on an index that was built and activated elsewhere: a build needs an embedding provider, and a production build an evaluation.
+The extra `index` installs NumPy 2.5.2 or later, which search by vectors and the evaluation need. Leave out `[index]` only where nothing but search by words runs, on an index that was built and activated elsewhere: a build needs an embedding provider, and a production build an evaluation.
 
 Python 3.12 or later is needed. A driver for PostgreSQL, an HTTP client for OpenSearch and the library that runs your model are yours to choose.
 

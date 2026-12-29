@@ -74,15 +74,16 @@ from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import Profile
 from terminology_semantic_index.profile import TextPolicy
+from terminology_semantic_index.results import Page
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import StoredCatalog
+from terminology_semantic_index.words import LONGEST_WORD
 from with_keys import WITH_KEYS
 
 if TYPE_CHECKING:
-    from terminology_semantic_index.results import Page
     from terminology_semantic_index.store import Candidates
 
 RECORDED = json.loads((Path(__file__).parent / 'fixtures' / 'engine' / 'expected.json').read_text(encoding='utf-8'))
@@ -904,6 +905,51 @@ def test_only_the_first_64_words_of_a_query_are_searched(before: int, total: int
     query = ' '.join([*(f'w{number}' for number in range(before)), 'gamma'])
 
     assert index.search_page(query, mode='lexical').total == total
+
+
+@pytest.mark.parametrize('mode', MODES)
+@pytest.mark.parametrize(
+    ('query', 'left_out'),
+    [
+        (' '.join(f'w{number}' for number in range(64)), 0),
+        (' '.join(f'w{number}' for number in range(90)), 26),
+        ('gamma ' + 'x' * (LONGEST_WORD + 1), 1),
+        ('gamma ' * 65, 1),
+    ],
+    ids=['as-many-as-allowed', 'too-many', 'too-long', 'repeated'],
+)
+def test_a_page_says_how_many_words_of_the_query_were_not_searched(query: str, left_out: int, mode: Mode) -> None:
+    """A search by meaning takes the whole query and no words of it."""
+    index = opened(MemoryStore(Database('first')))
+    manifest = served(index)
+    expected = 0 if mode == 'vector' else left_out
+
+    pages = index.search_page(query, mode=mode), index.search_build(manifest.build_id, query, mode=mode)
+
+    assert [page.words_not_searched for page in pages] == [expected] * 2
+    assert Page.from_dict(pages[0].to_dict()) == pages[0]
+
+
+class Promising(MemoryStore):
+    """A store whose user does not get every record that matches."""
+
+    @override
+    def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
+        return super().total(build_id, words, name, condition) + 1
+
+
+@pytest.mark.parametrize('mode', MODES)
+def test_a_page_with_fewer_hits_than_its_total_promises_is_no_answer(mode: Mode) -> None:
+    database = Database('first')
+    _ = served(opened(MemoryStore(database, window=1000)))
+    index = opened(Promising(database, window=1000))
+    total = opened(MemoryStore(database, window=1000)).search_page('alpha', mode=mode).total
+    assert total
+
+    with pytest.raises(IndexStorageError, match=rf'{total} of {total + 1} .* \(memory://first\)$'):
+        _ = index.search_page('alpha', mode=mode, limit=50)
+
+    assert len(index.search_page('alpha', mode=mode, limit=total).hits) == total
 
 
 def test_a_blank_query_by_words_gives_an_empty_page() -> None:

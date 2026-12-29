@@ -22,16 +22,27 @@ This page lists what an application must supply, what stays the same after versi
    the moment, it is a `StoreLockedError`, and the same call can succeed later. If a time limit or a person stopped it, it is a `StoreTimeoutError`. A search changed nothing, so it may be asked again, **once and after a pause.** If it is stopped again, the limit is too short or the server has too much to do: do not repeat it in a loop, because OpenSearch goes on working after `send` gave up. **After a step that writes, such as `build` or `activate`, look at the state first (`list_builds()`, and `get_active_manifest()` for the build that serves),** because nobody knows whether the step was done. Its `location` names the file or schema. Its message can hold a path;
    `public_message` does not.
 5. **A limit of its own on the length of queries.** The [overview](index.md#search) gives measured
-   times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, your
-   function `connect` can set `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `StoreTimeoutError` with the code `store_timeout`. Use a `connect` without this limit to build, because it ends long statements of a build too.
+   times. In SQLite nothing stops a search that runs, so a timeout of the application does not end its work. For PostgreSQL, give the
+   store a `statement_timeout`, which ends a statement that takes longer. It does not bound the whole search, which sends more than one statement and ranks in Python afterwards. The search then raises `StoreTimeoutError` with the code `store_timeout`. Give the store that builds none, or a much longer one, because it ends long statements of a build too.
 
-   **`connect` returns a connection of the Python DB-API,** such as of psycopg 3, psycopg2 or pg8000, or `engine.raw_connection()` of SQLAlchemy. The connections of asyncpg and the asynchronous ones of psycopg do not fit.
+   **`connect` returns a connection of the Python DB-API,** such as of psycopg 3, psycopg2 or pg8000, or one that `ConnectionPool` of psycopg_pool lends. **Connections of SQLAlchemy and DBUtils are refused:** see [what an application with an engine does](#an-engine-of-sqlalchemy). The connections of asyncpg and the asynchronous ones of psycopg do not fit.
 
-   **The safest way is an option of the connection,** which no rollback undoes. pgvector often has a schema of its own, which the connection then has to name too, here `vectors`:
+   **The store closes each connection that `connect` returns.** So give it `pool.getconn`, never the connection of a `with pool.connection()` block: the pool would lend it to a second user while the first still works with it. The same applies to every connection that your application goes on using.
 
-   - Not through PgBouncer, see below.
-   - psycopg and psycopg2: `connect(address, options='-c statement_timeout=5s -c search_path=vectors')`
-   - pg8000: `connect(..., startup_params={'statement_timeout': '5s', 'search_path': 'vectors'})`
+   **Name the role with whose rights the store works:** `PostgresStore(connect, 'terms', role='reader', statement_timeout=5)`. It is the login of the connection, or a role that was granted to this login. With one login, name that login; it needs no grant. The store sets the role itself in each of its transactions, looks at it before it gives you an answer or keeps a change, and otherwise raises `StoreRoleError` with the code `store_role`. A role that `connect` sets has no effect. **A wrapper around the connection must never repeat a statement by itself, nor change the connection inside of a transaction.** The store cannot prevent that in a wrapper that it does not know. The repeated statement then runs with the rights of the login and without the time limit of the store, and the store refuses the answer and the change. Only if the other connection commits by itself, the change stays there.
+
+   - **One store has one role.** Let a service that searches and a job that builds use two stores, or two deployment files, with different roles. The tables of a build belong to the role that built it. A reader needs a grant for them: `ALTER DEFAULT PRIVILEGES FOR ROLE builder IN SCHEMA terms GRANT SELECT ON TABLES TO reader`. `FOR ROLE` must name the role that builds.
+   - **What the store cannot know:** whether you named the right role, and whether it has more rights than you think. A superuser is taken too, if you name one.
+   - **`default_transaction_read_only` of the login does not stop a build,** because the store says itself how each of its transactions begins. A role that shall only read must have no right to write.
+   - **A role is no wall against hostile code in the database.** A function that runs inside of the transaction can go back to the rights of the login. So the best protection stays a login that has no other rights itself: `CREATE ROLE service LOGIN NOINHERIT`.
+   - **Without `statement_timeout` the store promises no time limit: one that `connect` has set can be lost without a sign.** With it, the store sets the limit in each of its transactions, where it replaces another one of the login, also a shorter one. `ALTER ROLE reader SET statement_timeout` has no effect here, because PostgreSQL applies it only to a login.
+   - **Each call needs a connection of its own until it ends.** If `connect` returns one that another call of this process uses, also of another store, it is refused with the code `storage`. The store cannot notice it if two wrappers hold the same connection: a change of one call can then be kept by another one, with the role of that one. So lend each connection to one call only.
+
+   **What else the connection needs is an option of it,** which no rollback undoes. pgvector often has a schema of its own, which the connection then has to name, here `vectors`:
+
+   - psycopg and psycopg2: `connect(address, options='-c search_path=vectors')`
+   - pg8000: `connect(..., startup_params={'search_path': 'vectors'})`
+   - PgBouncer refuses `statement_timeout` and `lock_timeout` as such options, **in session mode too.** Do not allow them with its setting `ignore_startup_parameters`: the connection then works, and the option is dropped without a sign. PgBouncer 1.26.2 takes `search_path`, but behind it clients with different paths can get the path of each other, and a search then fails with `storage`. This happened with PostgreSQL 17, not with 19. So set the path for the login: `ALTER ROLE service IN DATABASE terms SET search_path = vectors`. It holds only for new connections to the server, so let PgBouncer make new ones after that (`RECONNECT`).
 
    **If you use `SET`, commit it.** The store refuses a connection in the middle of a transaction, because it would have to undo what was set there. Every query in `connect` opens a transaction, also a check whether the connection is alive, or `register_vector` of pgvector with psycopg2.
 
@@ -39,17 +50,32 @@ This page lists what an application must supply, what stays the same after versi
    the owner of the tables, unless the table says `FORCE ROW LEVEL SECURITY`, a role with `BYPASSRLS` or a superuser. So remove the policy from these tables, or use one of these roles. Who may see what
    belongs in your service, as a [filter](index.md#search) that it sets itself, or in one collection for each group.
 
-   **Rights: a role that `connect` sets can still be lost without a sign, and the search then runs with more rights than you meant.** The safest way is a login of its own that has only these rights. Otherwise:
+   **Which connections fit:**
 
-   - **Commit in the same function that sets,** also if a pool calls it: the `creator` of `create_engine`, a listener for the event `connect` of SQLAlchemy, or `configure` of psycopg_pool. SQLAlchemy uses the first connection of a `creator` itself and rolls back, so what was not committed there is gone before the store sees the connection, **and nothing is refused.** A listener is refused each time, unless something else has used the connection before; and psycopg_pool never lends a connection that `configure` left open, so the store waits for one in vain.
+   | | With what | Note |
+   | --- | --- | --- |
+   | **Works, and is tested with each change** | psycopg 3, psycopg2, pg8000; `ConnectionPool` of psycopg_pool with `close_returns=True`; PostgreSQL 15 and 19 | |
+   | **Works, but is not fully tested** | PgBouncer in transaction mode; PostgreSQL 16, 17 and 18 | Tried by hand for this version. With PgBouncer and psycopg 3 give `prepare_threshold=None`. PgBouncer was not tried after an interrupted call |
+   | **Does not work out of the box** | psycopg with `prepare_threshold=0` | Leave it out, or give None |
+   | | A connection in autocommit mode, or in the middle of a transaction | Switch autocommit off; commit what `connect` has set |
+   | | Rows as dictionaries, such as `dict_row` | Leave the row factory out |
+   | | asyncpg, and the asynchronous connections of psycopg | Use a synchronous one, in a thread |
+   | | The pools of psycopg2, and `NullConnectionPool` of psycopg_pool: `close()` does not give the connection back | One of the pools above |
+   | | One connection for several calls at once | One connection for each call |
+   | | A wrapper around the cursor without `nextset` and `description` | Pass both on |
+   | | **A wrapper of your own around the connection,** also one around a connection of SQLAlchemy or DBUtils that hides where it comes from, and the bare connection of the driver out of such a pool (`driver_connection`). The store cannot recognise each of them, and cannot see whether a wrapper keeps the connection open after `close()`, uses it twice or repeats a statement. A proxy that passes on the class of what it holds, such as one of wrapt, is recognised, and around SQLAlchemy also one that passes on the attributes | The connection as the driver or psycopg_pool gives it |
+   | | A wrapper that repeats a statement by itself on another connection | Switch the repeating off |
+   | | **Every connection that SQLAlchemy or DBUtils lends:** `raw_connection()` and `connect()` of an engine and of a pool of SQLAlchemy; `PooledDB`, `PersistentDB`, `simple_pooled_db` and `steady_db` of DBUtils. They are refused with the code `storage`, before the store sends anything. After an interrupted call, they could lend the connection again in the transaction of the store, with its role; DBUtils can also repeat a statement on another connection | A connection of the driver itself, or `ConnectionPool` of psycopg_pool with `close_returns=True`. [A few lines](#an-engine-of-sqlalchemy) are enough for an application with an engine, and nothing else of it changes |
+   | | pgpool-II with load balancing, which can send the statements of one transaction to several servers. Not tried | Switch load balancing off for the index |
+
+   **What `connect` sets, other than the role and the time limit of the store, can still be lost without a sign,** such as `lock_timeout` or the search path:
+
+   - **Commit in the same function that sets,** also if a pool calls it: `configure` of psycopg_pool. It never lends a connection that `configure` left in a transaction, so the store waits for one in vain.
    - **A wrapper of your own around a connection must show its state:** pass on `info` of psycopg and psycopg2, or `_in_transaction` of pg8000. Otherwise the store cannot see an open transaction, and undoes it.
-   - **Use `SET` and not `SET LOCAL`,** and `set_config(..., false)` and not `set_config(..., true)`. The local ones end with the commit, and the store cannot see that they were there.
-   - **Do not rely on `SET` behind a pooler that lends a server connection for one transaction,** such as PgBouncer in transaction mode. There a committed `SET` can be missing in the next transaction, or stay for somebody else. With psycopg 3 also give `prepare_threshold=None` to `connect`: it prepares statements on one server connection and would use them on another. PgBouncer refuses a connection with options such as `statement_timeout`, **in session mode too.** Do not allow them with its setting `ignore_startup_parameters`: the connection then works, and the limit is dropped without a sign. Set them for the role: `ALTER ROLE reader IN DATABASE terms SET statement_timeout = '5s'`. It holds only for new connections to the server, so let PgBouncer make new ones after that (`RECONNECT`). Tried with PgBouncer 1.26.2 in transaction mode and psycopg, psycopg2 and pg8000.
-   - **Do not `SET` a role or a tenant on a connection of a pool that others use too.** What was committed stays on the connection for its next user, who then has these rights and limits. Give the store a pool of its own, with the options of the connection or a login of its own.
+   - **Use `SET` and not `SET LOCAL`,** and `set_config(..., false)` and not `set_config(..., true)`. The local ones end with the commit.
+   - **Do not rely on `SET` behind a pooler that lends a server connection for one transaction,** such as PgBouncer in transaction mode. There a committed `SET` can be missing in the next transaction, or stay for somebody else. With psycopg 3 also give `prepare_threshold=None` to `connect`: it prepares statements on one server connection and would use them on another. The role and the time limit of the store hold there too. Tried with PgBouncer 1.26.2 in transaction mode, psycopg, psycopg2 and pg8000.
 
-   **Check it once with the finished `connect`,** as the store would find it: call `connect()`, then `rollback()`, and ask `SHOW statement_timeout` and `SHOW role`. Do this on a second connection of a pool too. **Behind a pooler for transactions this check proves nothing about a `SET`:** it can say that all is well while other clients already have your role and your limit.
-
-   An example with a time limit, for connections that nobody else uses:
+   An example with a search path, for connections that nobody else uses:
 
    ```python
    import psycopg
@@ -59,7 +85,6 @@ This page lists what an application must supply, what stays the same after versi
        connection = psycopg.connect('postgresql://reader@db.example.org/terms')
        try:
            cursor = connection.cursor()
-           cursor.execute("SET statement_timeout = '5s'")
            cursor.execute('SET search_path = vectors')  # the schema that holds pgvector
            connection.commit()
        except BaseException:
@@ -68,8 +93,13 @@ This page lists what an application must supply, what stays the same after versi
        return connection
    ```
 
-   **Pools:** `close()` has to give the connection back, as in SQLAlchemy, or in `ConnectionPool` of psycopg_pool with `close_returns=True`. The pools of psycopg2 and `NullConnectionPool` of psycopg_pool do not fit. **If the server closes connections,** as in a restart or by a time limit, a search on a lost one fails with the code `storage` or `store_timeout`, and the pool makes a new one after that. So a few searches can fail, at most one for each connection of the pool. **Behind PgBouncer it can be hundreds:** after a failed login it waits 15 seconds before it tries again, and refuses every connection meanwhile. In a trial with a restart of 3 seconds and 4 threads, about 350 searches failed in 12 seconds, and 27 at most in 1 second with `server_login_retry = 1`, a setting of PgBouncer. **Do not give psycopg_pool its own `check`:** it finds lost connections, but the pool then waits 1, 2, 4 and more seconds after each. After a restart of the server the first search took 7 seconds with a pool of 4 connections and 15 with 5, and with 8 it failed after the 30 seconds of the pool. If no search may fail because its connection was lost before it began, look at it in `connect`, as in the example below, or use `pool_pre_ping=True` of SQLAlchemy. Tried with psycopg 3.3.11 and psycopg_pool 3.3.4. SQLAlchemy and psycopg_pool lend connections without a transaction, with one exception: **SQLAlchemy with pg8000 and `pool_pre_ping=True`** leaves one open after its check. Call `rollback()` on that connection
-   in `connect`, as in the second example below, and only after you have committed what you set. **If `connect`, or a `creator`, fails after it took a connection, it must give it back or close it itself:** the store never saw it, and its place in the pool stays taken as long as a log or an error tracker keeps the error. If the store refuses a connection, it tells SQLAlchemy to forget it (`invalidate`), so the next one is refused too until `connect` is right. A pool of another kind may lend the refused connection again, without the settings. A driver other than psycopg, psycopg2 and pg8000 may not show its state. Then the store undoes an open transaction without a sign, so commit there with special care.
+   **`close()` has to end the transaction that is open.** After an error, an interrupt, or a reader that is closed early, the store relies on it, and does not roll back itself. The drivers and `ConnectionPool` do so. A wrapper that only rolls back and keeps its connection open does not do so safely: a signal can stop its rollback, and your next statements then run with the role of the store, inside of its transaction, and its locks stay.
+
+   **After an interrupted call,** such as by Ctrl-C or the time limit of a worker, the server can still finish the statement that was running, and its lock stays until then, so give the store a `statement_timeout`. An interrupt can also cost `ConnectionPool` a place, and rarely leave a lock of psycopg taken, so that giving the connection back, or the next use of it, waits without end. Both happen without the store too. If the interrupt comes just before the store closes the connection after an error, the connection can also stay open, with its transaction and its locks, until the garbage collector of Python frees it, and not before your program lets go of the error. If your program goes on after an interrupt, call `gc.collect()` after the `except` block, close the pool and make a new one. **Read a reader of `read_vectors` to its end if your program relies on a time limit that raises an `Exception`,** such as the soft time limit of Celery: if the limit comes just while a reader that has not ended is closed, the exception can be lost, and your program goes on past its limit.
+
+   **Pools:** `close()` has to give the connection back, as in `ConnectionPool` of psycopg_pool with `close_returns=True`. After a call that failed, and after a reader of `read_vectors` that is closed early, that pool logs the warning "rolling back returned connection", which is no fault. The pools of psycopg2 and `NullConnectionPool` of psycopg_pool do not fit. **If the server closes connections,** as in a restart or by a time limit, a search on a lost one fails with the code `storage` or `store_timeout`, and the pool makes a new one after that. So a few searches can fail, at most one for each connection of the pool. **Behind PgBouncer it can be hundreds:** after a failed login it waits 15 seconds before it tries again, and refuses every connection meanwhile. In a trial with a restart of 3 seconds and 4 threads, about 350 searches failed in 12 seconds, and 27 at most in 1 second with `server_login_retry = 1`, a setting of PgBouncer. **Do not give psycopg_pool its own `check`:** it finds lost connections, but the pool then waits 1, 2, 4 and more seconds after each. After a restart of the server the first search took 7 seconds with a pool of 4 connections and 15 with 5, and with 8 it failed after the 30 seconds of the pool. An interrupt in `check_connection` or `pool.check()` can also leave a connection in autocommit mode, and the pool lends it like that: what your next block does is then kept, also if the block fails. If no search may fail because its connection was lost before it began, look at it in `connect`, as in the example below. Tried with psycopg 3.3.11 and psycopg_pool 3.3.4. psycopg_pool lends connections without a transaction. **If `connect` fails after it took a connection, it must give it back or close it itself:** the store never saw it, and its place in the pool stays taken as long as a log or an error tracker keeps the error. If the store refuses a connection, the pool can lend it again, without the settings that were not committed. A driver other than psycopg, psycopg2 and pg8000 may not show its state. Then the store undoes an open transaction without a sign, so commit there with special care.
+
+   **A connection class of your own must not change what `commit()` and `close()` do, and numbers must come as `int` and `float` of Python.** If `commit()` does not commit, a change is told as kept and is not there; if `close()` commits, a change that failed is kept. With a loader that gives another type, such as `Decimal`, a search fails with a `TypeError`.
 
    ```python
    import psycopg
@@ -82,7 +112,8 @@ This page lists what an application must supply, what stays the same after versi
        while True:
            connection = pool.getconn()
            try:
-               ConnectionPool.check_connection(connection)
+               connection.execute('SELECT 1')
+               connection.rollback()  # the look has begun a transaction
                return connection
            except psycopg.OperationalError:
                pool.putconn(connection)  # it is lost, and the pool makes a new one
@@ -91,26 +122,42 @@ This page lists what an application must supply, what stays the same after versi
                raise
    ```
 
+   <a id="an-engine-of-sqlalchemy"></a>**If your application has an engine of SQLAlchemy,** give the store connections of its own to the same database. The engine, and everything that uses it, stays as it is. These lines take from it where the database is, with the user and the password. Do not make one text of them: an address with a blank in its password is refused, and psycopg_pool then writes the password to the log.
+
    ```python
-   import sqlalchemy
+   # With psycopg 3 and a pool. `engine` is the one of your application.
+   from psycopg_pool import ConnectionPool
 
-   engine = sqlalchemy.create_engine('postgresql+pg8000://reader@db.example.org/terms', pool_pre_ping=True)
-
-
-   def connect():
-       connection = engine.raw_connection()
-       try:
-           connection.rollback()  # pg8000 is in a transaction after the check of the pool
-       except BaseException:
-           connection.invalidate()  # it is lost, and the pool makes a new one
-           connection.close()
-           raise
-       return connection
+   fields = {**engine.url.translate_connect_args(username='user', database='dbname'), **engine.url.query}
+   pool = ConnectionPool(kwargs=fields, close_returns=True, open=True)  # call pool.close() when your program ends
+   connect = pool.getconn
    ```
+
+   ```python
+   # Or with a new connection each time, here with psycopg 3. psycopg2 takes the same fields.
+   import psycopg
+
+   fields = {**engine.url.translate_connect_args(username='user', database='dbname'), **engine.url.query}
+   connect = lambda: psycopg.connect(**fields)
+   ```
+
+   **What the engine got by `connect_args`, `creator` or an event is not in its address,** such as `sslmode`, a certificate or the search path, and nothing tells you so. Give it here too, as another field. An address with several hosts does not fit as it is: write its fields yourself. The store then has a few connections beside those of the engine, so count them against the limit of the server. A change of your application and one of the store are never in one transaction, as before.
+
+   **Which setups of OpenSearch fit:**
+
+   | | With what | Note |
+   | --- | --- | --- |
+   | **Works, and is tested with each change** | OpenSearch 2.19.0 and 3.10.1, also two nodes of 3.10.1 with the security plugin and the [rights of the design page](design.md#opensearch-format-1) | |
+   | **Works, but is not fully tested** | Versions between these two | |
+   | **Does not work out of the box** | Document-level security, field-level security or a masked field for the user of `send` | Give the package one user that sees every document whole. Let your application limit what it shows with a filter, or make an index for each group |
+   | | A user without the right to read the settings of the indexes | Give it `indices:monitor/settings/get` |
+   | | Amazon OpenSearch Service. Not tried | Try it with your own data first |
 
    For OpenSearch, a time limit in `send` ends the wait of the application, not the work of the server. Let `send` raise a `TimeoutError` then, so that the error is a `StoreTimeoutError`. `http.client` does so; some other clients have an error of their own for it. **A page with more than 5 MiB of payloads takes several requests,** and waits for up to 7 seconds before a request if the memory of the server is full. If the server is still full, the page ends with `store_overloaded`, also after most of it was read. The same call can succeed later. If a page must not take longer than a certain time, keep the time of its end in `send` and raise the `TimeoutError` for every request after it. **Set this end 4 seconds earlier than you need it:** the store does not call `send` while it waits, so a waiting page can end up to 4 seconds late. Also give each request no more than the time that is left.
 
-   **Which limits are a `StoreTimeoutError`:** `statement_timeout`; the limits of a search that OpenSearch has itself; a status 408 or 504, such as of a proxy; and the time to wait for a connection, or for one of a pool, with psycopg, psycopg_pool, SQLAlchemy and pg8000.
+   <a id="many-searches-at-once"></a>**Many searches at the same moment on a large index, with PostgreSQL in a container:** a container has 64 MB of shared memory unless you give it more, and PostgreSQL takes some of it for the parallel workers of each search. With the 213,992 records of the full NCIt, that was about 1.3 MB for each search under way, measured with 2 workers for each, the default of PostgreSQL. With 32 at the same moment a third of the memory was still free, and 48 just fitted. Of 64, a quarter to a third failed, with the code `storage` and the words `DiskFull` and "could not resize shared memory segment". No answer was wrong, and a search works again as soon as fewer run. **Give the container more shared memory,** such as `--shm-size=256m`: then 64 at once all worked, and no search got slower. More than 64 were not tried. If you cannot change the container, let the connections of the store work without parallel workers, with `options='-c max_parallel_workers_per_gather=0'` in `psycopg.connect`, `psycopg2.connect` or the `kwargs` of `ConnectionPool`, or with `startup_params={'options': '-c max_parallel_workers_per_gather=0'}` in pg8000. If there are `options` already, write both in one text, with a blank between them. Then 64 at once all worked too, but a single search by meaning took 0.9 s where it was 0.55 s. With 8 at once there was no difference. `ALTER ROLE` has an effect only on the login, not on another `role` of the store.
+
+   **Which limits are a `StoreTimeoutError`:** `statement_timeout`; the limits of a search that OpenSearch has itself; a status 408 or 504, such as of a proxy; and the time to wait for a connection, or for one of a pool, with psycopg, psycopg_pool and pg8000.
    A limit after which PostgreSQL closes the connection, such as `transaction_timeout` or `idle_session_timeout`, is one only with psycopg. psycopg2 and pg8000 say no more than that the connection was lost, and so does psycopg2 if it cannot connect in time. That is an `IndexStorageError` with the code `storage`.
 6. **A test that guards the vectors:** embed a fixed text and compare it with a recorded vector within
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
@@ -204,7 +251,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | Code | Class | Cause |
 | --- | --- | --- |
 | `invalid_query` | `IndexQueryError` | The search cannot be answered as it is asked |
-| `missing_capability` | `IndexCapabilityError` | No provider, no NumPy, or a database that is too old or lacks something that the store needs |
+| `missing_capability` | `IndexCapabilityError` | No provider, no NumPy or one that computes wrong similarities, or a database that is too old or lacks something that the store needs |
 | `no_active_build` | `NoActiveIndexError` | No build is active |
 | `other_release` | `IndexReleaseError` | The pinned release is not kept |
 | `build_replaced` | `IndexCursorError` | The pinned build is not served: it was removed, was never activated, or never existed. The error does not tell these apart; `list_builds()` shows a build that was never activated |
@@ -230,6 +277,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `incomplete_release` | `IngestError` | The pages do not add up to one release. Read it again |
 | `storage` | `IndexStorageError` | The store cannot be read or written |
 | `no_collection` | `IndexStorageError` | There is no collection at this place, such as before the first build. With OpenSearch it can also mean that the role may not read the statistics of the index, and so cannot tell a lost catalog |
+| `store_role` | `StoreRoleError` | PostgreSQL does not work with the `role` of the store: the login may not take it on, it does not exist, or something ended the transaction in which it was set. Nothing was answered. Do not repeat it; look at the rights, or at `connect` |
 | `store_locked` | `StoreLockedError` | Another connection locks the store. The same call can succeed when the lock is gone |
 | `store_timeout` | `StoreTimeoutError` | A time limit or a person stopped the store before its end. A search may be repeated once, after a pause; after a step that writes, look at the builds first |
 | `store_overloaded` | `IndexStorageError` | OpenSearch had too much to do: while a build is made also after several pauses, between the parts of a large page or an export after shorter ones, and for every other search at once. The same call can succeed later |
@@ -310,6 +358,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | A filter has at most 65,536 values, all attributes together, also on a store that could take more | So many more can end a small OpenSearch, and every store answers the same searches | An attribute of the records in place of a long list |
 | A filter has at most 500 attributes | SQLite and OpenSearch cannot take a condition of about 1,000 parts | |
 | Stores that an earlier engine wrote, before 1.0.0rc1, are refused. Build again from the source | | |
+| An index that stays open remembers the ids of the builds that it has read, also after they were removed: less than 1 KB for each build. This is calculated and not measured | It counts the rows of a build once | Forget them with the build |
 
 **Stores**
 
@@ -317,6 +366,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 | --- | --- | --- |
 | SQLite: a local disk, no network file system | Its write-ahead log needs shared memory | |
 | PostgreSQL: the primary server, no replica | A replica can lag behind | |
+| PostgreSQL: no connection that SQLAlchemy or DBUtils lends, and no wrapper of your own. An application with an engine [gives the store connections of its own](#an-engine-of-sqlalchemy) | After an interrupted call such a pool could lend the connection again in the transaction of the store | SQLAlchemy |
 | OpenSearch: tested with the security plugin and two nodes, not on Amazon OpenSearch Service. Ties between two copies follow the rule of the query; this was not tested with copies that number their documents differently | | A test there |
 | OpenSearch: only the first 1,000 records of a search by words and by vector compete, and only the first 1,000 results can be read. [Measured](#size-and-time): searches by meaning lose nothing by it, the others 2 to 5 of 100 records | Bounds the work of a request | A larger window, as another ranking |
 | OpenSearch: one primary shard for each build | The weight of a word is counted for each shard | Counting over all shards inside the store |

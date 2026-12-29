@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from functools import partial
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
@@ -10,6 +11,7 @@ from typing import cast
 import pytest
 
 from memory_store import memory_subject
+from postgres_client import OWNER
 from sqlite_subject import sqlite_subject
 from store_contract import CHECKS
 from store_contract import SMALL
@@ -44,7 +46,7 @@ def test_the_store_keeps_its_promise(tmp_path: Path, subject: str, check: str) -
     'store',
     [
         SqliteStore,
-        lambda name: PostgresStore(cast('Any', print), name),
+        lambda name: PostgresStore(cast('Any', print), name, role=OWNER),
         lambda name: OpenSearchStore(cast('Any', print), name),
     ],
     ids=['sqlite', 'postgres', 'opensearch'],
@@ -62,7 +64,7 @@ def test_a_path_without_a_name_of_a_file_is_a_wrong_value(given: str) -> None:
 
 
 @pytest.mark.parametrize('given', [None, 'postgresql://someone:hunter2@db.example/terms'], ids=['none', 'address'])
-@pytest.mark.parametrize('store', [PostgresStore, OpenSearchStore])
+@pytest.mark.parametrize('store', [partial(PostgresStore, role=OWNER), OpenSearchStore], ids=['postgres', 'opensearch'])
 def test_what_is_no_function_is_a_wrong_value_and_not_shown(store: Callable[[Any, str], object], given: object) -> None:
     """At once, and not at the first use. An address in its place can hold a password."""
     with pytest.raises(ValueError, match='must be a function') as refused:

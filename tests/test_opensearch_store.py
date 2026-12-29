@@ -652,6 +652,25 @@ def test_a_search_with_a_partial_answer_raises(made: Server, store: OpenSearchSt
     assert spoiled
 
 
+@pytest.mark.parametrize('added', [1, -0.5])
+def test_a_build_is_not_counted_if_the_server_changes_the_scores(
+    made: Server, store: OpenSearchStore, added: float
+) -> None:
+    built(store, SAMPLE)
+
+    def instead(_method: str, _path: str, body: bytes | None, on: Sent) -> Answer:
+        status, answer = on(body)
+        data = json.loads(answer)
+        for hit in data.get('hits', {}).get('hits', []):
+            hit['_score'] = hit.get('_score', 0) + added
+        return status, json.dumps(data).encode()
+
+    made.instead = instead
+
+    with pytest.raises(IndexCapabilityError, match='document-level security'):
+        _ = store.counts(BUILD)
+
+
 def test_a_write_after_finish_says_why_it_is_refused(store: OpenSearchStore) -> None:
     built(store, SAMPLE)
 

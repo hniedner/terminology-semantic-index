@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from contextlib import closing
 from importlib import import_module
 from importlib.metadata import entry_points
 from io import BytesIO
@@ -31,15 +32,20 @@ import pytest
 from operator_site import PROVIDER
 from operator_site import Operator
 from operator_site import installed
+from postgres_client import OWNER
+from postgres_client import connect
+from postgres_subject import Server
+from postgres_subject import server
 from terminology_semantic_index import command
-from terminology_semantic_index import deployment
 from terminology_semantic_index import evaluation_sets
+from terminology_semantic_index.addresses import is_no_file
 from terminology_semantic_index.command import main
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.evaluation_sets import read_set
 from terminology_semantic_index.fusion import Ranking
 from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.sources import load_source
 from terminology_semantic_index.sources import profile_of
 from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
@@ -552,7 +558,7 @@ def test_a_file_that_is_there_is_no_address_whatever_its_name_is(site: Site, tsi
 
 
 def test_a_disk_with_a_letter_is_no_address() -> None:
-    assert not deployment._ADDRESS.search('C:\\data\\a@b.sqlite3')  # pyright: ignore[reportPrivateUsage]
+    assert not is_no_file('C:\\data\\a@b.sqlite3', Path())
 
 
 ENDLESS = {
@@ -908,7 +914,7 @@ def test_without_arguments_in_the_call_those_of_the_process_are_read(
 # The deployment, source and set files
 
 SQLITE = 'kind = "sqlite"\npath = "index.sqlite3"'
-POSTGRES = 'kind = "postgresql"\nschema = "terms"\nconnect = "operator.database:connect"'
+POSTGRES = 'kind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = "operator.database:connect"'
 OPENSEARCH = 'kind = "opensearch"\nprefix = "terms"\nsend = "operator.search:send"'
 HEAD = f'format = 1\n[store]\n{SQLITE}\n'
 
@@ -931,7 +937,12 @@ WRONG_DEPLOYMENTS = {
     'sqlite-with-schema': HEAD + 'schema = "terms"\n',
     'sqlite-with-connect': HEAD + 'connect = "operator.database:connect"\n',
     'postgresql-without-schema': f'format = 1\n[store]\n{POSTGRES}\n'.replace('schema = "terms"\n', ''),
-    'postgresql-without-connect': 'format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\n',
+    'postgresql-without-connect': 'format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nrole = "owner"\n',
+    'postgresql-without-role': f'format = 1\n[store]\n{POSTGRES}\n'.replace('role = "owner"\n', ''),
+    'sqlite-with-role': HEAD + 'role = "owner"\n',
+    'sqlite-with-statement-timeout': HEAD + 'statement_timeout = 5\n',
+    'opensearch-with-role': f'format = 1\n[store]\n{OPENSEARCH}\nrole = "owner"\n',
+    'opensearch-with-statement-timeout': f'format = 1\n[store]\n{OPENSEARCH}\nstatement_timeout = 5\n',
     'postgresql-with-path': f'format = 1\n[store]\n{POSTGRES}\npath = "index.sqlite3"\n',
     'postgresql-with-send': f'format = 1\n[store]\n{POSTGRES}\nsend = "operator.search:send"\n',
     'opensearch-without-prefix': f'format = 1\n[store]\n{OPENSEARCH}\n'.replace('prefix = "terms"\n', ''),
@@ -991,10 +1002,22 @@ def test_a_wrong_deployment_file_is_refused_and_named(site: Site, tsi: Tsi, cont
         ('format = 1\n[store]\nkind = "sqlite"\npath = "server=x;pwd=word"\n', 'store.path'),
         (with_top('evaluation = "https://me:word@db.test/x"'), 'evaluation'),
         (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"terms"', '"no name"'), 'store.schema'),
-        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = 1\n', 'store.connect'),
-        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = "x"\n', 'store.connect'),
+        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = 1\n', 'store.connect'),
+        (
+            'format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = "x"\n',
+            'store.connect',
+        ),
         ('format = 1\n[store]\nkind = "opensearch"\nprefix = "terms"\n', 'store.send'),
         (f'format = 1\n[store]\n{OPENSEARCH}\n'.replace('"terms"', '"Terms"'), 'store.prefix'),
+        (f'format = 1\n[store]\n{POSTGRES}\n'.replace('role = "owner"\n', ''), 'store.role'),
+        (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"owner"', '""'), 'store.role'),
+        (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"owner"', '"none"'), 'store.role'),
+        (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"owner"', '1'), 'store.role'),
+        (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"owner"', '"a%b"'), 'store.role'),
+        (f'format = 1\n[store]\n{POSTGRES}\nstatement_timeout = "5"\n', 'store.statement_timeout'),
+        (f'format = 1\n[store]\n{POSTGRES}\nstatement_timeout = true\n', 'store.statement_timeout'),
+        (f'format = 1\n[store]\n{POSTGRES}\nstatement_timeout = 0\n', 'store.statement_timeout'),
+        (f'format = 1\n[store]\n{POSTGRES}\nstatement_timeout = nan\n', 'store.statement_timeout'),
         (with_top('provider = " "'), 'provider'),
         (with_top('evaluation = 1'), 'evaluation'),
         (with_top('sources = [""]'), 'sources[0]'),
@@ -1015,6 +1038,95 @@ def test_the_message_names_the_key_at_fault(site: Site, tsi: Tsi, content: str, 
     assert f'wrong.toml: {key} ' in tsi('list', '../etc/wrong.toml').failed(2, 'invalid_configuration').replace(
         f'{key}:', f'{key} '
     )
+
+
+def on_the_server(address: str, settings: str = '') -> str:
+    """A module whose function connects to the test server."""
+    return f"""
+from postgres_client import connect
+
+def make():
+    return connect({address!r}{settings})
+"""
+
+
+@pytest.mark.parametrize('limit', ['', 'statement_timeout = 30\n', 'statement_timeout = 1.5\n'])
+def test_the_role_of_the_deployment_file_is_the_one_of_the_store(site: Site, tsi: Tsi, limit: str) -> None:
+    name = site.function('database', on_the_server(server()))
+    role = f'tsi_test_{uuid.uuid4().hex}'
+    store = f'kind = "postgresql"\nschema = "terms"\nrole = "{role}"\n{limit}connect = "{name}"'
+
+    message = tsi('list', site.deployment(store=store, provider=None)).failed(3, 'store_role')
+
+    assert role in message
+
+
+NOTING = """
+sent = []
+
+class DatabaseError(Exception):
+    pass
+
+class Connection:
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+    def cursor(self):
+        return self
+
+    def execute(self, query, values=()):
+        sent.append(str(query))
+        if 'client_encoding' not in sent[-1]:
+            raise DatabaseError('the server went away')
+
+    def fetchone(self):
+        return ('UTF8',)
+
+def make():
+    return Connection()
+"""
+
+
+@pytest.mark.parametrize(
+    ('limit', 'said'),
+    [('', []), ('statement_timeout = 1.5\n', ['statement_timeout = 1500'])],
+    ids=['no-limit', 'limit'],
+)
+def test_the_time_limit_of_the_deployment_file_is_sent_to_the_server(
+    site: Site, tsi: Tsi, limit: str, said: list[str]
+) -> None:
+    name = site.function('database', NOTING)
+    store = f'kind = "postgresql"\nschema = "terms"\nrole = "owner"\n{limit}connect = "{name}"'
+
+    _ = tsi('list', site.deployment(store=store, provider=None)).failed(3, 'storage')
+
+    sent = '\n'.join(import_module(name.partition(':')[0]).sent)
+    assert 'SET LOCAL ROLE' in sent
+    assert re.findall(r'statement_timeout = \d+', sent) == said
+
+
+def test_the_time_limit_of_the_deployment_file_ends_a_statement(site: Site, tsi: Tsi) -> None:
+    """The limit of the connection for a lock ends the wait if the store has none, as another error."""
+    made = Server(server())
+    schema = made.schema()
+    try:
+        _ = PostgresStore(made.connect, schema, role=OWNER).replace_catalog('{}', None)
+        name = site.function('database', on_the_server(made.address, ", lock_timeout='5s'"))
+        store = (
+            f'kind = "postgresql"\nschema = "{schema}"\nrole = "{OWNER}"\nstatement_timeout = 0.3\nconnect = "{name}"'
+        )
+        with closing(connect(made.address)) as blocking:
+            blocking.cursor().execute(f'LOCK TABLE {schema}.catalog')
+
+            _ = tsi('list', site.deployment(store=store, provider=None)).failed(3, 'store_timeout')
+    finally:
+        made.close()
 
 
 def test_an_unknown_kind_of_store_is_answered_with_the_kinds_that_there_are(site: Site, tsi: Tsi) -> None:
@@ -1629,7 +1741,7 @@ def test_a_failing_connection_is_told_by_its_type_and_never_by_its_message(  # n
     site: Site, tsi: Tsi, body: str | None, exit_code: int, code: str, kind: str
 ) -> None:
     name = f'{site.package}.absent:make' if body is None else site.function('database', body)
-    store = f'kind = "postgresql"\nschema = "terms"\nconnect = "{name}"'
+    store = f'kind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = "{name}"'
 
     run = tsi('list', site.deployment(store=store, provider=None))
 
@@ -1725,7 +1837,7 @@ def make():
     return opened[-1]
 """
     name = site.function('database', connection)
-    store = f'kind = "postgresql"\nschema = "terms"\nconnect = "{name}"'
+    store = f'kind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = "{name}"'
 
     message = tsi('list', site.deployment(store=store, provider=None)).failed(3, 'storage')
 
@@ -1838,7 +1950,7 @@ def make(address):
 
 # The errors of the functions, on request
 
-POSTGRES_OF = 'kind = "postgresql"\nschema = "terms"\nconnect = "{}"'
+POSTGRES_OF = 'kind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = "{}"'
 OPENSEARCH_OF = 'kind = "opensearch"\nprefix = "terms"\nsend = "{}"'
 # The key of the file that names the function, its module, and how the call ends.
 SHOWN = {

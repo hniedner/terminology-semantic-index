@@ -349,6 +349,15 @@ wheels = [
 ]
 
 [[package]]
+name = "dbutils"
+version = "3.2.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/73/1a/5d517a793f8abaa21d2baa26912c1006385555f36891b6e075faaa6fef41/dbutils-3.2.1.tar.gz", hash = "sha256:e699860f439307396df992b2f2b868e0888fb12aa3aa967c323b58088a55a320", size = 134901, upload-time = "2026-12-27T15:55:40.218Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/d9/66/f4cb4d9c822cb7cdfceb470eb414fb05dbe20c15c7d806ddfd8bc607c7a7/dbutils-3.2.1-py3-none-any.whl", hash = "sha256:9aee5fc7bfb09c881be6cf95b49846382b5a721a6332de22dca7f454db032590", size = 36869, upload-time = "2026-12-27T15:55:38.899Z" },
+]
+
+[[package]]
 name = "diff-cover"
 version = "12.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1416,6 +1425,7 @@ index = [
 dev = [
     { name = "actionlint-py" },
     { name = "basedpyright" },
+    { name = "dbutils" },
     { name = "diff-cover" },
     { name = "hypothesis" },
     { name = "import-linter" },
@@ -1443,17 +1453,18 @@ release = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "numpy", marker = "extra == 'index'", specifier = ">=2.5,<3" }]
+requires-dist = [{ name = "numpy", marker = "extra == 'index'", specifier = ">=2.5.2,<3" }]
 provides-extras = ["index"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "actionlint-py", specifier = ">=1.7.12" },
     { name = "basedpyright", specifier = ">=1.29" },
+    { name = "dbutils", specifier = ">=3.1" },
     { name = "diff-cover", specifier = ">=11" },
     { name = "hypothesis", specifier = ">=6.150" },
     { name = "import-linter", specifier = ">=2.18" },
-    { name = "numpy", specifier = ">=2.5,<3" },
+    { name = "numpy", specifier = ">=2.5.2,<3" },
     { name = "pg8000", specifier = ">=1.31.8" },
     { name = "pre-commit", specifier = ">=4.7" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.3" },

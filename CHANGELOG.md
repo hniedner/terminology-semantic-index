@@ -12,6 +12,20 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 The first release: a search index for versioned records of any terminology, ontology or registry, with any embedding model. It
 finds records by words, by meaning or by both, and every answer names the release that it comes from.
 
+**If you use PostgreSQL, add one argument to each store: the role with whose rights it works.** With one login, name this login:
+
+```python
+PostgresStore(connect, 'terms', role='reader')
+```
+
+In a deployment file of `tsi`, add this line to `[store]`:
+
+```toml
+role = "reader"
+```
+
+Without it, making the store raises a `TypeError`, and `tsi` refuses the file. The store sets this role itself in each transaction, and checks it before it gives an answer or keeps a change. Otherwise it raises `StoreRoleError`.
+
 **Upgrade impact:** nothing for a new user. What changes for you depends on where you come from:
 
 | You come from | What changes for you | What to do |
@@ -24,18 +38,27 @@ finds records by words, by meaning or by both, and every answer names the releas
 
 **Known limits:**
 
+- **PostgreSQL: which connections the store takes.** Works, and is tested: a connection of the driver itself (psycopg, psycopg2, pg8000), and `ConnectionPool` of psycopg_pool with `close_returns=True`. Does not work, and is refused: every connection that SQLAlchemy or DBUtils lends. **An application with an engine keeps it as it is, and gives the store connections of its own with a few lines:** [how](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#an-engine-of-sqlalchemy).
+- **PostgreSQL with `ConnectionPool` of psycopg_pool, after an interrupt,** such as Ctrl-C or the time limit of a worker: it can cost the pool a place, or in rare cases leave a lock of psycopg taken, so that the next use waits without end. **If your program goes on after interrupts, close the pool and make a new one. If something waits without end, restart the program.**
+- **PostgreSQL: a wrapper of your own around the connection is not supported.** The store cannot recognise each of them, nor see whether it keeps the connection open after `close()`, repeats a statement or lends one connection twice, and statements can then run with another role. **Give the store the connection as the driver or psycopg_pool gives it.**
+- **A time limit that raises an `Exception` in your process,** such as the soft time limit of Celery, can be lost if it comes just while a search in SQLite or PostgreSQL compares its lists. The search then ends with the code `storage` and the words "do not match", although the index is sound. **Search again before you build anew.**
+- **An address with a password in the wrong place can still be shown.** The stores refuse it without showing it. But if you give the address of a server as an argument of `tsi`, or as the path for `load_deployment`, `load_set`, `load_questions`, `load_source` or `export_vectors`, the error shows it as it was given, and an export can make a file with this name. **Do not write such errors to a log that others read.**
 - The package knows no users. A filter is a condition of a search and no protection, and a pin reaches every older build that is kept. [Who can send what](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/trust.md) says what your service has to do.
 - Each search compares every vector that passes the filter, so its time grows with the index. See [size and time](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#size-and-time).
 - A build is made whole. A record cannot be added, changed or removed later, except in a sample, which is written anew for that.
-- A value that somebody changed in the database while the rows stayed is not noticed.
+- A value that somebody changed in the database while the rows stayed is not noticed. **Let only the login that builds write there, and build again if in doubt.**
 - The size of a page and the number of searches at once are not limited. Your service limits them. A filter has at most 65,536 values.
+- PostgreSQL in a container: with a large index, many searches at the same moment can fill the usual 64 MB of shared memory. With 213,992 records 48 just fitted, and of 64 some failed with `DiskFull`. No answer is wrong. **Give the container more shared memory:** [what to do](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#many-searches-at-once).
 - OpenSearch: only the first 1,000 records of a search compete and can be paged.
+- PostgreSQL: the store cannot tell whether `role` has more rights than you think, nor stop a function in the database that takes back the rights of the login. **Use a login that has only the rights it needs.**
+- PostgreSQL: what `connect` sets other than the role and the time limit, such as the search path, can be lost without a sign. **Give it as an option of the connection.**
+- OpenSearch: document-level or field-level security that is switched on for the user of `send` after the store was opened is not always noticed. A masked field is not noticed reliably, whichever it is and whenever it is switched on, also not by `verify_active`. Hits can then be missing, wrong or in another order, or a record seems not to be there. **Give the package one user that sees every document whole.**
 - In `vector` and `hybrid` mode `total` is the number of records that pass the filter, not of relevant ones.
-- All known limits are on the page for adopters: [what fits, and what does not](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-fits-and-what-does-not).
+- These are the limits that can give wrong answers or concern rights, and the most common others. All of them are on the page for adopters: [what fits, and what does not](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-fits-and-what-does-not).
 
 **What you can count on:** [what stays the same in 1.x](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/adopting.md#what-stays-the-same-after-100) names the public calls, codes, formats and rules that stay in 1.x, and the one exception, the repair of a wrong result. A later 1.x can write a newer format, so upgrade first what reads, then what builds.
 
-**Security:** 1.0.0rc1 and 1.0.0rc2 are withdrawn (yanked) on PyPI. With PostgreSQL they lose a role or a time limit that `connect` set and did not commit: see the advisory [GHSA-p3h8-vwmx-wrx5](https://github.com/hniedner/terminology-semantic-index/security/advisories/GHSA-p3h8-vwmx-wrx5). 1.0.0rc3 repaired it, and this release fixes no other known vulnerability. The [design](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/design.md) names the rights that each store needs, and what belongs on the search path of PostgreSQL.
+**Security:** 1.0.0rc1 and 1.0.0rc2 are withdrawn (yanked) on PyPI. With PostgreSQL they lose a role or a time limit that `connect` set and did not commit: see the advisory [GHSA-p3h8-vwmx-wrx5](https://github.com/hniedner/terminology-semantic-index/security/advisories/GHSA-p3h8-vwmx-wrx5). All three candidates also accept NumPy 2.5.0 and 2.5.1, with which SQLite can give wrong hits on Linux with an ARM processor. **If you use a candidate with PostgreSQL, or with SQLite on such a machine, upgrade,** and read the [security advisories](https://github.com/hniedner/terminology-semantic-index/security/advisories). The [design](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/design.md) names the rights that each store needs, and what belongs on the search path of PostgreSQL.
 
 ### Added
 
@@ -49,16 +72,39 @@ finds records by words, by meaning or by both, and every answer names the releas
 
 ### Refused or changed since 1.0.0rc3
 
+- **PostgreSQL: connections that SQLAlchemy or DBUtils lends are refused** with the code `storage`, before the store sends anything. After an interrupted call, such a pool could lend the connection again in the transaction of the store, with its role. **Give the store a connection of the driver itself (psycopg, psycopg2, pg8000), or `ConnectionPool` of psycopg_pool with `close_returns=True`. An application with an engine leaves the engine and everything that uses it as it is, and takes from it where the database is:**
+
+  ```python
+  fields = {**engine.url.translate_connect_args(username='user', database='dbname'), **engine.url.query}
+  pool = ConnectionPool(kwargs=fields, close_returns=True, open=True)  # call pool.close() when your program ends
+  connect = pool.getconn
+  ```
+
+  What the engine got by `connect_args`, such as `sslmode`, a certificate or the search path, is not in its address: give it here too, as another field.
+
+- **PostgreSQL: `PostgresStore` needs `role`,** and so does `[store]` in a deployment file. The store sets this role in each transaction and checks it before it gives an answer and before it keeps a change. So no answer is given and no change is kept under another role: the call ends with the new `StoreRoleError`, code `store_role`, an `IndexStorageError`. The exceptions are on the page [who can send what, and what must never happen](https://github.com/hniedner/terminology-semantic-index/blob/v1.0.0/docs/trust.md). **Name the login of the connection, or a role that was granted to it.** A role that `connect` sets has no effect any more.
+- **The address of a server as the path of a `SqliteStore` or as `role` is refused** with a `ValueError` that does not show it, because it can hold a password. Before, errors showed it, and a build in SQLite made a file with this name. **If this can have happened to you, look for a file or folder whose name begins like an address, such as `postgresql:`, rename it, and change the password.** A file that is there still opens, and errors still show its name. Refused with it: a new file whose name has a colon and later an `@`, or `password=`, such as `a:b@c.sqlite3`, and such a role, such as `svc:team@corp`. **Take another name.** The names of folders that are there do not matter.
+- **PostgreSQL: a wrapper around the connection must never repeat a statement by itself, nor change the connection inside of a transaction.** The store cannot prevent that in a wrapper that it does not know. The repeated statement then runs with the rights of the login and without the time limit of the store, and the store refuses the answer and the change. Only if the other connection commits by itself, the change stays there. **Switch such repeating off.**
+- **PostgreSQL: a connection that another call uses is refused,** also if two stores share it. **Let `connect` open a new connection, or lend one from a pool.**
+- **PostgreSQL with psycopg and `prepare_threshold=0`** is refused, because the store sends several statements in one message. **Leave this setting out, or give None.**
+- **OpenSearch: a reader needs the right `indices:monitor/settings/get`,** or every search raises an `IndexCapabilityError` that names it. The store checks the rights it needs. **Give the role this right** before you upgrade.
+- **OpenSearch with document-level security** for the user of `send` is refused also if its rule hides no document: a reader gets an `IndexCapabilityError`. A builder with such a rule is refused with another error: `build_state`, "was discarded while it began", or `storage`, "has lost its catalog". The unfinished build stays in the list until a user without the rule discards it. Such a rule changes the scores, so hits could be wrong or in another order without a sign. **Give the package one user that sees every document whole.**
 - **A build of a candidate:** every search, evaluation and activation of it, also of a sample, ends with an `IndexCompatibilityError`, code `rebuild_required`, because its words were made by an older rule. Before, nothing told such a build apart, and a search in it could miss records without a sign. **Build it again, from the source or with `rebuild`.** The manifest of a build now names its rule, in `words`.
 - **One array for several texts:** if `embed` returns an array that it filled again for another text, the build now ends with an `IndexCompatibilityError` in most cases, also if it takes a batch in parts and fills one array or one matrix again for each. Before, such a text got the vector of another one, and a search by meaning found wrong records. **Return a copy for each text.** To tell this from a model that gives several texts the same vector, the build asks for one of them alone if different texts of a batch have the same vector: at most one more call of `embed` for each batch.
 - **A JSON key twice:** a record or a page of a source in which an object has a key twice is refused: `IngestError` with the code `invalid_record` or `invalid_page`, which names the key, and for a page also the place. Before, the last value counted, and the first was lost without a sign. **Correct the source, or make the records in Python.** An evaluation set was refused already.
-- **PostgreSQL with row-level security:** if a policy applies to the role of the index, every call raises an `IndexStorageError` that names the table. Before, a policy that came after an index had counted the rows of a build made hits go missing without a sign. This also hits a policy that hides nothing. **Remove the policy from the tables of the index, or use a role to which none applies:** the owner of the tables without `FORCE ROW LEVEL SECURITY`, or one with `BYPASSRLS`. Who may see what belongs in a filter of your service.
+- **PostgreSQL with row-level security:** if a policy applies to the role of the index, every call that reads such a table raises an `IndexStorageError` that names the table. Before, a policy that came after an index had counted the rows of a build made hits go missing without a sign. This also hits a policy that hides nothing. **Remove the policy from the tables of the index, or use a role to which none applies:** the owner of the tables without `FORCE ROW LEVEL SECURITY`, or one with `BYPASSRLS`. Who may see what belongs in a filter of your service.
 - **At most 65,536 values in a filter,** all attributes of `any_of` and `none_of` together, repeated ones counted once. More are refused with an `IndexQueryError`, code `invalid_query`, on every store and before anything is sent. Before, several times as many could end a small OpenSearch. **If you need more, give the records an attribute for it when you build, or use `none_of`.**
 - **Words:** a soft hyphen, a zero-width joiner or non-joiner, a word joiner and a byte order mark (U+00AD, U+200D, U+200C, U+2060, U+FEFF) inside a word count as not there, in a search by words and for an exact name. Before, they split the word, and the plain word did not find it. A zero-width space (U+200B) still separates words. The identity of a ranking now says `words-2`.
 - **A store of your own:** a word can hold marks, such as accents and vowel signs, beside letters and digits. The engine gives none yet.
 
+- **NumPy 2.5.2 or later is needed** for the extra `index`; before, it was 2.5. With 2.5.0 and 2.5.1 from PyPI, on Linux with an ARM processor, a search by meaning or hybrid in SQLite can give wrong scores and wrong hits without an error, and so can an evaluation or a comparison. The cause is outside this package: `numpy.vecdot` gave wrong numbers there, and right ones with 2.5.2. A NumPy from elsewhere, such as conda, can bring the same fault with a newer version. So the package now looks once in each process, before SQLite compares vectors, and raises an `IndexCapabilityError` instead of a wrong answer. PostgreSQL and OpenSearch compute the similarities themselves. **If you used a candidate with SQLite on such a machine, look at the version of NumPy. If it was one of these two, install a newer one (`pip install 'numpy>=2.5.2'`) and evaluate your builds again,** also those that were admitted. The stored vectors are not touched, so for this reason alone no build has to be made again.
+- **PostgreSQL: the first searches after an activation could fail** with `DiskFull`, "could not resize shared memory segment", if several came at once and the server was a container with the usual 64 MB of shared memory. Each of them counts the rows of the new build, and now does so without parallel workers, which need that memory. Tried on such a server: with 20,000 records none of 744 first searches failed, with 32, 64 and 90 at once, and with 1 million short made-up texts none of 456, with up to 32 at once.
+- **A page that has fewer hits than its own `total` promises** is an `IndexStorageError` and no longer an answer. Something then hides or cuts records, such as the rights of the user of the store.
+
 ### Added since 1.0.0rc3
 
+- `Page.words_not_searched`: how many words of the query a search by words left out, because only the first 64 are searched, or because a word is too long. Before, nothing said so.
+- PostgreSQL: `statement_timeout` of a store, in seconds, ends each statement that takes longer. The store sets it in each transaction.
 - SQLite: the event `index_store_at_risk` at the start of each build, if the version of SQLite has the WAL-reset bug, which can damage the file when two connections write at once.
 
 ### Fixed since 1.0.0rc3
@@ -75,7 +121,6 @@ finds records by words, by meaning or by both, and every answer names the releas
 - A path, a schema or a prefix of a store that is None or of another wrong type raises a `ValueError`. So does a path without the name of a file, and a `connect` or `send` that is no function. `export_vectors`, `load_source`, `load_set` and `load_questions` take a path as text too, as `SqliteStore` does. A type checker still asks for a `Path`.
 - OpenSearch: a large page is no longer lost if the server refuses only its last look into the catalog. Each request of that look is sent again like the ones before it.
 - PostgreSQL with psycopg_pool: a connection that the server closed goes back to its pool, which replaces it. Before, its place stayed taken, and after some losses, such as in a restart of the server, every call ended with `store_timeout` until the application was started again.
-- PostgreSQL with SQLAlchemy: the pool forgets a connection that cannot begin a transaction. With pg8000, a lost one is no longer lent again and again.
 - PostgreSQL: of two first builds at the same time, the later one no longer fails with `relation "catalog" already exists` if its connection comes from a pool.
 - OpenSearch: if `index.max_script_fields` of an index was lowered, an export of its vectors names this setting, with the code `missing_capability`, as a search does. `tsi export` then ends with 5 and no longer with 3.
 - OpenSearch: a search reads only the version of the catalog, and the whole catalog only after a change. So a large evaluation set does not fill the memory of the server with each search. Before, each search loaded all reports of the evaluations: with 512 MB of heap and about 100 questions, the server refused many searches.
@@ -88,7 +133,6 @@ finds records by words, by meaning or by both, and every answer names the releas
 - Words of scripts that write vowels as signs, such as Hindi and Thai, are split at these signs: use `vector` mode or the exact name.
 - What an installation without NumPy can do, what `embed` returns, how a container mounts a SQLite store, and what happens if a server closes the connections of a pool.
 - What a full disk looks like in each store, what PgBouncer does after a restart of the server and with options of the connection, and what an activation on OpenSearch that ended with an error can have done.
-- `connect` with SQLAlchemy, pg8000 and `pool_pre_ping=True`: an example that gives a lost connection back.
 - `connect` with psycopg_pool: an example that looks at a connection before it is lent, and which pool and option do not fit.
 
 ## [1.0.0rc3] - 2026-12-26

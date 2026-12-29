@@ -505,10 +505,7 @@ class OpenSearchStore:
         return self._requests.waiting()
 
     def require_as_made(self, build_id: str) -> None:
-        """Only what can change the answers of a finished build: a newer server can show more than the one before it.
-
-        A reader may not be allowed to read the settings. Then only the mapping is compared.
-        """
+        """Only what can change the answers of a finished build: a newer server can show more than the one before it."""
         name = self._name(build_id)
         with self._build(build_id):
             made = cast('Json', self._mappings(name))
@@ -518,22 +515,23 @@ class OpenSearchStore:
             else:  # a build of a candidate of 1.0.0, of which nobody knows how it was made
                 properties = _without(cast('Json', mapping['properties']), 'bytes')
                 require_as_sent(name, {**mapping, 'properties': properties}, made)
-            settings = self._settings_if_allowed(name)
-            if settings is not None:
-                require_settings(name, _SEARCHED, settings, may_have_more=True)
+            require_settings(name, _SEARCHED, self._settings_of_a_reader(name), may_have_more=True)
 
     def _settings(self, name: str) -> Json:
         """Those that were set, and the defaults of the others."""
         shown = self._requests.ask('GET', f'/{name}/_settings?flat_settings=true&include_defaults=true')
         return cast('Json', part(shown, name))
 
-    def _settings_if_allowed(self, name: str) -> Json | None:
+    def _settings_of_a_reader(self, name: str) -> Json:
         try:
             return self._settings(name)
         except RefusedRequestError as error:
-            if error.status in _FORBIDDEN:
-                return None
-            raise
+            if error.status not in _FORBIDDEN:
+                raise
+            raise IndexCapabilityError(
+                f'The role may not read the settings of the index {name}, so nobody can tell whether they are as the '
+                'store made them. Give it the right `indices:monitor/settings/get`'
+            ) from None
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
         try:
@@ -608,7 +606,15 @@ class OpenSearchStore:
         self._requests.require_shards(self._requests.ask('POST', f'/{name}/_refresh'))
 
     def _totals(self, name: str) -> dict[str, int]:
-        found = part(self._search(name, {'size': 0, 'aggs': _TOTALS}), 'aggregations')
+        # Without a query every document has the score 1. Document-level security adds to the scores of its user, even
+        # if it hides nothing, and a similarity is read from a score: the hits would be wrong without a sign.
+        answer = self._search(name, {'size': 1, 'sort': [{'_score': 'desc'}], 'aggs': _TOTALS})
+        if any(_score(hit) != 1 for hit in _hits(answer)):
+            raise IndexCapabilityError(
+                'The server changes the scores of a search, as document-level security does, also if it hides nothing. '
+                'The index needs one user that sees every document whole, without such a rule'
+            )
+        found = part(answer, 'aggregations')
         return {title: int(cast('float', part(found, *way))) for title, way in _WAYS.items()}
 
     def _written_totals(self, name: str) -> dict[str, int] | None:

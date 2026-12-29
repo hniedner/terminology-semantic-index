@@ -39,6 +39,7 @@ import uuid
 import pg8000.dbapi  # pyright: ignore[reportMissingTypeStubs] - it has none
 import pytest
 
+from postgres_client import OWNER
 from postgres_client import connect
 from postgres_subject import Server
 from postgres_subject import WatchedCursor
@@ -112,7 +113,7 @@ def made() -> Iterator[Server]:
 
 @pytest.fixture
 def store(made: Server) -> PostgresStore:
-    return PostgresStore(made.connect, made.schema())
+    return PostgresStore(made.connect, made.schema(), role=OWNER)
 
 
 def sql(made: Server, statement: str, *values: object) -> list[tuple[Any, ...]]:
@@ -148,18 +149,18 @@ def unused() -> Any:
 @pytest.mark.parametrize('schema', ['', 'Upper', '1st', 'with-dash', 'a b', 'a"b', 'a.b', 'é', 'a\n', 'x' * 64])
 def test_a_name_of_a_schema_that_needs_care_is_refused(schema: str) -> None:
     with pytest.raises(ValueError, match=r'^The name of a schema has 1 to 63 of .* starts with no digit$'):
-        _ = PostgresStore(unused, schema)
+        _ = PostgresStore(unused, schema, role=OWNER)
 
 
 @pytest.mark.parametrize('schema', ['a', '_', 'x' * 63, 'terms_2', 'order'])
 def test_the_location_names_the_schema(schema: str) -> None:
-    assert PostgresStore(unused, schema).location == f'PostgreSQL schema {schema}'
+    assert PostgresStore(unused, schema, role=OWNER).location == f'PostgreSQL schema {schema}'
 
 
 @pytest.mark.parametrize('build', ['', 'A' * 32, '0' * 31, '0' * 33, "0'; DROP TABLE x; --".ljust(32), '0' * 32 + '\n'])
 @pytest.mark.parametrize('name', ['create', 'write', 'finish', 'remove', *READS])
 def test_only_a_hexadecimal_build_id_becomes_part_of_a_statement(name: str, build: str) -> None:
-    store = PostgresStore(unused, 'terms')
+    store = PostgresStore(unused, 'terms', role=OWNER)
     calls: dict[str, Callable[[], object]] = {
         'create': lambda: store.create(build, layout()),
         'write': lambda: store.write(build, SAMPLE),
@@ -183,7 +184,7 @@ def test_a_server_that_does_not_answer_is_a_storage_error_without_a_credential(o
         # As psycopg does with an address that it cannot read.
         raise pg8000.dbapi.InterfaceError(f'invalid address "postgresql://someone:{secret}@localhost/x"')
 
-    text = error_text(lambda: OPERATIONS[operation](PostgresStore(refuse, 'terms')))
+    text = error_text(lambda: OPERATIONS[operation](PostgresStore(refuse, 'terms', role=OWNER)))
 
     assert 'IndexStorageError: No connection' in text and 'PostgreSQL schema terms' in text
     assert 'InterfaceError' in text, 'the kind of the failure helps an operator'
@@ -195,7 +196,7 @@ def test_a_failure_of_the_caller_s_own_function_is_passed_on() -> None:
         raise KeyError('no such secret')
 
     with pytest.raises(KeyError, match='no such secret'):
-        _ = PostgresStore(refuse, 'terms').read_catalog()
+        _ = PostgresStore(refuse, 'terms', role=OWNER).read_catalog()
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)
@@ -208,21 +209,21 @@ def test_a_connection_that_commits_every_statement_is_refused(made: Server, oper
         return connection
 
     with pytest.raises(IndexStorageError, match='autocommit'):
-        _ = OPERATIONS[operation](PostgresStore(committing, schema))
+        _ = OPERATIONS[operation](PostgresStore(committing, schema, role=OWNER))
 
-    assert PostgresStore(made.connect, schema).read_catalog() is None
+    assert PostgresStore(made.connect, schema, role=OWNER).read_catalog() is None
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)
 def test_a_percent_sign_in_a_statement_only_marks_a_parameter(made: Server, operation: str) -> None:
     """The driver of these tests accepts others, but psycopg and psycopg2 refuse them."""
     schema = made.schema()
-    built(PostgresStore(made.connect, schema), SAMPLE)
+    built(PostgresStore(made.connect, schema, role=OWNER), SAMPLE)
     statements: list[str] = []
     made.before = lambda _, query: statements.append(query)
 
     with suppress(IndexStateError):
-        _ = OPERATIONS[operation](PostgresStore(made.connect, schema))
+        _ = OPERATIONS[operation](PostgresStore(made.connect, schema, role=OWNER))
 
     assert statements
     assert [query for query in statements if '%' in query.replace('%s', '')] == []
@@ -255,9 +256,9 @@ def test_every_connection_is_closed(made: Server, operation: str) -> None:
         return Lent(connection, close)
 
     schema = made.schema()
-    built(PostgresStore(made.connect, schema), SAMPLE)
+    built(PostgresStore(made.connect, schema, role=OWNER), SAMPLE)
     with suppress(IndexStateError):  # a refusal closes it as well
-        _ = OPERATIONS[operation](PostgresStore(lend, schema))
+        _ = OPERATIONS[operation](PostgresStore(lend, schema, role=OWNER))
 
     assert opened
     assert closed == opened
@@ -291,7 +292,7 @@ def parameters(plan: str) -> set[str]:
 @pytest.mark.parametrize('name', PLANNED)
 def test_every_read_of_a_build_is_planned_for_its_own_values(made: Server, name: str) -> None:
     schema = made.schema()
-    built(PostgresStore(made.connect, schema), SAMPLE)
+    built(PostgresStore(made.connect, schema, role=OWNER), SAMPLE)
     notices: list[dict[bytes, bytes]] = []
 
     def explained() -> Any:
@@ -299,7 +300,7 @@ def test_every_read_of_a_build_is_planned_for_its_own_values(made: Server, name:
         connection.notices = notices
         return connection
 
-    _ = PLANNED[name](PostgresStore(explained, schema))
+    _ = PLANNED[name](PostgresStore(explained, schema, role=OWNER))
 
     plans = [message for notice in notices if 'plan:' in (message := notice[b'M'].decode())]
     steps = [message.partition('"Plan"')[2] for message in plans]  # after the text of the statement, which has them
@@ -324,8 +325,8 @@ def test_one_connection_can_serve_every_operation(made: Server) -> None:
         def lend() -> Any:
             return Lent(connection, connection.rollback)
 
-        store = PostgresStore(lend, schema)
-        other = PostgresStore(made.connect, schema)
+        store = PostgresStore(lend, schema, role=OWNER)
+        other = PostgresStore(made.connect, schema, role=OWNER)
         first = store.replace_catalog('first', None)
         cursor = connection.cursor()
         cursor.execute(f'SELECT document FROM {schema}.catalog')  # noqa: S608
@@ -344,7 +345,9 @@ def test_a_lost_race_is_a_conflict_in_a_database_with_strict_isolation(made: Ser
     """There, PostgreSQL would refuse the second writer with an error of its own."""
 
     schema = made.schema()
-    store = PostgresStore(lambda: connect(made.address, default_transaction_isolation='serializable'), schema)
+    store = PostgresStore(
+        lambda: connect(made.address, default_transaction_isolation='serializable'), schema, role=OWNER
+    )
     version = store.replace_catalog('first', None)
     with ThreadPoolExecutor(1) as pool, closing(made.connect()) as rival:
         number = process(rival)
@@ -359,7 +362,10 @@ def test_a_lost_race_is_a_conflict_in_a_database_with_strict_isolation(made: Ser
 
 def test_a_collection_that_another_process_creates_at_the_same_moment_is_a_conflict(made: Server) -> None:
     schema = made.schema()
-    first, late = PostgresStore(made.connect, schema), PostgresStore(lambda: connect(made.address), schema)
+    first, late = (
+        PostgresStore(made.connect, schema, role=OWNER),
+        PostgresStore(lambda: connect(made.address), schema, role=OWNER),
+    )
     with ThreadPoolExecutor(1) as pool:
         started: list[Future[str]] = []
 
@@ -381,9 +387,9 @@ def test_a_session_that_has_looked_for_the_collection_sees_that_another_one_crea
     """The server keeps for a session, such as one of a pool, that a table is not there."""
     schema = made.schema()
     with ThreadPoolExecutor(1) as pool, closing(connect(made.address)) as kept:
-        late = PostgresStore(lambda: cast('Any', Lent(kept, kept.rollback)), schema)
+        late = PostgresStore(lambda: cast('Any', Lent(kept, kept.rollback)), schema, role=OWNER)
         assert late.read_catalog() is None
-        first = PostgresStore(made.connect, schema)
+        first = PostgresStore(made.connect, schema, role=OWNER)
         started: list[Future[str]] = []
 
         def begin_another(number: int, query: str) -> None:
@@ -428,7 +434,7 @@ def database(made: Server) -> Iterator[Callable[[str], str]]:
 
 
 def refused_and_empty(made: Server, name: str, message: str) -> None:
-    store = PostgresStore(lambda: connect(made.address, name), 'terms')
+    store = PostgresStore(lambda: connect(made.address, name), 'terms', role=OWNER)
     with pytest.raises(IndexCapabilityError, match=message):
         _ = store.replace_catalog('first', None)
     assert store.read_catalog() is None
@@ -458,7 +464,7 @@ def test_a_reserved_word_and_the_longest_name_can_be_a_schema(made: Server, data
     add_extension(made, name)
 
     for schema in ('order', 'x' * 63):
-        store = PostgresStore(lambda: connect(made.address, name), schema)
+        store = PostgresStore(lambda: connect(made.address, name), schema, role=OWNER)
         built(store, SAMPLE)
 
         assert [one.key for one, _, _ in hits(store, 'gamma')] == ['K2']
@@ -478,12 +484,12 @@ def test_a_version_below_the_lowest_is_refused(made: Server, monkeypatch: pytest
     major, minor = re.findall(r'\d+', text)[:2]
 
     with pytest.raises(IndexCapabilityError) as refused:
-        _ = PostgresStore(made.connect, made.schema()).replace_catalog('first', None)
+        _ = PostgresStore(made.connect, made.schema(), role=OWNER).replace_catalog('first', None)
 
     assert str(refused.value) == f'The index needs {what} 99.9 or later; this server has {major}.{minor}'
     # The lowest version itself is good.
     monkeypatch.setattr(postgres_store, minimum, (int(major), int(minor)))
-    assert PostgresStore(made.connect, made.schema()).replace_catalog('first', None)
+    assert PostgresStore(made.connect, made.schema(), role=OWNER).replace_catalog('first', None)
 
 
 def test_a_schema_that_an_administrator_made_is_used(made: Server, store: PostgresStore) -> None:
@@ -503,7 +509,7 @@ def test_a_role_that_may_only_select_can_read(made: Server, store: PostgresStore
     try:
         _ = sql(made, f'GRANT USAGE ON SCHEMA {{schema}} TO {role}')
         _ = sql(made, f'GRANT SELECT ON ALL TABLES IN SCHEMA {{schema}} TO {role}')
-        reader = PostgresStore(lambda: connect(made.address, role=role), role)
+        reader = PostgresStore(made.connect, role, role=role)
 
         assert reader.read_catalog() == store.read_catalog()
         for name, read in BUILD_READS.items():
@@ -722,17 +728,20 @@ def test_remove_in_a_missing_collection_is_no_error(store: PostgresStore) -> Non
 
 def test_scores_do_not_depend_on_how_many_digits_the_connection_asks_for(made: Server) -> None:
     schema = made.schema()
-    built(PostgresStore(made.connect, schema), [record(f'K{one}', cell('alpha' + ' beta' * one)) for one in range(9)])
+    built(
+        PostgresStore(made.connect, schema, role=OWNER),
+        [record(f'K{one}', cell('alpha' + ' beta' * one)) for one in range(9)],
+    )
 
-    few = PostgresStore(lambda: connect(made.address, extra_float_digits='-15'), schema)
+    few = PostgresStore(lambda: connect(made.address, extra_float_digits='-15'), schema, role=OWNER)
 
-    assert table(few, ['alpha']) == table(PostgresStore(made.connect, schema), ['alpha'])
-    assert hits(few, 'alpha') == hits(PostgresStore(made.connect, schema), 'alpha')
+    assert table(few, ['alpha']) == table(PostgresStore(made.connect, schema, role=OWNER), ['alpha'])
+    assert hits(few, 'alpha') == hits(PostgresStore(made.connect, schema, role=OWNER), 'alpha')
 
 
 def test_vectors_are_compared_also_if_the_server_sends_binary_data_in_another_form(made: Server) -> None:
     usual = new_collection(made)
-    other = PostgresStore(lambda: connect(made.address, bytea_output='escape'), made.schemas[0])
+    other = PostgresStore(lambda: connect(made.address, bytea_output='escape'), made.schemas[0], role=OWNER)
 
     assert table(other, ['alpha']) == table(usual, ['alpha'])
 
@@ -747,7 +756,7 @@ def test_every_name_of_utf_8_is_accepted_for_the_connection(made: Server, store:
         connection.commit()
         return connection
 
-    assert len(table(PostgresStore(named, made.schemas[0]), ['alpha'])) == len(table(store, ['alpha']))
+    assert len(table(PostgresStore(named, made.schemas[0], role=OWNER), ['alpha'])) == len(table(store, ['alpha']))
 
 
 # A removal while a read runs.
@@ -856,7 +865,7 @@ def test_no_answer_while_the_driver_connects_is_a_storage_error(error: type[OSEr
         raise error('timed out at postgresql://someone:not-a-word@localhost/x')
 
     with pytest.raises(IndexStorageError, match=rf'^No connection: {error.__name__} ') as raised:
-        _ = PostgresStore(silent, 'terms').read_catalog()
+        _ = PostgresStore(silent, 'terms', role=OWNER).read_catalog()
 
     assert 'not-a-word' not in ''.join(traceback.format_exception(raised.value))
 
@@ -876,7 +885,7 @@ def test_a_file_that_the_function_connect_cannot_read_stays_its_own_error(error:
         raise error
 
     with pytest.raises(OSError) as raised:
-        _ = PostgresStore(connect, 'terms').read_catalog()
+        _ = PostgresStore(connect, 'terms', role=OWNER).read_catalog()
 
     assert raised.value is error
 
@@ -903,7 +912,9 @@ def test_the_name_of_a_schema_can_be_a_member_of_an_enum() -> None:
 
     connect = cast('Any', object)
 
-    assert PostgresStore(connect, Name.TERMS).location == PostgresStore(connect, 'terms').location
+    assert (
+        PostgresStore(connect, Name.TERMS, role=OWNER).location == PostgresStore(connect, 'terms', role=OWNER).location
+    )
 
 
 def test_a_high_number_of_a_record_takes_no_memory(made: Server, store: PostgresStore) -> None:
@@ -1126,11 +1137,11 @@ def test_word_search_and_counts_do_not_load_numpy(made: Server, store: PostgresS
     built(store, SAMPLE)
     code = """
 import sys
-from postgres_client import connect
+from postgres_client import OWNER, connect
 from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.store import Filter
 address, schema, build = sys.argv[1:]
-store = PostgresStore(lambda: connect(address), schema)
+store = PostgresStore(lambda: connect(address), schema, role=OWNER)
 assert store.counts(build).records == 2
 assert len(list(store.words(build, ['alpha'], Filter()))) == 2
 assert 'numpy' not in sys.modules
@@ -1279,13 +1290,13 @@ def test_nothing_is_abandoned_or_known_to_be(store: PostgresStore) -> None:
 type Failing = Callable[[Server], Iterator[tuple[PostgresStore, Operation]]]
 
 
-def of_the_collection(made: Server, **settings: str) -> PostgresStore:
+def of_the_collection(made: Server, role: str = OWNER, **settings: str) -> PostgresStore:
     """Another handle on the collection of ``made``."""
-    return PostgresStore(lambda: connect(made.address, **settings), made.schemas[0])
+    return PostgresStore(lambda: connect(made.address, **settings), made.schemas[0], role=role)
 
 
 def new_collection(made: Server) -> PostgresStore:
-    handle = PostgresStore(made.connect, made.schema())
+    handle = PostgresStore(made.connect, made.schema(), role=OWNER)
     built(handle, SAMPLE)
     return handle
 
@@ -1294,7 +1305,7 @@ def no_connection(_: Server) -> Iterator[tuple[PostgresStore, Operation]]:
     def refuse() -> Any:
         raise pg8000.dbapi.InterfaceError('invalid address "postgresql://someone:not-a-word@localhost/x"')
 
-    yield PostgresStore(refuse, 'terms'), OPERATIONS['read_catalog']
+    yield PostgresStore(refuse, 'terms', role=OWNER), OPERATIONS['read_catalog']
 
 
 def autocommit(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
@@ -1303,7 +1314,7 @@ def autocommit(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
         connection.autocommit = True
         return connection
 
-    yield PostgresStore(committing, made.schema()), OPERATIONS['read_catalog']
+    yield PostgresStore(committing, made.schema(), role=OWNER), OPERATIONS['read_catalog']
 
 
 def held_catalog(setting: str) -> Failing:
@@ -1321,7 +1332,7 @@ def held_catalog(setting: str) -> Failing:
 def example_of_the_page() -> str:
     """The function ``connect`` that the page for adopters shows."""
     page = (Path(__file__).parent.parent / 'docs' / 'adopting.md').read_text(encoding='utf-8')
-    [example] = [one for one in re.findall(r'```python\n(.*?)```', page, re.DOTALL) if 'statement_timeout' in one]
+    [example] = [one for one in re.findall(r'```python\n(.*?)```', page, re.DOTALL) if 'SET search_path' in one]
     return textwrap.dedent(example)
 
 
@@ -1343,14 +1354,13 @@ def test_the_connect_of_the_page_for_adopters_has_its_settings_in_every_transact
         connection = connecting()
         connection.rollback()
         cursor = connection.cursor()
-        for setting in ('statement_timeout', 'search_path'):
-            cursor.execute(f'SHOW {setting}')
-            shown.extend(cursor.fetchone())
+        cursor.execute('SHOW search_path')
+        shown.extend(cursor.fetchone())
         connection.rollback()
         return connection
 
-    assert PostgresStore(watched, made.schema()).read_catalog() is None
-    assert shown[:2] == ['5s', 'vectors']
+    assert PostgresStore(watched, made.schema(), role=OWNER).read_catalog() is None
+    assert shown[0] == 'vectors'
 
 
 def test_the_connect_of_the_page_for_adopters_without_its_commit_is_refused(
@@ -1360,7 +1370,7 @@ def test_the_connect_of_the_page_for_adopters_without_its_commit_is_refused(
     without = example.replace('connection.commit()', 'pass')
     assert without != example
 
-    store = PostgresStore(run_as_the_page(without, made, monkeypatch), made.schema())
+    store = PostgresStore(run_as_the_page(without, made, monkeypatch), made.schema(), role=OWNER)
 
     refused_in_a_transaction(store.read_catalog)
 
@@ -1419,17 +1429,14 @@ def reader(made: Server) -> Iterator[tuple[PostgresStore, str]]:
 
 
 # What an application sets for safety. ``app.tenant`` is a setting of its own, as for row-level security.
-SAFETY = {'statement_timeout': '5s', 'lock_timeout': '7s', 'role': '{role}', 'app.tenant': 'acme'}
+SAFETY = {'statement_timeout': '5s', 'lock_timeout': '7s', 'app.tenant': 'acme'}
 
 
 @pytest.mark.parametrize('then', ['committed', 'left-open', 'failed'])
 @pytest.mark.parametrize('setting', SAFETY)
-def test_a_safety_setting_is_never_lost_in_silence(
-    made: Server, reader: tuple[PostgresStore, str], setting: str, then: str
-) -> None:
+def test_a_safety_setting_is_never_lost_in_silence(made: Server, setting: str, then: str) -> None:
     """What ``connect`` set is in force in the transaction of the store, or the call is refused."""
-    handle, role = reader
-    value = SAFETY[setting].format(role=role)
+    handle, value = new_collection(made), SAFETY[setting]
     given: list[Observed] = []
 
     def connecting() -> Any:
@@ -1444,7 +1451,7 @@ def test_a_safety_setting_is_never_lost_in_silence(
         given.append(Observed(connection, setting))
         return given[-1]
 
-    store = PostgresStore(connecting, made.schemas[0])
+    store = PostgresStore(connecting, made.schemas[0], role=OWNER)
 
     if then == 'committed':
         assert store.read_catalog() == handle.read_catalog() is not None
@@ -1454,16 +1461,16 @@ def test_a_safety_setting_is_never_lost_in_silence(
         assert [one.sent for one in given] == [[]]
 
 
-def test_a_setting_of_the_connection_options_stays_in_force(made: Server, reader: tuple[PostgresStore, str]) -> None:
+def test_a_setting_of_the_connection_options_stays_in_force(made: Server) -> None:
     """That such a time limit still ends a statement is told by the case ``time-limit`` of the errors of the store."""
-    handle, _ = reader
+    handle = new_collection(made)
     given: list[Observed] = []
 
     def connecting() -> Any:
         given.append(Observed(connect(made.address, statement_timeout='5s'), 'statement_timeout'))
         return given[-1]
 
-    assert PostgresStore(connecting, made.schemas[0]).read_catalog() == handle.read_catalog() is not None
+    assert PostgresStore(connecting, made.schemas[0], role=OWNER).read_catalog() == handle.read_catalog() is not None
     assert [one.in_force for one in given] == [['5s']]
 
 
@@ -1486,39 +1493,10 @@ def test_no_operation_sends_anything_over_a_connection_in_a_transaction(made: Se
 
     before = stored()
 
-    refused_in_a_transaction(lambda: OPERATIONS[operation](PostgresStore(connecting, made.schemas[0])))
+    refused_in_a_transaction(lambda: OPERATIONS[operation](PostgresStore(connecting, made.schemas[0], role=OWNER)))
 
     assert given and all(one.sent == [] for one in given)
     assert stored() == before
-
-
-class Pooled:
-    """As ``raw_connection()`` of SQLAlchemy lends one: its own ``info`` is a dictionary of the application."""
-
-    def __init__(self, connection: Any) -> None:
-        self.info: dict[object, object] = {}
-        self.driver_connection = connection
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self.driver_connection, name)
-
-
-@pytest.mark.parametrize('open_transaction', [False, True], ids=['fresh', 'left-open'])
-def test_a_wrapped_connection_of_pg8000_tells_its_transaction(made: Server, open_transaction: bool) -> None:
-    handle = new_collection(made)
-
-    def connecting() -> Any:
-        connection = made.connect()
-        if open_transaction:
-            connection.cursor().execute('SELECT 1')
-        return Pooled(connection)
-
-    store = PostgresStore(connecting, made.schemas[0])
-
-    if open_transaction:
-        refused_in_a_transaction(store.read_catalog)
-    else:
-        assert store.read_catalog() == handle.read_catalog() is not None
 
 
 @dataclass(frozen=True)
@@ -1624,7 +1602,7 @@ def damaged(statement: str, operation: Operation) -> Failing:
 
 
 def lost_before_the_end(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
-    handle = PostgresStore(made.connect, made.schema())
+    handle = PostgresStore(made.connect, made.schema(), role=OWNER)
     collection(handle).create(BUILD, layout())
     handle.write(BUILD, SAMPLE)
     _ = sql(made, 'DELETE FROM {schema}.records_{build}')
@@ -1668,7 +1646,7 @@ def with_cursors(made: Server, wrap: Callable[[Any], Any], schema: str) -> Postg
     def connecting() -> Any:
         return Cursors(made.connect(), wrap)
 
-    return PostgresStore(connecting, schema)
+    return PostgresStore(connecting, schema, role=OWNER)
 
 
 def replica(made: Server) -> Iterator[tuple[PostgresStore, Operation]]:
@@ -1836,14 +1814,14 @@ CHANGING = {
 def test_no_setting_that_a_connection_brings_along_changes_what_is_stored_or_found(made: Server) -> None:
     rows = [record(f'K{at:03}', cell('alpha beta', name='alpha'), cell('beta', searched=False)) for at in range(300)]
     usual, other = made.schema(), made.schema()
-    built(PostgresStore(made.connect, usual), rows)
-    built(PostgresStore(lambda: connect(made.address, **CHANGING), other), rows)
+    built(PostgresStore(made.connect, usual, role=OWNER), rows)
+    built(PostgresStore(lambda: connect(made.address, **CHANGING), other, role=OWNER), rows)
 
-    right = PostgresStore(made.connect, usual)
+    right = PostgresStore(made.connect, usual, role=OWNER)
     for store in (
-        PostgresStore(made.connect, other),
-        PostgresStore(lambda: connect(made.address, **CHANGING), other),
-        PostgresStore(lambda: connect(made.address, **CHANGING), usual),
+        PostgresStore(made.connect, other, role=OWNER),
+        PostgresStore(lambda: connect(made.address, **CHANGING), other, role=OWNER),
+        PostgresStore(lambda: connect(made.address, **CHANGING), usual, role=OWNER),
     ):
         assert store.counts(BUILD) == right.counts(BUILD)
         assert hits(store, 'alpha') == hits(right, 'alpha')
@@ -1860,7 +1838,9 @@ def test_a_search_path_that_puts_something_before_the_functions_of_the_server_is
     path = f'"{other}", public, pg_catalog'
 
     with pytest.raises(IndexCapabilityError, match=f'{other}.*before pg_catalog'):
-        _ = PostgresStore(lambda: connect(made.address, search_path=path), schema).replace_catalog('{}', None)
+        _ = PostgresStore(lambda: connect(made.address, search_path=path), schema, role=OWNER).replace_catalog(
+            '{}', None
+        )
 
     assert made.execute('SELECT 1 FROM pg_namespace WHERE nspname = %s', (schema,)) == []
 
@@ -1871,10 +1851,12 @@ def test_a_type_vector_of_somebody_else_is_not_taken_for_that_of_pgvector(made: 
     _ = made.execute(f'CREATE SCHEMA "{other}"')
     _ = made.execute('CREATE ' + kind.format(f'"{other}"'))
     path = f'"{other}", public'
-    built(PostgresStore(made.connect, schema), SAMPLE)
-    reader = PostgresStore(lambda: connect(made.address, search_path=path), schema)
+    built(PostgresStore(made.connect, schema, role=OWNER), SAMPLE)
+    reader = PostgresStore(lambda: connect(made.address, search_path=path), schema, role=OWNER)
 
     with pytest.raises(IndexCapabilityError, match='type vector of pgvector'):
         reader.require_vectors(BUILD)
     with pytest.raises(IndexCapabilityError, match='type vector of pgvector'):
-        _ = PostgresStore(lambda: connect(made.address, search_path=path), made.schema()).replace_catalog('{}', None)
+        _ = PostgresStore(lambda: connect(made.address, search_path=path), made.schema(), role=OWNER).replace_catalog(
+            '{}', None
+        )
