@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
 import json
+import time
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import ClassVar
@@ -24,11 +25,15 @@ from index_subject import RELEASE
 from index_subject import SOURCE
 from index_subject import VERSION
 from index_subject import Events
+from index_subject import answers_during
 from index_subject import built
+from index_subject import counted_by
 from index_subject import opened
 from index_subject import record
 from index_subject import records
+from index_subject import seen_during_a_build
 from index_subject import served
+from index_subject import stepping
 from operator_site import Operator
 from operator_site import installed
 from postgres_client import OWNER
@@ -452,6 +457,25 @@ def test_a_probe_notices_that_a_table_of_the_build_is_gone(database: Server, sto
         _ = index.verify_active()
 
 
+def test_the_rows_are_counted_by_the_first_check_of_each_minute(
+    store: PostgresStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = [6_000.0]
+    monkeypatch.setattr(time, 'monotonic', lambda: now[0])
+    index = opened(store)
+    build_id = served(index).build_id
+    counted = counted_by(store)
+    counts = dict[float, int]()
+
+    for later in (0.0, 30.0, 59.9, 60.0, 61.0, 119.9, 120.0, 121.0):
+        now[0] = 6_000 + later
+        assert index.verify_active().modes == MODES
+        counts[later] = len(counted)
+
+    assert counts == {0.0: 0, 30.0: 0, 59.9: 0, 60.0: 1, 61.0: 1, 119.9: 1, 120.0: 2, 121.0: 2}
+    assert set(counted) == {build_id}
+
+
 def test_another_failure_of_the_database_in_a_search_by_vector_stays_a_storage_error(
     database: Server, store: PostgresStore
 ) -> None:
@@ -501,3 +525,27 @@ def test_tsi_check_names_words_alone_and_ends_with_5_for_a_mode_by_vector(
     assert {mode: run.code for mode, run in runs.items()} == {'': 0, 'lexical': 0, 'vector': 5, 'hybrid': 5}
     for run in runs.values():
         assert (run.result['manifest']['build_id'], run.result['modes']) == (build_id, ['lexical'])
+
+
+@pytest.mark.parametrize('change', ['supersede', 'roll-back-and-discard'])
+def test_no_removal_by_another_index_during_a_check_or_a_search_is_taken_for_a_loss(
+    database: Server, change: str
+) -> None:
+    """Else the check would stop all searches of a healthy service."""
+    schema = database.schema()
+    found = answers_during(
+        lambda moment: stepping(PostgresStore(database.connect, schema, role=OWNER), moment),
+        opened(PostgresStore(database.connect, schema, role=OWNER)),
+        change,
+    )
+
+    assert {moment: said for moment, said in found.items() if said} == {}
+    assert {*found} >= {'check 3', 'search 3', 'first check 3'}, 'the change came at too few moments'
+
+
+def test_a_check_and_a_search_go_on_while_another_index_writes_a_build(database: Server) -> None:
+    schema = database.schema()
+    index = opened(PostgresStore(database.connect, schema, role=OWNER))
+    active = served(index).build_id
+
+    assert seen_during_a_build(index, opened(PostgresStore(database.connect, schema, role=OWNER))) == [(active, 4)] * 2

@@ -46,7 +46,9 @@ __all__ = [
     'milliseconds',
     'role_name',
     'settle',
+    'tell_the_first',
     'transaction',
+    'without_space',
 ]
 
 # Both are stated, because a database or a role can have other defaults. A writer that waited for another one must see
@@ -178,6 +180,8 @@ def _element(value: object) -> str:
 
 # No such type, and no such function. A schema without the right to use it counts as not there.
 _UNKNOWN = frozenset({'42704', '42883'})
+# No space left, on the disk or in the shared memory.
+_NO_SPACE = '53100'
 # A lock that was not given in time, and a deadlock.
 _LOCKED = frozenset({'55P03', '40P01'})
 # A statement that a time limit or a person ended, and the limits of a transaction, of a pause in it and of a session.
@@ -317,6 +321,27 @@ def _require_sequence(row: object) -> None:
 def is_unknown_name(error: IndexStorageError) -> bool:
     """Whether the database did not know a type or a function of a statement."""
     return error.__context__ is not None and _state(error.__context__) in _UNKNOWN
+
+
+def without_space(error: IndexStorageError) -> str | None:
+    """What the server said if it had no space left on its disk or in its shared memory, or None.
+
+    Both have this SQLSTATE, and only the words, which the server translates, tell them apart.
+    """
+    inner = error.__context__
+    return None if inner is None or _state(inner) != _NO_SPACE else f'{type(inner).__name__}{_reason(inner)}'
+
+
+def tell_the_first(error: IndexStorageError, first: str) -> None:
+    """Add to the error of a second try what the server said at the first one."""
+    said = str(cast('object', error.args[0]))
+    if first not in said:
+        said += f'. The first try failed with: {first}'
+    if without_space(error) is not None:
+        said += (
+            '. Look whether the disk of the server is full, or its shared memory, as in a container with little of it'
+        )
+    error.args = (said,)
 
 
 def is_from_driver(error: BaseException) -> bool:

@@ -14,6 +14,7 @@ import json
 import math
 import re
 import struct
+import time
 from typing import TYPE_CHECKING
 from typing import cast
 import uuid
@@ -33,7 +34,9 @@ from .postgres_connection import is_unknown_name
 from .postgres_connection import milliseconds
 from .postgres_connection import role_name
 from .postgres_connection import settle
+from .postgres_connection import tell_the_first
 from .postgres_connection import transaction
+from .postgres_connection import without_space
 from .postgres_scan import Part
 from .postgres_scan import mismatch
 from .postgres_scan import scan
@@ -50,6 +53,7 @@ from .store import stored_fields
 from .words import plain
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from collections.abc import Mapping
     from collections.abc import Sequence
     from contextlib import AbstractContextManager
@@ -137,6 +141,10 @@ SELECT json_build_object(
     'statistics', (SELECT json_build_array(count(*), sum(w.holders)) FROM {words} w)
 )::text FROM held
 """
+_LOOK = (
+    'SELECT EXISTS (SELECT FROM {records}), EXISTS (SELECT FROM {fields}), EXISTS (SELECT embedding FROM {vectors}), '
+    'EXISTS (SELECT FROM {words})'
+)
 _FINISHED = (
     "UPDATE {builds} b SET state = 'finished', totals = %s, searched = held.fields, length = held.length FROM "
     '(SELECT count(*) AS fields, coalesce(avg(length), 0) AS length FROM {fields} WHERE words IS NOT NULL) held '
@@ -257,12 +265,36 @@ class PostgresStore:
             return True
         return self._has(run, 'builds') and run.row('SELECT 1 FROM {builds} WHERE build = %s', build) is not None
 
+    def _once_more[Answer](self, call: Callable[[bool], Answer]) -> Answer:
+        """A whole call, and once more without parallel workers if the server had no space for it.
+
+        The workers take their shared memory from what a container has, which many calls at once can use up. Without
+        workers a call needs hardly any, but takes longer, so only the second try is without them. It can fail too:
+        the server itself can need some when a build makes its last tables, probably for its statistics.
+        """
+        try:
+            return call(False)
+        except IndexStorageError as error:
+            first = without_space(error)
+            if first is None:
+                raise
+        try:
+            return call(True)
+        except IndexStorageError as error:
+            tell_the_first(error, first)
+            raise
+
     @contextmanager
-    def _build(self, build: str, mode: str) -> Generator[Statements]:
-        """A transaction on the tables of a build. If it fails and nothing is left of the build, the error says so."""
+    def _build(self, build: str, mode: str, *, alone: bool = False) -> Generator[Statements]:
+        """A transaction on the tables of a build. If it fails and nothing is left of the build, the error says so.
+
+        ``alone``: without parallel workers.
+        """
         require_build_id(build)
         try:
             with self._transaction(mode, build) as run:
+                if alone:
+                    _ = run.run('SET LOCAL max_parallel_workers_per_gather = 0')
                 yield run
         except (StoreLockedError, StoreTimeoutError, StoreRoleError):
             raise
@@ -273,9 +305,9 @@ class PostgresStore:
             raise gone(build) from None
 
     @contextmanager
-    def _read(self, build: str) -> Generator[Statements]:
+    def _read(self, build: str, *, alone: bool = False) -> Generator[Statements]:
         """One snapshot of a build. A removal waits until it ends, so no table can go away in between."""
-        with self._build(build, READ) as run:
+        with self._build(build, READ, alone=alone) as run:
             # The first table that `remove` drops. The snapshot is taken after the lock, by the first query.
             _ = run.run('LOCK TABLE {records} IN ACCESS SHARE MODE')
             settle(run)
@@ -401,7 +433,12 @@ class PostgresStore:
                 _store(run, chunk, similarity)
 
     def finish(self, build_id: str) -> None:
-        with self._build(build_id, WRITE) as run:
+        self._once_more(lambda alone: self._finish(build_id, alone=alone))
+
+    def _finish(self, build_id: str, *, alone: bool) -> None:
+        with self._build(build_id, WRITE, alone=alone) as run:
+            if alone:  # those that make an index
+                _ = run.run('SET LOCAL max_parallel_maintenance_workers = 0')
             state, written, _ = _locked(run, build_id)
             if state == 'finished':
                 return
@@ -430,6 +467,15 @@ class PostgresStore:
         if _read_totals(written) != totals:
             raise IndexStorageError(f'Build {build_id} has lost rows since it was finished', location=self.location)
         return Counts(**{name: cast('int', totals[name]) for name in ('records', 'fields', 'vectors')})
+
+    def mark(self, build_id: str) -> object:
+        """That each table can be read, and the minute, so that the rows are counted again in the next one.
+
+        PostgreSQL cannot count them quickly. Without a right, or with a policy for the role, the statement fails.
+        """
+        minute = int(time.monotonic() // 60)
+        with self._read(build_id) as run:
+            return minute, run.row(_LOOK)
 
     def remove(self, build_id: str) -> None:
         with suppress(BuildGoneError), self._build(build_id, WRITE) as run:
@@ -499,8 +545,13 @@ class PostgresStore:
                 yield RecordId(key, source), kind, score
 
     def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        return self._once_more(lambda alone: self._candidates(build_id, words, vector, condition, alone=alone))
+
+    def _candidates(
+        self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter, *, alone: bool
+    ) -> Candidates:
         passes = _condition(condition)
-        with self._comparing(), self._read(build_id) as run:
+        with self._comparing(), self._read(build_id, alone=alone) as run:
             similarity, dimensions = cast('tuple[str, int | None]', _entry(run, build_id, 'similarity, dimensions'))
             if similarity not in _COMPARED or dimensions is None:
                 raise _damaged(build_id)
@@ -518,9 +569,13 @@ class PostgresStore:
                 'UNION ALL SELECT record FROM {fields} WHERE name = %s)'
             )
             values = (*values, _any_of(words or ()), _name(name))
-        with self._read(build_id) as run:
-            (total,) = cast('tuple[int]', run.row(query, *values))
-        return total
+
+        def counted(alone: bool) -> int:
+            with self._read(build_id, alone=alone) as run:
+                (total,) = cast('tuple[int]', run.row(query, *values))
+            return total
+
+        return self._once_more(counted)
 
 
 def _server(run: Statements) -> tuple[int, int]:

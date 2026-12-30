@@ -22,6 +22,7 @@ from dataclasses import field
 from dataclasses import replace
 from enum import Enum
 import gc
+from hashlib import sha256
 import itertools
 import json
 import math
@@ -40,11 +41,31 @@ import weakref
 
 import pytest
 
+from index_subject import CHANGES
+from index_subject import FILTERS
+from index_subject import HIDDEN
+from index_subject import HIDDEN_LATER
+from index_subject import NOT_RETIRED
+from index_subject import PLACES
 from index_subject import PROFILE
 from index_subject import RELEASE
+from index_subject import SEARCHES
+from index_subject import WITHOUT_VALUES
 from index_subject import Limited
+from index_subject import Moment
+from index_subject import answers
+from index_subject import answers_during
+from index_subject import answers_of_the_store
+from index_subject import answers_while_hidden
+from index_subject import checked
+from index_subject import not_refused
+from index_subject import opened
 from index_subject import record as source_record
 from index_subject import records
+from index_subject import right_answers
+from index_subject import served
+from index_subject import with_attributes
+from index_subject import without_attributes
 from store_contract import ALIGNED
 from store_contract import BUILD
 from store_contract import EVERY
@@ -62,6 +83,7 @@ from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.errors import StoreTimeoutError
+from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.opensearch_requests import PAUSES
 from terminology_semantic_index.opensearch_requests import divided
@@ -378,6 +400,12 @@ def test_a_prefix_that_needs_care_is_refused(prefix: str) -> None:
     assert pretended.sent == []
 
 
+@pytest.mark.parametrize('wrong', [None, 'http://localhost:9200'], ids=str)
+def test_what_is_no_function_is_refused_as_send_at_once(wrong: Any) -> None:
+    with pytest.raises(ValueError, match='`send` must be a function'):
+        _ = OpenSearchStore(wrong, 'terms')
+
+
 def test_a_prefix_can_be_a_member_of_an_enum() -> None:
     class Name(str, Enum):  # noqa: UP042 - ``StrEnum`` shows its value
         TERMS = 'terms'
@@ -516,13 +544,13 @@ SWITCHED_OFF: dict[str, Answer] = {
 
 def scripts_answered_by(result: Answer) -> tuple[OpenSearchStore, list[bool]]:
     """A build that was made where scripts work, and a switch after which a search with one gets ``result``."""
-    pretended, switched = Pretended(), [False]
-    _ = prepared(pretended)
+    switched = [False]
+    keeping, _ = kept(SAMPLE)
 
     def send(method: str, path: str, body: bytes | None) -> Answer:
         if switched[0] and b'"script"' in (body or b''):
             return result
-        return pretended.send(method, path, body)
+        return keeping.send(method, path, body)
 
     return OpenSearchStore(send, 'terms'), switched
 
@@ -649,10 +677,9 @@ def test_the_query_has_the_length_1_for_cosine_and_the_greatest_one_for_dot(
     store.create(BUILD, layout(similarity))
     pretended.sent.clear()
 
-    with suppress(IndexStorageError):  # the pretended server finds nothing
-        _ = store.candidates(BUILD, [], pack([3.0, 0.0, 4.0]), Filter())
+    _ = OpenSearchStore(full(pretended), 'terms').candidates(BUILD, [], pack([3.0, 0.0, 4.0]), Filter())
 
-    [first, *_] = [json.loads(body) for _, _, body in pretended.sent if body and b'"script"' in body]
+    [first, *_] = [json.loads(body) for _, _, body in pretended.sent if body and b'"script_score"' in body]
     assert first['query']['script_score']['script']['params']['q'] == pytest.approx(asked, rel=1e-12)
 
 
@@ -662,6 +689,8 @@ def finding(pretended: Pretended, records: Sequence[str | None], kind: int) -> C
     def send(method: str, path: str, body: bytes | None) -> Answer:
         if '/_search' not in path:
             return pretended.send(method, path, body)
+        if b'"script_fields"' in (body or b''):  # the look at one vector before the first search by meaning
+            return answer(200, NOTHING_FOUND | {'hits': {'hits': [{'fields': {'vector': [[1.0, 0.0, 0.0]]}}]}})
         is_best = b'"collapse"' in (body or b'')
         hits = [{'sort': [1.5, one] if is_best else [one, 0, kind, 1], '_score': 1.5} for one in records]
         return answer(200, NOTHING_FOUND | {'hits': {'hits': hits}})
@@ -2177,7 +2206,9 @@ def test_a_search_without_words_asks_for_no_words() -> None:
     _ = OpenSearchStore(full(pretended), 'terms').candidates(BUILD, [], pack([1.0, 0.0, 0.0]), Filter())
 
     searched = [json.loads(body or b'') for _, path, body in pretended.sent if '/_search' in path]
-    assert len(searched) == 2, 'the records with the best vectors, and then their fields'
+    assert ['script_fields' in one for one in searched] == [True, False, False], (
+        'one vector to see that nothing masks it, the records with the best vectors, and then their fields'
+    )
 
 
 @pytest.mark.parametrize('kind', [lambda content: content.decode(), bytearray], ids=['text', 'bytearray'])
@@ -2735,7 +2766,7 @@ def held_values(document: dict[str, Any], name: str) -> list[Any]:
     return [one for one in values if one is not None]
 
 
-def matches(query: dict[str, Any], number: str, document: dict[str, Any]) -> bool:  # noqa: C901 - one per query
+def matches(query: dict[str, Any], number: str, document: dict[str, Any]) -> bool:  # noqa: C901, PLR0911 - one per query
     [(kind, asked)] = query.items()
     if kind == 'bool':
         clauses: dict[str, list[dict[str, Any]]] = {}
@@ -2765,6 +2796,8 @@ def matches(query: dict[str, Any], number: str, document: dict[str, Any]) -> boo
         return any(all(holds[how](one, limit) for how, limit in limits.items()) for one in values)
     if kind == 'ids':
         return number in asked['values']
+    if kind == 'script_score':
+        return matches(asked['query'], number, document)
     assert kind in ('match_all', 'match_none'), f'the pretended server does not know the query {kind}'
     return kind == 'match_all'
 
@@ -2790,11 +2823,24 @@ def parts_of_stored(source: object) -> list[str] | None:
     return [str(name).removeprefix('stored.') for name in cast('list[object]', names)]
 
 
+# The two rules of the security plugin that hide a field, by their names in a role.
+MASKED, FIELD_LEVEL = 'masked_fields', 'fls'
+# The first one as OpenSearch 2.19.0 applies it to a vector.
+OTHER_WIDTH = 'masked_fields of 2.19.0'
+# The rule that hides documents. Its query stands in the place of the fields.
+DOCUMENT_LEVEL = 'dls'
+
+
 class Keeping:
     """A pretended server that also keeps the documents of builds, and evaluates ``_mget`` and searches.
 
-    It scores nothing. ``pages`` holds, for each request that gave records, the size of what is stored of each, and
-    ``given`` the names of the parts that the answers held.
+    It scores nothing. ``hiding`` is a rule of the security plugin and the fields that it hides: by a masked one
+    a document is found with `exists` and not with a value, and a hit is sorted by a hash; with field-level security it is
+    as if no document had the field, and the mapping does not name it. A masked vector is as if no document had it, but
+    the mapping names it (3.10.1), or has 16 other numbers (2.19.0). What a document stores is shown under each rule.
+    ``pages`` holds, for each request that gave records, the size of what is stored of each, and ``given`` the names of
+    the parts that the answers held. Document-level security hides the documents that its query does not find, and adds
+    1 to the score of each hit, also if the query only filters.
     """
 
     def __init__(self) -> None:
@@ -2803,6 +2849,35 @@ class Keeping:
         self.pages: list[list[int]] = []
         self.given: set[str] = set()
         self.requests: int = 0
+        self.hiding: tuple[str, tuple[str, ...]] | None = None
+
+    def _searched(self, index: str) -> list[tuple[str, dict[str, Any]]]:
+        """The documents as a search sees them."""
+        documents = [(number, one) for number, one in self.builds.get(index, {}).items() if self._is_shown(number, one)]
+        if self.hiding is None or self.hiding[0] == DOCUMENT_LEVEL:
+            return documents
+        return [(number, one | self._disguised(one, *self.hiding)) for number, one in documents]
+
+    def _document_rule(self) -> dict[str, Any] | None:
+        is_one = self.hiding is not None and self.hiding[0] == DOCUMENT_LEVEL
+        return json.loads(self.hiding[1][0]) if self.hiding is not None and is_one else None
+
+    def _is_shown(self, number: str, document: dict[str, Any]) -> bool:
+        rule = self._document_rule()
+        return rule is None or matches(rule, number, document)
+
+    def _score(self) -> float:
+        return 1.0 if self._document_rule() is None else 2.0
+
+    @staticmethod
+    def _disguised(document: dict[str, Any], rule: str, fields: Sequence[str]) -> dict[str, Any]:
+        """The hidden fields that the document has, as the user of the store has them."""
+        held = {name: held_values(document, name) for name in fields if name in document}
+        if rule == FIELD_LEVEL:
+            return dict.fromkeys(held)
+        vector = {'vector': [2.08e23] * 16 if rule == OTHER_WIDTH else None} if held.pop('vector', None) else {}
+        hashed = {name: [sha256(one.encode()).hexdigest() for one in values] for name, values in held.items() if values}
+        return vector | {name: values if name == 'attributes' else values[0] for name, values in hashed.items()}
 
     def send(self, method: str, path: str, body: bytes | None) -> Answer:
         self.requests += 1
@@ -2820,7 +2895,15 @@ class Keeping:
         status, content = self.pretended.send(method, path, body)
         if method == 'DELETE':
             _ = self.builds.pop(names[0], None)
-        return status, content
+        return self._without_hidden(names, status, content)
+
+    def _without_hidden(self, names: list[str], status: int, content: bytes) -> Answer:
+        if names[1:] != ['_mapping'] or status != 200 or self.hiding is None or self.hiding[0] != FIELD_LEVEL:
+            return status, content
+        shown = json.loads(content)
+        for name in self.hiding[1]:
+            _ = shown[names[0]]['mappings']['properties'].pop(name, None)
+        return answer(status, shown)
 
     def _keep(self, index: str, method: str, path: str, body: bytes) -> Answer:
         status, content = self.pretended.send(method, path, body)
@@ -2848,6 +2931,8 @@ class Keeping:
         found: list[dict[str, Any]] = []
         for one in wanted:
             document = self.builds.get(index, {}).get(one['_id'])
+            if document is not None and not self._is_shown(one['_id'], document):
+                document = None
             given = {} if document is None else self._source(document, one.get('_source', source), sizes)
             found.append({'_id': one['_id'], 'found': document is not None} | given)
         if sizes:
@@ -2857,7 +2942,7 @@ class Keeping:
     def _search(self, index: str, asked: dict[str, Any]) -> Answer:  # noqa: C901 - the parts of a search
         query = asked.get('query', {'match_all': {}})
         query = query['script_score']['query'] if 'script_score' in query else query
-        hits = [(number, one) for number, one in self.builds.get(index, {}).items() if matches(query, number, one)]
+        hits = [(number, seen) for number, seen in self._searched(index) if matches(query, number, seen)]
         mapped = self.pretended.indexes[index]['mappings']['properties']
         order: list[tuple[str, dict[str, Any]]] = []
         for one in asked.get('sort', []):
@@ -2867,7 +2952,8 @@ class Keeping:
             return failure(400, 'query_shard_exception', 'No mapping found in order to sort on')
 
         def place(document: dict[str, Any]) -> list[Any]:
-            return [1.0 if name == '_score' else document.get(name, NO_VALUE) for name, _ in order]
+            values = [self._score() if name == '_score' else document.get(name) for name, _ in order]
+            return [NO_VALUE if one is None else one for one in values]
 
         def rank(values: list[Any]) -> list[Any]:
             return [-one if how.get('order') == 'desc' else one for one, (_, how) in zip(values, order, strict=True)]
@@ -2879,8 +2965,8 @@ class Keeping:
         sizes = list[int]()
         given: list[dict[str, Any]] = []
         for number, document in hits[: asked.get('size', 10)]:
-            hit: dict[str, Any] = {'_id': number, '_score': 1.0, 'sort': place(document)}
-            hit |= self._source(document, asked.get('_source', True), sizes)
+            hit: dict[str, Any] = {'_id': number, '_score': self._score(), 'sort': place(document)}
+            hit |= self._source(self.builds[index][number], asked.get('_source', True), sizes)
             values: dict[str, Any] = {'vector': [document.get('vector')]} if 'script_fields' in asked else {}
             for one in [*asked.get('docvalue_fields', []), *asked.get('fields', [])]:
                 name = one if isinstance(one, str) else one['field']
@@ -3326,7 +3412,7 @@ def test_a_large_page_waits_out_a_full_memory_at_its_last_look_into_the_catalog(
         if len(read) == 3 and '-catalog/_doc/' in path and left[0]:
             left[0] -= 1
             return failure(429, 'circuit_breaking_exception')
-        read.extend([1] if '/_mget' in path and b'totals' not in (body or b'') else [])
+        read.extend([1] if '/_mget' in path and 'stored.fields' not in path and b'totals' not in (body or b'') else [])
         return keeping.send(method, path, body)
 
     page = SemanticIndex(OpenSearchStore(send, 'terms')).search_page('alpha', limit=12, mode='lexical')
@@ -3365,7 +3451,7 @@ def test_a_large_page_waits_at_each_request_of_its_last_look_into_the_catalog(
     def send(method: str, path: str, body: bytes | None) -> Answer:
         is_look = '-catalog/_doc/' in path
         answered = look(method, path) if is_look and len(read) == 3 else keeping.send(method, path, body)
-        read.extend([1] if '/_mget' in path and b'totals' not in (body or b'') else [])
+        read.extend([1] if '/_mget' in path and 'stored.fields' not in path and b'totals' not in (body or b'') else [])
         is_old = is_look and case == 'written-by-a-candidate' and answered[0] == 200
         return as_a_candidate_wrote_it(answered) if is_old else answered
 
@@ -3887,3 +3973,265 @@ def test_a_build_with_a_setting_that_was_changed_while_it_was_written_is_not_fin
 
     with pytest.raises(IndexCapabilityError, match=rf'The index terms-{BUILD} .*index\.max_terms_count'):
         store.finish(BUILD)
+
+
+# A server that hides the attributes from the user of the store. It then finds nothing by them, and does not say so.
+
+HIDING = pytest.mark.parametrize('rule', [MASKED, FIELD_LEVEL])
+WHAT = pytest.mark.parametrize('hidden', HIDDEN)
+# Records without an attribute: as many as a page can show beside the others, and more than the window holds.
+A_PAGE, MANY = 990, 1500
+WHERE = pytest.mark.parametrize(
+    ('place', 'hidden'), [('first', 'attributes'), ('middle', 'attributes'), *(('last', hidden) for hidden in HIDDEN)]
+)
+
+
+def served_from(supplied: list[SourceRecord]) -> tuple[Keeping, Callable[[], SemanticIndex], str]:
+    """A server with an active build of these records, and what opens a new index on it."""
+    keeping = Keeping()
+
+    def opening() -> SemanticIndex:
+        return opened(OpenSearchStore(keeping.send, 'terms'))
+
+    return keeping, opening, served(opening(), supplied).build_id
+
+
+@HIDING
+@WHERE
+def test_no_exact_search_or_total_of_a_store_answers_a_filter_if_the_server_hides_the_attributes(
+    place: str, hidden: str, rule: str
+) -> None:
+    """Nobody has asked this store whether the build is as it was made."""
+    keeping, _, build = served_from(with_attributes(place, MANY))
+    keeping.hiding = rule, HIDDEN[hidden]
+
+    assert not_refused(answers_of_the_store(OpenSearchStore(keeping.send, 'terms'), build), hidden) == {}
+
+
+@HIDING
+@WHERE
+def test_no_page_answers_a_filter_if_the_server_hides_the_attributes(place: str, hidden: str, rule: str) -> None:
+    keeping, opening, _ = served_from(with_attributes(place, A_PAGE))
+    keeping.hiding = rule, HIDDEN[hidden]
+
+    assert not_refused(answers(opening()), hidden) == {}
+
+
+@HIDING
+@WHAT
+def test_an_index_in_use_notices_that_the_server_hides_the_attributes_from_now_on(hidden: str, rule: str) -> None:
+    keeping, opening, _ = served_from(with_attributes())
+    index = opening()
+    for _ in range(20):
+        _ = answers(index, {'none_of': NOT_RETIRED})
+        keeping.pretended.requests = itertools.count()  # which only guards against a store that never stops
+    keeping.hiding = rule, HIDDEN[hidden]
+
+    assert not_refused(answers(index), hidden) == {}
+
+
+def answered(index: SemanticIndex, search: str) -> tuple[int, list[str]] | None:
+    """The total and the keys of the hits without the retired records, or None if the search is refused."""
+    text, mode = SEARCHES[search]
+    try:
+        page = index.search_page(text, mode=mode, condition=NOT_RETIRED, limit=1000)
+    except SemanticIndexError:
+        return None
+    return page.total, sorted(hit.record.key for hit in page.hits)
+
+
+def beginning(keeping: Keeping, rule: tuple[str, tuple[str, ...]], at: list[int]) -> Callable[..., Answer]:
+    """The server, on which the rule begins just before it gets the request of this number."""
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if keeping.requests == at[0]:
+            keeping.hiding = rule
+        return keeping.send(method, path, body)
+
+    return send
+
+
+@HIDING
+@pytest.mark.parametrize('search', SEARCHES)
+def test_a_rule_that_begins_between_two_requests_of_a_search_shows_and_counts_no_hidden_record(
+    search: str, rule: str
+) -> None:
+    """The search may be refused with any error of the package, or be right because it was asked before."""
+    supplied, at = with_attributes(), [-1]
+    keeping, _, _ = served_from(supplied)
+    index = opened(OpenSearchStore(beginning(keeping, (rule, HIDDEN['attributes']), at), 'terms'))
+    right = answered(index, search)
+    assert right == right_answers(supplied, {'none_of': NOT_RETIRED})[f'none_of {search}']
+    given = dict[int, object]()
+    while keeping.hiding is not None or not given:
+        keeping.hiding, keeping.requests, at[0] = None, 0, len(given)
+        given[len(given)] = answered(index, search)
+
+    assert {number: one for number, one in given.items() if one not in (None, right)} == {}
+
+
+@pytest.mark.parametrize('place', PLACES)
+def test_a_filter_gives_an_ordinary_user_the_records_that_pass_it(place: str) -> None:
+    supplied = with_attributes(place, 50)
+    _, opening, _ = served_from(supplied)
+
+    filters = FILTERS | WITHOUT_VALUES
+    assert answers(opening(), filters) == right_answers(supplied, filters)
+
+
+@HIDING
+def test_a_filter_without_values_is_refused_or_right_if_the_server_hides_the_attributes(rule: str) -> None:
+    supplied = with_attributes('last', A_PAGE)
+    keeping, opening, _ = served_from(supplied)
+    keeping.hiding = rule, HIDDEN['attributes']
+
+    given = not_refused(answers(opening(), WITHOUT_VALUES))
+
+    assert given.items() <= right_answers(supplied, WITHOUT_VALUES).items()
+
+
+@pytest.mark.parametrize('rule', [None, MASKED], ids=str)
+def test_a_build_without_any_attribute_can_be_searched_with_a_filter(rule: str | None) -> None:
+    supplied = without_attributes(20)
+    keeping, opening, _ = served_from(supplied)
+    keeping.hiding = None if rule is None else (rule, HIDDEN['attributes'])
+
+    assert answers(opening()) == right_answers(supplied)
+
+
+@HIDING
+def test_an_index_in_use_still_searches_without_a_filter_if_the_server_hides_the_attributes(rule: str) -> None:
+    supplied = with_attributes()
+    keeping, opening, _ = served_from(supplied)
+    index = opening()
+    _ = answers(index)
+    keeping.hiding = rule, HIDDEN['attributes']
+
+    assert answers(index, {'no-filter': Filter()}) == right_answers(supplied, {'no-filter': Filter()})
+
+
+@HIDING
+@pytest.mark.parametrize('used', [True, False], ids=['in-use', 'fresh'])
+def test_a_refused_filter_names_the_index_of_the_build_and_the_attributes(used: bool, rule: str) -> None:
+    """So an operator knows where to look."""
+    keeping, _, build = served_from(with_attributes())
+    store = OpenSearchStore(keeping.send, 'terms')
+    if used:
+        assert store.total(build, None, None, NOT_RETIRED) == 2
+    keeping.hiding = rule, HIDDEN['attributes']
+
+    with pytest.raises(IndexCapabilityError) as refused:
+        _ = store.total(build, None, None, NOT_RETIRED)
+
+    assert f'index terms-{build} ' in str(refused.value) and '`attributes`' in str(refused.value)
+
+
+# A server that hides another field than the attributes.
+
+ON_VECTORS = pytest.mark.parametrize('rule', [MASKED, OTHER_WIDTH, FIELD_LEVEL])
+
+
+@pytest.mark.parametrize('case', HIDDEN_LATER)
+def test_an_index_in_use_refuses_what_a_check_found_hidden_until_the_rule_ends(case: str) -> None:
+    supplied = with_attributes()
+    keeping, opening, _ = served_from(supplied)
+    rule, hidden, left, told = HIDDEN_LATER[case]
+    index, everything = opening(), {'no-filter': Filter()}
+    right = right_answers(supplied, everything)
+    assert (checked(index), answers(index, everything)) == (MODES, right)
+    keeping.hiding = rule, (hidden,)
+
+    expected = answers_while_hidden(case, right)
+    for one in (index, opening()):  # a check finds as much as an index that is opened now
+        assert (checked(one), answers(one, everything)) == (left, expected)
+        with pytest.raises(SemanticIndexError, match=told):
+            _ = one.search_page('alpha')
+
+    keeping.hiding = None
+    assert answers(index, everything) == right, 'without another check'
+    assert checked(index) == MODES
+
+
+@ON_VECTORS
+def test_the_first_search_by_meaning_of_an_index_in_use_is_refused_if_the_vectors_are_hidden(rule: str) -> None:
+    keeping, opening, _ = served_from(with_attributes())
+    index = opening()
+    assert index.search_page('alpha', mode='lexical').total == 2
+    keeping.hiding = rule, ('vector',)
+
+    with pytest.raises(IndexCapabilityError, match='`vector`'):
+        _ = index.search_page('alpha')
+
+
+@ON_VECTORS
+@pytest.mark.parametrize('asking', ASKING_ABOUT_VECTORS)
+def test_a_new_store_refuses_hidden_vectors_also_if_only_some_records_have_one(asking: str, rule: str) -> None:
+    keeping, _ = kept([record('K1', cell(vector=None)), record('K2')])
+    _ = ASKING_ABOUT_VECTORS[asking](OpenSearchStore(keeping.send, 'terms'))
+    keeping.hiding = rule, ('vector',)
+
+    with pytest.raises(IndexCapabilityError) as refused:
+        _ = ASKING_ABOUT_VECTORS[asking](OpenSearchStore(keeping.send, 'terms'))
+
+    assert refused.value.code == 'missing_capability'
+    said = 'has another width in' if rule == OTHER_WIDTH else 'is not found by'
+    assert f'A record of the index terms-{BUILD} {said} its own field `vector`' in str(refused.value)
+    assert '`masked_fields`' in str(refused.value)
+
+
+@pytest.mark.parametrize('rule', [None, MASKED], ids=str)
+@pytest.mark.parametrize('rows', [[], [record('K1', cell(vector=None))]], ids=['no-record', 'no-vector'])
+def test_a_finished_build_that_has_no_vector_lacks_none(rows: list[RecordRow], rule: str | None) -> None:
+    keeping, _ = kept(rows)
+    keeping.hiding = None if rule is None else (rule, ('vector',))
+
+    cast('Any', OpenSearchStore(keeping.send, 'terms')).require_vectors(BUILD)
+
+
+@pytest.mark.parametrize('state', ['written', 'finished'], ids=['unfinished', 'totals-lost'])
+def test_without_totals_nobody_can_tell_hidden_vectors_from_none(state: str) -> None:
+    keeping = brought_to(state)
+    _ = keeping.builds[f'terms-{BUILD}'].pop('totals', None)
+    ask = ASKING_ABOUT_VECTORS['require_vectors']
+    _ = ask(OpenSearchStore(keeping.send, 'terms'))  # which finds a vector, and needs no totals
+    keeping.hiding = MASKED, ('vector',)
+
+    store = OpenSearchStore(keeping.send, 'terms')
+    with pytest.raises(IndexStorageError, match=f'Build {BUILD} .* nobody can tell whether it has vectors') as failed:
+        _ = ask(store)
+
+    assert (failed.value.code, failed.value.location) == ('storage', store.location)
+
+
+def test_a_check_and_a_search_of_an_ordinary_user_take_no_more_requests_than_they_need() -> None:
+    keeping, opening, _ = served_from(with_attributes())
+    index = opening()
+    most = {'first search': 22, 'check': 17, 'later search': 12}
+    sent = dict[str, int]()
+    for name, ask in zip(most, (lambda: index.search_page('alpha'), index.verify_active) * 2, strict=False):
+        before = keeping.requests
+        _ = ask()
+        sent[name] = keeping.requests - before
+
+    assert {name: number for name, number in sent.items() if number > most[name]} == {}
+
+
+@pytest.mark.parametrize('change', CHANGES)
+def test_no_change_by_another_index_between_two_requests_of_a_check_or_a_search_is_taken_for_a_loss(
+    change: str,
+) -> None:
+    """Else the check would stop all searches of a healthy service."""
+    keeping = Keeping()
+
+    def open_at(moment: Moment) -> OpenSearchStore:
+        def send(method: str, path: str, body: bytes | None) -> Answer:
+            keeping.requests, keeping.pretended.requests = 0, itertools.count()  # which only guard against no end
+            moment.is_reached()
+            return keeping.send(method, path, body)
+
+        return OpenSearchStore(send, 'terms')
+
+    found = answers_during(open_at, opened(OpenSearchStore(keeping.send, 'terms')), change)
+
+    assert {moment: said for moment, said in found.items() if said} == {}
+    assert {*found} >= {'check 3', 'search 3'}, 'the change came at too few moments'

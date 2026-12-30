@@ -20,6 +20,7 @@ import gc
 import math
 import sys
 import threading
+import time
 from typing import Any
 from urllib.parse import urlsplit
 import uuid
@@ -45,10 +46,12 @@ from store_contract import built
 from store_contract import error_text
 from store_contract import layout
 from store_contract import leaked
+from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import StoreRoleError
 from terminology_semantic_index.errors import StoreTimeoutError
+from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.postgres_store import PostgresStore
 from test_postgres_pools import driver
 from test_postgres_store import BUILD_READS
@@ -806,6 +809,71 @@ def test_row_level_security_judges_the_role_of_the_store_that_may_not_see(
 
         with pytest.raises(IndexStorageError, match='row-level security'):
             _ = store.read_catalog()
+
+
+def in_one_minute(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All that follows, however long it takes."""
+    monkeypatch.setattr(time, 'monotonic', lambda: 6_000.0)
+
+
+SEEN_BY_KEY = {
+    'records': "key <> '1'",
+    'fields': "record::text <> '1'",
+    'vectors': "record::text <> '1'",
+    'words': "word <> '1'",
+}
+
+
+@pytest.mark.parametrize('hidden', SEEN_BY_KEY)
+def test_row_level_security_that_begins_later_is_noticed_by_a_check_and_refuses_every_search_until_it_ends(
+    made: Server, roles: Roles, monkeypatch: pytest.MonkeyPatch, hidden: str
+) -> None:
+    """A search by words reads no vector, so it would not notice by itself that those are hidden."""
+    in_one_minute(monkeypatch)
+    schema = made.schema()
+    build = served(opened(PostgresStore(made.connect, schema, role=roles.builder(schema)))).build_id
+    index = opened(PostgresStore(made.connect, schema, role=roles.reader(schema)))
+    right = [index.search_page('alpha', mode=mode) for mode in MODES]
+    assert [index.verify_active().modes for _ in range(2)] == [MODES] * 2
+    table = f'{schema}.{hidden}_{build}'
+    _ = made.execute(f'CREATE POLICY sees_some ON {table} USING ({SEEN_BY_KEY[hidden]})')
+    _ = made.execute(f'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY')
+
+    with pytest.raises(IndexStorageError, match='row-level security') as refused:
+        _ = index.verify_active()
+    assert refused.value.code == 'storage'
+    for mode in MODES:
+        with pytest.raises(IndexStorageError, match='row-level security'):
+            _ = index.search_page('alpha', mode=mode)
+    with pytest.raises(IndexStorageError, match='row-level security'):
+        _ = index.get_record_snapshot('C1')  # which reads only the records, so it relies on the check
+
+    _ = made.execute(f'ALTER TABLE {table} DISABLE ROW LEVEL SECURITY')
+    assert [index.search_page('alpha', mode=mode) for mode in MODES] == right, 'without another check'
+
+
+def test_a_right_on_the_vectors_alone_that_is_lost_later_is_noticed_by_a_check_without_a_model(
+    made: Server, roles: Roles, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such an index does not ask for its modes, so only the look at the build reads the column."""
+    in_one_minute(monkeypatch)
+    schema = made.schema()
+    build = served(opened(PostgresStore(made.connect, schema, role=roles.builder(schema)))).build_id
+    role = roles.reader(schema)
+    index = SemanticIndex(PostgresStore(made.connect, schema, role=role))
+    right = index.search_page('alpha', mode='lexical')
+    assert [index.verify_active().modes for _ in range(2)] == [('lexical',)] * 2
+    table, name = f'{schema}.vectors_{build}', quoted(role)
+    _ = made.execute(f'REVOKE SELECT ON {table} FROM {name}')  # noqa: S608
+    _ = made.execute(f'GRANT SELECT (record, position, kind) ON {table} TO {name}')
+
+    with pytest.raises(IndexStorageError, match='permission denied'):
+        _ = index.verify_active()
+    with pytest.raises(IndexStorageError, match='permission denied'):
+        _ = index.search_page('alpha', mode='lexical')
+
+    _ = made.execute(f'GRANT SELECT ON {table} TO {name}')
+    assert index.search_page('alpha', mode='lexical') == right
 
 
 # One connection, one transaction at a time.

@@ -7,7 +7,7 @@ records by words, by meaning, or by both, and every answer names the release tha
 
 | Store | For | Needs |
 | --- | --- | --- |
-| `SqliteStore(path)` | One file on a local disk. `:memory:` is the name of a file too | Nothing else |
+| `SqliteStore(path)` | One file on a local disk. The path is a plain one: `:memory:` is the name of a file too, and an address such as `file:/data/index.sqlite3` is refused | Nothing else |
 | `PostgresStore(connect, schema, role=...)` | A schema in PostgreSQL 15 or later with pgvector 0.8 or later | A function of yours that returns a DB-API connection, and the [role](adopting.md#what-the-application-supplies) with whose rights the store works |
 | `OpenSearchStore(send, prefix)` | Indexes in OpenSearch 2.19.0 or later with the k-NN plugin | A function of yours that sends one HTTP request |
 
@@ -328,7 +328,7 @@ second = index.search_page(
   `lexical`, `vector` and `matched_on`, the kind of its best text. `activate` and `rollback` return the `manifest` and `pending`, the superseded builds whose rows could not be deleted yet.
 - **A blank query** is refused in vector and hybrid mode, because a model would give any records for it. So do not search while a field is empty. In lexical mode it finds nothing. Blank is what holds only white space, control characters,
   signs of format (the Unicode categories Cc and Cf, without the few of them that show, such as the Arabic sign for the end of a verse), such as a zero-width space, and what else shows nothing, such as the fillers of Hangul, the empty pattern of Braille and signs that choose a variation. A text of a record that is blank in this sense is dropped. A query only of signs, such as `+++`, is answered, because a record can have that name; its hits by meaning can be without sense.
-- **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but `lutes` and `lut` do not find `lute`. There are no stems, no prefixes and no phrases, and a record that holds one of several words is found. What is no
+- **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but `lutes` and `lut` do not find `lute`, and `GROSSE` does not find `Große`, because `ß` and `ss` count as different. There are no stems, no prefixes and no phrases, and a record that holds one of several words is found. What is no
   letter or digit separates words, so `tam tam` finds `tam-tam`, and `tamtam` does not. Five signs that do not show count as not there, in a search by words and for an exact name: the soft hyphen (U+00AD), the zero-width non-joiner and joiner (U+200C, U+200D), the word joiner (U+2060) and the byte order mark (U+FEFF). They come with copied text, and `colour` finds a word that holds one. A zero-width space (U+200B) separates words, because that is its meaning: if your texts hold one inside a word, remove it before you build. The stored and the embedded text keep all of them.
 - **Condition:** a `Filter` with values of which a record needs one (`any_of`) and values that it must not have (`none_of`), for
   each attribute. The values are texts in a tuple, a list or a set. A dictionary is refused. To search without a condition, leave the argument out: `None` is refused.
@@ -479,8 +479,8 @@ made for read-only storage: see [Run a store safely](operations.md).
 as well as the connection (`client_encoding`). The
 [design page](design.md#postgresql-format-1) lists the rights that a reader and a builder need.
 
-**Do not drop the extension `vector` with `CASCADE`:** PostgreSQL then deletes the vectors of every build. Installing it again does not bring them back, so build again from the source, and restart the programs that have the index open: until then
-`verify_active()` can still name search by meaning there, and such a search fails with the code `storage`.
+**Do not drop the extension `vector` with `CASCADE`:** PostgreSQL then deletes the vectors of every build. Installing it again does not bring them back, so build again from the source, and restart the programs that have the index open. Until then
+`verify_active()` fails with the code `storage`, and after it every search of the same `SemanticIndex`, also one by words.
 
 **OpenSearch:** tested on single servers of versions 2.19.0 and 3.10.1, and on two nodes of 3.10.1 with the security plugin.
 Amazon OpenSearch Service has not been tested yet. Its instances that use segment replication (OR1, OR2, OM2, OI2) are refused, and
@@ -503,14 +503,39 @@ def send(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
         connection.close()
 ```
 
-**Send with one user that sees every document whole:** no document-level security, no field-level security and no masked field on the indexes of the collection. Otherwise records can be missing from an answer without an error. A rule that hides no document does harm too: it changes the scores, and so the hits and their order. The store refuses a reader with such a rule when it counts the records of a build, with an `IndexCapabilityError` or an `IndexStorageError`, but does not notice a rule that comes later. **A masked field is not noticed reliably,** whichever it is and whenever it is switched on, also not by `verify_active`: hits can be wrong, or a record seems not to be there. A builder with such a rule is refused with another error: `build_state`, "was discarded while it began", or `storage`, "has lost its catalog". The unfinished build stays in the list until a user without the rule discards it. Who may see what belongs in a [filter](#search) that your service sets itself, or in one collection for each group. Which setups fit is on the page for adopters, under [OpenSearch](adopting.md#what-the-application-supplies).
+**Send with one user that sees every document whole:** no document-level security, no field-level security and no masked field on the indexes of the collection. Otherwise records can be missing from an answer without an error or, with 1.0.0, be shown although a filter leaves them out. A rule that hides no document does harm too: it changes the scores, and so the hits and their order. The store refuses a reader with such a rule when it counts the records of a build, with an `IndexCapabilityError` or an `IndexStorageError`, but does not notice a rule that comes later before the next `verify_active`. **A masked field** makes the server find nothing by this field, or something else, without an error. From version 1.1.0 on, the store notices this: `verify_active`, `activate` and `rollback` look each time, and a search looks once for each `SemanticIndex`, and all of them then raise an `IndexCapabilityError` that names the field. Only for vectors that OpenSearch 2.19.0 masks `verify_active` names `lexical` alone instead. A search with a filter looks each time whether the server finds a record by its attribute, so it notices a mask on the attributes, and field-level security that hides them, also if the rule comes later. [What is noticed, and how to find out with 1.0.0](operations.md#masked-fields). A builder with such a rule is refused with another error: `build_state`, "was discarded while it began", or `storage`, "has lost its catalog". The unfinished build stays in the list until a user without the rule discards it. Who may see what belongs in a [filter](#search) that your service sets itself, or in one collection for each group. Which setups fit is on the page for adopters, under [OpenSearch](adopting.md#what-the-application-supplies).
 
 Each call has to return the answer to its own request and never that of another one, for example from a cache or from a connection that several threads share. The store
 cannot notice every exchange, and then a page can be wrong.
 
 The example opens a connection for each request, which is simple and safe. A busy service keeps one connection for each thread, or a
 pool that gives a connection to one thread at a time: otherwise its computer can run out of ports. Close a kept connection after every error and interrupt (`except BaseException`), and the next
-request opens it again. If the server or a load balancer closed connections while nobody used them, one search fails for each such connection with the code `storage`, and the next one on that thread succeeds.
+request opens it again:
+
+```python
+import http.client
+import threading
+
+kept = threading.local()  # each thread sees only its own connection
+
+
+def send(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
+    if not hasattr(kept, 'connection'):
+        kept.connection = http.client.HTTPSConnection('search.example.org', timeout=120)
+    try:
+        kept.connection.request(
+            method, path, body, {'Content-Type': 'application/json', 'Authorization': authorization()}
+        )
+        answer = kept.connection.getresponse()
+        return answer.status, answer.read()
+    except BaseException as error:  # also an interrupt: the rest of an answer must not reach the next request
+        kept.connection.close()
+        if isinstance(error, http.client.HTTPException):
+            raise ConnectionError(type(error).__name__) from None
+        raise
+```
+
+If the server or a load balancer closed connections while nobody used them, one search fails for each such connection with the code `storage`, and the next one on that thread succeeds.
 
 `authorization` is yours, and so is a signature that AWS needs instead. An `OSError` means that no
 complete answer came, and every other error counts as a defect of the function.
@@ -522,7 +547,7 @@ written. A build that has lost rows is refused with `IndexStorageError`. **Not f
 stayed, such as a letter of a text. To exclude that in SQLite, [publish a copy](operations.md#publish-a-store) and compare
 its SHA-256.
 
-An `IndexStorageError` shows no password, and neither does its traceback. If you give the address of a server where the path of a `SqliteStore` or the `role` of a `PostgresStore` belongs, a `ValueError` refuses it and does not show it. **Not refused, and shown as it was given:** an address as an argument of `tsi` or as the path for `load_deployment`, `load_set`, `load_questions`, `load_source` or `export_vectors`, and the name of a store file that is there already. After the connection was made, an `IndexStorageError` quotes the first line of what PostgreSQL says about a statement. The error of the driver, or of your `send`, or what did not fit in an answer of the server, stays in `__context__`, where a tool that dumps objects can find what they hold. If the message begins with `No connection` or `The connection cannot begin a transaction`, the reason, such as a wrong password, is only there. With `ConnectionPool` of psycopg_pool it is not there either, but only in the log of `psycopg.pool`: the store then sees `PoolTimeout` and raises `store_timeout`, so that code can also mean a wrong password. Look at it with `print(repr(error.__context__))`, or with `--show-errors` of `tsi`, but only on your own screen and never in a log: it can hold the address with the password.
+An `IndexStorageError` shows no password, and neither does its traceback. If you give the address of a server where the path of a `SqliteStore` or the `role` of a `PostgresStore` belongs, a `ValueError` refuses it and does not show it. The errors about the path for `load_deployment`, `load_set`, `load_questions`, `load_source` or `export_vectors` leave out what looks like the address of a server, unless a file of this name is there. The errors of `tsi` [quote only ordinary names, numbers and paths](command.md#output-and-exit-codes). **Do not pass passwords as arguments.** The version in `--release` becomes the name of the release and is kept in the index. After the connection was made, an `IndexStorageError` quotes the first line of what PostgreSQL says about a statement. The error of the driver, of a file or of your `send`, or what did not fit in an answer of the server, stays in `__context__`, where a tool that dumps objects can find what they hold. If the message begins with `No connection` or `The connection cannot begin a transaction`, the reason, such as a wrong password, is only there. With `ConnectionPool` of psycopg_pool it is not there either, but only in the log of `psycopg.pool`: the store then sees `PoolTimeout` and raises `store_timeout`, so that code can also mean a wrong password. Look at it with `print(repr(error.__context__))`, or with `--show-errors` of `tsi`, but only on your own screen and never in a log: it can hold the address with the password.
 
 What the index refuses or cannot do is a `SemanticIndexError` with a `code` that does not change, and `details` as plain
 data:
@@ -556,6 +581,6 @@ builds it replaced stay in the store until a later step removes them. Catch and 
 **Give a user of a service only the `code`** and, for an `IndexStorageError`, the `public_message`. Every other message, the `details` and the data of an event are for the operator: they can hold a path, the
 name of a schema, the text of another error, or the name and revision of the model as your provider states them.
 
-**At the start of a service** call `verify_active()`. `SemanticIndex(...)` alone reads nothing, so a store that cannot be used would show only at the first search.
+**At the start of a service** call `verify_active()`. `SemanticIndex(...)` alone reads nothing, so a store that cannot be used would show only at the first search. Call it again regularly, and after every change of rights: [when, and what it costs](operations.md#probe-a-service).
 
 A damaged store is not repaired. Restore it from a copy, or build again from the source.

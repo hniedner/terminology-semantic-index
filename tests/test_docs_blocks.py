@@ -112,7 +112,13 @@ HELD: dict[tuple[str, str], str] = {
     ('docs/index.md', 'class TellingEncoder'): (
         'test_the_provider_of_the_overview_embeds_and_tells_which_texts_it_shortens'
     ),
-    ('docs/index.md', 'import http.client'): 'test_the_send_of_the_overview_gives_every_answer_and_tells_a_broken_one',
+    (
+        'docs/index.md',
+        'import http.client\n\n',
+    ): 'test_each_send_of_the_overview_gives_every_answer_and_tells_a_broken_one',
+    ('docs/index.md', 'import http.client\nimport threading'): (
+        'test_each_send_of_the_overview_gives_every_answer_and_tells_a_broken_one'
+    ),
     ('docs/operations.md', 'umask 077'): 'test_a_store_is_copied_checked_and_moved_with_the_commands_of_the_page',
     ('docs/operations.md', 'from pathlib import Path'): (
         'test_a_store_is_copied_checked_and_moved_with_the_commands_of_the_page'
@@ -281,12 +287,22 @@ def test_the_questions_of_the_overview_can_be_read() -> None:
     assert [one.query for one in questions.judgments] == [one['query'] for one in json.loads(written)['queries']]
 
 
-def test_the_send_of_the_overview_gives_every_answer_and_tells_a_broken_one(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ('begin', 'connections'),
+    [('import http.client\n\n', 4), ('import http.client\nimport threading', 1)],
+    ids=['a-new-one-each-time', 'one-that-is-kept'],
+)
+def test_each_send_of_the_overview_gives_every_answer_and_tells_a_broken_one(
+    monkeypatch: pytest.MonkeyPatch, begin: str, connections: int
+) -> None:
     asked: list[tuple[str, str, bytes, str | None]] = []
 
     class Answering(BaseHTTPRequestHandler):
+        protocol_version: str = 'HTTP/1.1'  # which keeps a connection
+
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers['Content-Length']))
+            self.close_connection: bool = self.close_connection or self.path == '/broken'
             asked.append((self.command, self.path, body, self.headers['Authorization']))
             self.send_response(404 if self.path == '/missing' else 200)
             self.send_header('Content-Length', '99' if self.path == '/broken' else '2')
@@ -298,24 +314,32 @@ def test_the_send_of_the_overview_gives_every_answer_and_tells_a_broken_one(monk
             """Nothing beside the report of the tests."""
 
     names: dict[str, Any] = {'authorization': lambda: 'Basic of-the-test'}
-    exec(compile(block('docs/index.md', 'import http.client'), 'docs/index.md', 'exec'), names)  # noqa: S102 - our own page
+    exec(compile(block('docs/index.md', begin), 'docs/index.md', 'exec'), names)  # noqa: S102 - our own page
+    made: list[HTTPConnection] = []
+
+    def connection(_host: str, timeout: int) -> HTTPConnection:
+        made.append(HTTPConnection('127.0.0.1', server.server_port, timeout=timeout))
+        return made[-1]
+
     with HTTPServer(('127.0.0.1', 0), Answering) as server:
         thread = Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01})
         thread.start()
-        monkeypatch.setattr(
-            'http.client.HTTPSConnection',
-            lambda _host, timeout: HTTPConnection('127.0.0.1', server.server_port, timeout=timeout),
-        )
+        monkeypatch.setattr('http.client.HTTPSConnection', connection)
         try:
             assert names['send']('POST', '/terms/_search', b'{"size": 1}') == (200, b'{}')
             assert names['send']('POST', '/missing', b'') == (404, b'{}')
             with pytest.raises(ConnectionError, match='IncompleteRead'):
                 _ = names['send']('POST', '/broken', b'')
+            assert names['send']('POST', '/terms/_search', b'after') == (200, b'{}')
         finally:
+            for each in made:
+                each.close()
             server.shutdown()
             thread.join(timeout=10)
 
     assert asked[0] == ('POST', '/terms/_search', b'{"size": 1}', 'Basic of-the-test')
+    assert [body for _, _, body, _ in asked][-1] == b'after'
+    assert len(made) == connections
 
 
 def test_a_store_is_copied_checked_and_moved_with_the_commands_of_the_page(

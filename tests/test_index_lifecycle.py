@@ -13,6 +13,8 @@ from typing import override
 import pytest
 
 from index_subject import ORIGINAL
+from index_subject import PROFILE
+from index_subject import RELEASE
 from index_subject import SOURCE
 from index_subject import VERSION
 from index_subject import Events
@@ -24,6 +26,7 @@ from index_subject import fail
 from index_subject import made_by
 from index_subject import opened
 from index_subject import read
+from index_subject import record
 from index_subject import served
 from memory_store import Database
 from memory_store import MemoryStore
@@ -33,6 +36,7 @@ from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexEvaluationError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.errors import StoreTimeoutError
 from terminology_semantic_index.evaluation_sets import read_questions
 from terminology_semantic_index.evaluation_sets import read_set
 from terminology_semantic_index.fusion import Ranking
@@ -336,19 +340,30 @@ class Unsteady(MemoryStore):
     def __init__(self, database: Database) -> None:
         super().__init__(database)
         self.trouble: bool = False
+        self.after_write: Callable[[], None] = lambda: None
+        self.reads_until_it_ends: int | None = None
         self._kept: StoredCatalog | None = None
 
     def begin(self) -> None:
         self.trouble, self._kept = True, self._db.catalog
 
     def recover(self) -> None:
-        self.trouble, self._db.catalog = False, self._kept
+        self.trouble, self._db.catalog, self.reads_until_it_ends = False, self._kept, None
+
+    @override
+    def read_catalog(self) -> StoredCatalog | None:
+        if self.reads_until_it_ends == 0:
+            self.recover()
+        elif self.reads_until_it_ends is not None:
+            self.reads_until_it_ends -= 1
+        return super().read_catalog()
 
     @override
     def replace_catalog(self, document: str, expected: str | None) -> str:
         version = super().replace_catalog(document, expected)
         if self.trouble:
             raise IndexStorageError('The disk is full')
+        self.after_write()
         return version
 
 
@@ -385,6 +400,43 @@ def test_an_activation_that_was_seen_and_lost_leaves_the_builds_that_it_supersed
 
     assert index.rollback(second).manifest.build_id == first
     assert index.search_build(third, 'alpha').total == 4
+
+
+@pytest.mark.parametrize('ends', ['after-the-clean-up', 'during-the-clean-up'])
+def test_the_clean_up_after_a_lost_answer_leaves_the_sample_that_serves_after_the_trouble(ends: str) -> None:
+    """The activation was kept, and only its answer was lost. What another index undid meanwhile is seen and then lost.
+
+    The trouble can end between the first look at the catalog, which still shows that change, and the next one.
+    """
+    store = Unsteady(Database('m'))
+    events = Events()
+    index, other = opened(store, on_event=events), opened(store)
+    first = index.upsert_records([record('C1', 'alpha')], [RELEASE], PROFILE).build_id
+    activated = list[str]()
+
+    def lose_the_answer() -> None:
+        second = active_id(other)
+        if second is None or second == first or activated:
+            return
+        activated.append(second)
+        store.begin()
+        for change in (other.rollback, other.discard_build):
+            with pytest.raises(IndexStorageError, match='full'):
+                _ = change(second)
+        store.reads_until_it_ends = 1 if ends == 'during-the-clean-up' else None
+        raise StoreTimeoutError('no answer')
+
+    store.after_write = lose_the_answer
+    with pytest.raises(StoreTimeoutError, match='no answer'):
+        _ = index.upsert_records([record('C2', 'alpha')], [RELEASE], PROFILE)
+    assert store.trouble == (ends == 'after-the-clean-up')
+    if store.trouble:
+        store.recover()
+
+    assert opened(store).search_page('alpha').manifest.build_id == activated[0] == active_id(index)
+    assert opened(store).search_page('alpha').total == 2
+    pending = [told['build_ids'] for told in events.named('index_build_removal_pending')]
+    assert pending == ([activated] if ends == 'after-the-clean-up' else [])
 
 
 def test_a_removal_takes_the_builds_of_the_catalog_that_it_confirmed() -> None:

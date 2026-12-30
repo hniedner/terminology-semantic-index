@@ -1,6 +1,6 @@
-# Design for 1.0.0
+# Design for 1.0
 
-This page is the design of version 1.0.0.
+This page is the design of version 1.0, with the repairs that come with 1.1.0.
 "Today" and "as today" mean the first engine, an earlier one that this package no longer contains.
 
 The goal: any embedding model, any store and any terminology, ontology or registry, with the same
@@ -251,7 +251,7 @@ The times at the size of NCIt are on the page [Adopt this package](adopting.md#s
       [rules of Unicode](https://www.unicode.org/reports/tr29/) they end no word. U+200B, the zero-width space, does.
     - Text and query are then brought to composed characters (NFC). The stored and the embedded text stay as supplied.
     - A single accent on a Latin letter is ignored. So is an accent that is a character of its own and has no composed
-      letter. Other accents, and letters such as `ø` and `ł`, count. `ß` is found as `ss`, because words are compared without case.
+      letter. Other accents, and letters such as `ø` and `ł`, count. `ß` and `ss` count as different in a word, so `GROSSE` does not find `Große` by words. Two whole names are equal in spite of it: the query `GROSSE EICHE` finds the name `Große Eiche`.
     - Compared with today, no two characters that are equal in a search become different. More are equal, for example
       Georgian letters with and without case. Texts change only if they hold accents typed as characters of their own,
       private characters, characters newer than Unicode 6.1, or one of the few letters that NFC takes apart, for example
@@ -470,8 +470,8 @@ the index is opened:
   `get_record_snapshot` and `search_page`. They take plain values only: texts, numbers, filters and pins. A local
   index, a client of a remote service and a stub that is switched off can take each other's place. The stub is the
   application's own; it raises `IndexCapabilityError` with the code `switched_off`.
-- **`verify_active`** is the check for readiness. It reads the catalog, compares the counts (once for each build while
-  the index is open), searches for a word that no text should hold, looks whether vectors can be compared, and checks the identity of the provider, without embedding anything. So it notices each time that a table of the build that a search needs, or its index in OpenSearch, is gone. It does not notice, once the rows were counted, that rows were lost, or what somebody changed by hand inside the database: a dropped column in PostgreSQL, or an index or an inner table of the search by words in SQLite. A search that needs a dropped column or inner table raises. Lost rows can simply be missing from the results. A new handle notices most of these, because it counts, but not a column that is only read for the hits, such as that of the payload. Its result says which modes this index can serve, so it does not fail
+- **`verify_active`** is the check for readiness. It reads the catalog, looks for lost rows
+  (each time since 1.1.0), searches for a word that no text should hold, looks whether vectors can be compared, and checks the identity of the provider, without embedding anything. So it notices each time that a table of the build that a search needs, or its index in OpenSearch, is gone. It notices lost or hidden rows too, and then this handle refuses its searches until they are back. It does not notice everything that somebody changed by hand inside the database, such as a dropped column that is only read for the hits, like that of the payload, or a dropped index in SQLite. A search that needs a dropped column or inner table raises. Rows that are lost between two checks can simply be missing from the results. Its result says which modes this index can serve, so it does not fail
   for an index without a provider.
 - **`build`** takes the records, their releases and a `Profile` with the text kinds and attribute names.
   `load_source(path)` reads a configuration, which contains a profile. `discard_build` is new.
@@ -623,6 +623,10 @@ class. A `build` that is interrupted leaves no build that is served, and can be 
 | `attributes` | `build`, `record`, `name`, `position`, `value` |
 | `fts_<build>` | One full-text table for each build, with the words that the engine made |
 
+**The quick look.** `mark` gives the numbers of rows in the indexes, and the device and the inode of the file. It does not
+read the tables, because the vectors of a large build are gigabytes. A deleted row leaves its indexes too. If the mark is
+the same as before the last full count that passed, `verify_active` does not count again.
+
 **Damage.** `counts` finds rows that a table or an index has lost, also in the tables of the word index. It does not
 find bytes that changed inside a row, such as a letter of a text or a part of the word index: the digest of the file
 that the operations page asks for shows them, and SQLite's `integrity_check`, for the word index in newer versions only.
@@ -662,6 +666,7 @@ create, because that can need more rights.
   The store looks at the role again with the first query of a build, before it gives the rows of each piece that it fetches, and at the end, where it also releases the savepoint. That has a name that no other call of the process has at that time, so it is there only if the transaction is still the same.
 - **One connection for one transaction:** a connection has one role at a time. The store notes the connection of the driver for the whole process and refuses one that is in use, before it sends anything.
 - **Row-level security:** every transaction sets `SET LOCAL row_security = off`. If a policy applies to the role, the statement fails, so no answer lacks a row without a sign.
+- **The quick look:** `mark` reads one row of each of the four tables of a build in one statement, so a missing table or right, or a policy, is noticed by each `verify_active`. It also gives the minute, so in the next minute all rows are counted again. PostgreSQL has no quick way to count them.
 - **Settings that change an answer:** a server, a database, a role or a client can set how NULL is read in an array (`array_nulls`), that an index gives only a sample (`gin_fuzzy_search_limit`), how many digits a number has, and more. Every transaction that writes, and every one that reads a build, first sets all of these itself, until its end.
 - **Repeated statements:** psycopg 3 prepares a statement that one connection repeats, so with a pool PostgreSQL could take
   one plan for all values, which made some searches slower. Each read of a build therefore asks for plans
@@ -674,6 +679,7 @@ create, because that can need more rights.
   a function in a schema on the path could have it run with the rights of the one who searches or builds. In a database that comes from PostgreSQL 14 or older, `public` can
   still be open to everybody.
 - **A read** is one transaction with one snapshot. It first locks the build against a removal, and nothing else.
+- **No space left** (SQLSTATE 53100, on the disk or in the shared memory): a comparison for a search by meaning or a hybrid one, the count of hits and the end of a build are done once more in a new transaction without parallel workers, which take most of the shared memory. If that fails too, the error shows what the server said both times. The server can need some shared memory without workers as well, probably for its statistics, so the end of a build can fail twice.
 - **A write** first commits the state `writing`. Only the transaction with all its rows sets it back to `open`. So no
   handle finishes a build whose write stopped after that. If a write fails before, for example without a connection, the
   database does not know of it. The handle remembers it and does not finish the build, but another handle cannot know.
@@ -747,7 +753,8 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   - **A refused template can leave an empty index of the catalog behind,** if the server could not start it or does not let the store look at it, such as with an allocation to nodes that do not exist, or with `index.blocks.metadata` or `index.blocks.read_only`. Correct the template. If the next build is still refused and there was no collection before, delete the index with `DELETE /<prefix>-catalog`. **Never do that if the collection has builds,** because the catalog is all that knows them.
   - **An index behind an alias of its name is not served.** The store asks for its indexes by their own names. So a copy, or a snapshot that was restored under another name, does not serve with an alias of the old name (`An answer of OpenSearch lacks <index>.mappings`). Restore a snapshot under the same name.
   - **If a finished index is refused:** set back what was changed, which loses nothing. If that is not possible, `rebuild` makes a new build from the stored records, and is refused if the change hides some of them.
-  - `verify_active`, `activate` and `rollback` compare again each time, and a search once for each `SemanticIndex`. For a finished build it accepts what was only added, because a newer server can show more than the one before: OpenSearch 3.10 shows `doc_values` for a vector and 2.19 does not. A `search_analyzer`, `norms` or `boost` that somebody added is refused. In a build of 1.0.0rc1 or 1.0.0rc2, which was not compared when it was made, everything added to the mapping is refused. What counts only while documents are written is not compared then: the limits of a mapping (`mapping.*`), `translog.*`, `default_pipeline` and `final_pipeline`.
+  - **Masked fields:** the store looks for one record that has an attribute, reads what it and up to ten others keep, without their payload, and asks the server for a record by an attribute, a name and a word that it holds. If the server does not find it, `IndexCapabilityError` names the field. These are four requests, whatever the size of the build. **After every answer to a filter** it asks for that one record again, by its id and an attribute that it has, because a rule can come at any time, and `none_of` would then leave out nothing. OpenSearch 2.19.0 and 3.10.1 find no value of a masked field, also not one that the pattern of the mask leaves as it is, so one record is enough. A test on a real server holds that. Before the first search by meaning of a handle, and in `verify_active`, one vector is read: OpenSearch 2.19 gives a masked one another width, and for OpenSearch 3 no document has one. If none is found, the store compares with the number of vectors that it wrote down at the end of the build. If that number is lost, it raises an error, because nobody can tell. **After a check has found a difference,** the handle forgets that it has checked the build, so each later search checks it as a first one does, and is refused until the difference is gone. A time limit, a lock or a server with too much to do does not count as a difference. After a lost connection the next search checks once.
+  - `verify_active`, `activate` and `rollback` compare again each time, together with the numbers of rows and the scores, and a search once for each `SemanticIndex`. For a finished build it accepts what was only added, because a newer server can show more than the one before: OpenSearch 3.10 shows `doc_values` for a vector and 2.19 does not. A `search_analyzer`, `norms` or `boost` that somebody added is refused. In a build of 1.0.0rc1 or 1.0.0rc2, which was not compared when it was made, everything added to the mapping is refused. What counts only while documents are written is not compared then: the limits of a mapping (`mapping.*`), `translog.*`, `default_pipeline` and `final_pipeline`.
   - This was tried on 2.19.0 and 3.10.1, and not on Amazon OpenSearch Service. If a service adds a setting by itself, a build is refused there although nothing is wrong: please [report it](https://github.com/hniedner/terminology-semantic-index/issues) with the message.
 - **A lost catalog:** if the document of the catalog is gone while its index is there, the statistics of the index still tell that something was written. The store then says that the catalog is lost, and begins no new collection beside the old indexes. A role that may not read the statistics gets `no_collection`, and the message says that this can be the reason.
   If the whole index `<prefix>-catalog` is gone, nothing tells of the old builds: delete the indexes `<prefix>-` with 32 hexadecimal digits before you build again.

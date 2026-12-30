@@ -35,6 +35,7 @@ from index_subject import PROFILE
 from index_subject import RELEASE
 from index_subject import Model
 from index_subject import built as indexed
+from index_subject import counted_by
 from index_subject import opened
 from index_subject import records
 from index_subject import served
@@ -70,6 +71,8 @@ from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import RecordRow
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+    from collections.abc import Sequence
     from multiprocessing.connection import Connection
     from multiprocessing.synchronize import Barrier
 
@@ -1646,6 +1649,162 @@ def test_the_index_searches_a_read_only_copy_and_every_change_there_is_a_storage
     assert model.calls == asked
     assert list(copy.parent.iterdir()) == [copy]
     assert copy.read_bytes() == before
+
+
+def test_only_the_first_check_of_an_unchanged_file_counts_its_rows(tmp_path: Path) -> None:
+    build = served(opened(SqliteStore(tmp_path / 'index.sqlite3'))).build_id
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    counted, index = counted_by(store), opened(store)
+
+    for _ in range(3):
+        assert index.verify_active().modes == MODES
+
+    assert counted == [build]
+
+
+def test_another_file_at_the_same_path_is_counted_by_the_next_check(tmp_path: Path) -> None:
+    """Such as a restored copy, which holds the same numbers of rows."""
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    index = opened(store)
+    build = served(index).build_id
+    counted = counted_by(store)
+    copy = tmp_path / 'copy.sqlite3'
+    _ = shutil.copyfile(store.path, copy)
+    _ = index.verify_active()
+    assert counted == [], 'it was counted when it was activated'
+
+    _ = copy.replace(store.path)
+
+    _ = index.verify_active()
+    assert counted == [build]
+    _ = index.verify_active()
+    assert counted == [build]
+
+
+def test_a_file_that_is_taken_away_during_a_later_check_is_a_storage_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As soon as the build is looked up in the file, which is open then."""
+    path, connect = tmp_path / 'index.sqlite3', sqlite3.connect
+    index = opened(SqliteStore(path))
+    _ = served(index)
+    _ = index.verify_active()
+
+    def watched(*arguments: Any, **options: Any) -> sqlite3.Connection:
+        connection = connect(*arguments, **options)
+        connection.set_trace_callback(lambda asked: path.unlink(missing_ok=True) if 'FROM builds' in asked else None)
+        return connection
+
+    monkeypatch.setattr(sqlite3, 'connect', watched)
+    with pytest.raises(IndexStorageError) as refused:
+        _ = index.verify_active()
+
+    assert (refused.value.code, refused.value.location) == ('storage', str(path))
+
+
+LOST_LATER = {
+    'records': "DELETE FROM records WHERE key = 'C4'",
+    'fields': 'DELETE FROM fields WHERE id = (SELECT max(id) FROM fields)',
+    'names': 'UPDATE fields SET name = NULL WHERE id = (SELECT min(id) FROM fields WHERE name IS NOT NULL)',
+    'vectors': 'DELETE FROM vectors WHERE record = (SELECT max(record) FROM vectors)',
+    'attributes': "DELETE FROM attributes WHERE value = 'Retired'",
+    'words': 'DELETE FROM fts_{build} WHERE rowid = (SELECT max(id) FROM fields)',
+    'words-data': 'DELETE FROM fts_{build}_data WHERE id = (SELECT max(id) FROM fts_{build}_data)',
+    'words-idx': 'DELETE FROM fts_{build}_idx',
+    'words-docsize': 'DELETE FROM fts_{build}_docsize WHERE id = (SELECT max(id) FROM fields)',
+}
+
+
+@pytest.mark.parametrize('lost', LOST_LATER)
+def test_a_row_that_is_lost_after_a_later_check_is_noticed_by_the_next_one(tmp_path: Path, lost: str) -> None:
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    build = served(index).build_id
+    for _ in range(2):
+        assert index.verify_active().modes == MODES
+
+    execute(tmp_path / 'index.sqlite3', LOST_LATER[lost].replace('{build}', build))
+
+    with pytest.raises(IndexStorageError) as refused:
+        _ = index.verify_active()
+    assert refused.value.code == 'storage'
+    for mode in MODES:
+        with pytest.raises(IndexStorageError):
+            _ = index.search_page('alpha', mode=mode)
+
+
+class Asked(SqliteStore):
+    """Notes the words that it is asked for."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.asked: list[str] = []
+
+    @override
+    def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
+        self.asked += words
+        return super().words(build_id, words, condition)
+
+
+def statements_of(monkeypatch: pytest.MonkeyPatch, action: Callable[[], object]) -> list[str]:
+    """What SQLite is asked on every new connection, with the values in place. It leaves out what the word index asks
+    by itself, which SQLite marks as a comment and which reads only the tables of that index."""
+    asked, connect = list[str](), sqlite3.connect
+
+    def watched(*arguments: Any, **options: Any) -> sqlite3.Connection:
+        connection = connect(*arguments, **options)
+        connection.set_trace_callback(asked.append)
+        return connection
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, 'connect', watched)
+        _ = action()
+    return [statement for statement in asked if not statement.startswith('--')]
+
+
+def reads_of_rows(path: Path, statement: str) -> list[tuple[str, str]]:
+    """The steps of the query plan that open one of the large tables itself and not only an index of it."""
+    names = {
+        name: table
+        for table in ('vectors', 'records', 'fields')
+        for name in (table, *re.findall(rf'\b{table}\b"?\s+(?:AS\s+)?"?(\w+)', statement, re.IGNORECASE))
+    }
+    with closing(sqlite3.connect(path)) as conn:
+        steps = [str(row[3]) for row in conn.execute(f'EXPLAIN QUERY PLAN {statement}')]
+    found = [(re.match(r'(?:SCAN|SEARCH) (?:main\.)?(\w+)', step), step) for step in steps]
+    return [
+        (names[read[1]], step)
+        for read, step in found
+        if read is not None and read[1] in names and ' USING COVERING INDEX ' not in step
+    ]
+
+
+def test_a_later_check_of_an_unchanged_file_reads_no_vector_and_no_row_of_a_large_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else it takes longer than a probe waits: 4.4 s with 214,000 records. By the plans, because a time says nothing.
+
+    To search for a word that no text holds, it may look up records and fields by an index, but not go through them. And
+    it may ask whether there is a vector at all, which ends at the first one.
+    """
+    path = tmp_path / 'index.sqlite3'
+    _ = served(opened(SqliteStore(path)))
+    store = Asked(path)
+    index = opened(store)
+    first = statements_of(monkeypatch, index.verify_active)
+    assert {table for one in first for table, _ in reads_of_rows(path, one)} == {'vectors', 'records', 'fields'}
+
+    store.asked.clear()
+    later = statements_of(monkeypatch, index.verify_active)
+
+    (nowhere,) = set(store.asked)
+    assert any(nowhere in statement for statement in later)
+    assert [
+        (table, step, statement)
+        for statement in later
+        if not statement.startswith('SELECT EXISTS (SELECT vector FROM vectors WHERE build = ')
+        for table, step in reads_of_rows(path, statement)
+        if table == 'vectors' or nowhere not in statement or step.startswith('SCAN')
+    ] == []
 
 
 @needs_permissions
