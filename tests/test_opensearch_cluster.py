@@ -18,6 +18,8 @@ import os
 from pathlib import Path
 import random
 import re
+import time
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import override
 from urllib.parse import quote
@@ -25,6 +27,21 @@ from urllib.parse import urlsplit
 
 import pytest
 
+from index_subject import FILTERS
+from index_subject import HIDDEN
+from index_subject import HIDDEN_LATER
+from index_subject import NOT_RETIRED
+from index_subject import WITHOUT_VALUES
+from index_subject import answers
+from index_subject import answers_of_the_store
+from index_subject import answers_while_hidden
+from index_subject import checked
+from index_subject import not_refused
+from index_subject import opened
+from index_subject import right_answers
+from index_subject import served
+from index_subject import with_attributes
+from index_subject import without_attributes
 import opensearch_client
 from opensearch_subject import Answer
 from opensearch_subject import Server
@@ -46,8 +63,15 @@ from store_contract import table
 from terminology_semantic_index import opensearch_compact
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexStorageError
+from terminology_semantic_index.errors import SemanticIndexError
+from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.opensearch_requests import RefusedRequestError
+from terminology_semantic_index.opensearch_search import attribute_token
 from terminology_semantic_index.opensearch_store import OpenSearchStore
+from terminology_semantic_index.store import Filter
+
+if TYPE_CHECKING:
+    from terminology_semantic_index.ingest import SourceRecord
 
 VARIABLE = 'TSI_TEST_OPENSEARCH_CLUSTER'
 PASSWORD = 'Only-4-the-tests!'  # noqa: S105 - of a server that is thrown away
@@ -166,6 +190,49 @@ def test_a_reader_without_the_right_to_the_settings_is_told_which_one_is_missing
     OpenSearchStore(cluster('tsi-reader').send, prefix).require_as_made(BUILD)
     with pytest.raises(IndexCapabilityError, match='indices:monitor/settings/get'):
         OpenSearchStore(cluster('tsi-unsettled').send, prefix).require_as_made(BUILD)
+
+
+MASKED_SAMPLE = (*SAMPLE, record('K3', attributes={'status': ('open',)}))
+
+
+def masked(prefix: str, field: str) -> OpenSearchStore:
+    """The store as a reader from whom the server hides one field."""
+    on_cluster, on_indexes = documented_rights()['Reader']
+    hiding = {'index_patterns': [f'{prefix}-*'], 'allowed_actions': on_indexes, 'masked_fields': [field]}
+    grant('tsi-masked', on_cluster, hiding)
+    return OpenSearchStore(cluster('tsi-masked').send, prefix)
+
+
+@pytest.mark.parametrize('field', ['attributes', 'name', 'all_names', 'all_words', 'record'])
+def test_a_masked_field_is_noticed_before_a_search_gives_a_wrong_answer(made: Cluster, field: str) -> None:
+    """The server then finds nothing by this field and says nothing."""
+    prefix = made.prefix()
+    built(OpenSearchStore(made.send, prefix), MASKED_SAMPLE)
+    OpenSearchStore(cluster('tsi-reader').send, prefix).require_as_made(BUILD)
+
+    with pytest.raises(IndexCapabilityError) as refused:
+        masked(prefix, field).require_as_made(BUILD)
+
+    assert refused.value.code == 'missing_capability'
+    assert f'`{field}`' in str(refused.value) and '`masked_fields`' in str(refused.value)
+
+
+def test_masked_sizes_are_refused_or_change_no_answer(made: Cluster) -> None:
+    """By `bytes` the store only sorts. OpenSearch 3.10.1 refuses that and 2.19.0 does not."""
+    prefix = made.prefix()
+    built(OpenSearchStore(made.send, prefix), MASKED_SAMPLE)
+    right, reading = OpenSearchStore(cluster('tsi-reader').send, prefix), masked(prefix, 'bytes')
+    is_open = Filter(any_of={'status': ('open',)})
+    assert right.total(BUILD, None, None, is_open) == 1
+
+    try:
+        reading.require_as_made(BUILD)
+    except SemanticIndexError:
+        return
+
+    assert reading.total(BUILD, None, None, is_open) == 1
+    for name, (read, _) in READS.items():
+        assert read(reading, BUILD) == read(right, BUILD), name
 
 
 def test_a_reader_with_the_documented_rights_is_told_that_the_catalog_is_lost(made: Cluster) -> None:
@@ -355,3 +422,194 @@ def test_a_builder_without_the_right_to_merge_is_told_of_the_refusal_without_wai
     assert '_forcemerge' in sent[-1], 'it went on to watch a merge that was refused'
     assert 'complete' in str(failed.value)
     assert min(copies.segments()) > 1
+
+
+# A rule that hides the attributes from one user. The server then finds nothing by them, and does not say so.
+
+HIDING = pytest.mark.parametrize('rule', ['masked_fields', 'fls'])
+WHAT = pytest.mark.parametrize('hidden', HIDDEN)
+WHERE = pytest.mark.parametrize(('place', 'hidden'), [('first', 'attributes'), *(('last', each) for each in HIDDEN)])
+OTHERS = 60  # more than the store looks at first
+RULE_TAKES = 30  # seconds, at most
+
+
+class Ruled:
+    """A collection, and the user `tsi-ruled` who may read it and for whom a rule can begin.
+
+    An index of its own beside the collection tells when a rule is in force on every node, without a request that a
+    store could send too.
+    """
+
+    def __init__(self, made: Cluster) -> None:
+        self.made: Cluster = made
+        self.prefix: str = made.prefix()
+        self.probe: str = f'{self.prefix}-probe'
+        self.fields: set[str] = {'attributes', *(name for rule, name, _, _ in HIDDEN_LATER.values() if rule != 'dls')}
+        mapping = {'properties': {name: {'type': 'keyword'} for name in (*self.fields, 'record')}}
+        held = [attribute_token('status', one) for one in ('Active', 'Retired')]
+        _ = made.ask('PUT', f'/{self.probe}', {'mappings': mapping})
+        _ = made.ask('PUT', f'/{self.probe}/_doc/1?refresh=true', dict.fromkeys(self.fields, held))
+        # What the rules with document-level security hide, if they hide something.
+        _ = made.ask('PUT', f'/{self.probe}/_doc/2?refresh=true', {'record': 'A4'})
+
+    def begin(self, rule: str | None, hidden: str = 'attributes', *, only: str | None = None) -> None:
+        """With ``only``, the mask changes this status and no other value. For ``dls``, ``hidden`` is its query."""
+        names = () if rule in (None, 'dls') else HIDDEN.get(hidden, (hidden,))
+        fields = [f'~{name}' if rule == 'fls' else name for name in names]
+        if only is not None:
+            fields = [f'attributes::/{attribute_token("status", only)[-4:]}$/::XXXX']
+        on_cluster, on_indexes = documented_rights()['Reader']
+        grant(
+            'tsi-ruled',
+            on_cluster,
+            {
+                'index_patterns': [f'{self.prefix}-*'],
+                'allowed_actions': on_indexes,
+                **({} if rule is None else {rule: hidden if rule == 'dls' else fields}),
+            },
+        )
+        whole, end = (frozenset(self.fields), (1.0, 1.0)), time.monotonic() + RULE_TAKES
+        while (
+            len(found := self._seen_by_each_node(only or 'Retired')) > 1
+            or None in found
+            or (found == {whole}) != (rule is None)
+        ):
+            assert time.monotonic() < end, f'the rule {rule} is not in force: {found}'
+            time.sleep(0.1)
+
+    def _seen_by_each_node(self, status: str) -> set[tuple[frozenset[str], tuple[float, ...]] | None]:
+        """By which fields the first document is found, and the scores of all that are shown, which are 1 without a rule."""
+        reader, token = cluster('tsi-ruled'), attribute_token('status', status)
+        body = json.dumps({'aggs': {name: {'filter': {'term': {name: token}}} for name in self.fields}}).encode()
+        seen = set[tuple[frozenset[str], tuple[float, ...]] | None]()
+        for _ in reader.nodes:
+            code, content = reader.send('POST', f'/{self.probe}/_search?request_cache=false', body)
+            if code != 200:
+                seen.add(None)
+                continue
+            given = json.loads(content)
+            by = frozenset(name for name in self.fields if given['aggregations'][name]['doc_count'])
+            seen.add((by, tuple(hit['_score'] for hit in given['hits']['hits'])))
+        return seen
+
+    def store(self) -> OpenSearchStore:
+        return OpenSearchStore(cluster('tsi-ruled').send, self.prefix)
+
+    def build(self, supplied: list[SourceRecord]) -> str:
+        return served(opened(OpenSearchStore(self.made.send, self.prefix)), supplied).build_id
+
+
+@pytest.fixture
+def ruled(made: Cluster) -> Ruled:
+    return Ruled(made)
+
+
+@HIDING
+@WHERE
+def test_no_exact_search_or_total_of_a_store_answers_a_filter_if_the_attributes_are_hidden(
+    ruled: Ruled, place: str, hidden: str, rule: str
+) -> None:
+    """Nobody has asked this store whether the build is as it was made."""
+    build = ruled.build(with_attributes(place, OTHERS))
+    ruled.begin(rule, hidden)
+
+    assert not_refused(answers_of_the_store(ruled.store(), build), hidden) == {}
+
+
+@HIDING
+@WHERE
+def test_no_page_answers_a_filter_if_the_attributes_are_hidden(
+    ruled: Ruled, place: str, hidden: str, rule: str
+) -> None:
+    _ = ruled.build(with_attributes(place, OTHERS))
+    ruled.begin(rule, hidden)
+
+    assert not_refused(answers(opened(ruled.store())), hidden) == {}
+
+
+@HIDING
+@WHAT
+def test_an_index_in_use_notices_a_rule_that_begins_to_hide_the_attributes(
+    ruled: Ruled, hidden: str, rule: str
+) -> None:
+    _ = ruled.build(with_attributes())
+    ruled.begin(None)
+    index = opened(ruled.store())
+    for _ in range(20):
+        _ = answers(index, {'none_of': NOT_RETIRED})
+    ruled.begin(rule, hidden)
+
+    assert not_refused(answers(index), hidden) == {}
+
+
+@pytest.mark.parametrize('later', [False, True], ids=['from-the-start', 'later'])
+@pytest.mark.parametrize('status', ['Retired', 'Active'])
+def test_no_page_answers_a_filter_if_a_mask_changes_only_some_values(ruled: Ruled, status: str, later: bool) -> None:
+    """Today any mask on the field stops the server from finding any of its values.
+
+    A later OpenSearch could change that. One known record that is found would then prove nothing about the others.
+    """
+    _ = ruled.build(with_attributes('last', OTHERS))
+    index = opened(ruled.store())
+    if later:
+        ruled.begin(None)
+        _ = answers(index)
+    ruled.begin('masked_fields', only=status)
+
+    assert not_refused(answers(index)) == {}
+
+
+@HIDING
+def test_an_index_in_use_still_searches_without_a_filter_if_the_attributes_are_hidden(ruled: Ruled, rule: str) -> None:
+    supplied = with_attributes()
+    _ = ruled.build(supplied)
+    ruled.begin(None)
+    index = opened(ruled.store())
+    _ = answers(index)
+    ruled.begin(rule)
+
+    assert answers(index, {'no-filter': ALL}) == right_answers(supplied, {'no-filter': ALL})
+
+
+@pytest.mark.parametrize(
+    ('supplied', 'rule'),
+    [
+        (with_attributes('last', OTHERS), None),
+        (without_attributes(OTHERS), None),
+        (without_attributes(OTHERS), 'masked_fields'),
+    ],
+    ids=['attributes', 'no-attribute', 'no-attribute-masked'],
+)
+def test_a_filter_gives_the_records_that_pass_it_if_nothing_that_it_needs_is_hidden(
+    ruled: Ruled, supplied: list[SourceRecord], rule: str | None
+) -> None:
+    _ = ruled.build(supplied)
+    ruled.begin(rule)
+
+    filters = FILTERS | WITHOUT_VALUES
+    assert answers(opened(ruled.store()), filters) == right_answers(supplied, filters)
+
+
+@pytest.mark.parametrize('case', [case for case in HIDDEN_LATER if case != 'vector-of-another-width'])
+def test_an_index_in_use_refuses_what_a_check_found_hidden_until_the_rule_ends(ruled: Ruled, case: str) -> None:
+    supplied = with_attributes()
+    _ = ruled.build(supplied)
+    ruled.begin(None)
+    rule, hidden, _, _ = HIDDEN_LATER[case]
+    if case == 'vector-masked' and ruled.made.ask('GET', '/')['version']['number'].startswith('2.'):
+        case = 'vector-of-another-width'
+    _, _, left, told = HIDDEN_LATER[case]
+    index, everything = opened(ruled.store()), {'no-filter': ALL}
+    right = right_answers(supplied, everything)
+    assert (checked(index), answers(index, everything)) == (MODES, right)
+    ruled.begin(rule, hidden)
+
+    expected = answers_while_hidden(case, right)
+    for one in (index, opened(ruled.store())):  # a check finds as much as an index that is opened now
+        assert (checked(one), answers(one, everything)) == (left, expected)
+        with pytest.raises(SemanticIndexError, match=told):
+            _ = one.search_page('alpha')
+
+    ruled.begin(None)
+    assert answers(index, everything) == right, 'without another check'
+    assert checked(index) == MODES

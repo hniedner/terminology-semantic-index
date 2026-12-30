@@ -19,6 +19,7 @@ from typing import Protocol
 from typing import cast
 from uuid import uuid4
 
+from .addresses import without_address
 from .arrays import load_numpy
 from .building import embedding_of
 from .building import require_known_similarity
@@ -51,6 +52,7 @@ from .errors import IndexEvaluationError
 from .errors import IndexQueryError
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .errors import SemanticIndexError
 from .errors import StoreLockedError
 from .errors import StoreRoleError
 from .errors import StoreTimeoutError
@@ -83,6 +85,7 @@ from .store import Checking
 from .store import Compacting
 from .store import Endangered
 from .store import Filter
+from .store import Marking
 from .store import RecordId
 from .store import VectorSearch
 from .store import Waiting
@@ -180,8 +183,10 @@ class SemanticIndex:
         self._ranking: Ranking = ranking
         self._on_event: Callable[[str, dict[str, object]], None] | None = on_event
         self._collection: Collection = Collection(store, self._notify)
-        # Builds whose rows this handle has counted, and events that it has reported once for a build.
-        self._counted: set[str] = set()
+        # Builds that have passed the whole check of this handle, with the mark that the store gave just before it. A
+        # finding puts another dictionary in its place, so that a slower check that began earlier cannot add its build.
+        self._passed: dict[str, object] = {}
+        # Events that it has reported once for a build.
         self._noted: set[str] = set()
 
     @property
@@ -201,27 +206,49 @@ class SemanticIndex:
 
     def verify_active(self, *, pin: Pin = _ACTIVE) -> Readiness:
         build = self._serving(pin)
-        self._require_served(build)
+        self._require_model_of(build.manifest)
         with self._reading(build):
-            self._require_as_made(build.manifest.build_id)
+            # Each time, because a rule can begin to hide rows while a service runs.
+            self._require_whole(build, again=True)
             self._require_words(build.manifest)
             modes = self._modes(build.manifest.build_id)
         return Readiness(manifest=deepcopy(build.manifest), modes=modes)
 
-    def _require_whole(self, build: Build) -> None:
-        """Before a build serves: it has all its rows, and is kept in the way in which the store made it."""
-        self._require_rows(build)
-        self._require_as_made(build.manifest.build_id)
+    def _require_whole(self, build: Build, *, again: bool = False) -> None:
+        """Before a build serves: it has all its rows, and is kept in the way in which the store made it.
+
+        If not, the next search checks it again, and is refused until that is undone. ``again``: if the build has passed
+        before, and the store finds cheaply that it is still the same, its rows are not counted.
+        """
+        build_id, passed = build.manifest.build_id, self._passed
+        try:
+            mark = self._mark(build_id)
+            if not again or mark is None or passed.get(build_id) != mark:
+                self._require_rows(build)
+            self._require_as_made(build_id)
+        except (IndexCapabilityError, IndexStorageError) as error:
+            self._forget_after(error)
+            raise
+        passed[build_id] = mark
+
+    def _forget_after(self, error: SemanticIndexError) -> None:
+        if not _is_passing(error):
+            self._passed = {}
+
+    def _mark(self, build_id: str) -> object:
+        """None if the store has no such look, or if the build is gone, which the count says better."""
+        if isinstance(self.store, Marking):
+            with suppress(BuildGoneError):
+                return self.store.mark(build_id)
+        return None
 
     def _require_rows(self, build: Build) -> None:
         """If some seem to be lost, a change of how the store keeps the build can be the reason."""
         try:
             self._collection.require_rows(build.manifest)
-        except (StoreTimeoutError, StoreLockedError, StoreRoleError):
-            raise  # and the next question could take as long
         except IndexStorageError as error:
-            if error.code == 'store_overloaded':
-                raise
+            if _is_passing(error):
+                raise  # and the next question could take as long
             with suppress(IndexStorageError, BuildGoneError):  # the loss is what counts then
                 self._require_as_made(build.manifest.build_id)
             raise
@@ -231,7 +258,7 @@ class SemanticIndex:
             self.store.require_as_made(build_id)
 
     def _require_words(self, manifest: Manifest) -> None:
-        """Search for a word that no text should hold. The rows are only counted once, and can be gone since then."""
+        """Search for a word that no text should hold, so that the two ways of a search by words are tried."""
         build_id = manifest.build_id
         filtered = Filter(any_of=dict.fromkeys(manifest.profile.attributes[:1], (_NOWHERE,)))
         _ = self.store.exact(build_id, _NOWHERE, _ANY, 1)
@@ -307,16 +334,11 @@ class SemanticIndex:
     def _identity(self) -> str:
         return self.ranking.identity(self.store.ranking)
 
-    def _require_served(self, build: Build) -> None:
-        self._require_model_of(build.manifest)
-        _ = self._read(build, lambda: None)
-
     def _read[Result](self, build: Build, answer: Callable[[], Result]) -> Result:
         build_id = build.manifest.build_id
         with self._reading(build):
-            if build_id not in self._counted:
+            if build_id not in self._passed:
                 self._require_whole(build)
-                self._counted.add(build_id)
             return answer()
 
     @contextmanager
@@ -523,7 +545,7 @@ class SemanticIndex:
     def export_vectors(self, build_id: str, folder: Path) -> Manifest:
         """Write what ``read_vectors`` gives into a new folder, whose files appear all at once."""
         manifest = deepcopy(find_complete(self._collection.read(), build_id).manifest)
-        with closing(self.read_vectors(build_id)) as texts:
+        with without_address(folder), closing(self.read_vectors(build_id)) as texts:
             write_vectors(folder, manifest, texts)
         return manifest
 
@@ -671,6 +693,12 @@ def _own_releases(given: object) -> tuple[SourceRelease, ...]:
     for release in releases:
         require_release(release)
     return releases
+
+
+def _is_passing(error: SemanticIndexError) -> bool:
+    """Whether the store could not answer now, which says nothing about the build."""
+    is_limit = isinstance(error, (StoreTimeoutError, StoreLockedError, StoreRoleError))
+    return is_limit or error.code == 'store_overloaded'
 
 
 def _require_pin(pin: object) -> None:

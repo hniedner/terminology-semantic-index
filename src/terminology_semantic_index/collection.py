@@ -126,12 +126,10 @@ class Collection:
 
     def _absent(self) -> IndexStorageError:
         """There is none at this place, such as before the first build. One that was read before is damage instead."""
-        return IndexStorageError(
-            'The collection does not exist (in OpenSearch also: it was lost, and this role may not read '
-            '`indices:monitor/stats*`)',
-            location=self.store.location,
-            code='no_collection',
-        )
+        location = self.store.location
+        other = ', or it was lost and this role may not read `indices:monitor/stats*`'
+        reason = other if location.startswith('OpenSearch') else ''
+        return IndexStorageError(f'The collection does not exist{reason}', location=location, code='no_collection')
 
     def damage(self, message: str) -> IndexStorageError:
         return IndexStorageError(message, location=self.store.location)
@@ -262,14 +260,23 @@ class Collection:
             raise
 
     def _give_up(self, build_id: str) -> None:
-        # Only the catalog says whether the rows may go: another process can have activated the build already.
         try:
-            _, catalog = self.step(partial(_discard_unserved, build_id=build_id), creates=True)
-            failure = self._removal_error(build_id) if self.exists() and not is_kept(catalog, build_id) else None
+            _ = self.step(partial(_discard_unserved, build_id=build_id), creates=True)
+            failure = self._removal_error(build_id) if self._may_go(build_id) else None
         except (IndexStorageError, IndexStateError) as error:
             failure = error
         if failure is not None:
             self._report({build_id: failure})
+
+    def _may_go(self, build_id: str) -> bool:
+        """Whether the confirmed catalog says that nobody needs the rows of a build that failed.
+
+        Another process can have activated it already. What one undid can be seen now, and be lost later.
+        """
+        if not self.exists():
+            return False
+        build = self._confirmed().builds.get(build_id)
+        return build is None or build.state in REMOVABLE
 
 
 def _discard_unfinished(catalog: Catalog, build_id: str) -> Catalog:

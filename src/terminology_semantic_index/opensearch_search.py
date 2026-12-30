@@ -9,7 +9,9 @@ from __future__ import annotations
 from collections import Counter
 from hashlib import sha256
 from itertools import batched
+from itertools import islice
 import math
+import re
 import struct
 from typing import TYPE_CHECKING
 from typing import cast
@@ -22,6 +24,8 @@ from .vectors import LONGEST
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from collections.abc import Iterator
+    from collections.abc import Mapping
     from collections.abc import Sequence
 
     import numpy as np
@@ -29,6 +33,7 @@ if TYPE_CHECKING:
     from .arrays import Array
     from .opensearch_requests import Json
     from .store import Filter
+    from .store import RecordRow
 
 __all__ = [
     'SCORED',
@@ -38,18 +43,26 @@ __all__ = [
     'any_word',
     'asked_of',
     'assembled',
+    'attribute_of',
     'attribute_token',
     'compared',
     'digest',
+    'not_found_by',
     'numbers_of',
     'one_of',
     'passing',
     'record_id',
     'record_text',
+    'ways_to',
 ]
 
 # The server takes at most this many values in one clause.
 _MOST_VALUES = 65_536
+# The fields with the words of a text and of a record.
+_BY_WORDS = frozenset({'words', 'all_words'})
+_MOST_LOOKED_FOR = 100
+# A word that every version of Python and of this package splits off alike.
+_PLAIN_WORD = re.compile(r'\b[a-z]+\b', re.IGNORECASE | re.ASCII)
 # The dot product with 64-bit numbers. The server's own function for it gave other last digits while the server warmed
 # up, which moves records from one page to another. A score must not be negative, so products below 0 become the numbers
 # between 0 and 1, and the others those from 1 on. `_product` turns that back.
@@ -98,6 +111,54 @@ def passing(condition: Filter) -> list[Json]:
 
 def _holds(name: str, values: Iterable[str]) -> Json:
     return one_of('attributes', [attribute_token(name, value) for value in values])
+
+
+def attribute_of(row: RecordRow) -> Json:
+    """The first attribute that this record holds. Without one, which is damage, nothing."""
+    held = (attribute_token(name, value) for name, values in row.attributes.items() for value in values)
+    return one_of('attributes', islice(held, 1))
+
+
+def ways_to(rows: Sequence[RecordRow]) -> dict[str, Json]:
+    """For each field by which these records can be found, a query that has to find one of them.
+
+    Of the attributes and names the first one. Of the words the first plain one of every text, in both fields that
+    hold words: not every text is searched by words, so these two can only be compared with each other.
+    """
+    ways = dict(reversed([way for row in rows for way in (*_ways_by_attribute(row), *_ways_by_name(row))]))
+    words = _plain_words(rows)
+    own = one_of('record', [record_text(row.id) for row in rows])
+    by_words = {'words': _way('field', own, 'words', words), 'all_words': _way('record', own, 'all_words', words)}
+    return {**ways, **by_words} if words else ways
+
+
+def _plain_words(rows: Iterable[RecordRow]) -> list[str]:
+    found = (_PLAIN_WORD.search(field.text) for row in rows for field in row.fields)
+    return list(dict.fromkeys(word[0].lower() for word in found if word))[:_MOST_LOOKED_FOR]
+
+
+def _ways_by_attribute(row: RecordRow) -> Iterator[tuple[str, Json]]:
+    own = one_of('record', [record_text(row.id)])
+    for name, values in row.attributes.items():
+        yield from (('attributes', _way('record', own, 'attributes', [attribute_token(name, one)])) for one in values)
+
+
+def _ways_by_name(row: RecordRow) -> Iterator[tuple[str, Json]]:
+    own = one_of('record', [record_text(row.id)])
+    for name in (field.name for field in row.fields if field.name is not None):
+        yield 'name', _way('field', own, 'name', [digest(name)])
+        yield 'all_names', _way('record', own, 'all_names', [digest(name)])
+
+
+def _way(role: str, own: Json, field: str, values: Sequence[str]) -> Json:
+    return all_of([{'term': {'role': role}}, own, one_of(field, values)])
+
+
+def not_found_by(found: Mapping[str, int]) -> str | None:
+    """The first field by which nothing was found, although a record holds it."""
+    # Whether a text is searched by words shows only in the other one of the two.
+    unknown = frozenset[str]() if any(map(found.get, _BY_WORDS)) else _BY_WORDS
+    return next((field for field, number in found.items() if not number and field not in unknown), None)
 
 
 def all_of(clauses: Sequence[Json], *, scored: Json | None = None) -> Json:

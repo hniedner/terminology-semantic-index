@@ -14,6 +14,7 @@ from pathlib import Path
 from reprlib import repr as shown
 from typing import TYPE_CHECKING
 
+from .addresses import without_address
 from .catalog import Embedding
 from .decoding import read_choice
 from .decoding import read_list
@@ -112,7 +113,9 @@ def _require_above_0(floor: Floor, name: str) -> None:
 
 def load_set(path: Path) -> EvaluationSet:
     """Read a set from its file. An ``OSError`` if the file cannot be read."""
-    return read_set(Path(path).read_bytes())
+    with without_address(path):
+        content = Path(path).read_bytes()
+    return read_set(content)
 
 
 def read_set(content: bytes) -> EvaluationSet:
@@ -144,7 +147,9 @@ def read_set(content: bytes) -> EvaluationSet:
 
 def load_questions(path: Path) -> Questions:
     """Read questions from their file. An ``OSError`` if the file cannot be read."""
-    return read_questions(Path(path).read_bytes())
+    with without_address(path):
+        content = Path(path).read_bytes()
+    return read_questions(content)
 
 
 def read_questions(content: bytes) -> Questions:

@@ -8,6 +8,7 @@ from contextlib import suppress
 from functools import partial
 from itertools import batched
 from itertools import chain
+from itertools import islice
 import json
 import math
 import re
@@ -45,14 +46,17 @@ from .opensearch_search import any_of
 from .opensearch_search import any_word
 from .opensearch_search import asked_of
 from .opensearch_search import assembled
+from .opensearch_search import attribute_of
 from .opensearch_search import attribute_token
 from .opensearch_search import compared
 from .opensearch_search import digest
+from .opensearch_search import not_found_by
 from .opensearch_search import numbers_of
 from .opensearch_search import one_of
 from .opensearch_search import passing
 from .opensearch_search import record_id
 from .opensearch_search import record_text
+from .opensearch_search import ways_to
 from .store import CatalogConflictError
 from .store import FieldRow
 from .store import RecordId
@@ -97,6 +101,8 @@ _READ = 500
 _EMBEDDED = 100
 # A record with the bytes that it stores. A build of a candidate of 1.0.0 does not say them: 50 of its records at once.
 _SIZED = ['record', {'bytes': {'unmapped_type': 'integer', 'missing': MOST_BYTES // 50}}]
+# So many records are looked for by what they hold, before a build is searched.
+_LOOKED = 10
 # What the server writes for one number of a vector, at most.
 _DIGITS = 16
 # The vectors are not in `_source`, and only a script gives them back on every supported version.
@@ -252,6 +258,10 @@ class OpenSearchStore:
         self._requests: Requests = Requests(send, self.location)
         self._failed: set[str] = set()
         self._layouts: dict[str, tuple[int, str]] = {}
+        # The builds of which this handle has seen a vector.
+        self._looked: set[str] = set()
+        # For a build a query that finds one record by its attribute.
+        self._known: dict[str, Json] = {}
 
     @property
     def location(self) -> str:
@@ -295,6 +305,30 @@ class OpenSearchStore:
             # such as for a closed index, scripts are not the reason.
             _ = self._search(name, {'query': all_of([_role('none')])})
             self._require_scripts(name, compared([1.0] * dimensions, [_role('none')]))
+            self._require_width(build_id)
+
+    def _require_width(self, build_id: str) -> None:
+        """Look at one vector. Of a masked one OpenSearch 2.19 gives another width, and compares it without an error.
+        For OpenSearch 3 no document has it."""
+        self._looked.discard(build_id)  # so that the next search looks again if this one refuses
+        name, (dimensions, _) = self._name(build_id), self._layout(build_id)
+        with_vector = all_of([_role('field'), {'exists': {'field': 'vector'}}])
+        asked: Json = {'query': with_vector, 'sort': [*SCORED], 'size': 1, 'script_fields': _VECTOR}
+        hits = _hits(self._search(name, asked))
+        if any(len(_numbers(hit)) != dimensions for hit in hits):
+            raise _hidden(name, 'vector', 'has another width in')
+        if not hits and self._written_vectors(build_id):
+            raise _hidden(name, 'vector')
+        self._looked.add(build_id)
+
+    def _written_vectors(self, build_id: str) -> int:
+        totals = self._written_totals(self._name(build_id))
+        if totals is None:
+            raise IndexStorageError(
+                f'Build {build_id} is not finished, or has lost its totals, so nobody can tell whether it has vectors',
+                location=self.location,
+            )
+        return totals['field.vector']
 
     @contextmanager
     def _comparing(self, build_id: str) -> Generator[None]:
@@ -516,6 +550,77 @@ class OpenSearchStore:
                 properties = _without(cast('Json', mapping['properties']), 'bytes')
                 require_as_sent(name, {**mapping, 'properties': properties}, made)
             require_settings(name, _SEARCHED, self._settings_of_a_reader(name), may_have_more=True)
+            self._require_found(build_id)
+
+    def _require_found(self, build_id: str) -> None:
+        """Look for some records by what they hold. By a masked field the server finds nothing, and does not say so."""
+        name = self._name(build_id)
+        # First one with an attribute, because the others can all be without.
+        first = self._with_attribute(name)
+        sizes = dict([*first, *self._sizes(name, _records(None), _LOOKED)])
+        for texts in islice(divided(sizes.items()), 1):
+            rows = self._held(name, texts)
+            self._require_ways(name, texts, rows)
+            if first:
+                self._known[build_id] = _known_by(rows[0])
+
+    def _sizes(self, name: str, query: Json, most: int) -> list[tuple[str, int]]:
+        hits = _hits(self._search(name, {'query': query, 'sort': _SIZED, 'size': most}))
+        # The id of a field is that of its record and a position.
+        if any(cast('str', hit['_id']).partition('-')[0] != digest(_size(hit)[0]) for hit in hits):
+            raise _hidden(name, 'record')
+        return list(map(_size, hits))
+
+    def _with_attribute(self, name: str) -> list[tuple[str, int]]:
+        """One record that has an attribute, if there is any. It is found also if the attributes are masked."""
+        # By nothing else, because a rule can hide that too, and then it would seem that no record has one.
+        found = self._sizes(name, {'exists': {'field': 'attributes'}}, 1)
+        # A user from whom the field is hidden finds none either.
+        if not found and 'attributes' not in cast('Json', part(self._mappings(name), 'properties')):
+            raise _hidden(name, 'attributes')
+        return found
+
+    def _require_filter(self, build_id: str, condition: Filter) -> None:
+        """Refuse an answer if its filter could not work: by an attribute that is masked or hidden the server finds
+        nothing, so `none_of` would leave out nothing. Asked after the answer, because such a rule can come at any time.
+        """
+        if not (condition.any_of or condition.none_of):
+            return
+        with self._build(build_id):
+            name, known = self._name(build_id), self._known_of(build_id)
+            if known is not None and self._count(name, known) != 1:
+                raise _hidden(name, 'attributes')
+
+    def _known_of(self, build_id: str) -> Json | None:
+        """What has to find one record of this build, or None if no record has an attribute."""
+        if build_id not in self._known:
+            name = self._name(build_id)
+            texts = [text for text, _ in self._with_attribute(name)]
+            if not texts:
+                return None  # not kept, because it can be wrong while a rule changes
+            self._known[build_id] = _known_by(self._held(name, texts)[0])
+        return self._known[build_id]
+
+    def _count(self, name: str, query: Json) -> int:
+        # Not `_count`, which does not say that the server stopped it before its end.
+        found = self._search(name, {'query': query, 'size': 0, 'track_total_hits': True})
+        return read_number(part(found, 'hits', 'total', 'value'))
+
+    def _held(self, name: str, texts: list[str]) -> list[RecordRow]:
+        """Without the payload, which can be large and is found by nothing."""
+        return [_record(one, lean=True) for one in self._part(name, texts, 'stored.fields,stored.attributes')]
+
+    def _require_ways(self, name: str, texts: list[str], rows: Sequence[RecordRow]) -> None:
+        ways = ways_to(rows)
+        field = not_found_by(self._found_by(name, texts, ways)) if ways else None
+        if field is not None:
+            raise _hidden(name, field)
+
+    def _found_by(self, name: str, texts: list[str], ways: Mapping[str, Json]) -> dict[str, int]:
+        """How many documents of these records each query finds."""
+        counted = {way: {'filter': query} for way, query in ways.items()}
+        found = self._search(name, {'query': one_of('record', texts), 'size': 0, 'aggs': counted})
+        return {way: read_number(part(found, 'aggregations', way, 'doc_count')) for way in ways}
 
     def _settings(self, name: str) -> Json:
         """Those that were set, and the defaults of the others."""
@@ -627,6 +732,9 @@ class OpenSearchStore:
         with self._build(build_id):
             written, totals = self._written_totals(name), self._totals(name)
         if written != totals:
+            # Everything is there but the vectors: for OpenSearch 3 no document has a masked one.
+            if isinstance(written, dict) and {**written, 'field.vector': 0} == totals:
+                raise _hidden(name, 'vector')
             raise IndexStorageError(
                 f'Build {build_id} is not finished, or has lost rows or got others since then', location=self.location
             )
@@ -697,6 +805,8 @@ class OpenSearchStore:
         """The dimensions and the similarity of a build, which never change."""
         if build_id not in self._layouts:
             mappings = self._mappings(self._name(build_id))
+            if 'vector' not in cast('Json', part(mappings, 'properties')):  # as field-level security shows it
+                raise _hidden(self._name(build_id), 'vector')
             dimensions = part(mappings, '_meta', 'dimensions')
             if dimensions != part(mappings, 'properties', 'vector', 'dimension'):  # which the server keeps
                 raise IndexStorageError(f'Build {build_id} is damaged: it states another width of its vectors')
@@ -808,9 +918,13 @@ class OpenSearchStore:
                 if record not in kinds and len(kinds) == limit:
                     break
                 kinds[record] = min(kind, kinds.get(record, kind))
+        # A query without words ends here, and asks for no total.
+        self._require_filter(build_id, condition)
         return kinds
 
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
+        """Only ``exact`` and ``total`` notice that the server cannot apply the filter: ask one of them before you show
+        anything of this."""
         with self._build(build_id):
             for (record, _, kind, _), score in self._lexical(
                 build_id, words, self._best_by(build_id, words, condition)
@@ -838,10 +952,14 @@ class OpenSearchStore:
             yield _place(hit), _score(hit)
 
     def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        """Only ``exact`` and ``total`` notice that the server cannot apply the filter: ask one of them before you show
+        anything of this."""
         with self._comparing(build_id), self._build(build_id):
             dimensions, similarity = self._layout(build_id)
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
+            if build_id not in self._looked:
+                self._require_width(build_id)
             numbers, times = asked_of(vector, similarity)
             by_vector = self._best(build_id, compared(numbers, passing(condition)))
             by_words = self._best_by(build_id, words, condition) if words else []
@@ -858,9 +976,9 @@ class OpenSearchStore:
             named: list[Json] = [] if name is None else [{'term': {'all_names': digest(name)}}]
             clauses.append(any_of([any_word('all_words', words or ()), *named]))
         with self._build(build_id):
-            # Not `_count`, which does not say that the server stopped it before its end.
-            body = {'query': all_of(clauses), 'size': 0, 'track_total_hits': True}
-            return read_number(part(self._search(self._name(build_id), body), 'hits', 'total', 'value'))
+            number = self._count(self._name(build_id), all_of(clauses))
+        self._require_filter(build_id, condition)
+        return number
 
 
 def _changed() -> CatalogConflictError:
@@ -971,6 +1089,19 @@ def _found_creation(made: Json) -> object:
     return cast('Json', noted).get('creation') if isinstance(noted, dict) else None
 
 
+def _hidden(name: str, field: str, what: str = 'is not found by') -> IndexCapabilityError:
+    return IndexCapabilityError(
+        f'A record of the index {name} {what} its own field `{field}`, so searches would be wrong. The usual '
+        'reason is a rule that masks this field for the user of `send` (`masked_fields` of a role): give the store a '
+        'user that sees every field as it is. The other reason is damage'
+    )
+
+
+def _known_by(row: RecordRow) -> Json:
+    """What finds this record, but only if the server can find it by its attribute."""
+    return all_of([{'ids': {'values': [digest(record_text(row.id))]}}, attribute_of(row)])
+
+
 def _records(among: Iterable[str] | None) -> Json:
     return all_of([_role('record')] if among is None else [_role('record'), one_of('record', among)])
 
@@ -1003,9 +1134,14 @@ def _packed(document: Json, vector: bytes | None, similarity: str) -> bytes:
 def _embedded(hit: Json, rows: Mapping[RecordId, RecordRow]) -> tuple[RecordId, int, str, bytes]:
     with _as_stored():
         text, position, kind, _ = _place(hit)
-        [numbers] = cast('list[list[float]]', part(hit, 'fields', 'vector'))
+        numbers = _numbers(hit)
         vector = struct.pack(f'<{len(numbers)}f', *numbers)
         return record_id(text), kind, rows[record_id(text)].fields[position].text, vector
+
+
+def _numbers(hit: Json) -> list[float]:
+    [numbers] = cast('list[list[float]]', part(hit, 'fields', 'vector'))
+    return numbers
 
 
 def _all_documents(found: Json, asked: int) -> list[Json]:
@@ -1035,8 +1171,10 @@ def _payload(stored: Json) -> str:
     return payload
 
 
-def _record(found: tuple[str, Json]) -> RecordRow:
+def _record(found: tuple[str, Json], *, lean: bool = False) -> RecordRow:
+    """``lean``: without its payload, which was not asked for."""
     with _as_stored():
         text, stored = found
         fields, attributes = stored_fields(stored['fields']), stored_attributes(stored['attributes'])
-        return RecordRow(id=record_id(text), payload=_payload(stored), fields=fields, attributes=attributes)
+        payload = '' if lean else _payload(stored)
+        return RecordRow(id=record_id(text), payload=payload, fields=fields, attributes=attributes)

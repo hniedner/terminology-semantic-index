@@ -39,7 +39,7 @@ vector_weight = 0.7
 
 - **Required** are `format` and `[store]`. Everything else is needed only by the steps that use it, and the ranking shown is the
   default.
-- **Paths** in this file are relative to it, and paths in arguments, such as those of `--records`, `--questions` and `--to`, to the current directory. In this file, a text that looks like the address of a server or has `password=` in it is refused, because errors name the path, unless a file of this name is there. In an argument it is not refused, and the error shows it with its password. `sources` are [source files](index.md#source-files), `evaluation` is an
+- **Paths** in this file are relative to it, and paths in arguments, such as those of `--records`, `--questions` and `--to`, to the current directory. In this file, a text that looks like the address of a server or has `password=` in it is refused, because errors name the path, unless a file of this name is there. In an argument it is an ordinary path that is not there. `sources` are [source files](index.md#source-files), `evaluation` is an
   [evaluation set](index.md#evaluation).
 - **PostgreSQL:** `kind = "postgresql"`, `schema = "..."`, `role = "..."` and `connect = "package.module:function"`, without `path`. `role` is the role with whose rights
   every step works: the login of the connection, or one that was granted to it ([rights and time limits](adopting.md#what-the-application-supplies)). `statement_timeout = 5.0` is optional, in seconds, for each statement. **Without it `tsi` promises no time limit.**
@@ -105,9 +105,10 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
 
 - **5 with a result** means that the step was done and the result is not good enough: the evaluation did not pass, or the mode of
   `check` cannot be served.
-- **`--show-errors`,** after any step, prints the whole traceback of an error on standard error before the last line, with the errors of your functions and of the database driver as they are.
+- **`--show-errors`,** after any step, prints the whole traceback of an error on standard error before the last line, with the errors of your functions and of the database driver as they are. It can hold a password, also the one of an address that was given as an argument.
   Without it only their type is told, because the text can hold a password or a key. So do not use the flag where standard error is kept in a log that others read.
   It shows the error that ends the step, not one that an event reports, such as a removal that failed.
+- **What a message quotes of your arguments:** an ordinary name, number or path: letters and digits of any script, blanks, `. _ - + , ( ) / \ ~`, the disk of Windows, and what is there under any name. Beside that a time, and a web address without user, query and fragment as a release. For the id of a build only up to 32 signs `0` to `9` and `a` to `f`. Nothing that begins with a hyphen. With any other argument the message is left out: it names the option or the place of the argument, and the details keep their names but not each text. What `tsi` does not know as an argument is named by its place alone. **Do not pass passwords as arguments:** a password alone in the place of a file or of a release looks like the name of a file or of a release.
 - **What is told without the flag too:** the first line of what PostgreSQL says about a statement after the connection was made; the text of an error class of this package that your
   provider raises; an error in an object that a function of yours returned, if it is not an error of the database driver; and what Python or a library prints itself, such as from a thread.
 - **The `code` of the error** says more than the exit code. A lock (`store_locked`) and an unsupported schema

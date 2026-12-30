@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import wait
 from contextlib import closing
 from copy import deepcopy
 from functools import partial
@@ -32,6 +33,7 @@ import unicodedata
 import numpy as np
 import pytest
 
+from index_subject import CHANGES
 from index_subject import KINDS
 from index_subject import ORIGINAL
 from index_subject import PROFILE
@@ -40,14 +42,19 @@ from index_subject import SOURCE
 from index_subject import VERSION
 from index_subject import Events
 from index_subject import Hooked
+from index_subject import Marking
 from index_subject import Model
 from index_subject import admit
+from index_subject import answers_during
 from index_subject import built
 from index_subject import edit
+from index_subject import fail
 from index_subject import opened
 from index_subject import record
 from index_subject import records
+from index_subject import seen_during_a_build
 from index_subject import served
+from index_subject import stepping
 from memory_store import Database
 from memory_store import MemoryStore
 from terminology_semantic_index import catalog
@@ -66,6 +73,7 @@ from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import NoActiveIndexError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.errors import StoreLockedError
+from terminology_semantic_index.errors import StoreRoleError
 from terminology_semantic_index.errors import StoreTimeoutError
 from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.fusion import Mode
@@ -84,6 +92,8 @@ from terminology_semantic_index.words import LONGEST_WORD
 from with_keys import WITH_KEYS
 
 if TYPE_CHECKING:
+    from concurrent.futures import Future
+
     from terminology_semantic_index.store import Candidates
 
 RECORDED = json.loads((Path(__file__).parent / 'fixtures' / 'engine' / 'expected.json').read_text(encoding='utf-8'))
@@ -1074,6 +1084,366 @@ def test_a_build_that_is_not_as_it_was_made_can_be_built_again_from_its_records(
     assert opened(store).rebuild(old.build_id).counts == old.counts
 
 
+class Compared(Hooked):
+    """A hooked store that can say whether a build is as it was made. The action ``compare`` runs each time, and
+    ``count`` before the rows are counted."""
+
+    def __init__(self, database: Database) -> None:
+        super().__init__(database)
+        self.compared: list[str] = []
+
+    def require_as_made(self, build_id: str) -> None:
+        self.compared.append(build_id)
+        self._run('compare')
+
+    @override
+    def counts(self, build_id: str) -> Counts:
+        self._run('count')
+        return super().counts(build_id)
+
+
+class Marked(Compared):
+    """Also with a mark, which stays the same until the test sets another ``look``. The action ``mark`` runs each time."""
+
+    look: str = 'first'
+
+    def __init__(self, database: Database) -> None:
+        super().__init__(database)
+        self.marked: list[str] = []
+
+    def mark(self, build_id: str) -> object:
+        self.marked.append(build_id)
+        self._run('mark')
+        return build_id, self.look
+
+
+def test_a_check_counts_the_rows_only_if_the_mark_is_not_that_of_the_last_full_check() -> None:
+    database = Database('first')
+    build = served(opened(MemoryStore(database))).build_id
+    store = Marked(database)
+    index = opened(store)
+    counts = list[int]()
+
+    for look in ('first', 'first', 'first', 'second', 'second', 'first', 'first'):
+        store.look = look
+        assert index.verify_active().manifest.build_id == build
+        counts.append(len(store.counted))
+
+    assert counts == [1, 1, 1, 2, 2, 3, 3]
+
+
+def test_each_build_has_a_mark_of_its_own() -> None:
+    store = Marked(Database('first'))
+    index = opened(store)
+    old, new = served(index).build_id, served(index).build_id
+    store.counted.clear()
+
+    for _ in range(2):
+        assert index.verify_active(pin=Pin(build_id=old)).manifest.build_id == old
+        assert index.verify_active().manifest.build_id == new
+
+    assert store.counted == [], 'both were counted when they were activated'
+
+
+@pytest.mark.parametrize('operation', ['activate', 'rollback'])
+def test_a_switch_counts_the_rows_also_if_the_mark_is_still_the_same_and_the_next_check_does_not(
+    operation: str,
+) -> None:
+    store = Marked(Database('first'))
+    index = opened(store)
+    old, new = served(index).build_id, served(index).build_id
+    build = new if operation == 'activate' else old
+    store.counted.clear()
+
+    _ = index.activate(new) if operation == 'activate' else index.rollback(new)
+    assert store.counted == [build]
+
+    assert index.verify_active().manifest.build_id == build
+    assert store.counted == [build]
+
+
+def test_a_change_during_a_count_is_looked_at_by_the_next_check() -> None:
+    database = Database('first')
+    build = served(opened(MemoryStore(database))).build_id
+    store = Marked(database)
+    index = opened(store)
+
+    def change() -> None:
+        store.look = 'second'
+
+    store.actions['count'] = change
+    _ = index.verify_active()
+    assert store.counted == [build]
+    _ = index.verify_active()
+    assert store.counted == [build] * 2, 'the mark was taken before the count, so it is an older one'
+    _ = index.verify_active()
+    assert store.counted == [build] * 2
+
+
+def test_a_check_takes_the_mark_and_a_search_does_not() -> None:
+    store = Marked(Database('first'))
+    index = opened(store)
+    build = served(index).build_id
+    store.marked.clear()
+    store.look = 'second'
+
+    for mode in MODES:
+        _ = index.search_page('alpha', mode=mode)
+    _ = index.search_build(build, 'alpha')
+    _ = index.get_record_snapshot('C1')
+    assert store.marked == []
+
+    _ = index.verify_active()
+    assert set(store.marked) == {build}
+
+
+@pytest.mark.parametrize('step', ['count', 'compare'])
+def test_after_a_finding_each_check_is_full_until_one_passes_also_with_the_mark_from_before(step: str) -> None:
+    store = Marked(Database('first'))
+    index = opened(store)
+    build = served(index).build_id
+    store.look = 'second'
+    store.actions[step] = fail(IndexStorageError('rows are lost'))
+    with pytest.raises(IndexStorageError, match='rows are lost'):
+        _ = index.verify_active()
+
+    store.look = 'first'
+    for _ in range(2):
+        with pytest.raises(IndexStorageError, match='rows are lost'):
+            _ = index.verify_active()
+
+    del store.actions[step]
+    store.counted.clear()
+    _ = index.verify_active()
+    assert store.counted == [build]
+    _ = index.verify_active()
+    assert store.counted == [build]
+
+
+@pytest.mark.parametrize(
+    'error',
+    [IndexCapabilityError('the build is not as it was made'), IndexStorageError('the build is not as it was made')],
+    ids=['capability', 'storage'],
+)
+def test_what_the_mark_finds_refuses_every_search_until_a_full_check_passes(error: SemanticIndexError) -> None:
+    store = Marked(Database('first'))
+    index = opened(store)
+    build = served(index).build_id
+    right = [index.search_page('alpha', mode=mode) for mode in MODES]
+    store.actions['mark'] = fail(error)
+
+    with pytest.raises(type(error), match='not as it was made'):
+        _ = index.verify_active()
+    for mode in MODES:
+        with pytest.raises(type(error), match='not as it was made'):
+            _ = index.search_page('alpha', mode=mode)
+
+    del store.actions['mark']
+    store.counted.clear()
+    assert [index.search_page('alpha', mode=mode) for mode in MODES] == right
+    assert store.counted == [build]
+
+
+@pytest.mark.parametrize('operation', ['verify', 'activate', 'rollback'])
+def test_after_a_build_was_found_changed_the_index_refuses_it_until_that_is_undone(operation: str) -> None:
+    store = Compared(Database('first'))
+    index, other = opened(store), opened(store)
+    old, new = served(index).build_id, served(index).build_id
+    build = new if operation == 'verify' else old
+    calls: dict[str, Callable[[], object]] = {
+        'verify': index.verify_active,
+        'activate': lambda: index.activate(old),
+        'rollback': lambda: index.rollback(new),
+    }
+
+    def pages(asked: SemanticIndex) -> list[Page]:
+        return [asked.search_build(build, 'alpha', mode=mode) for mode in MODES]
+
+    right = pages(index)
+    assert pages(other) == right
+    store.actions['compare'] = fail(IndexCapabilityError(f'Build {build} is not as it was made'))
+    with pytest.raises(IndexCapabilityError):
+        _ = calls[operation]()
+
+    for mode in MODES:
+        with pytest.raises(IndexCapabilityError, match=f'{build} is not as it was made'):
+            _ = index.search_build(build, 'alpha', mode=mode)
+    assert pages(other) == right, 'an index that has found nothing goes on'
+
+    del store.actions['compare']
+    assert pages(index) == right
+    store.compared.clear()
+    store.counted.clear()
+    assert pages(index) == right
+    assert (store.compared, store.counted) == ([], [])
+
+
+class Cancelled(BaseException):
+    """As an interrupt, which would end the whole test run if a later search raised it again."""
+
+
+STEPS = pytest.mark.parametrize(
+    ('kind', 'step'),
+    [(Compared, 'count'), (Compared, 'compare'), (Marked, 'count'), (Marked, 'compare'), (Marked, 'mark')],
+    ids=['count', 'compare', 'count-after-a-mark', 'compare-after-a-mark', 'mark'],
+)
+
+
+def changed_look(store: Compared) -> None:
+    """So that the next check is a full one also if the store has a mark."""
+    if isinstance(store, Marked):
+        store.look = 'second'
+
+
+@STEPS
+@pytest.mark.parametrize(
+    'error',
+    [
+        StoreTimeoutError('too long'),
+        StoreLockedError('locked'),
+        StoreRoleError('another role'),
+        IndexStorageError('too much to do', code='store_overloaded'),
+        Cancelled(),
+    ],
+    ids=['time-limit', 'lock', 'role', 'overload', 'cancelled'],
+)
+def test_a_check_that_did_not_end_forgets_nothing(error: BaseException, kind: type[Compared], step: str) -> None:
+    store = kind(Database('first'))
+    index = opened(store)
+    _ = served(index)
+    right = [index.search_page('alpha', mode=mode) for mode in MODES]
+    changed_look(store)
+    store.actions[step] = fail(error)
+    with pytest.raises(type(error)):
+        _ = index.verify_active()
+    store.compared.clear()
+    store.counted.clear()
+
+    assert [index.search_page('alpha', mode=mode) for mode in MODES] == right
+    assert (store.compared, store.counted) == ([], [])
+
+
+@STEPS
+def test_after_a_check_that_lost_its_connection_one_search_checks_again(kind: type[Compared], step: str) -> None:
+    """The store cannot tell this from damage, so nobody knows yet whether the build is whole."""
+    store = kind(Database('first'))
+    index = opened(store)
+    build = served(index).build_id
+    right = [index.search_page('alpha', mode=mode) for mode in MODES]
+    changed_look(store)
+    store.actions[step] = fail(IndexStorageError('no connection'))
+    with pytest.raises(IndexStorageError, match='no connection'):
+        _ = index.verify_active()
+    del store.actions[step]
+    store.compared.clear()
+    store.counted.clear()
+
+    assert [index.search_page('alpha', mode=mode) for mode in MODES] == right
+    assert (store.compared, store.counted) == ([build], [build])
+
+
+@pytest.mark.parametrize('step', ['count', 'compare'])
+def test_the_mark_of_a_check_that_did_not_end_is_not_kept(step: str) -> None:
+    store = Marked(Database('first'))
+    index = opened(store)
+    build = served(index).build_id
+    store.look = 'second'
+    store.actions[step] = fail(StoreTimeoutError('too long'))
+    with pytest.raises(StoreTimeoutError):
+        _ = index.verify_active()
+    del store.actions[step]
+    store.counted.clear()
+
+    _ = index.verify_active()
+    assert store.counted == [build]
+    _ = index.verify_active()
+    assert store.counted == [build]
+
+
+class Held(MemoryStore):
+    """The first count waits for ``go`` when it has its numbers."""
+
+    def __init__(self, database: Database) -> None:
+        super().__init__(database)
+        self.inside, self.go = threading.Event(), threading.Event()
+
+    @override
+    def counts(self, build_id: str) -> Counts:
+        found, is_first = super().counts(build_id), not self.inside.is_set()
+        self.inside.set()
+        if is_first:
+            assert self.go.wait(60), 'nobody let the first count go on'
+        return found
+
+
+class HeldWithMark(Held, Marking):  # pyright: ignore[reportUnsafeMultipleInheritance] - only one has arguments
+    pass
+
+
+@pytest.mark.parametrize('kind', [Held, HeldWithMark], ids=['without-a-mark', 'with-a-mark'])
+@pytest.mark.parametrize('older', ['verify_active', 'search_page'])
+def test_the_good_end_of_an_older_check_does_not_undo_what_a_later_one_found(older: str, kind: type[Held]) -> None:
+    database = Database('first')
+    first = opened(MemoryStore(database))
+    build = served(first).build_id
+    right = first.search_page('alpha')
+    store = kind(database)
+    index = opened(store)
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        try:
+            passing = threads.submit(READS[older], index, build)
+            assert store.inside.wait(30), 'the first count did not begin'
+            lost = database.builds[build].rows.pop(RecordId('C4', SOURCE))
+            finding = threads.submit(index.verify_active)
+            _ = wait([finding], timeout=30)  # which ends early only if the index lets one check wait for the other
+        finally:
+            store.go.set()
+        with pytest.raises(IndexStorageError, match='has lost rows'):
+            _ = finding.result(timeout=30)
+        _ = passing.result(timeout=30)
+
+    for mode in MODES:
+        with pytest.raises(IndexStorageError, match='has lost rows'):
+            _ = index.search_page('alpha', mode=mode)
+    database.builds[build].rows[lost.id] = lost
+    assert index.search_page('alpha') == right
+
+
+def test_two_searches_at_once_are_both_refused_while_a_build_is_changed_and_both_answer_after_that() -> None:
+    """The second one runs as a whole while the first one asks whether the build is as it was made."""
+    store = Compared(Database('first'))
+    index = opened(store)
+    build = served(index).build_id
+    right = index.search_page('alpha')
+    changed = fail(IndexCapabilityError(f'Build {build} is not as it was made'))
+    store.actions['compare'] = changed
+    with pytest.raises(IndexCapabilityError):
+        _ = index.verify_active()
+
+    def asked() -> Page | str:
+        try:
+            return index.search_page('alpha')
+        except SemanticIndexError as error:
+            return error.code
+
+    def two_at_once(then: Callable[[], None]) -> list[Page | str]:
+        with ThreadPoolExecutor(max_workers=1) as other:
+            seconds: list[Future[Page | str]] = []
+
+            def compare() -> None:
+                store.actions['compare'] = then
+                seconds.append(other.submit(asked))
+                _ = wait(seconds, timeout=5)  # which ends early only if the index lets one search wait for the other
+                then()
+
+            store.actions['compare'] = compare
+            return [asked(), *(one.result(timeout=30) for one in seconds)]
+
+    assert two_at_once(changed) == ['missing_capability'] * 2
+    assert two_at_once(lambda: None) == [right] * 2
+
+
 def test_a_pin_keeps_every_read_on_the_build_before_an_activation() -> None:
     index = opened(MemoryStore(Database('first')))
     old = served(index)
@@ -1125,7 +1495,7 @@ def test_a_change_of_what_a_caller_got_changes_no_later_answer() -> None:
     assert [report['passed'] for report in index.list_builds()[0].reports.values()] == [True]
 
 
-def test_the_rows_are_counted_once_for_each_handle_and_build() -> None:
+def test_the_rows_are_counted_once_for_each_handle_and_build_and_in_each_check_of_a_store_without_a_mark() -> None:
     database = Database('first')
     build = served(opened(MemoryStore(database))).build_id
     store = Hooked(database)
@@ -1136,10 +1506,138 @@ def test_the_rows_are_counted_once_for_each_handle_and_build() -> None:
     _ = index.get_record_snapshot('C1')
     _ = index.search_build(build, 'alpha')
     assert store.counted == [build]
+    _ = index.verify_active()
+    assert store.counted == [build] * 2, 'each check of readiness counts again, and once'
+    _ = index.search_page('alpha')
+    assert store.counted == [build] * 2
 
-    other = Hooked(database)
-    _ = opened(other).search_page('alpha')
-    assert other.counted == [build]
+    for first in (lambda one: one.search_page('alpha'), lambda one: one.activate(build)):
+        other = Hooked(database)
+        index = opened(other)
+        _ = first(index)
+        _ = index.search_page('alpha')
+        assert other.counted == [build]
+
+
+def in_memory(
+    _path: Path, kind: type[MemoryStore] = MemoryStore
+) -> tuple[MemoryStore, Callable[[str], None], Callable[[str], None]]:
+    """A store, and what takes the record C4 out of a build behind its back and puts it in again."""
+    database, taken = Database('first'), dict[RecordId, Any]()
+    lost = RecordId('C4', SOURCE)
+
+    def lose(build: str) -> None:
+        taken[lost] = database.builds[build].rows.pop(lost)
+
+    return kind(database), lose, lambda build: database.builds[build].rows.update(taken)
+
+
+def in_a_file(path: Path) -> tuple[SqliteStore, Callable[[str], None], Callable[[str], None]]:
+    def turn_over(_build: str) -> None:
+        with closing(sqlite3.connect(path / 'index.sqlite3')) as connection, connection:
+            assert connection.execute("UPDATE records SET build = -build WHERE key = 'C4'").rowcount == 1
+
+    return SqliteStore(path / 'index.sqlite3'), turn_over, turn_over
+
+
+@pytest.mark.parametrize(
+    'collection',
+    [in_memory, partial(in_memory, kind=Marking), in_a_file],
+    ids=['memory', 'memory-with-a-mark', 'sqlite'],
+)
+def test_an_index_in_use_refuses_a_build_from_the_check_that_misses_rows_until_they_are_back(
+    collection: Callable[[Path], tuple[MemoryStore | SqliteStore, Callable[[str], None], Callable[[str], None]]],
+    tmp_path: Path,
+) -> None:
+    store, lose, give_back = collection(tmp_path)
+    index = opened(store)
+    build = served(index).build_id
+    right = [index.search_page('alpha', mode=mode) for mode in MODES]
+    assert index.verify_active().modes == MODES
+    lose(build)
+
+    with pytest.raises(IndexStorageError, match='rows') as refused:
+        _ = index.verify_active()
+    assert refused.value.code == 'storage'
+    for mode in MODES:
+        with pytest.raises(IndexStorageError, match='rows'):
+            _ = index.search_page('alpha', mode=mode)
+
+    give_back(build)
+    assert [index.search_page('alpha', mode=mode) for mode in MODES] == right, 'without another check'
+
+
+def on_one_database(_path: Path) -> Callable[[], MemoryStore]:
+    database = Database('first')
+    return lambda: MemoryStore(database)
+
+
+def with_a_mark(_path: Path) -> Callable[[], Marking]:
+    database = Database('first')
+    return lambda: Marking(database)
+
+
+def on_one_file(path: Path) -> Callable[[], SqliteStore]:
+    return lambda: SqliteStore(path / 'index.sqlite3')
+
+
+class HalfRemoving(MemoryStore):
+    """A removal takes one row and fails, as one that is still at work: the catalog names the build no more."""
+
+    @override
+    def remove(self, build_id: str) -> None:
+        rows = self._db.builds[build_id].rows
+        if rows:
+            _ = rows.popitem()
+        raise IndexStorageError('not all rows are deleted')
+
+
+class HalfRemovingWithMark(HalfRemoving, Marking): ...
+
+
+def with_half_a_removal(_path: Path, kind: type[HalfRemoving] = HalfRemoving) -> Callable[[], MemoryStore]:
+    database = Database('first')
+    return lambda: kind(database)
+
+
+SHARED = pytest.mark.parametrize(
+    'shared', [on_one_database, with_a_mark, on_one_file], ids=['memory', 'memory-with-a-mark', 'sqlite']
+)
+CHANGED = pytest.mark.parametrize(
+    'shared',
+    [
+        on_one_database,
+        with_a_mark,
+        with_half_a_removal,
+        partial(with_half_a_removal, kind=HalfRemovingWithMark),
+        on_one_file,
+    ],
+    ids=['memory', 'memory-with-a-mark', 'half-a-removal', 'half-a-removal-with-a-mark', 'sqlite'],
+)
+
+
+@CHANGED
+@pytest.mark.parametrize('change', CHANGES)
+def test_no_change_by_another_index_during_a_check_or_a_search_is_taken_for_a_loss(
+    shared: Callable[[Path], Callable[[], MemoryStore | SqliteStore]], tmp_path: Path, change: str
+) -> None:
+    """Else the check would stop all searches of a healthy service."""
+    handle = shared(tmp_path)
+    found = answers_during(lambda moment: stepping(handle(), moment), opened(handle()), change)
+
+    assert {moment: said for moment, said in found.items() if said} == {}
+    assert {*found} >= {'check 3', 'search 3', 'first check 3'}, 'the change came at too few moments'
+
+
+@SHARED
+def test_a_check_and_a_search_go_on_while_another_index_writes_a_build(
+    shared: Callable[[Path], Callable[[], MemoryStore | SqliteStore]], tmp_path: Path
+) -> None:
+    handle = shared(tmp_path)
+    index = opened(handle())
+    active = served(index).build_id
+
+    assert seen_during_a_build(index, opened(handle())) == [(active, 4)] * 2
 
 
 def test_an_unchanged_catalog_is_not_read_again_for_a_search() -> None:
@@ -1364,8 +1862,8 @@ def test_a_probe_searches_each_time_also_when_the_rows_were_counted(read: str, w
 
         @override
         def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Any:
-            self._look('words')
-            return super().words(build_id, words, condition)
+            self._look('words')  # as in a real store not before the first hit is asked for
+            yield from super().words(build_id, words, condition)
 
         def _look(self, what: str) -> None:
             if what in lost:

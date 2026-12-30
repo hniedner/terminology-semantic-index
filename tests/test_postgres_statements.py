@@ -394,6 +394,30 @@ def test_a_read_locks_its_tables_before_its_first_query() -> None:
     assert before and all(query.startswith(('SET', 'SHOW')) for query in before), before
 
 
+@pytest.mark.parametrize('operation', ['words', 'exact', 'read', 'scan', 'embedded', 'create', 'write', 'remove'])
+def test_an_ordinary_call_keeps_its_parallel_workers(operation: str) -> None:
+    """Without them a search takes longer. Only a repeated call is without them, and a count of the rows of a build."""
+    pretended = server()
+    store = store_on(pretended)
+    operations: dict[str, Callable[[], object]] = {
+        'words': lambda: list(store.words(BUILD, ['alpha'], ALL)),
+        'exact': lambda: store.exact(BUILD, 'alpha', ALL, 1),
+        'read': lambda: store.read(BUILD, [SAMPLE[0].id]),
+        'scan': lambda: list(store.scan(BUILD)),
+        'embedded': lambda: list(store.embedded(BUILD)),
+        'create': lambda: store.create(BUILD, layout()),
+        'write': lambda: store.write(BUILD, SAMPLE),
+        'remove': lambda: store.remove(BUILD),
+    }
+
+    with suppress(IndexStorageError, IndexStateError):  # the pretended server has no rows
+        _ = operations[operation]()
+
+    sent = [query for query, _ in pretended.sent]
+    assert any('set_config' in query for query in sent), sent  # so the transaction began
+    assert not [query for query in sent if 'max_parallel' in query]
+
+
 @pytest.mark.parametrize('operation', ['create', 'write', 'finish', 'remove', 'total', 'words', 'scan', 'read'])
 def test_every_transaction_on_a_build_sets_first_what_an_answer_depends_on(operation: str) -> None:
     pretended = Noting(server().answers)

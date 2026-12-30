@@ -47,7 +47,7 @@ For PostgreSQL and OpenSearch, see [space and time](#space-and-time): a full dis
    directory](#space-and-time).
 
 **Replace a store:** publish it into another new directory and restart the service with that
-directory. Never copy a file over a store that exists. Keep the old directory: to go back, restart
+directory. Never copy a file over a store that exists: a service that runs would answer from the new file at once, and only a search that names its build with `pin` would notice. Keep the old directory: to go back, restart
 with it.
 
 **Move a build store:** stop the builds, then copy and check the store with steps 2 and 3, using the
@@ -131,7 +131,7 @@ may have to create its `-shm` file. Such a search or activation says `disk I/O e
 build; an activation may leave it. The event `index_build_removal_pending` says so. Add space and build again.
 On a server a full disk looks like this:
 
-- **PostgreSQL:** `IndexStorageError` with `DiskFull`. If the message speaks of a shared memory segment, the shared memory of the server is full and not the disk; a container has 64 MB of it unless you give it more. See [many searches at once](adopting.md#many-searches-at-once). Searches usually go on, but now and then all of them fail with it until there is space, because the server can have to write a small file for a read.
+- **PostgreSQL:** `IndexStorageError` with `DiskFull`. If the message speaks of a shared memory segment, the shared memory of the server is full and not the disk; a container has 64 MB of it unless you give it more. See [many searches at once](adopting.md#many-searches-at-once). The store tries a search and the end of a build once more, without parallel workers. If that fails too, the error shows what the server said both times. A build that fails is removed and cannot be continued, and the active build goes on serving. Give the server more space or [more shared memory](adopting.md#many-searches-at-once), and then build again from the start. Searches usually go on, but now and then all of them fail with it until there is space, because the server can have to write a small file for a read.
 - **OpenSearch with its usual limits for the disk:** a build or an activation is refused with `429 cluster_block_exception`, and searches go on. The server lifts this block by itself, in a trial about a minute after there was space. If nothing at all is left, an activation can fail after up to a minute with `503 cluster_manager_not_discovered_exception`. If the disk fills faster than the server looks, there is no block: in 3 of 4 trials an activation failed with `500 i_o_exception`, and then every search with `503`, until up to 57 seconds after there was space. Nothing was lost.
 - **OpenSearch without these limits,** as in many test setups: a build fails with `500 i_o_exception`, and then every search with `503` until there is space. Leave the limits on.
 
@@ -192,10 +192,42 @@ Not tested: network file systems, also for the read-only copy, and Windows.
 
 ## Probe a service
 
-`verify_active()` says whether the active build can be searched now. It reads the catalog, searches for a word that no text should hold, and looks whether vectors can be compared. On OpenSearch it also looks whether the index is still [as the store made it](design.md#opensearch-format-1).
+`verify_active()` says whether the active build can be searched now. It reads the catalog, looks whether the build has all its rows, searches for a word that no text should hold, and looks whether vectors can be compared. From 1.1.0 on, it looks for the rows each time, and not only once for each `SemanticIndex`: [how, and what it costs](#when-to-ask). On OpenSearch it also looks whether the index is still [as the store made it](design.md#opensearch-format-1), and whether the user of `send` finds records by what they hold. **Look at `modes` too:** if the vectors cannot be compared, `verify_active()` can raise nothing and name only `lexical`.
+
+**When to call it:** at the start of a service, regularly while it runs, and after every change of the rights, roles, masks or rules of its user. **With OpenSearch, answers can be wrong without an error between such a change and the next call:** hits can be missing, or in another order. Only a rule that hides the attributes is noticed by each search with a filter. In PostgreSQL a policy of row-level security hides nothing in silence: a search that reads such a table raises an error. [What to do if the check fails](#rule-while-running).
+
+<a id="masked-fields"></a>**Masked fields in OpenSearch:** a role with `masked_fields` on the indexes of the collection makes searches wrong. Version 1.0.0 does not tell you: with a masked `attributes`, a filter with `any_of` found nothing or too little, and a filter with `none_of` left out nothing, so records were shown that it should hide. There was no error, and `verify_active` named all modes. Field-level security that hides `attributes` did the same if it was switched on while a service ran. **To find out with 1.0.0,** ask the administrator whether a role of the user of `send` has `masked_fields` or field-level security, or search with `any_of` for an attribute value that you know some record has: a `total` of 0 is the sign. **The way out with 1.0.0** is a user without such a rule.
+
+From 1.1.0 on, the store looks for some records by what they hold. Tried with one masked field at a time and a new `SemanticIndex`, 120 records and 18 searches for each:
+
+| Masked field | OpenSearch 2.19.0 | OpenSearch 3.10.1 |
+| --- | --- | --- |
+| `attributes`, `name`, `all_names`, `words`, `all_words` | Refused, the error names the field | Refused, the error names the field |
+| `record` | Refused | Refused, the error names the field |
+| `vector` | Searches by meaning and hybrid ones are refused, and `verify_active` names only `lexical` | Refused, the error names the field |
+| `role` | Refused | Refused |
+| `position`, `kind`, `siblings`, `records`, `fields`, `bytes` | Not noticed; all answers were right | Refused |
+| `stored` | Not noticed; all answers were right | Not noticed; all answers were right |
+
+This notices a mask, but does not prove that there is none: the store looks only at one record with an attribute and at the first ten, and `words` and `all_words` are looked for only by words of the letters `a` to `z`. If the first records have no such word, as in a collection in Greek or Chinese, a mask on these two is not looked for. A mask on everything, or on several fields, can also look like damage and end in the code `storage`.
+
+**If a rule of OpenSearch comes while your service runs,** a search with a filter notices it at once if it hides the attributes, and is refused. On a cluster a changed role needs a moment until every node has it, and a search in this moment can still go wrong. A rule on another field is noticed only by the next `verify_active`, `activate` or `rollback`, or by a new `SemanticIndex`. Until then hits can be missing or in another order.
+
+<a id="rule-while-running"></a>**After a check has found that the build is not whole,** the same `SemanticIndex` refuses every search of this build too, until the cause is gone. This holds for `verify_active`, `activate` and `rollback`, and on every store: for rows that are lost, for row-level security in PostgreSQL, and for masked fields, field-level and document-level security in OpenSearch. The code is `missing_capability` if the store can name the cause, and otherwise `storage`. One case is different: if OpenSearch 2.19.0 masks only the vectors, `verify_active` names `lexical` alone, searches by words go on, and the others are refused.
+
+**What to do:** take the service out of use. If a rule is the cause, give the store a user [without such rules](index.md#where-a-store-can-live), or let the administrator remove the rule. If rows are lost, build again or go back to another build. As soon as the cause is gone, the next search checks once more and answers, without a restart. Until then each refused search makes the whole check: in a trial with 100,000 records on OpenSearch that took 10 to 30 ms, less than a search that answers. In PostgreSQL and SQLite it takes as long as the full count [below](#when-to-ask). A time limit, a lock or a server with too much to do does not lead to this. After a connection that was lost while the rows were counted, the next search makes the check once and goes on if it passes. Other `SemanticIndex` objects, also in the same process, find out by a `verify_active` of their own.
 
 - **Use it for readiness, not for liveness.** It also fails while the store is slow, locked or overloaded. Whoever restarts all instances then makes that worse.
 - **`store_timeout`, `store_locked`, `store_overloaded` and `build_state` mean "not now".** Ask again later. `build_state` from `verify_active` means that the build was replaced and removed during the call. If one of them stays, or another error comes, somebody has to look.
-- **Do not ask every second, and use a pool.** On a laptop with 10,000 records one call took about 5 ms in SQLite, 95 ms in PostgreSQL with a new connection for each of 7 calls of `connect`, and 27 ms in OpenSearch, where it now takes 16 requests with a new handle.
+- <a id="when-to-ask"></a>**Do not ask more often than every few seconds, and not for each request. Keep one `SemanticIndex`, and use a pool.** The first check of each `SemanticIndex` counts every row, and so do `activate`, `rollback` and each check after one that failed. That takes seconds in a large build. So allow for it when a service starts, and do not open a new `SemanticIndex` for each probe. Later checks are quicker:
+
+  | Store | What a later check does | Trial with 214,000 records and 1 million texts |
+  | --- | --- | --- |
+  | SQLite | Counts the rows in the indexes only, each time | About 0.05 s, with vectors of 768 numbers. The first check took 3 s |
+  | PostgreSQL | Looks each time whether it may read every table, and counts every row again about once a minute | About 0.1 s, with vectors of 64 numbers. The full count took 0.9 to 2.6 s, depending on the machine and its load |
+  | OpenSearch | The whole check each time, with 17 requests | About 0.1 s, with vectors of 64 numbers |
+
+  **So a probe on PostgreSQL has to allow for the full count about once a minute.** Many platforms give a probe only 1 second, and then this one check can miss it. Give the probe a longer limit, or let the service call `verify_active` by itself once a minute and answer the probe with the last result, as long as it is not older than two minutes. If several threads or processes check at that moment, each of them counts. If the store has a `statement_timeout`, it must be longer than the count: otherwise the call ends with `store_timeout`.
+- **What a later check can miss:** in PostgreSQL, rows that somebody deleted by hand less than a minute ago. In SQLite, a damaged table whose indexes are whole, and a value that somebody changed by hand. The first check of a new `SemanticIndex` counts all rows again in both stores.
 - **On OpenSearch it does not see limits of the cluster that somebody lowers later,** such as `indices.query.bool.max_clause_count`, `search.default_search_timeout` or `search.cancel_after_time_interval`: its own question is too small to meet them. The error of a search then names the setting.
-- **It does not notice everything:** the rows of a build are counted once while an index is open, so rows that are lost later show only when a search meets the gap. The same holds for a column, or an index of an SQLite file, that somebody drops by hand. Nor does it notice a value that somebody changed inside a row. In SQLite a search raises an error if the value cannot be right, such as a vector of another length, but a vector set to zeros is served without a warning.
+- **It does not notice everything:** a column that no count needs, or an index of an SQLite file, that somebody drops by hand, shows only when a search meets the gap. Nor does it notice a value that somebody changed inside a row while the numbers of rows stayed right. In SQLite a search raises an error if the value cannot be right, such as a vector of another length, but a vector set to zeros is served without a warning.

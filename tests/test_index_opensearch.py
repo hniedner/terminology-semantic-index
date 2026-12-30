@@ -16,11 +16,14 @@ import pytest
 from index_subject import PROFILE
 from index_subject import RELEASE
 from index_subject import Events
+from index_subject import answers_during
 from index_subject import built
 from index_subject import opened
 from index_subject import record
 from index_subject import records
+from index_subject import seen_during_a_build
 from index_subject import served
+from index_subject import stepping
 from opensearch_subject import Server
 from opensearch_subject import server
 from terminology_semantic_index.engine import SemanticIndex
@@ -256,3 +259,25 @@ def test_after_scripts_are_switched_off_words_are_searched_and_vectors_are_a_mis
     for mode in ('vector', 'hybrid'):
         with pytest.raises(IndexCapabilityError):
             _ = index.search_page('alpha', mode=mode)
+
+
+@pytest.mark.parametrize('change', ['supersede', 'roll-back-and-discard'])
+def test_no_removal_by_another_index_during_a_check_or_a_search_is_taken_for_a_loss(
+    database: Server, prefix: str, change: str
+) -> None:
+    """Else the check would stop all searches of a healthy service."""
+    found = answers_during(
+        lambda moment: stepping(OpenSearchStore(database.send, prefix), moment),
+        opened(OpenSearchStore(database.send, prefix)),
+        change,
+    )
+
+    assert {moment: said for moment, said in found.items() if said} == {}
+    assert {*found} >= {'check 3', 'search 3'}, 'the change came at too few moments'
+
+
+def test_a_check_and_a_search_go_on_while_another_index_writes_a_build(database: Server, prefix: str) -> None:
+    index = opened(OpenSearchStore(database.send, prefix))
+    active = served(index).build_id
+
+    assert seen_during_a_build(index, opened(OpenSearchStore(database.send, prefix))) == [(active, 4)] * 2

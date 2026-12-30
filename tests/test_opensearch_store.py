@@ -13,6 +13,7 @@ import itertools
 import json
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import time
@@ -33,6 +34,7 @@ from store_contract import ALL
 from store_contract import BUILD
 from store_contract import CHECKS
 from store_contract import NOT_BUILT
+from store_contract import OTHER_BUILD
 from store_contract import READS
 from store_contract import SAMPLE
 from store_contract import built
@@ -53,6 +55,7 @@ from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.store import BuildGoneError
+from terminology_semantic_index.store import RecordRow
 
 # A search tells an application nothing by a warning.
 pytestmark = pytest.mark.filterwarnings('error::RuntimeWarning')
@@ -287,6 +290,162 @@ LIMITS = {'max_result_window': 10_000, 'max_terms_count': 65_536, 'max_script_fi
 
 def limits_at(factor: float) -> dict[str, int]:
     return {name: int(least * factor) for name, least in LIMITS.items()}
+
+
+@pytest.mark.parametrize(
+    'rows',
+    [
+        [],
+        [record('K1', cell(searched=False, vector=None))],
+        [
+            record('K1', cell('\u4e2d\u6587 caf\u00e9'), cell('alpha', kind=1, searched=False)),
+            record('K2', attributes={'a': ()}),
+        ],
+        [record(f'K{number:02}', cell(f'Alpha_{number}')) for number in range(20)],
+    ],
+    ids=['no-record', 'text-that-nothing-finds', 'no-plain-word', 'more-than-are-looked-at'],
+)
+def test_a_healthy_build_is_never_taken_for_one_with_masked_fields(
+    store: OpenSearchStore, rows: list[RecordRow]
+) -> None:
+    """A wrong refusal would stop a service at its first search."""
+    built(store, rows)
+
+    store.require_as_made(BUILD)
+
+
+def test_a_look_for_masked_fields_costs_the_same_for_a_large_build(made: Server, prefix: str) -> None:
+    asked: list[str] = []
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        asked.append(f'{method} {path.split("?", maxsplit=1)[0].rsplit("/", 1)[-1]}')
+        return made.send(method, path, body)
+
+    counts: list[list[str]] = []
+    for build, number in ((BUILD, 1), (OTHER_BUILD, 700)):
+        rows = [record(f'K{one:03}', cell(name='alpha'), attributes={'a': ('b',)}) for one in range(number)]
+        built(OpenSearchStore(made.send, prefix), rows, build)
+        asked.clear()
+        OpenSearchStore(send, prefix).require_as_made(build)
+        counts.append(list(asked))
+
+    assert counts[0] == counts[1]
+    assert counts[0][-3:] == ['POST _search', 'POST _mget', 'POST _search']
+
+
+def masking(made: Server, field: str) -> Callable[[str, str, bytes | None], Answer]:
+    """As a server answers whose security plugin masks the field: nothing is found by it, and no error says so."""
+    asked = re.compile(b'({"terms?": {)"%b": ' % field.encode())
+    return lambda method, path, body: made.send(method, path, body and asked.sub(rb'\1"masked": ', body))
+
+
+@pytest.mark.parametrize('field', ['attributes', 'name', 'all_names', 'words', 'all_words'])
+def test_a_record_that_is_not_found_by_what_it_holds_is_refused_and_the_field_is_named(
+    made: Server, prefix: str, field: str
+) -> None:
+    built(OpenSearchStore(made.send, prefix), [record('K1', cell(name='alpha'), attributes={'a': ('b',)})])
+
+    with pytest.raises(IndexCapabilityError, match=f'`{field}`.*`masked_fields`') as refused:
+        OpenSearchStore(masking(made, field), prefix).require_as_made(BUILD)
+
+    assert refused.value.code == 'missing_capability'
+    assert f'the index {prefix}-{BUILD} is not found by its own field `{field}`' in str(refused.value)
+
+
+def test_a_record_that_is_named_otherwise_than_it_is_stored_is_refused_and_the_field_is_named(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    """As a server answers that masks the names of the records: it sorts by something else and says nothing."""
+    built(store, [record('K1')])
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = made.send(method, path, body)
+        if '/_search' not in path:
+            return status, content
+        answered = json.loads(content)
+        for hit in answered['hits']['hits']:
+            hit['sort'][0] = 'masked\0s'
+        return status, json.dumps(answered).encode()
+
+    with pytest.raises(IndexCapabilityError, match='`masked_fields`') as refused:
+        OpenSearchStore(send, prefix).require_as_made(BUILD)
+
+    assert f'the index {prefix}-{BUILD} is not found by its own field `record`' in str(refused.value)
+
+
+def test_a_look_for_masked_fields_reads_large_records_in_one_request(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    """Each of these records is as large as a group of records may be."""
+    large = json.dumps({'text': 'x' * (5 * 1024 * 1024)})
+    built(store, [record(f'K{number}', payload=large) for number in range(3)])
+    read: list[str] = []
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        read.extend([path] if '/_mget' in path else [])
+        return made.send(method, path, body)
+
+    OpenSearchStore(send, prefix).require_as_made(BUILD)
+
+    assert len(read) == 1
+
+
+@pytest.mark.parametrize('field', ['words', 'all_words'])
+@pytest.mark.parametrize('of_one_record', [True, False], ids=['one-record', 'two-records'])
+def test_a_masked_field_of_words_is_noticed_behind_a_text_that_is_not_searched_by_words(
+    made: Server, prefix: str, field: str, of_one_record: bool
+) -> None:
+    """Such as a joined text for the model alone, which many profiles have beside the names."""
+    joined, name = cell('for the model alone', searched=False), cell('alpha', kind=1)
+    rows = [record('K1', joined, name)] if of_one_record else [record('K1', joined), record('K2', name)]
+    built(OpenSearchStore(made.send, prefix), rows)
+
+    OpenSearchStore(made.send, prefix).require_as_made(BUILD)
+    with pytest.raises(IndexCapabilityError, match=f'`{field}`'):
+        OpenSearchStore(masking(made, field), prefix).require_as_made(BUILD)
+
+
+def test_vectors_of_another_width_are_refused_before_they_are_compared(
+    made: Server, prefix: str, store: OpenSearchStore
+) -> None:
+    """OpenSearch 2.19 gives 16 numbers for a masked vector, and compares them without an error."""
+    built(store, SAMPLE)
+    asked: list[bytes] = []
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        status, content = made.send(method, path, body)
+        if b'script_fields' not in (body or b''):
+            return status, content
+        asked.append(content)
+        answered = json.loads(content)
+        for hit in answered['hits']['hits']:
+            hit['fields']['vector'] = [[2.08e23] * 2]
+        return status, json.dumps(answered).encode()
+
+    reading = OpenSearchStore(send, prefix)
+    for read in (
+        lambda: reading.candidates(BUILD, ['alpha'], pack(ALIGNED), ALL),
+        lambda: reading.require_vectors(BUILD),
+    ):
+        with pytest.raises(IndexCapabilityError, match=r'`vector`.*`masked_fields`') as refused:
+            _ = read()
+        assert f'the index {prefix}-{BUILD} has another width in its own field `vector`' in str(refused.value)
+    assert dict(reading.exact(BUILD, 'alpha', ALL, 5)), 'a search by words needs no vector'
+
+
+def test_the_width_of_the_vectors_is_looked_at_once_for_each_handle(made: Server, prefix: str) -> None:
+    built(OpenSearchStore(made.send, prefix), SAMPLE)
+    looks: list[str] = []
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        looks.extend([path] if b'script_fields' in (body or b'') else [])
+        return made.send(method, path, body)
+
+    reading = OpenSearchStore(send, prefix)
+    for _ in range(3):
+        _ = reading.candidates(BUILD, ['alpha'], pack(ALIGNED), ALL)
+
+    assert len(looks) == 1
 
 
 def test_a_finished_build_serves_with_higher_limits_and_not_with_lower_ones(

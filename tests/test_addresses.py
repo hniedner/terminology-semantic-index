@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import errno
+import json
 import os
 from pathlib import Path
 import traceback
+from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
 
@@ -15,13 +18,22 @@ from index_subject import RELEASE
 from index_subject import built
 from index_subject import opened
 from index_subject import served
+from operator_site import Operator
+from operator_site import installed
 from postgres_client import OWNER
 from postgres_subject import Server
 from postgres_subject import server
 from terminology_semantic_index.deployment import load_deployment
+from terminology_semantic_index.errors import ConfigurationError
+from terminology_semantic_index.evaluation_sets import load_questions
+from terminology_semantic_index.evaluation_sets import load_set
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.postgres_store import PostgresStore
+from terminology_semantic_index.sources import load_source
 from terminology_semantic_index.sqlite_store import SqliteStore
+
+if TYPE_CHECKING:
+    from operator_site import Tsi
 
 PASSWORD = 'hunter2'  # noqa: S105 - of nobody
 ADDRESSES = {
@@ -34,6 +46,18 @@ ADDRESSES = {
 }
 
 
+# With signs that Python and JSON write in another way.
+ODD = {
+    'quoted': """postgresql://someone:hun'ter"2\\x@db.example/terms""",
+    'no-utf-8': f'someone:{PASSWORD}\udcff@db.example',
+    'token': f'https://{PASSWORD}@db.example/terms',
+    'after-a-slash': f'someone:/{PASSWORD}@db.example',
+    'after-a-slash-in-an-address': f'postgresql:/someone:/{PASSWORD}@db.example/terms',
+    'in-two-lines': f'postgresql:\n//someone:{PASSWORD}@db.example/terms',
+    'with-a-line-break-before-the-host': f'someone:{PASSWORD}\n@db.example',
+}
+
+
 @pytest.fixture(autouse=True)
 def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """An empty one, in which a relative path would be."""
@@ -42,14 +66,18 @@ def folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def refusal(call: Callable[[], object]) -> str:
-    """The message of a ``ValueError`` that shows the password nowhere: not in its chain, its details or its traceback."""
+    """The message of a ``ValueError`` that shows the password nowhere."""
     with pytest.raises(ValueError, match='address of a server') as refused:
         _ = call()
-    error = refused.value
+    assert_hidden(refused.value)
+    return str(refused.value)
+
+
+def assert_hidden(error: BaseException) -> None:
+    """The password is not in the chain of the error, its details or its traceback."""
     shown = [*traceback.format_exception(error), repr(error), repr(error.args), repr(getattr(error, 'details', None))]
     assert PASSWORD not in ' '.join(shown)
     assert (error.__cause__, error.__context__) == (None, None) or error.__suppress_context__
-    return str(error)
 
 
 @pytest.mark.parametrize('of', [str, Path], ids=['text', 'path'])
@@ -91,6 +119,16 @@ def test_a_server_never_gets_a_role_that_is_an_address(address: str) -> None:
     _ = refusal(use)
     assert asked == []
 
+
+SOURCE = """format = 1
+source = "colours"
+key = "id"
+text_policy = "colours-1"
+
+[[text]]
+kind = "name"
+path = "label"
+"""
 
 STORES = {
     'store.path': 'kind = "sqlite"\npath = "{}"',
@@ -223,3 +261,115 @@ def test_an_entry_of_a_folder_is_a_file_that_is_there(folder: Path) -> None:
     [entry] = [one for one in os.scandir() if one.name == 'v1:2@home.sqlite3']
 
     assert opened(SqliteStore(cast('Any', entry))).search_page('alpha', mode='lexical').total > 0
+
+
+READS: dict[str, Callable[[Any], object]] = {
+    'load_deployment': lambda path: load_deployment(Path(path)),
+    'load_set': load_set,
+    'load_questions': load_questions,
+    'load_source': load_source,
+}
+
+
+@pytest.mark.parametrize('of', [str, Path, Named], ids=['text', 'path', 'other'])
+@pytest.mark.parametrize('address', [*ADDRESSES.values(), *ODD.values()], ids=[*ADDRESSES, *ODD])
+@pytest.mark.parametrize('read', READS.values(), ids=READS)
+def test_a_file_to_read_that_is_an_address_is_not_shown(
+    read: Callable[[Any], object], address: str, of: type[str | Path | Named]
+) -> None:
+    with pytest.raises((FileNotFoundError, ConfigurationError)) as failed:
+        _ = read(of(address))
+
+    assert_hidden(failed.value)
+    assert 'the address of a server' in str(failed.value)
+
+
+@pytest.mark.parametrize('of', [str, Path], ids=['text', 'path'])
+@pytest.mark.parametrize('address', ADDRESSES.values(), ids=ADDRESSES)
+def test_a_folder_to_export_to_that_is_an_address_is_not_shown(
+    folder: Path, address: str, of: type[str | Path]
+) -> None:
+    """A folder in one that is not there cannot be made. As before, one that can be made is."""
+    index = opened(SqliteStore(folder / 'index.sqlite3'))
+    build_id = served(index).build_id
+
+    with pytest.raises(FileNotFoundError) as failed:
+        _ = index.export_vectors(build_id, cast('Any', of)(f'{address}/not-there/new'))
+
+    assert_hidden(failed.value)
+
+
+def test_an_error_about_a_file_keeps_its_kind_and_its_number() -> None:
+    """A program that asks for them goes on working, and an ordinary name is still shown."""
+    for read in (load_set, load_questions, load_source):
+        for name in ('not-there.toml', ADDRESSES['postgresql']):
+            with pytest.raises(FileNotFoundError) as failed:
+                _ = read(Path(name))
+            assert (failed.value.errno, failed.value.strerror) == (errno.ENOENT, os.strerror(errno.ENOENT))
+            assert ('not-there.toml' in str(failed.value)) == (name == 'not-there.toml')
+
+
+def test_a_file_to_read_that_is_there_is_read_whatever_its_name_is(folder: Path) -> None:
+    file = deployment_file(folder, STORES['store.path'], 'index.sqlite3').rename(folder / 'v1:2@home.toml')
+
+    _ = load_deployment(file)
+
+
+# Arguments of `tsi`
+
+
+@pytest.mark.parametrize('address', [*ADDRESSES.values(), *ODD.values()], ids=[*ADDRESSES, *ODD])
+@pytest.mark.parametrize(
+    'arguments',
+    [
+        ['{}', 'deployment.toml'],
+        ['list', '{}'],
+        ['list', 'deployment.toml', '{}'],
+        ['check', 'deployment.toml', '--mode', '{}'],
+        ['activate', 'deployment.toml', '{}'],
+        ['activate', 'deployment.toml', 'a-build', '--keep', '{}'],
+        ['export', 'deployment.toml', '{build}', '--to', '{}/not-there/new'],
+        ['export', 'deployment.toml', '{build}', '--to={}/not-there/new'],
+        ['compare', 'deployment.toml', '{build}', '--questions', '{}'],
+        ['build', 'deployment.toml', '--sample', '--release', '1', '--records', '{}'],
+        ['build', 'deployment.toml', '--sample', '--release', '1', '--records', 'colours={}'],
+        ['build', 'deployment.toml', '--sample', '--release', 'other={}', '--records', 'colours.jsonl'],
+    ],
+    ids=' '.join,
+)
+def test_no_argument_that_is_an_address_is_shown(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, tsi: Tsi, arguments: list[str], address: str
+) -> None:
+    site = next(installed(Operator(folder), monkeypatch))
+    file = site.deployment(store='kind = "sqlite"\npath = "../work/index.sqlite3"')
+    _ = (site.etc / 'colours.toml').write_text(SOURCE)
+    build_id = served(opened(SqliteStore(site.work / 'index.sqlite3'))).build_id
+    given = [one.replace('deployment.toml', file).replace('{build}', build_id) for one in arguments]
+
+    run = tsi(*(one.replace('{}', address) for one in given))
+
+    _ = run.failed(run.code, run.events[-1]['code'])
+    assert run.code in {2, 5}
+    for secret in (PASSWORD, "hun'ter", 'hun\\', 'ter\\"2'):
+        assert secret not in run.err
+
+
+@pytest.mark.parametrize('address', [ADDRESSES['postgresql'], 'not-there.toml'], ids=['address', 'name'])
+def test_an_unexpected_error_shows_its_traceback_only_without_a_password(
+    monkeypatch: pytest.MonkeyPatch, tsi: Tsi, address: str
+) -> None:
+    def fail(path: Path) -> Any:
+        raise RuntimeError(f'nobody expected {path}', address)
+
+    monkeypatch.setattr('terminology_semantic_index.command.load_deployment', fail)
+
+    run = tsi('list', address)
+
+    assert (run.code, json.loads(run.err.splitlines()[-1])['code']) == (1, 'unexpected')
+    assert PASSWORD not in run.err
+    assert ('Traceback' in run.err) == (address == 'not-there.toml')
+    message = json.loads(run.err.splitlines()[-1])['message']
+    assert message.startswith('RuntimeError: ')
+    assert ('nobody expected not-there.toml' in message) == (address == 'not-there.toml')
+    shown = tsi('list', address, '--show-errors').err
+    assert 'Traceback' in shown and address in shown

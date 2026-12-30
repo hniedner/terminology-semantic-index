@@ -174,8 +174,11 @@ class SqliteStore:
         except FileNotFoundError:
             return False
         except OSError as error:
-            raise IndexStorageError('The data directory is not usable', location=str(self.path)) from error
+            raise self._unusable() from error
         return True
+
+    def _unusable(self) -> IndexStorageError:
+        return IndexStorageError('The data directory is not usable', location=str(self.path))
 
     def replace_catalog(self, document: str, expected: str | None) -> str:
         if expected is None:
@@ -383,6 +386,15 @@ class SqliteStore:
         numbers = cast('dict[str, int]', json.loads(totals))
         return Counts(records=numbers['records'], fields=numbers['fields'], vectors=numbers['vectors'])
 
+    def mark(self, build_id: str) -> object:
+        """The numbers of rows in the indexes, and which file it is. A row that is deleted leaves its indexes too."""
+        with self._read(build_id) as (conn, build):
+            try:
+                file = self.path.stat()
+            except OSError as error:  # such as a file that is taken away now
+                raise self._unusable() from error
+            return file.st_dev, file.st_ino, _row(conn, _LOOK.format(table=_words(build_id)), {'build': build})
+
     def remove(self, build_id: str) -> None:
         table = _words(build_id)
         with self._write() as conn:
@@ -536,6 +548,18 @@ AND stored.names = (SELECT count(*) FROM fields INDEXED BY fields_name WHERE bui
 AND stored.fields - coalesce(held.vectors, 0)
     = (SELECT count(*) FROM fields INDEXED BY fields_plain WHERE build = :build AND slot IS NULL)
 FROM held, stored
+"""
+
+
+# Not the tables: the vectors are in the pages of theirs, which are gigabytes in a large build.
+_LOOK = """
+SELECT (SELECT count(*) FROM records INDEXED BY records_identity WHERE build = :build),
+    (SELECT count(*) FROM vectors INDEXED BY vectors_build WHERE build = :build),
+    (SELECT count(*) FROM fields INDEXED BY fields_record WHERE build = :build),
+    (SELECT count(*) FROM fields INDEXED BY fields_name WHERE build = :build AND name IS NOT NULL),
+    (SELECT count(*) FROM attributes INDEXED BY attributes_value WHERE build = :build),
+    (SELECT count(*) FROM attributes INDEXED BY sqlite_autoindex_attributes_1 WHERE build = :build),
+    (SELECT count(*) FROM {table}_data), (SELECT count(*) FROM {table}_idx), (SELECT count(*) FROM {table}_docsize)
 """
 
 

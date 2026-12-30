@@ -50,6 +50,7 @@ from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.fusion import Mode
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.sqlite_store import SqliteStore
@@ -381,9 +382,20 @@ def test_a_collection_that_does_not_exist_has_a_code_of_its_own_and_is_not_creat
         _ = getattr(SemanticIndex(store), step)(*arguments)
 
     assert refused.value.code == 'no_collection'
-    assert 'does not exist' in str(refused.value) and 'indices:monitor/stats*' in str(refused.value)
-    assert store.location in str(refused.value)
+    assert str(refused.value) == f'The collection does not exist ({store.location})'
     assert store.read_catalog() is None
+
+
+def test_a_missing_collection_of_opensearch_can_also_be_one_that_was_lost() -> None:
+    """Only there: nobody else needs a right to tell the two apart, and the words confused who used another store."""
+
+    def send(method: str, path: str, body: bytes | None) -> tuple[int, bytes]:
+        return 404, b'{"error": {"type": "index_not_found_exception"}, "status": 404}'
+
+    with pytest.raises(IndexStorageError, match='indices:monitor/stats') as refused:
+        _ = SemanticIndex(OpenSearchStore(send, 'terms')).list_builds()
+
+    assert refused.value.code == 'no_collection'
 
 
 def test_a_build_that_is_removed_before_its_rows_are_created_leaves_no_rows() -> None:

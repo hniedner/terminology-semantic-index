@@ -18,6 +18,8 @@ from typing import cast
 from typing import override
 
 from .addresses import is_no_file
+from .addresses import shown_path
+from .addresses import without_address
 from .building import embedding_of
 from .building import of_one_model
 from .building import require_kept_model
@@ -107,9 +109,10 @@ class Deployment:
 
 def _read[Content](path: pathlib.Path, read: Callable[[pathlib.Path], Content]) -> Content:
     try:
-        return read(path)
+        with without_address(path):
+            return read(path)
     except OSError as error:
-        raise ConfigurationError(f'{path} cannot be read: {error.strerror}') from error
+        raise ConfigurationError(f'{shown_path(path)} cannot be read: {error.strerror}') from error
     except SemanticIndexError as error:
         raise ConfigurationError(f'{path}: {error}') from error
 

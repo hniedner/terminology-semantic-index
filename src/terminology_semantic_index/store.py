@@ -343,6 +343,18 @@ class Checking(Protocol):
 
 
 @runtime_checkable
+class Marking(Protocol):
+    """A store that can tell without a count of every row whether a build is still as it was. Not every store can."""
+
+    def mark(self, build_id: str) -> object:
+        """What a cheap look at the build finds now. It equals an earlier one only if no row was lost or hidden since.
+
+        A store that notices this only after a while says after how long. It raises the same errors as ``counts``.
+        """
+        ...
+
+
+@runtime_checkable
 class Waiting(Protocol):
     """A store that can wait for a server which has too much to do now. Not every store needs to."""
 

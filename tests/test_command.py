@@ -1897,7 +1897,7 @@ def test_an_interrupt_while_the_arguments_are_read_ends_with_130(tsi: Tsi, monke
     def interrupted(*_: object) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr('argparse.ArgumentParser.parse_args', interrupted)
+    monkeypatch.setattr('argparse.ArgumentParser.parse_known_args', interrupted)
 
     _ = tsi('list', 'deployment.toml').failed(130, 'interrupted')
 

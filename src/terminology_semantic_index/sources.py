@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from typing import cast
 from urllib.parse import urlsplit
 
+from .addresses import without_address
 from .errors import ConfigurationError
 from .paths import Path
 from .paths import read_path
@@ -66,7 +67,9 @@ def _require_same_use(one: Source, other: Source) -> None:
 
 def load_source(path: pathlib.Path) -> Source:
     """Read the file of a source. An ``OSError`` if it cannot be read."""
-    return read_source(pathlib.Path(path).read_bytes())
+    with without_address(path):
+        content = pathlib.Path(path).read_bytes()
+    return read_source(content)
 
 
 def read_source(content: bytes) -> Source:
