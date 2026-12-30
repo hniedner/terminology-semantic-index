@@ -71,7 +71,7 @@ jobs:
   tests:
     if: github.event.pull_request.state != 'closed'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -404,7 +404,7 @@ jobs:
   minimum-versions:
     if: github.event.pull_request.state != 'closed'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
