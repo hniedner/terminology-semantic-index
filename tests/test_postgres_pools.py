@@ -134,6 +134,7 @@ def psycopg_pool(*, looks: bool) -> Callable[..., Iterator[Way]]:
             open=True,
         )
         try:
+            pool.wait(SOON)  # so that the patience is for a pool that has lent all, and not for its first connection
             yield Way(partial(alive, pool) if looks else pool.getconn, size, name, looks)
         finally:
             pool.close()
