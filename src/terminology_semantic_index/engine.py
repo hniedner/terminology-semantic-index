@@ -17,6 +17,7 @@ from itertools import chain
 from typing import TYPE_CHECKING
 from typing import Protocol
 from typing import cast
+from typing import runtime_checkable
 from uuid import uuid4
 
 from .addresses import without_address
@@ -44,6 +45,7 @@ from .catalog import start
 from .collection import Collection
 from .comparison import Measured
 from .comparison import compare_rankings
+from .completion import NameCompletion
 from .entries import prepare
 from .errors import IndexBuildError
 from .errors import IndexCapabilityError
@@ -71,12 +73,16 @@ from .profile import Profile
 from .profile import iterator_of
 from .results import Activation
 from .results import BuildStatus
+from .results import Completion
+from .results import Completions
 from .results import Page
 from .results import Readiness
 from .results import RecordSnapshot
+from .searching import MAX_QUERY_WORDS
 from .searching import Query
 from .searching import find_page
 from .searching import find_record
+from .searching import require_filter
 from .searching import words_not_searched
 from .spool import spooled
 from .spool import stored_entries
@@ -89,8 +95,12 @@ from .store import Marking
 from .store import RecordId
 from .store import VectorSearch
 from .store import Waiting
+from .store import WordStartCompletion
 from .words import ANALYSER
+from .words import find_words
 from .words import is_storable
+from .words import name_key
+from .words import plain
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -110,15 +120,19 @@ if TYPE_CHECKING:
     from .exporting import EmbeddedText
     from .fusion import Mode
     from .ingest import SourceRecord
+    from .profile import TextKind
+    from .results import WordMatch
     from .store import Store
 
-__all__ = ['IndexReader', 'SemanticIndex']
+__all__ = ['CompletionReader', 'IndexReader', 'SemanticIndex']
 
 _RANKING = Ranking()
 _ANY = Filter()
 # One word, so that a store looks it up like any other. A text that holds it only makes the check of readiness longer.
 _NOWHERE = 'tsi0looks0whether0the0build0can0be0searched'
 _ACTIVE = Pin()
+_MOST_COMPLETIONS = 100
+_SHORTEST_WORD_START = 2
 
 
 class IndexReader(Protocol):
@@ -152,8 +166,20 @@ class IndexReader(Protocol):
         offset: int = 0,
         condition: Filter = ...,
         pin: Pin = ...,
+        word_match: WordMatch = 'any',
+        names_only: bool = False,
+        include_matched_text: bool = False,
     ) -> Page:
         """A page of the build that serves. The build id in its manifest, as a pin, keeps the next page on it."""
+        ...
+
+
+@runtime_checkable
+class CompletionReader(Protocol):
+    """The read operation for completing names, independent of the other reader operations."""
+
+    def complete(self, prefix: str, *, limit: int = 10, condition: Filter = ..., pin: Pin = ...) -> Completions:
+        """Complete the starts of exact-enabled names in an admitted build."""
         ...
 
 
@@ -290,20 +316,114 @@ class SemanticIndex:
         offset: int = 0,
         condition: Filter = _ANY,
         pin: Pin = _ACTIVE,
+        word_match: WordMatch = 'any',
+        names_only: bool = False,
+        include_matched_text: bool = False,
     ) -> Page:
-        asked = Query(text=query, limit=limit, mode=mode, offset=offset, condition=condition)
+        asked = Query(
+            text=query,
+            limit=limit,
+            mode=mode,
+            offset=offset,
+            condition=condition,
+            word_match=word_match,
+            names_only=names_only,
+            include_matched_text=include_matched_text,
+        )
         return self._page(self._serving(pin), asked)
 
-    def search_build(
-        self, build_id: str, query: str, *, limit: int = 10, mode: Mode = 'hybrid', condition: Filter = _ANY
+    def complete(
+        self, prefix: str, *, limit: int = 10, condition: Filter = _ANY, pin: Pin = _ACTIVE, match: str = 'name_start'
+    ) -> Completions:
+        """Complete whole names or the beginning of each typed word, without a model."""
+        asked = Query(text=prefix, limit=limit, mode='lexical', offset=0, condition=condition)
+        if asked.limit > _MOST_COMPLETIONS:
+            raise IndexQueryError(f'Completion can give at most {_MOST_COMPLETIONS} suggestions')
+        rule = _completion_rule(match)
+        build = self._serving(pin)
+        manifest = build.manifest
+        require_filter(manifest, asked.condition)
+        if rule == 'word_starts':
+            return self._complete_word_starts(build, asked)
+        store = self.store
+        if not isinstance(store, NameCompletion):
+            raise IndexCapabilityError('This store does not support name completion')
+        prefix_key = name_key(asked.text)
+        rows = self._read(
+            build, lambda: store.complete_names(manifest.build_id, prefix_key, asked.condition, asked.limit)
+        )
+        return Completions(manifest=deepcopy(manifest), suggestions=self._completed(manifest, rows))
+
+    def _complete_word_starts(self, build: Build, asked: Query) -> Completions:
+        manifest, store = build.manifest, self.store
+        if not isinstance(store, WordStartCompletion):
+            raise IndexCapabilityError('This store does not support completion by word starts')
+        words, left_out = find_words(asked.text)
+        if len(words) + left_out > MAX_QUERY_WORDS:
+            raise IndexQueryError(f'Completion can search at most {MAX_QUERY_WORDS} words')
+        too_short = not left_out and not any(len(word) >= _SHORTEST_WORD_START for word in words)
+        prefix, starts = name_key(asked.text), tuple(dict.fromkeys(words))
+
+        def find() -> tuple[tuple[RecordId, int, str], ...]:
+            if too_short or left_out:  # an overlong word cannot be a prefix of any indexed word
+                return ()
+            return store.complete_word_starts(manifest.build_id, prefix, starts, asked.condition, asked.limit)
+
+        rows = self._read(build, find)
+        return Completions(
+            manifest=deepcopy(manifest),
+            suggestions=self._completed(manifest, rows[: asked.limit], words=True),
+            order='word_starts_v1',
+            more=len(rows) > asked.limit,
+            too_short=too_short,
+        )
+
+    def _completed(
+        self, manifest: Manifest, rows: Sequence[tuple[RecordId, int, str]], *, words: bool = False
+    ) -> tuple[Completion, ...]:
+        kinds = manifest.profile.kinds
+        suggestions: list[Completion] = []
+        for record, kind, text in rows:
+            name = self._suggested_kind(kinds, kind, words=words)
+            suggestions.append(Completion(key=record.key, source=record.source, kind=name, text=text))
+        return tuple(suggestions)
+
+    def _suggested_kind(self, kinds: Sequence[TextKind], number: int, *, words: bool) -> str:
+        """The name of the kind of a suggestion, which the store has to take from those that can be completed."""
+        if not 0 <= number < len(kinds) or not kinds[number].exact:
+            raise self._collection.damage('A suggestion has an invalid exact-enabled text kind')
+        if words and not kinds[number].words:
+            raise self._collection.damage('A word-start suggestion has a text kind that does not search by words')
+        return kinds[number].name
+
+    def search_build(  # noqa: PLR0913 - plain values
+        self,
+        build_id: str,
+        query: str,
+        *,
+        limit: int = 10,
+        mode: Mode = 'hybrid',
+        condition: Filter = _ANY,
+        word_match: WordMatch = 'any',
+        names_only: bool = False,
+        include_matched_text: bool = False,
     ) -> Page:
         """Search one complete build, also one that is not active or not admitted, such as one to be evaluated."""
-        asked = Query(text=query, limit=limit, mode=mode, offset=0, condition=condition)
+        asked = Query(
+            text=query,
+            limit=limit,
+            mode=mode,
+            offset=0,
+            condition=condition,
+            word_match=word_match,
+            names_only=names_only,
+            include_matched_text=include_matched_text,
+        )
         return self._page(self._searchable(build_id), asked)
 
     def _page(self, build: Build, query: Query) -> Page:
         self._require_model_of(build.manifest)
-        hits, total = self._read(
+        hits, total, searched = self._read(
             build, lambda: find_page(self.store, build.manifest, query, self.ranking, self.provider)
         )
         return Page(
@@ -312,6 +432,8 @@ class SemanticIndex:
             window=self.store.window,
             words_not_searched=words_not_searched(query),
             manifest=deepcopy(build.manifest),
+            words_searched=searched,
+            word_match=query.word_match,
         )
 
     def _serving(self, pin: Pin) -> Build:
@@ -347,9 +469,9 @@ class SemanticIndex:
         build_id = build.manifest.build_id
         try:
             yield
-        except (StoreLockedError, StoreTimeoutError, StoreRoleError):
-            raise  # nothing is lost, and the check below would meet the same
         except (BuildGoneError, IndexStorageError) as error:
+            if _is_passing(error):
+                raise  # nothing is lost, and the check below would meet the same
             self._require_kept(build_id)
             if isinstance(error, BuildGoneError):
                 raise self._collection.damage(f'The store has lost build {build_id}') from error
@@ -559,7 +681,8 @@ class SemanticIndex:
     def evaluate(self, build_id: str, judged: EvaluationSet) -> Report:
         """Ask a complete build every question of the set in every mode, and store the report. It activates nothing.
 
-        The build passes if vector and hybrid search each reach their floors and every expected record is in the build.
+        The build passes if every expected record is in it and vector and hybrid search reach their floors, as does
+        lexical search when the plural rule is on.
         A failed report is stored too. It never takes away an admission that the build got by an activation, but it is
         announced as ``index_evaluation_regressed``.
 
@@ -616,7 +739,8 @@ class SemanticIndex:
         """Serve a build from now on, and keep the ``keep`` builds that were active last for a rollback.
 
         A production build needs a passing evaluation with the ranking of this index. A sample is refused while a
-        production build is active. Every other complete build is superseded, and its rows are deleted.
+        production build is active. Other complete builds are superseded and their rows deleted, except that a sample
+        keeps production builds that have never been active.
         """
 
         def change(catalog: Catalog) -> Catalog:
@@ -646,13 +770,33 @@ class SemanticIndex:
             raise IndexStateError('No build is active')
         manifest = deepcopy(after.builds[after.active].manifest)
         if before.active != after.active:
-            self._notify('index_activated', {'build_id': manifest.build_id, 'releases': _versions(manifest)})
+            superseded = _newly_superseded(before, after)
+            self._notify(
+                'index_activated',
+                {'build_id': manifest.build_id, 'releases': _versions(manifest), 'superseded_build_ids': superseded},
+            )
         return Activation(manifest=manifest, pending=self._collection.remove_leftovers(after))
 
     def discard_build(self, build_id: str) -> None:
         """Give up a build that is neither active nor kept for a rollback, and delete its rows."""
         _, after = self._collection.step(partial(discard, build_id=build_id))
         _ = self._collection.remove_leftovers(after)
+
+
+def _completion_rule(match: str) -> str:
+    if not isinstance(cast('object', match), str) or (rule := plain(match)) not in ('name_start', 'word_starts'):
+        raise IndexQueryError("Completion match must be 'name_start' or 'word_starts'")
+    return rule
+
+
+def _superseded(catalog: Catalog) -> list[str]:
+    return [key for key, build in catalog.builds.items() if build.state == 'superseded']
+
+
+def _newly_superseded(before: Catalog, after: Catalog) -> list[str]:
+    """The builds that are superseded now and were not before."""
+    already = set(_superseded(before))
+    return [key for key in _superseded(after) if key not in already]
 
 
 def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
@@ -692,7 +836,8 @@ def _own_releases(given: object) -> tuple[SourceRelease, ...]:
     releases = tuple(cast('Iterator[SourceRelease]', found))
     for release in releases:
         require_release(release)
-    return releases
+    # The catalog reads releases back as SourceRelease, even if a caller supplied a subclass.
+    return tuple(SourceRelease(one.source, one.version, one.date, one.retrieved_at) for one in releases)
 
 
 def _is_passing(error: SemanticIndexError) -> bool:

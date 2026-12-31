@@ -202,11 +202,21 @@ class Requests:
             raise IndexStorageError('A copy of the shard failed', location=self._location)
 
     def require_time(self, answer: Json) -> None:
-        """Refuse an answer of success in which a shard or a document was refused, because there is too much to do."""
+        """Report an overloaded or stopped shard or document in an otherwise successful answer."""
         for failure in chain(_listed(answer, '_shards', 'failures'), _listed(answer, 'docs')):
-            reason = _found(failure, 'reason') or _found(failure, 'error')
-            if _is_for_now(_found(failure, 'status'), _found(reason, 'type')):
-                raise self._refusal('a part of a request', _BUSY, {'error': reason})
+            self._require_part_in_time(failure)
+
+    def _require_part_in_time(self, failure: object) -> None:
+        """Raise if this failure of a shard or a document says that the server was busy or stopped."""
+        reason = _failure_reason(failure)
+        details = {'error': reason}
+        status = _found(failure, 'status')
+        if _is_for_now(status, _found(reason, 'type')):
+            raise self._refusal('a part of a request', _BUSY, details)
+        if _is_stopped(_status_number(status), details):
+            raise StoreTimeoutError(
+                _time_limit(details) or 'OpenSearch stopped part of the request', location=self._location
+            )
 
     def _sent(self, method: str, path: str, body: bytes | None) -> object:
         """Does nothing else, so that an error that came through here is one of the caller's function."""
@@ -301,6 +311,15 @@ def _found(answer: object, *way: str | int) -> object:
         except (KeyError, IndexError, TypeError):  # another name, a shorter list, or no container at all
             return None
     return answer
+
+
+def _failure_reason(failure: object) -> object:
+    return _found(failure, 'reason') or _found(failure, 'error')
+
+
+def _status_number(status: object) -> int:
+    """0 for a failure without a status that is a number."""
+    return status if isinstance(status, int) else 0
 
 
 def _listed(answer: object, *way: str) -> list[object]:

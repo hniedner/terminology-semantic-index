@@ -16,6 +16,10 @@ from typing import Any
 
 import numpy as np
 
+from index_subject import SOURCE
+from index_subject import opened
+from index_subject import record
+from index_subject import served
 from memory_store import Database
 from memory_store import MemoryStore
 from store_contract import CHECKS
@@ -101,6 +105,17 @@ def test_the_search_example_of_the_overview_pages_through_the_first_example(
     exec(compile(example_of('python', 'Search'), 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
 
     assert ([hit.record.key for hit in example['first'].hits], example['second'].total) == (['G', 'R'], 2)
+
+
+def test_the_completion_example_of_the_overview_prints_the_original_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    index = opened(SqliteStore(tmp_path / 'names.sqlite3'))
+    _ = served(index, [record('L', 'Lungs'), record('O', 'Other')])
+
+    exec(compile(example_of('python', 'Complete a name'), 'docs/index.md', 'exec'), {'index': index})  # noqa: S102
+
+    assert capsys.readouterr().out == f'Lungs L {SOURCE} name\n'
 
 
 def test_the_evaluation_set_of_the_overview_fits_the_example_except_for_the_shortened_digest(

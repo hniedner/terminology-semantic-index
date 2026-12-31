@@ -46,6 +46,7 @@ from .errors import IndexStateError
 from .words import is_storable
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
     from collections.abc import Generator
     from collections.abc import Iterable
     from collections.abc import Sequence
@@ -56,6 +57,22 @@ if TYPE_CHECKING:
     from .arrays import Array
     from .catalog import Counts
     from .embeddings import Similarity
+
+
+@runtime_checkable
+class WordStartCompletion(Protocol):
+    """An optional completion by word beginnings, independent of whole-name completion."""
+
+    def complete_word_starts(
+        self, build_id: str, prefix: str, words: tuple[str, ...], condition: Filter, limit: int
+    ) -> tuple[tuple[RecordId, int, str], ...]:
+        """Both query forms are normalized by the engine. Return up to ``limit + 1`` distinct records in order.
+
+        Each typed word must begin an indexed word in one exact-enabled text. Apply the filter before choosing one
+        name per record. Put whole-name prefixes first, then compare kind, text length, text, key and source. Each
+        row holds the record, the kind number and the original text.
+        """
+        ...
 
 
 # Of the key and the source of a record together, in bytes of UTF-8. A B-tree index of PostgreSQL holds at most 2,704
@@ -157,6 +174,33 @@ class Candidates:
     kind: Array[np.int8]
     lexical: Array[np.float64]
     similarity: Array[np.float32]
+
+
+# As many fields as no build has: whoever asks for this many gets all.
+EVERY_FIELD = 2**31 - 1
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Nearest:
+    """The fields that can decide the first places of a search, one entry of each array for a field.
+
+    ``record`` holds the numbers that the store gave the records. The fields are in the order of these numbers, and
+    those of one record as they were written. ``lexical`` and ``similarity`` are as in ``Candidates``.
+
+    A field that passes the filter and is missing here holds no word of the query, and it has no vector or a similarity
+    below ``threshold``, which is minus infinity if none is missing. ``lowest`` and ``highest`` are the smallest and the
+    largest similarity of all fields that pass, sent or not, and NaN if none has a vector. ``total`` counts the records
+    that pass.
+    """
+
+    record: Array[np.int32]
+    kind: Array[np.int8]
+    lexical: Array[np.float64]
+    similarity: Array[np.float32]
+    threshold: float
+    lowest: float
+    highest: float
+    total: int
 
 
 class StoredCatalog(NamedTuple):
@@ -313,6 +357,103 @@ class Store(Protocol):
 
 
 @runtime_checkable
+class PageFields(Protocol):
+    """The optional lookup of stored texts and unscaled scores for records already ranked on a page."""
+
+    def page_fields(
+        self, build_id: str, records: Sequence[RecordId], words: Sequence[str], vector: bytes | None
+    ) -> tuple[PageField, ...]:
+        """Give every field of these records, including fields without a word score or a vector.
+
+        Give each field's raw scores as in the answer that made the page, equal to the last bit. Its ``position`` is
+        its position in the stored record.
+        """
+        ...
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PageField:
+    """One stored field of a page record, with its position and any unscaled scores."""
+
+    record: RecordId
+    position: int
+    kind: int
+    text: str
+    lexical: float | None
+    similarity: float | None
+
+
+@runtime_checkable
+class AllWordSearch(Protocol):
+    """The optional lexical condition that one text must satisfy every group of words."""
+
+    def words_all(
+        self, build_id: str, words: Sequence[str], groups: Sequence[Sequence[str]], condition: Filter
+    ) -> Generator[tuple[RecordId, int, float]]:
+        """As ``words``, with the same scores, but only texts that hold a word from every group."""
+        ...
+
+    def total_all(self, build_id: str, groups: Sequence[Sequence[str]], name: str | None, condition: Filter) -> int:
+        """Distinct records that pass the filter and have an eligible text or the exact name."""
+        ...
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class WordPage:
+    """A page of a word search that the store ranked itself, and what the engine needs of all other texts."""
+
+    # The record, the kind and the raw score of its best text.
+    rows: tuple[tuple[RecordId, int, float], ...]
+    # Of the raw scores of all texts that qualify, also those of records left out. NaN if there are none.
+    lowest: float
+    highest: float
+    # The records with such a text, without those left out.
+    total: int
+
+
+@runtime_checkable
+class WordPages(Protocol):
+    """The optional search by words that gives one page, and not every text that holds a word."""
+
+    def words_page(  # noqa: PLR0913 - what one page depends on
+        self,
+        build_id: str,
+        words: Sequence[str],
+        condition: Filter,
+        *,
+        groups: Sequence[Sequence[str]] | None,
+        kinds: Collection[int] | None,
+        without: Collection[RecordId],
+        offset: int,
+        limit: int,
+    ) -> WordPage | None:
+        """The page of what ``words`` gives, or None if this build cannot, so that the engine asks for all rows.
+
+        ``groups``: only texts with a word from every group, as in ``words_all``. ``kinds``: only texts of these kinds.
+        ``without``: records that are on no page, but whose texts still count for ``lowest`` and ``highest``.
+
+        The score of a record is that of its best text, and its kind the lowest one with this score. The order is that
+        of ``(score - lowest) / (highest - lowest)`` in 64-bit numbers, the largest first, then of key and source. If
+        all scores are the same, that of key and source.
+        """
+        ...
+
+
+@runtime_checkable
+class PhraseSearch(Protocol):
+    """The optional search for texts that hold the words next to each other, in this order."""
+
+    def words_phrase(
+        self, build_id: str, words: tuple[str, ...], condition: Filter, names_only: bool
+    ) -> Generator[tuple[RecordId, int, float]]:
+        """As ``words``, with the same scores, but only texts that hold the phrase, and all of them.
+
+        ``names_only``: only texts that can be found by their exact name.
+        """
+        ...
+
+
+@runtime_checkable
 class VectorSearch(Protocol):
     """A store that can lose the search by vector while the search by words still works. Not every store can."""
 
@@ -339,6 +480,21 @@ class Checking(Protocol):
 
     def require_as_made(self, build_id: str) -> None:
         """An error that names the difference, if a build is not kept in the way in which this store made it."""
+        ...
+
+
+class Narrowed(Protocol):
+    """One vector or hybrid search in one read of a build."""
+
+    def nearest(self, fields: int) -> Nearest:
+        """All fields with a word of the query, and about ``fields`` of the others: those with the largest similarity.
+
+        If at most ``fields`` pass the filter, it gives all, with the threshold minus infinity.
+        """
+        ...
+
+    def identify(self, numbers: Sequence[int]) -> list[RecordId]:
+        """The records with these numbers, in the order asked. ``IndexStorageError`` if the build does not hold one."""
         ...
 
 
@@ -369,6 +525,20 @@ class Endangered(Protocol):
 
     def danger(self) -> str | None:
         """What can happen to a build here and what helps, in a sentence for the operator, or None."""
+        ...
+
+
+@runtime_checkable
+class Narrowing(Protocol):
+    """A store that can answer vector and hybrid search without giving every field. Only for one without a window.
+
+    The engine still ranks. It asks for more fields if those that came do not decide the page.
+    """
+
+    def narrow(
+        self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter
+    ) -> AbstractContextManager[Narrowed]:
+        """Begin a search with the arguments of ``candidates``. It sees one state of the build until it is left."""
         ...
 
 

@@ -535,6 +535,30 @@ def test_activation_supersedes_complete_builds_that_were_never_activated_and_lea
     assert states(after) == {A: 'complete', B: 'building', C: 'superseded', D: 'complete'}
 
 
+def test_activating_a_sample_leaves_waiting_production_but_supersedes_waiting_and_withdrawn_samples() -> None:
+    catalog = rollback(activated(Catalog(), A, B), B, R1)
+    catalog = completed(catalog, C, 'production')
+    catalog = record_report(catalog, C, R1, report(C))
+    catalog = completed(completed(catalog, D), E)
+
+    after = activate(catalog, E, R1)
+
+    assert after.active == E
+    assert after.builds[C] == catalog.builds[C]
+    assert set(removable(after)) == {B, D}
+
+
+def test_activating_production_still_supersedes_other_never_active_production() -> None:
+    catalog = completed(completed(Catalog(), A, 'production'), B, 'production')
+    catalog = record_report(catalog, B, R1, report(B))
+
+    after = activate(catalog, B, R1)
+
+    assert after.active == B
+    assert states(after) == {A: 'superseded', B: 'complete'}
+    assert removable(after) == [A]
+
+
 def test_a_withdrawn_build_does_not_count_for_keep_and_is_superseded() -> None:
     catalog = rollback(activated(Catalog(), A, B, C, keep=2), C, R1)
 
@@ -592,6 +616,21 @@ def test_a_sample_update_completes_and_activates_in_one_step() -> None:
 
     assert (after.active, after.builds[E].manifest) == (E, finished(manifest(E)))
     assert states(after) == {A: 'superseded', B: 'complete', C: 'building', D: 'superseded', E: 'complete'}
+
+
+@pytest.mark.parametrize('when', ['during-first-sample', 'during-sample-update', 'before-first-sample'])
+def test_completing_and_activating_a_sample_keeps_finished_production(when: str) -> None:
+    catalog = active() if when == 'during-sample-update' else Catalog()
+    if when == 'before-first-sample':
+        catalog = started(completed(catalog, C, 'production'), D)
+    else:
+        catalog = completed(started(catalog, D), C, 'production')
+
+    after = complete_and_activate(catalog, finished(manifest(D)), expected=catalog.active)
+
+    assert after.active == D
+    assert after.builds[C] == catalog.builds[C]
+    assert removable(after) == []
 
 
 def test_the_first_sample_update_expects_no_active_build() -> None:

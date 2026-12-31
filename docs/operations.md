@@ -8,10 +8,36 @@ For PostgreSQL and OpenSearch, see [space and time](#space-and-time): a full dis
 
 ## Publish a store
 
+**Python interface:** `publication.publish(source, folder, ranking=...)` copies committed data into a new
+`folder/index.sqlite3`, verifies the active build with that ranking, and returns `PublishedSqlite(build_id, sha256)`.
+It does not evaluate again. An active sample can be published too. A missing source is a storage error without creating
+the source; a destination that exists raises `FileExistsError`. Source and destination must be local paths, not server
+addresses. Use separate build and serving directories: SQLite can make `-wal` and `-shm` coordination files beside a WAL
+source even when it opens it read-only. If those files are absent, the publishing process needs permission to write in
+the source directory; otherwise publication fails with `storage` without making a destination. A WAL source with a hard
+link is refused, because the second name can hide committed data in the log.
+
+The copy and its inner directory are flushed before installation. If the parent flush fails after the rename, `publish`
+raises `storage` without a receipt. The copy is complete, but it may not survive a power failure: delete the folder and
+publish again. A crash between reserving the destination and renaming can leave an empty folder. Windows and file systems
+that do not support directory flush are not an error by themselves.
+
+Serve with `SqliteStore(folder / 'index.sqlite3', published=receipt.sha256)`. The first answer waits for the digest check;
+later reads check the file's identity, size and change time. A mismatch or a sidecar raises `published_changed`, even if a
+streaming read already yielded some rows. Set rights before starting. Do not hard-link or change attributes of the served
+file while a handle reads it: these can change the fingerprint and stop it until restart. This is not a defense against
+hostile writers. Protect the file, its directory and the expected digest with permissions. A write or lease through this
+mode raises `missing_capability`; a locked published read waits at most five seconds and then raises `store_locked`.
+Set permissions before opening the service. Do not use a backup of the served folder that creates hard links:
+link and attribute changes can alter the file's change time and make the reader refuse it. The option is Python-only;
+the current deployment file and `tsi` have no publication setting.
+
+**Manual procedure:**
+
 1. **Build:** run the build with `umask 077`. Build, evaluate and activate in the build store, and
-   note the build id in the manifest that `activate` returns. **Activate no other build in between, also no sample:** an
-   activation deletes every other finished build that was never active, whatever its kind and `keep`, and `upsert_records` and
-   `tsi sample` activate too. Keep samples in a store of their own.
+   note the build id in the manifest that `activate` returns. **Activate no other production build in between:** that would
+   delete this waiting build. `upsert_records` and `tsi sample` activate too, but keep finished production builds that were
+   never active. A 1.0.x writer still deletes them. Keep samples in a store of their own.
 2. **Copy** the store into a new, empty directory with the Python that runs the package:
 
     ```bash
@@ -141,6 +167,30 @@ If the server cannot even note that a build failed, the build stays in the list 
 
 **After an activation on PostgreSQL,** each `SemanticIndex` counts the rows of the new build before its first search there. If several threads or processes search at that moment, each of them counts. Each count at the same moment took about 15 MB of the server's memory, measured with 20,000 records. So plan its memory for as many of them as can come at once.
 
+<a id="many-users-on-postgresql"></a>**Several users at once on PostgreSQL:** three settings decide how searches share the server.
+
+| Setting | What it does here |
+| --- | --- |
+| `max_parallel_workers_per_gather` | How many helpers one search by meaning or one hybrid search may take, 2 by default. Each is a process and takes a processor. |
+| `max_parallel_workers` and `max_worker_processes` | How many helpers all searches together can have, 8 each by default. Who comes later gets fewer or none, and its search takes longer. So the same search can take very different times. |
+| `work_mem` | How much memory a sort or a hash in a search may take before it writes to the disk, 4 MB by default. Each search, and each of its helpers, can take it more than once. |
+
+- **Helpers:** give every search the same small number, and let the server have enough for all of them. Otherwise whoever comes first takes them, and the same search takes very different times. `max_parallel_workers_per_gather` and `max_parallel_workers` can be set for the login of your application alone, with `ALTER ROLE ... SET ...`, and hold for its new connections. `max_worker_processes` needs a restart of the server. The store leaves these settings as they are, with one exception: it counts rows, and repeats a search for which the server had no shared memory, without helpers.
+- **One measurement, on one machine:** a development version of 1.1.0 on 31 December 2026, 213,992 records and 931,725 texts of the NCI Thesaurus, PostgreSQL 18.7 with 12 virtual processors, `max_parallel_workers` 12 and `max_worker_processes` 20, four users at once, vectors computed before. With **2 helpers for each search and `work_mem` at 4 MB**, 95 of 100 hybrid searches took at most:
+
+    | Questions | Time, three rounds |
+    | --- | --- |
+    | usual, a few words | 0.53 to 0.56 s |
+    | longer, whole phrases | 0.80 to 0.91 s |
+    | longer, with a filter that most records pass | 0.89 to 0.97 s |
+    | longer, with a filter on one semantic type | 0.35 s |
+
+    Of the longer questions, 99 of 100 or more were answered within one second. Without helpers it was 88 to 90 of 100, and with 4 helpers and `work_mem` at 64 MB 92 to 95. With 2 helpers, 64 MB were no better than 4 MB. This is no rule: another machine, such as one with fewer processors, can be fastest with fewer helpers. Measure with your own number of users.
+- **Many very common words take longer:** in the same measurement, hybrid searches made of about nine or more of the most frequent words of the index, such as "of", "the" and "1", took longer than one second with four users, up to 1.5 s with 20 of them. With up to eight, all were answered within one second.
+- **Memory of a search by words:** on a build made with 1.1, the largest process of the server took 22 MB of its own with `work_mem` at 4 MB, 37 MB at 16 MB and 88 MB at 64 MB, for up to 20 very common words. The searches were not faster with more, with one user or with four. So leave `work_mem` at 4 MB for them, and plan about 25 MB for each search at the same moment, beside `shared_buffers`. With too little memory, Linux can end the whole server. Measured on 30 December 2026 with 213,992 records and 931,725 texts of the NCI Thesaurus, PostgreSQL 18.7 in a virtual machine with 5 processors (Apple silicon) and 2 GB of memory, `shared_buffers` 384 MB and no JIT. The memory of other searches was not measured.
+- **A build made with 1.0** answers searches by words as before: every text that holds a word goes to your application, which ranks them. Build again with 1.1 to have the server do that.
+- **Shared memory of a container:** see [many searches at once](adopting.md#many-searches-at-once).
+
 **An activation on PostgreSQL that ends with an error or an interrupt** can have taken place all the same, if it was stopped just after the database had kept it. Look at `get_active_manifest()`, or `tsi list`, before you repeat it.
 
 **An activation on OpenSearch that ends with an error** may have taken place all the same, or can be seen for a moment and then be gone: the server shows a change before it has written it to the disk. The rows of the builds before it are kept: a build is deleted only after one more write has confirmed the catalog. When the server is well again, repeat `activate`, and then look at `get_active_manifest()`. An activation that returned without an error stays, unless it only repeated one that had ended with an error: such a repetition can find itself done without a write.
@@ -159,8 +209,10 @@ sometimes with a second one that ends with `-journal`. The next build removes th
 often with its `-journal` file; delete both when no build is running.
 
 **Locks:** a write that finds the store locked by another connection waits 60 seconds, then raises
-`StoreLockedError` with the code `store_locked`. A build can take some minutes until then, because its clean-up waits for the lock too. Repeat it later. In WAL mode searches do not wait for
-a writer.
+`StoreLockedError` with the code `store_locked`. Repeat the step later. In WAL mode a search does not wait for an ordinary writer, but an
+exclusive lock held by another program can make a search wait a little over 60 seconds before it fails. A build can
+take about two minutes if a writer never lets go, because clean-up also waits. A service that needs a shorter limit
+must set its own deadline; the store's 60-second lock timeout does not change.
 
 ## Remove a collection
 
@@ -224,10 +276,13 @@ This notices a mask, but does not prove that there is none: the store looks only
   | Store | What a later check does | Trial with 214,000 records and 1 million texts |
   | --- | --- | --- |
   | SQLite | Counts the rows in the indexes only, each time | About 0.05 s, with vectors of 768 numbers. The first check took 3 s |
-  | PostgreSQL | Looks each time whether it may read every table, and counts every row again about once a minute | About 0.1 s, with vectors of 64 numbers. The full count took 0.9 to 2.6 s, depending on the machine and its load |
-  | OpenSearch | The whole check each time, with 17 requests | About 0.1 s, with vectors of 64 numbers |
+  | PostgreSQL | Looks each time whether it may read every table, and counts every row again about once a minute | About 0.1 s, with vectors of 64 numbers. In trials of the readiness repairs before stored parts, the full count took 0.9 to 2.6 s, depending on the machine and its load |
+  | OpenSearch | The whole check each time, with 17 requests plus one if the build has name completion | About 0.1 s, with vectors of 64 numbers |
+
+  On OpenSearch a new handle needs one more request.
 
   **So a probe on PostgreSQL has to allow for the full count about once a minute.** Many platforms give a probe only 1 second, and then this one check can miss it. Give the probe a longer limit, or let the service call `verify_active` by itself once a minute and answer the probe with the last result, as long as it is not older than two minutes. If several threads or processes check at that moment, each of them counts. If the store has a `statement_timeout`, it must be longer than the count: otherwise the call ends with `store_timeout`.
 - **What a later check can miss:** in PostgreSQL, rows that somebody deleted by hand less than a minute ago. In SQLite, a damaged table whose indexes are whole, and a value that somebody changed by hand. The first check of a new `SemanticIndex` counts all rows again in both stores.
+  After a PostgreSQL build is finished, the readiness check counts the stored word-score rows but does not check their values; if a manual change or disk damage leaves the count unchanged, a search can rank wrongly without an error, and the remedy is to build again.
 - **On OpenSearch it does not see limits of the cluster that somebody lowers later,** such as `indices.query.bool.max_clause_count`, `search.default_search_timeout` or `search.cancel_after_time_interval`: its own question is too small to meet them. The error of a search then names the setting.
 - **It does not notice everything:** a column that no count needs, or an index of an SQLite file, that somebody drops by hand, shows only when a search meets the gap. Nor does it notice a value that somebody changed inside a row while the numbers of rows stayed right. In SQLite a search raises an error if the value cannot be right, such as a vector of another length, but a vector set to zeros is served without a warning.

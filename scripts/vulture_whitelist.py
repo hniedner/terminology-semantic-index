@@ -24,6 +24,7 @@ admitted
 pending
 search_page
 search_build
+words_searched
 modes
 evidence
 to_dict

@@ -32,6 +32,7 @@ This page lists what an application must supply, what stays the same after versi
    **Name the role with whose rights the store works:** `PostgresStore(connect, 'terms', role='reader', statement_timeout=5)`. It is the login of the connection, or a role that was granted to this login. With one login, name that login; it needs no grant. The store sets the role itself in each of its transactions, looks at it before it gives you an answer or keeps a change, and otherwise raises `StoreRoleError` with the code `store_role`. A role that `connect` sets has no effect. **A wrapper around the connection must never repeat a statement by itself, nor change the connection inside of a transaction.** The store cannot prevent that in a wrapper that it does not know. The repeated statement then runs with the rights of the login and without the time limit of the store, and the store refuses the answer and the change. Only if the other connection commits by itself, the change stays there.
 
    - **One store has one role.** Let a service that searches and a job that builds use two stores, or two deployment files, with different roles. The tables of a build belong to the role that built it. A reader needs a grant for them: `ALTER DEFAULT PRIVILEGES FOR ROLE builder IN SCHEMA terms GRANT SELECT ON TABLES TO reader`. `FOR ROLE` must name the role that builds.
+   - **If you grant access table by table,** also grant `SELECT` on the word-parts table of each new build: `GRANT SELECT ON terms.parts_<build> TO reader`, replacing `<build>` with its ID. Without this grant, hybrid search and search by words use the previous, slower path and return the same results. Open a new store handle after granting access so it checks the table again. Do the same after you take this right away: until then a handle that could read the table gives errors for these searches, not wrong answers.
    - **What the store cannot know:** whether you named the right role, and whether it has more rights than you think. A superuser is taken too, if you name one.
    - **`default_transaction_read_only` of the login does not stop a build,** because the store says itself how each of its transactions begins. A role that shall only read must have no right to write.
    - **A role is no wall against hostile code in the database.** A function that runs inside of the transaction can go back to the rights of the login. So the best protection stays a login that has no other rights itself: `CREATE ROLE service LOGIN NOINHERIT`.
@@ -163,8 +164,8 @@ This page lists what an application must supply, what stays the same after versi
    a tolerance, so that a dependency upgrade that changes vectors fails a test. If the provider overrides
    `embed_query`, do the same for a query.
 7. **Operation:** the command [`tsi`](command.md) builds, evaluates and activates. Publish and replace stores as in [Run a store safely](operations.md), with the
-   SHA-256 checked before each start. Keep samples in a collection of their own: [an activation deletes](index.md#builds) every
-   other finished build that was never active, also if a sample is activated.
+   SHA-256 checked before each start. Keep samples in a collection of their own. [A sample activation](index.md#builds) keeps
+   finished production builds that were never active, but a 1.0.x writer on the collection still deletes them.
 
 ## Keep the coupling loose
 
@@ -190,8 +191,10 @@ the repair of a security fault, if there is no other way, and the repair of a wr
 
 | Module | For |
 | --- | --- |
-| `engine` | `SemanticIndex`, and `IndexReader`, the protocol of the read operations. A minor version can add optional arguments to these. A client or a stub of yours then still works for calls without them, but a type checker can ask you to add them. A new operation comes as a protocol of its own |
-| `results` | What the operations return: `Page`, `Hit`, `Record`, `RecordSnapshot`, `Readiness`, `Activation`, `BuildStatus` |
+| `engine` | `SemanticIndex`, `IndexReader` for the original read operations, and `CompletionReader` for name completion. A minor version can add optional arguments to these. A client or a stub of yours then still works for calls without them, but a type checker can ask you to add them. A new operation comes as a protocol of its own |
+| `results` | What the operations return: `Page`, `Hit`, `Record`, `RecordSnapshot`, `Readiness`, `Activation`, `BuildStatus`, `Completion`, `Completions`; `WordMatch` for the lexical match choice |
+| `completion` | `NameCompletion` and `NameMatch`, for custom stores that support name completion |
+| `publication` | `publish` and `PublishedSqlite`, to copy a SQLite collection for a read-only service |
 | `catalog` | Only `Manifest`, `Embedding`, `Counts`, `Shortened` and `Pin` |
 | `ingest`, `sources` | Records, releases, source files |
 | `profile` | Only `Profile`, `TextKind` and `TextPolicy` |
@@ -200,11 +203,11 @@ the repair of a security fault, if there is no other way, and the repair of a wr
 | `evaluation_sets` | Evaluation sets and files of questions |
 | `comparison`, `exporting` | Only `difference` and `EmbeddedText` |
 | `sqlite_store`, `postgres_store`, `opensearch_store` | The stores |
-| `store` | Only `Store` and its optional abilities `Compacting`, `VectorSearch`, `Checking`, `Endangered`, `Marking` and `Waiting`, `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `Layout`, `Candidates`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
+| `store` | Only `Store` and its optional abilities `AllWordSearch`, `WordPages`, `PhraseSearch`, `WordStartCompletion`, `PageFields`, `Compacting`, `VectorSearch`, `Checking`, `Endangered`, `Marking`, `Waiting` and `Narrowing` (with `Narrowed`), `Filter`, what a store takes and gives (`RecordId`, `RecordRow`, `FieldRow`, `PageField`, `WordPage`, `Layout`, `Candidates`, `Nearest`, `StoredCatalog`), and the errors `BuildGoneError` and `CatalogConflictError` |
 | `errors` | All other errors. `IngestError` and `DuplicateKeyError` are in `ingest`; `OperatorFunctionError` appears only in the output of `tsi` |
 
 Everything else is internal and can change with each version, also without an underscore in its name. So are the attributes `layout`, `releases` and `pages` of a `Source`: get one from `read_source` or `load_source`, not from its constructor.
-A store has one of the optional abilities if it has the method of it: `compact`, `danger`, `mark` (from 1.1.0 on), `require_vectors`, `require_as_made` or `waiting`. Do not use these names for anything else in a store of your own.
+A store has an optional ability if it has its methods: `compact`, `danger`, `mark` (from 1.1.0 on), `require_vectors`, `require_as_made`, `waiting`, `narrow`, `complete_names`, `complete_word_starts`, `words_phrase`, `words_page`, `page_fields`, or both `words_all` and `total_all`. Do not use these names for anything else in a store of your own.
 What a [candidate](https://pypi.org/project/terminology-semantic-index/#history) such as 1.0.0rc1 wrote is not covered: build it again with 1.0.0.
 
 **What a reader can rely on.** These are the [promises to the caller](design.md#promises-to-the-caller): a build is complete or invisible, one read uses one build, a result names its
@@ -251,6 +254,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | Code | Class | Cause |
 | --- | --- | --- |
 | `invalid_query` | `IndexQueryError` | The search cannot be answered as it is asked |
+| `exact_total_limit` | `IndexQueryError` | OpenSearch found more than 100,000 distinct records for a multi-group all-word total; narrow the query or filter |
 | `missing_capability` | `IndexCapabilityError` | No provider, no NumPy or one that computes wrong similarities, or a database that is too old or lacks something that the store needs |
 | `no_active_build` | `NoActiveIndexError` | No build is active |
 | `other_release` | `IndexReleaseError` | The pinned release is not kept |
@@ -276,6 +280,7 @@ connection of its own. It runs no Python and no program out of records, stores, 
 | `duplicate_key` | `DuplicateKeyError` | The pages of a source have two records with one key. `build` says `invalid_build` for a record that it gets twice |
 | `incomplete_release` | `IngestError` | The pages do not add up to one release. Read it again |
 | `storage` | `IndexStorageError` | The store cannot be read or written |
+| `published_changed` | `IndexStorageError` | A published SQLite file is missing, differs from its receipt, has a sidecar, or changed after verification |
 | `no_collection` | `IndexStorageError` | There is no collection at this place, such as before the first build. With OpenSearch it can also mean that the role may not read the statistics of the index, and so cannot tell a lost catalog |
 | `store_role` | `StoreRoleError` | PostgreSQL does not work with the `role` of the store: the login may not take it on, it does not exist, or something ended the transaction in which it was set. Nothing was answered. Do not repeat it; look at the rights, or at `connect` |
 | `store_locked` | `StoreLockedError` | Another connection locks the store. The same call can succeed when the lock is gone |

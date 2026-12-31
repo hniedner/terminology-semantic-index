@@ -307,7 +307,8 @@ def _frozen(build: Build) -> Build:
 def activate(catalog: Catalog, build_id: str, ranking: str, *, keep: int = 1) -> Catalog:
     """Name the active build, keep the builds that were active last, and supersede the other complete ones.
 
-    What is active after a production build has passed an evaluation too: a sample is refused then.
+    A sample keeps complete production builds that have never been active. It cannot replace an active production
+    build.
     """
     if isinstance(keep, bool) or not isinstance(cast('object', keep), SupportsIndex) or index(keep) < 1:
         raise ValueError('An activation keeps at least one earlier build')
@@ -319,8 +320,9 @@ def _activated(catalog: Catalog, build: Build, keep: int) -> Catalog:
     if build_id == catalog.active:
         return catalog
     kept = {build_id, *_earlier(catalog, build_id)[:keep]}
-    remaining = _superseding(catalog, kept)
-    if build.manifest.kind == 'sample':
+    sample = build.manifest.kind == 'sample'
+    remaining = _superseding(catalog, kept, keep_waiting_production=sample)
+    if sample:
         _require_no_production(catalog)
         return _switched(remaining, build)
     return _switched(_leaving_samples(remaining), build)
@@ -336,13 +338,20 @@ def _leaving_samples(catalog: Catalog) -> Catalog:
     return replace(catalog, builds={**catalog.builds, **left})
 
 
-def _superseding(catalog: Catalog, kept: set[str]) -> Catalog:
+def _superseding(catalog: Catalog, kept: set[str], *, keep_waiting_production: bool) -> Catalog:
     superseded = {
         key: replace(build, state='superseded')
         for key, build in catalog.builds.items()
-        if build.state == 'complete' and key not in kept
+        if key not in kept and _can_be_superseded(build, keep_waiting_production=keep_waiting_production)
     }
     return replace(catalog, builds={**catalog.builds, **superseded})
+
+
+def _can_be_superseded(build: Build, *, keep_waiting_production: bool) -> bool:
+    """A complete build, and if wanted not a production build that still waits for its first activation."""
+    return build.state == 'complete' and not (
+        keep_waiting_production and build.manifest.kind == 'production' and build.activation is None
+    )
 
 
 def _earlier(catalog: Catalog, build_id: str) -> list[str]:

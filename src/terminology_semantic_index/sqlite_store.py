@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Generator
 from collections.abc import Iterator
 from contextlib import closing
@@ -9,23 +10,32 @@ from contextlib import contextmanager
 from contextlib import suppress
 from itertools import count
 from itertools import groupby
+from itertools import zip_longest
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
 from typing import TYPE_CHECKING
 from typing import Literal
+from typing import NamedTuple
 from typing import cast
 from uuid import uuid4
 
 from .addresses import is_no_file
 from .catalog import Counts
+from .completion import NameMatch
+from .completion import NameRow
+from .completion import after_prefix
+from .completion import enough_word_starts
+from .completion import first_names
 from .embeddings import SIMILARITIES
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import StoreLockedError
+from .published_sqlite import PublishedFile
 from .sqlite_errors import repeated
 from .sqlite_errors import require_sqlite
 from .sqlite_errors import storage_errors
@@ -37,6 +47,7 @@ from .sqlite_scan import scan
 from .sqlite_turns import rows_of
 from .store import CatalogConflictError
 from .store import FieldRow
+from .store import PageField
 from .store import RecordId
 from .store import RecordRow
 from .store import StoredCatalog
@@ -47,6 +58,8 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from collections.abc import Mapping
     from collections.abc import Sequence
+
+    import numpy as np
 
     from .store import Candidates
     from .store import Filter
@@ -63,6 +76,7 @@ _RANKING_VERSION = 1
 _NO_WIDTH = 2**31
 # How long a writer waits for another one. The longest transaction removes a build, which takes seconds.
 _PATIENCE = 60.0
+_PUBLISHED_PATIENCE = 5.0
 # Processes that create the same file at once can disturb each other, but one of them always comes through.
 _ATTEMPTS = 20
 
@@ -116,9 +130,9 @@ _BOUND = (str, int, float, bytes, bool, type(None))
 
 
 class SqliteStore:
-    """A collection in the file at ``path``. The first catalog creates the file and its directory."""
+    """A collection in the file at ``path``. With ``published``, read only and verify the receipt's SHA-256."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, published: str | None = None) -> None:
         require_sqlite()
         try:
             named = Path(path)
@@ -129,6 +143,7 @@ class SqliteStore:
         if not named.name:
             raise ValueError('The path of a store names a file')
         self.path: Path = named.absolute()
+        self._published: PublishedFile | None = None if published is None else PublishedFile(self.path, published)
         self._failed: set[str] = set()
 
     @property
@@ -146,6 +161,10 @@ class SqliteStore:
     def danger(self) -> str | None:
         return wal_reset_bug()
 
+    def _require_writable(self) -> None:
+        if self._published is not None:
+            raise IndexCapabilityError('A published SQLite store can only be read')
+
     # The catalog
 
     def catalog_version(self) -> str | None:
@@ -157,7 +176,9 @@ class SqliteStore:
 
     def _catalog(self, document: str) -> StoredCatalog | None:
         # As a whole: only the pages written last are still in the log, and the catalog is among them.
-        return repeated(lambda: self._stored_catalog(document)) if self._exists() else None
+        if self._published is not None or self._exists():
+            return repeated(lambda: self._stored_catalog(document))
+        return None
 
     def _stored_catalog(self, document: str) -> StoredCatalog | None:
         with self._connect('read') as conn:
@@ -181,6 +202,7 @@ class SqliteStore:
         return IndexStorageError('The data directory is not usable', location=str(self.path))
 
     def replace_catalog(self, document: str, expected: str | None) -> str:
+        self._require_writable()
         if expected is None:
             return self._create_collection(document)
         if not self._exists():
@@ -250,17 +272,41 @@ class SqliteStore:
     def _connect(self, use: _Use) -> Generator[sqlite3.Connection]:
         """Commit or roll back, and close."""
         with storage_errors(self.path), closing(repeated(lambda: self._open(use))) as conn, conn:
-            yield conn
+            try:
+                yield conn
+            finally:
+                if self._published is not None:
+                    self._published.check()
 
     def _open(self, use: _Use) -> sqlite3.Connection:
         # Only the first catalog creates the file: a store that disappeared is an error, not a new empty one.
         _require_plain_types()
-        _require_one_name(self.path, use)
-        uri = f'{self.path.as_uri()}?mode={"rwc" if use == "create" else "rw"}'
-        # One thread after another can take the rows of a read. No connection is used in two at once.
-        conn = sqlite3.connect(uri, uri=True, timeout=_PATIENCE, check_same_thread=False)
+        published = self._published
+        if published is None:
+            require_one_name(self.path, use)
+            uri = f'{self.path.as_uri()}?mode={"rwc" if use == "create" else "rw"}'
+            # One thread after another can take the rows of a read. No connection is used in two at once.
+            conn = sqlite3.connect(uri, uri=True, timeout=_PATIENCE, check_same_thread=False)
+        else:
+            conn = self._open_published(published)
         try:
             _begin(conn, use)
+        except BaseException:
+            conn.close()
+            raise
+        return conn
+
+    def _open_published(self, published: PublishedFile) -> sqlite3.Connection:
+        published.check()
+        try:
+            conn = sqlite3.connect(
+                f'{self.path.as_uri()}?mode=ro', uri=True, timeout=_PUBLISHED_PATIENCE, check_same_thread=False
+            )
+        except sqlite3.Error:
+            published.check()
+            raise
+        try:
+            published.check()
         except BaseException:
             conn.close()
             raise
@@ -289,6 +335,7 @@ class SqliteStore:
     @contextmanager
     def lease(self, build_id: str) -> Generator[None]:
         """A lock on a file of its own. SQLite gives it back when the process dies, on every operating system."""
+        self._require_writable()
         file = self._lease_file(build_id)
         self._make_directory()  # the first build takes its lease before the collection exists
         lock = self._locked(file, 'rwc')
@@ -302,8 +349,13 @@ class SqliteStore:
 
     def is_abandoned(self, build_id: str) -> bool:
         file = self._lease_file(build_id)
-        if not self._exists(file):
+        if self._published is not None or not self._exists(file):
+            # No builder can hold a lease in a published snapshot.
             return True
+        return self._is_lease_free(file)
+
+    def _is_lease_free(self, file: Path) -> bool:
+        """Whether nobody holds the lock of this lease: it is taken for a moment to find out."""
         try:
             lock = self._locked(file, 'rw')
         except IndexStorageError:
@@ -329,6 +381,7 @@ class SqliteStore:
             return lock
 
     def create(self, build_id: str, layout: Layout) -> None:
+        self._require_writable()
         table = _words(build_id)
         with self._write() as conn:
             if _row(conn, 'SELECT 1 FROM builds WHERE name = ?', (build_id,)) is not None:
@@ -343,6 +396,7 @@ class SqliteStore:
         self._failed.discard(build_id)  # from a write before the build existed
 
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
+        self._require_writable()
         _ = _words(build_id)
         try:
             with self._write() as conn:
@@ -370,6 +424,7 @@ class SqliteStore:
         return build
 
     def finish(self, build_id: str) -> None:
+        self._require_writable()
         # Counting takes seconds. A build has one builder, so nothing changes until the lock is taken.
         with self._read(build_id) as (conn, build):
             totals = _totals(conn, build_id, build)
@@ -396,6 +451,7 @@ class SqliteStore:
             return file.st_dev, file.st_ino, _row(conn, _LOOK.format(table=_words(build_id)), {'build': build})
 
     def remove(self, build_id: str) -> None:
+        self._require_writable()
         table = _words(build_id)
         with self._write() as conn:
             build = _known_number(conn, build_id)
@@ -423,22 +479,24 @@ class SqliteStore:
 
     def scan(self, build_id: str) -> Generator[RecordRow]:
         with self._read(build_id) as (conn, build):
-            rows = cast(
-                'Iterable[tuple[int, str, str, str, int | None, str, str | None]]',
+            records = cast(
+                'Iterable[tuple[int, str, str, str]]',
                 conn.execute(
-                    'SELECT r.id, r.key, r.source, r.payload, f.kind, f.text, f.name FROM records r '
+                    'SELECT id, key, source, payload FROM records WHERE build = ? ORDER BY key, source', (build,)
+                ),
+            )
+            # Keep both cursors on the same snapshot. The field cursor never copies the record payload.
+            fields = cast(
+                'Iterable[tuple[int, int | None, str, str | None]]',
+                conn.execute(
+                    'SELECT r.id, f.kind, f.text, f.name FROM records r '
                     'LEFT JOIN fields f ON f.build = r.build AND f.record = r.id WHERE r.build = ? '
                     'ORDER BY r.key, r.source, f.position',
                     (build,),
                 ),
             )
-            for (number, key, source, payload), fields in groupby(rows, lambda row: row[:4]):
-                yield RecordRow(
-                    id=RecordId(key, source),
-                    payload=payload,
-                    fields=tuple(_field(kind, text, name) for *_, kind, text, name in fields),
-                    attributes=_attributes(conn, build, number),
-                )
+            for record, held in zip_longest(records, groupby(fields, lambda row: row[0])):
+                yield _scanned_row(conn, build, record, held)
 
     def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
         with self._read(build_id) as (conn, build):
@@ -477,48 +535,217 @@ class SqliteStore:
             )
             return {RecordId(key, source): kind for key, source, kind in rows}
 
+    def complete_names(self, build_id: str, prefix: str, condition: Filter, limit: int) -> tuple[NameMatch, ...]:
+        with self._read(build_id) as (conn, build):
+            if not prefix:
+                return ()
+            where, bounds = _name_range(prefix)
+            passes, values = _condition(build, condition)
+            cursor = conn.execute(
+                'SELECT f.name, r.key, r.source, f.kind, f.position, f.text '  # noqa: S608
+                'FROM fields f INDEXED BY fields_name CROSS JOIN records r ON r.id = f.record '
+                f'WHERE f.build = ? AND f.name IS NOT NULL AND {where} AND {passes} ORDER BY f.name',
+                (build, *bounds, *values),
+            )
+            rows = cast('Iterator[tuple[str, str, str, int, int, str]]', rows_of(cursor))
+            return first_names(
+                (
+                    NameRow(name, name, RecordId(key, source), kind, position, text)
+                    for name, key, source, kind, position, text in rows
+                ),
+                prefix,
+                limit,
+            )
+
+    def complete_word_starts(
+        self, build_id: str, prefix: str, words: tuple[str, ...], condition: Filter, limit: int
+    ) -> tuple[NameMatch, ...]:
+        with self._read(build_id) as (conn, build):
+            passes, values = _condition(build, condition)
+            names, bounds = _name_range(prefix)
+            first = (
+                'FROM fields f INDEXED BY fields_name CROSS JOIN records r ON r.id = f.record '
+                f'WHERE f.build = ? AND f.name IS NOT NULL AND f.searched = 1 AND {names} AND {passes}'
+            )
+            chosen = _word_start_rows(conn, first, '0', (build, *bounds, *values), limit)
+            if enough_word_starts(chosen, words, limit):
+                return chosen
+            terms = ' AND '.join(_match((word,)) + '*' for word in words)
+            full = _matches(_words(build_id), f'f.name IS NOT NULL AND {passes}')
+            return _word_start_rows(
+                conn, full, f'CASE WHEN {names} THEN 0 ELSE 1 END', (*bounds, terms, *values), limit
+            )
+
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
+        yield from self._score_words(build_id, _match(words), condition)
+
+    def words_all(
+        self, build_id: str, words: Sequence[str], groups: Sequence[Sequence[str]], condition: Filter
+    ) -> Generator[tuple[RecordId, int, float]]:
+        yield from self._score_words(build_id, _match(words), condition, groups=_match_groups(groups))
+
+    def words_phrase(
+        self, build_id: str, words: tuple[str, ...], condition: Filter, names_only: bool
+    ) -> Generator[tuple[RecordId, int, float]]:
+        # One quoted text of several words is a phrase for FTS5.
+        phrase = _match((' '.join(words),))
+        yield from self._score_words(build_id, _match(words), condition, groups=phrase, names_only=names_only)
+
+    def _score_words(
+        self, build_id: str, match: str, condition: Filter, *, groups: str | None = None, names_only: bool = False
+    ) -> Generator[tuple[RecordId, int, float]]:
         table = _words(build_id)
         with self._read(build_id) as (conn, build):
             passes, values = _condition(build, condition)
+            checked = ''
+            if groups is not None:
+                # The table is a validated hexadecimal build id with a fixed prefix; the groups are bound.
+                checked = f' AND +{table}.rowid IN (SELECT rowid FROM {table} WHERE {table} MATCH ?)'  # noqa: S608
+                values.append(groups)
+            if names_only:
+                checked += ' AND f.name IS NOT NULL'
             rows = conn.execute(
-                f'SELECT r.key, r.source, f.kind, -bm25({table}) {_matches(table, passes)}', (_match(words), *values)
+                f'SELECT r.key, r.source, f.kind, -bm25({table}) {_matches(table, passes)}{checked}', (match, *values)
             )
             for key, source, kind, score in cast('Iterable[tuple[str, str, int, float]]', rows_of(rows)):
                 yield RecordId(key, source), kind, score
 
     def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
+        match = _match(words or ()) if words is not None or name is not None else None
+        return self._total(build_id, match, name, condition)
+
+    def total_all(self, build_id: str, groups: Sequence[Sequence[str]], name: str | None, condition: Filter) -> int:
+        return self._total(build_id, _match_groups(groups), name, condition)
+
+    def _total(self, build_id: str, match: str | None, name: str | None, condition: Filter) -> int:
         table = _words(build_id)
         with self._read(build_id) as (conn, build):
             passes, values = _condition(build, condition)
             query = f'SELECT count(*) FROM records r WHERE {passes}'  # noqa: S608
-            if words is not None or name is not None:
+            if match is not None:
                 query += (
                     f' AND (r.id IN (SELECT f.record FROM {table} CROSS JOIN fields f ON f.id = {table}.rowid '  # noqa: S608
                     f'WHERE {table} MATCH ?) OR r.id IN (SELECT record FROM fields WHERE build = ? AND name = ?))'
                 )
-                values += [_match(words or ()), build, name]  # nothing is equal to NULL
+                values += [match, build, name]  # nothing is equal to NULL
             (total,) = cast('tuple[int]', _row(conn, query, values))
         return total
 
     def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
-        table = _words(build_id)
         with self._read(build_id) as (conn, build):
-            similarity, dimensions = cast(
-                'tuple[str, int]', _row(conn, 'SELECT similarity, dimensions FROM builds WHERE id = ?', (build,))
-            )
-            if similarity not in SIMILARITIES:
-                raise IndexStorageError('The stored similarity of the vectors is unknown')
-            if len(vector) != 4 * dimensions:
-                raise IndexCompatibilityError('Query embedding dimensions do not match the build')
+            similarity = _similarity(conn, build, vector)
             passes, values = _condition(build, condition)
-            hits: Iterator[tuple[int, int, int, float]] = iter(())
-            if words:
-                query = f'SELECT f.record, f.id, coalesce(f.slot, {NO_SLOT}), -bm25({table}) {_matches(table, passes)}'
-                hits = cast(
-                    'Iterator[tuple[int, int, int, float]]', rows_of(conn.execute(query, (_match(words), *values)))
-                )
+            hits = _scored_slots(conn, build_id, words, passes, values)
             return scan(Selection(conn, build, passes, values), vector, similarity, hits)
+
+    def page_fields(
+        self, build_id: str, records: Sequence[RecordId], words: Sequence[str], vector: bytes | None
+    ) -> tuple[PageField, ...]:
+        wanted = json.dumps(records)
+        selected = (
+            "(r.key, r.source) IN (SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?))"
+        )
+        passes = f'r.build = ? AND {selected}'
+        with self._read(build_id) as (conn, build):
+            rows = _page_rows(conn, passes, (build, wanted))
+            hits = _scored_slots(conn, build_id, words, passes, (build, wanted))
+            if vector is None:
+                lexical = {number: score for _, number, _, score in hits}
+                return tuple(row.page_field(lexical.get(row.number), None) for row in rows)
+            similarity = _similarity(conn, build, vector)
+            candidates = scan(Selection(conn, build, selected, (wanted,)), vector, similarity, hits)
+            return _scored_page(rows, candidates)
+
+
+def _similarity(conn: sqlite3.Connection, build: int, vector: bytes) -> str:
+    similarity, dimensions = cast(
+        'tuple[str, int]', _row(conn, 'SELECT similarity, dimensions FROM builds WHERE id = ?', (build,))
+    )
+    if similarity not in SIMILARITIES:
+        raise IndexStorageError('The stored similarity of the vectors is unknown')
+    if len(vector) != 4 * dimensions:
+        raise IndexCompatibilityError('Query embedding dimensions do not match the build')
+    return similarity
+
+
+def _scored_slots(
+    conn: sqlite3.Connection, build_id: str, words: Sequence[str], passes: str, values: Sequence[object]
+) -> Iterator[tuple[int, int, int, float]]:
+    if not words:
+        return iter(())
+    table = _words(build_id)
+    query = f'SELECT f.record, f.id, coalesce(f.slot, {NO_SLOT}), -bm25({table}) {_matches(table, passes)}'
+    return cast('Iterator[tuple[int, int, int, float]]', rows_of(conn.execute(query, (_match(words), *values))))
+
+
+class _PageRow(NamedTuple):
+    record: RecordId
+    number: int
+    position: int
+    kind: int
+    text: str
+    slot: int | None
+
+    def page_field(self, lexical: float | None, similarity: float | None) -> PageField:
+        return PageField(
+            record=self.record,
+            position=self.position,
+            kind=self.kind,
+            text=self.text,
+            lexical=lexical,
+            similarity=similarity,
+        )
+
+
+def _page_rows(conn: sqlite3.Connection, passes: str, values: Sequence[object]) -> tuple[_PageRow, ...]:
+    query = (
+        'SELECT r.key, r.source, f.id, f.position, f.kind, f.text, f.slot FROM records r '  # noqa: S608
+        f'JOIN fields f ON f.build = r.build AND f.record = r.id WHERE {passes} '
+        'ORDER BY r.key, r.source, f.slot IS NULL, f.slot, f.id'
+    )
+    rows = cast('Iterable[tuple[str, str, int, int, int, str, int | None]]', conn.execute(query, values))
+    return tuple(
+        _PageRow(RecordId(key, source), number, position, kind, text, slot)
+        for key, source, number, position, kind, text, slot in rows
+    )
+
+
+def _page_groups(rows: tuple[_PageRow, ...]) -> dict[RecordId, list[_PageRow]]:
+    ordered: dict[RecordId, list[_PageRow]] = defaultdict(list)
+    for row in rows:
+        fields = ordered[row.record]
+        if row.slot is not None and row.slot != len(fields):
+            raise IndexStorageError('The stored fields do not match the vector slots')
+        fields.append(row)
+    return ordered
+
+
+def _ranked_field(fields: Sequence[_PageRow], at: int, kind: np.int8, vector: np.float32) -> _PageRow:
+    """The stored field that stands at this place of the ranked vectors."""
+    if at >= len(fields) or fields[at].kind != kind or (fields[at].slot is None) != math.isnan(vector):
+        raise IndexStorageError('The stored fields do not match the ranked vectors')
+    return fields[at]
+
+
+def _score_or_none(score: float | np.float32) -> float | None:
+    """NaN stands for no score."""
+    return None if math.isnan(score) else float(score)
+
+
+def _scored_page(rows: tuple[_PageRow, ...], candidates: Candidates) -> tuple[PageField, ...]:
+    ordered = _page_groups(rows)
+    offsets: dict[RecordId, int] = defaultdict(int)
+    found = list[PageField]()
+    for number, kind, word, vector in zip(
+        candidates.record, candidates.kind, candidates.lexical, candidates.similarity, strict=True
+    ):
+        record = candidates.records[int(number)]
+        field = _ranked_field(ordered[record], offsets[record], kind, vector)
+        offsets[record] += 1
+        found.append(field.page_field(_score_or_none(word), _score_or_none(vector)))
+    if len(found) != len(rows):
+        raise IndexStorageError('The stored fields do not match the page scores')
+    return tuple(found)
 
 
 # A damaged index can hold rows that the table lost, or the other way round. So numbers are counted twice: through the
@@ -600,7 +827,7 @@ def _require_plain_types() -> None:
         )
 
 
-def _require_one_name(path: Path, use: _Use) -> None:
+def require_one_name(path: Path, use: _Use) -> None:
     """SQLite names the log after the path, so with two names there are two logs, and each hides what the other has.
 
     A published copy has no log and is not written, so it may have several names, as in some images and backups.
@@ -707,6 +934,10 @@ def _match(words: Sequence[str]) -> str:
     return ' OR '.join('"' + word.replace('"', '""') + '"' for word in words) or '""'
 
 
+def _match_groups(groups: Sequence[Sequence[str]]) -> str:
+    return ' AND '.join(f'({_match(group)})' for group in groups) or '""'
+
+
 def _matches(table: str, condition: str) -> str:
     # The order is fixed, because bm25 needs the full-text table to be the outer loop.
     return (
@@ -726,6 +957,31 @@ def _condition(build: int, condition: Filter) -> tuple[str, list[object]]:
             )
             values += [build, name, json.dumps(wanted)]
     return query, values
+
+
+def _name_range(prefix: str) -> tuple[str, tuple[str, ...]]:
+    upper = after_prefix(prefix)
+    if upper is None:
+        return 'f.name >= ?', (prefix,)
+    return 'f.name >= ? AND f.name < ?', (prefix, upper)
+
+
+def _word_start_rows(
+    conn: sqlite3.Connection, source: str, whole: str, values: tuple[object, ...], limit: int
+) -> tuple[NameMatch, ...]:
+    rows = cast(
+        'Iterable[tuple[str, str, int, str]]',
+        conn.execute(
+            'WITH names AS (SELECT f.record, r.key, r.source, f.kind, f.text, f.position, '  # noqa: S608
+            f'{whole} AS whole, length(f.text) AS chars {source}), '
+            'ranked AS (SELECT *, row_number() OVER (PARTITION BY record '
+            'ORDER BY whole, kind, chars, text COLLATE BINARY, position) AS best FROM names) '
+            'SELECT key, source, kind, text FROM ranked WHERE best = 1 '
+            'ORDER BY whole, kind, chars, text COLLATE BINARY, key COLLATE BINARY, source COLLATE BINARY LIMIT ?',
+            (*values, limit + 1),
+        ),
+    )
+    return tuple(NameMatch(RecordId(key, source), kind, text) for key, source, kind, text in rows)
 
 
 def _store_record(conn: sqlite3.Connection, build_id: str, build: int, row: RecordRow) -> None:
@@ -770,6 +1026,25 @@ def _store_attributes(conn: sqlite3.Connection, build: int, record: int | None, 
             for name, values in row.attributes.items()
             for position, value in enumerate(values)
         ],
+    )
+
+
+def _scanned_row(
+    conn: sqlite3.Connection,
+    build: int,
+    record: tuple[int, str, str, str] | None,
+    held: tuple[int, Iterator[tuple[int, int | None, str, str | None]]] | None,
+) -> RecordRow:
+    """The row of a record and its group of fields, which the two cursors of a scan give side by side."""
+    if record is None or held is None or record[0] != held[0]:
+        raise IndexStorageError('The records and their fields do not match')
+    number, key, source, payload = record
+    _, group = held
+    return RecordRow(
+        id=RecordId(key, source),
+        payload=payload,
+        fields=tuple(_field(kind, text, name) for _, kind, text, name in group),
+        attributes=_attributes(conn, build, number),
     )
 
 

@@ -14,6 +14,7 @@ __all__ = [
     'ANALYSER',
     'LONGEST_WORD',
     'find_words',
+    'holds_phrase',
     'is_blank',
     'is_pair',
     'is_storable',
@@ -106,6 +107,12 @@ def split_words(text: str) -> tuple[str, ...]:
     ``LONGEST_WORD`` is left out.
     """
     return find_words(text)[0]
+
+
+def holds_phrase(text: str, words: tuple[str, ...]) -> bool:
+    """Whether the text holds these words next to each other in this order."""
+    held = split_words(text)
+    return any(held[start : start + len(words)] == words for start in range(len(held) - len(words) + 1))
 
 
 def find_words(text: str) -> tuple[tuple[str, ...], int]:

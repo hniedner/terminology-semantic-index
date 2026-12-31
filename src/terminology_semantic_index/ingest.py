@@ -106,15 +106,22 @@ def _validate_page(page: SourcePage, release: SourceRelease) -> None:
         raise IngestError('index page was incomplete or exceeded its total; retry the build')
 
 
-def _append(records: tuple[SourceRecord, ...], seen: set[str], spool: TextIO) -> None:
+def _append(records: tuple[SourceRecord, ...], source: str, seen: set[str], spool: TextIO) -> None:
     for record in records:
-        _require_record(record)
-        if not record.key:
-            raise IngestError('index page contains a missing record key', code='invalid_record')
+        _require_of_release(record, source)
         if record.key in seen:
             raise DuplicateKeyError('index pages contain a duplicate record key')
         seen.add(record.key)
         _ = spool.write(_line(record) + '\n')
+
+
+def _require_of_release(record: SourceRecord, source: str) -> None:
+    """A record with a key, which names no other source than that of the release."""
+    _require_record(record)
+    if not record.key:
+        raise IngestError('index page contains a missing record key', code='invalid_record')
+    if record.source is not None and record.source != source:
+        raise _wrong(record, 'names another source than its page release')
 
 
 def _require_record(record: SourceRecord) -> None:
@@ -187,17 +194,17 @@ def _own_values(name: str, values: object) -> tuple[str, ...]:
     return texts
 
 
-def _check_end(page: SourcePage, size: int, cursors: set[str]) -> None:
+def _check_end(page: SourcePage, size: int, cursors: set[str], *, advanced: bool) -> None:
     cursor = page.continuation
-    if cursor is not None:
-        _require_progress(cursor, page.records, cursors)
+    if _is_stalled(cursor, cursors, advanced=advanced):
+        raise IngestError('index page continuation stalled before completion')
     if size > page.total or (cursor is None) != (size == page.total):
         raise IngestError('index page was incomplete or exceeded its total; retry the build')
 
 
-def _require_progress(cursor: str, records: tuple[SourceRecord, ...], cursors: set[str]) -> None:
-    if not cursor or cursor in cursors or not records:
-        raise IngestError('index page continuation stalled before completion')
+def _is_stalled(cursor: str | None, cursors: set[str], *, advanced: bool) -> bool:
+    """Whether more pages are announced, but the cursor or the records do not lead further."""
+    return cursor is not None and (not cursor or cursor in cursors or not advanced)
 
 
 def _check_total(total: int, expected: int) -> None:
@@ -221,8 +228,9 @@ def _reconcile(
     while True:
         _check_total(page.total, total)
         _validate_page(page, release)
-        _append(page.records, seen, spool)
-        _check_end(page, len(seen), cursors)
+        before = len(seen)
+        _append(page.records, release.source, seen, spool)
+        _check_end(page, len(seen), cursors, advanced=len(seen) > before)
         pages += 1
         _progress(progress, pages, len(seen), total)
         if page.continuation is None:
@@ -288,7 +296,7 @@ def _record(line: str) -> SourceRecord:
     )
 
 
-def _require_release(release: SourceRelease) -> None:
+def require_pinned_release(release: SourceRelease) -> None:
     if not isinstance(cast('object', release), SourceRelease):
         raise IngestError('The release must be a SourceRelease', code='invalid_release')
     _require_names((release.source, release.version))
@@ -309,7 +317,7 @@ def reconcile_pages(
     progress: Callable[[int, int, int], None] | None = None,
 ) -> Generator[Iterator[SourceRecord]]:
     """Expose records only after every page reconciles, without opening an index."""
-    _require_release(release)
+    require_pinned_release(release)
     with TemporaryFile(mode='w+t', encoding='utf-8') as spool:
         _reconcile(release, read_page, spool, progress)
         _ = spool.seek(0)

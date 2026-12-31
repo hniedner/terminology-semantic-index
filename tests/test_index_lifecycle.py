@@ -84,7 +84,9 @@ def test_an_activation_counts_at_once_for_every_handle_and_is_announced_only_as_
 
     assert activation == again and (activation.manifest, activation.pending) == (second, ())
     assert other.search_page('alpha').manifest == other.get_active_manifest() == second
-    assert events.named('index_activated') == [{'build_id': second.build_id, 'releases': {SOURCE: VERSION}}]
+    assert events.named('index_activated') == [
+        {'build_id': second.build_id, 'releases': {SOURCE: VERSION}, 'superseded_build_ids': []}
+    ]
 
 
 def test_without_a_model_builds_are_listed_activated_rolled_back_and_discarded() -> None:
@@ -143,6 +145,58 @@ def test_a_failed_removal_does_not_undo_an_activation_and_is_tried_again() -> No
     assert set(database.builds) == {second, third}
 
 
+def test_an_activation_announces_only_newly_superseded_builds_in_catalog_order_before_deletion() -> None:
+    database = Database('first')
+    store = Hooked(database)
+    writer = opened(store)
+    earlier_removal, kept, active = three(writer)
+    store.actions['remove'] = fail(IndexStorageError('temporarily unable to remove'))
+    assert writer.activate(active).pending == (earlier_removal,)
+    discarded = built(writer).build_id
+    writer.discard_build(discarded)
+    waiting = built(writer).build_id
+    target = built(writer).build_id
+
+    # This catalog is valid but was not serialized in ID order. Keep the expected order distinct from a sorted list.
+    newly_superseded = sorted((kept, waiting), reverse=True)
+    stored = store.read_catalog()
+    assert stored is not None
+    document = json.loads(stored.document)
+    ordered = [earlier_removal, discarded, *newly_superseded, active, target]
+    document['builds'] = {key: document['builds'][key] for key in ordered}
+    _ = store.replace_catalog(json.dumps(document), stored.version)
+    store.actions.clear()
+
+    reported: list[tuple[dict[str, object], str | None, set[str], set[str]]] = []
+
+    def observe(name: str, details: dict[str, object]) -> None:
+        if name == 'index_activated':
+            superseded = {one.manifest.build_id for one in writer.list_builds() if one.state == 'superseded'}
+            reported.append((dict(details), active_id(writer), superseded, set(database.builds)))
+
+    reader = opened(store, on_event=observe)
+
+    assert reader.activate(target).pending == ()
+
+    [(details, advertised_active, superseded, rows_present)] = reported
+    assert advertised_active == target
+    assert superseded == {earlier_removal, *newly_superseded}
+    assert rows_present == set(ordered)
+    assert set(database.builds) == {active, target}
+    assert details == {'build_id': target, 'releases': {SOURCE: VERSION}, 'superseded_build_ids': newly_superseded}
+
+
+def test_the_first_sample_upsert_announces_an_empty_superseded_list() -> None:
+    events = Events()
+    index = opened(MemoryStore(Database('first')), on_event=events)
+
+    sample = index.upsert_records([record('S1', 'apricot')], (RELEASE,), PROFILE)
+
+    assert events.named('index_activated') == [
+        {'build_id': sample.build_id, 'releases': {SOURCE: VERSION}, 'superseded_build_ids': []},
+    ]
+
+
 def test_only_an_evaluated_production_build_is_activated() -> None:
     database = Database('first')
     index = opened(MemoryStore(database))
@@ -175,8 +229,10 @@ def test_a_build_that_has_lost_a_record_is_not_made_active(operation: str) -> No
 
 def test_a_rollback_serves_the_build_before_and_a_repeated_one_changes_nothing() -> None:
     database = Database('first')
-    index = opened(MemoryStore(database))
+    events = Events()
+    index = opened(MemoryStore(database), on_event=events)
     first, second, _ = three(index)
+    events.clear()
 
     left = index.rollback(second)
     again = index.rollback(second)
@@ -185,6 +241,9 @@ def test_a_rollback_serves_the_build_before_and_a_repeated_one_changes_nothing()
     assert active_id(index) == first
     status = {one.manifest.build_id: one for one in index.list_builds()}
     assert (status[second].withdrawn, status[second].active, status[first].active) == (True, False, True)
+    assert events.named('index_activated') == [
+        {'build_id': first, 'releases': {SOURCE: VERSION}, 'superseded_build_ids': []},
+    ]
 
 
 def test_the_list_says_of_every_build_what_it_is() -> None:

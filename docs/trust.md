@@ -19,15 +19,23 @@ This can be anybody on the internet, through your service. Nothing here is trust
 | A page has a part of a build that is removed at that moment | `test_index_details.py`: `test_a_build_that_is_superseded_and_removed_while_it_is_read_raises`; check `a_read_that_a_removal_interrupts_is_complete_or_raises` |
 | Marks of a text in a wrong order, such as thousands of accents on one letter, take a time that grows with the square of their number. This holds for the texts of records too | `test_words.py`: `test_many_marks_in_disorder_are_put_in_order_before_python_does_it` |
 | A character of a query or a filter value has a meaning for the database | checks `a_filter_value_is_compared_as_text`, `a_filter_value_is_compared_character_by_character`; `test_postgres_store.py`: `test_a_word_with_a_quote_or_a_backslash_is_stored_and_found_as_it_is`, `test_a_percent_sign_in_a_statement_only_marks_a_parameter`; `test_opensearch_requests.py`: `test_words_and_values_that_look_like_query_syntax_stay_values` |
+| Punctuation such as `%` or `_` in a completion prefix is interpreted as query syntax rather than as text | `test_completion.py`: `test_starts_of_exact_names_use_the_same_normalization_and_literal_signs` |
+| Completion suggests a name from a record that the filter excludes | `test_completion.py`: `test_sparse_filter_and_deduplication_precede_the_limit`; `test_opensearch_requests.py`: `test_completion_refuses_when_a_previously_working_filter_cannot_be_applied`, `test_new_reads_do_not_show_excluded_records_when_a_filter_rule_changes_mid_call` |
 | A condition that the build cannot answer is ignored, such as an attribute that it does not have, or a limit that is no whole number is taken for one | `test_index_search.py`: `test_a_search_that_cannot_be_answered_as_asked_is_refused` |
 | For a page of a few records, the application gets every record that has the query as its name from the store | `test_index_search.py`: `test_a_name_that_very_many_records_share_costs_no_more_of_them_than_the_page`, `test_a_page_that_a_shared_name_fills_reads_no_field_by_words`; check `exact_gives_only_the_first_records_in_their_order` |
 | A long query makes more work than the longest one that is allowed: 10,000 characters, of which 64 words are searched | `test_index_search.py`: `test_a_query_of_the_longest_length_is_answered`, `test_only_the_first_64_words_of_a_query_are_searched`, `test_a_search_that_cannot_be_answered_as_asked_is_refused` |
 | A filter holds so many values that the search ends the server: 65,536 for all attributes together. More are refused before anything is sent | `test_index_search.py`: `test_a_filter_with_too_many_values_is_refused_before_anything_is_sent` |
+| PostgreSQL leaves out fields that cannot decide the page, and the page is then another one than with all of them | `test_postgres_store.py`: `test_a_page_is_the_same_as_when_every_field_is_sent`, `test_the_cases_of_equal_scores_cut_between_equal_ones`; `test_index_search.py`: `test_a_store_that_can_narrow_gives_the_same_page`, `test_a_missing_field_that_would_tie_with_the_last_place_is_asked_for`, `test_similarities_that_scale_to_one_score_keep_their_order_when_fields_are_left_out` |
+| A query makes such a search ask again and again | `test_index_search.py`: `test_the_repeats_end_after_three_questions_at_most`, `test_a_threshold_that_was_too_high_is_asked_again_for_more_fields_and_at_last_for_all` |
+| The questions of one such search meet two states of the build, or a build that is removed meanwhile | `test_postgres_store.py`: `test_one_search_is_one_read_that_a_removal_waits_for`; check `a_narrowed_read_that_a_removal_interrupts_is_complete_or_raises` |
 
 **At 65,536 values an OpenSearch with 1 GB of heap has little room left:** 28 of 28 such servers lived after six searches of each of 1 to 4 clients, and on 3.10.1 the heap was filled to between 76 and 99 percent at its peak, against 68 with 10 values. If many clients send long filters, set a lower limit in your service.
 
 **Not limited here:** how many records a page has, how far one can page, how long the values of a filter are, and how many searches run at once. On SQLite, several searches at once in one process take about as long as the same ones one after the other. A search compares every vector that passes the filter, so each one is work for the server. In PostgreSQL the work for a filter grows with the number of its values times the number of values that a record has. Your service sets these limits, and a
 [limit of time](adopting.md#what-the-application-supplies).
+
+**In PostgreSQL a search can take three passes over the vectors in place of one.** It sends only the fields that can decide the page, by a guess. If the guess was too narrow, it asks for more, and the third time for all fields. The page is always the same. So measure with
+queries that are bad for the guess too, such as very common words and late pages, before you choose the limit of time.
 
 **Your service decides who may see which record.** The package knows no users. A filter is a condition of a search and no protection: whoever can choose the filter can leave it out. If some records are not for everybody, add the condition in your service, or keep them
 in a collection of their own.
@@ -66,6 +74,8 @@ They can change every answer, and no check of this package stops that. What it d
 | `verify_active` has found that rows are lost, or that a rule hides rows or fields, and the same handle goes on answering searches that could be wrong | `test_index_search.py`: `test_after_a_build_was_found_changed_the_index_refuses_it_until_that_is_undone`, `test_an_index_in_use_refuses_a_build_from_the_check_that_misses_rows_until_they_are_back`, `test_the_good_end_of_an_older_check_does_not_undo_what_a_later_one_found`; `test_sqlite_store.py`: `test_a_row_that_is_lost_after_a_later_check_is_noticed_by_the_next_one`; `test_postgres_role.py`: `test_row_level_security_that_begins_later_is_noticed_by_a_check_and_refuses_every_search_until_it_ends`; `test_opensearch_requests.py`: `test_an_index_in_use_refuses_what_a_check_found_hidden_until_the_rule_ends`, `test_without_totals_nobody_can_tell_hidden_vectors_from_none`; the first of these two also in `test_opensearch_cluster.py` |
 | A changed number makes a search take memory or a request that do not fit the size of the store | `test_postgres_store.py`: `test_a_high_number_of_a_record_takes_no_memory`; `test_opensearch_requests.py`: `test_another_width_than_that_of_the_field_is_damage_and_makes_no_long_request` |
 | A store of another program or format is read as ours | `test_sqlite_store.py`: `test_a_store_of_another_schema_is_refused_by_number_and_not_changed`; `test_postgres_store.py`: `test_a_catalog_of_another_format_is_refused_by_number` |
+| A published SQLite handle reads a replacement file at the path it already verified | `test_publication.py`: `test_index_reads_keep_the_published_changed_error` |
+| A search that PostgreSQL answers with a part of the fields hides that another part is lost or damaged | `test_postgres_store.py`: `test_damage_is_an_error_also_among_the_fields_that_are_not_sent`; `test_index_search.py`: `test_a_store_that_narrows_and_states_another_width_is_damaged_and_the_model_is_not_wrong` |
 | A stored value runs as a program or as Python | check `a_stored_value_is_never_run`. A trigger or a function in the database does run, there |
 | An error shows a password, or the stored text of a refused row. Except: the name of a file that is there, and what `--show-errors` of `tsi` prints | `test_addresses.py`: `test_no_store_in_a_file_can_have_the_address_of_a_server`, `test_a_server_never_gets_a_role_that_is_an_address`, `test_a_file_to_read_that_is_an_address_is_not_shown`, `test_no_argument_that_is_an_address_is_shown`; `test_arguments.py`: `test_no_error_shows_an_argument_that_is_more_than_a_name`, `test_no_error_shows_the_word_after_an_option_that_is_not_known`; checks `no_error_names_a_credential`, `the_location_holds_no_credentials`; `test_postgres_store.py`: `test_an_error_does_not_show_stored_text` |
 
@@ -96,5 +106,17 @@ It names functions to run, so **this file is as trusted as code**, and so are th
 | `from_dict` makes a page out of something that is none | `test_results.py`: `test_a_document_that_is_no_page_is_refused_without_its_text` |
 
 **Not noticed:** a model that changes and is the old one again before `embed` returns, and arrays that a list holds more than once, if the one text for which the build asks alone has its right vector. Give each text an array of its own, and take a new model only between two calls.
+
+## Who writes a store of their own
+
+A store is code that you run, so it is trusted. The ability `Narrowing` is a promise that the engine cannot check: it ranks what the store sends, and takes its word for what is missing.
+
+| Must never happen | Held by |
+| --- | --- |
+| A store that narrows leaves out a field that holds a word, or one that is nearer than it says | check `nearest_sends_fields_as_candidates_has_them_and_says_what_it_left_out` |
+| It gives the numbers of its records other names than those that it searched | check `identify_gives_the_records_in_the_order_asked` |
+| It answers for a build that is not there | check `a_narrowed_read_of_a_build_that_is_not_there_raises` |
+
+**Not noticed by the engine:** a wrong threshold, a wrong lowest or highest similarity, and a record that does not pass the filter. So run the [conformance suite](adopting.md#write-a-store) before you trust such a store, and leave the ability out if you are not sure: the store then sends every field.
 
 A row of this page that does not hold is a vulnerability: please [report it privately](../SECURITY.md).

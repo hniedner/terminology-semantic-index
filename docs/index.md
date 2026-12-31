@@ -154,9 +154,11 @@ An operator can do all of this with the command [`tsi`](command.md).
 | `discard_build` | Deletes a build that is neither active nor kept, such as one whose process was killed. In SQLite the next build removes that one. In PostgreSQL and OpenSearch nobody can tell whether its builder still runs, so it stays until you discard it, and every new build reports it with the event `index_build_unfinished` |
 | `list_builds` | Every build with its state and evaluations. `admitted` says whether the build has the evaluation that it needs under the ranking of this index. It does not look at the state or the model. A build of another [rule for words](design.md#rules-for-every-store) never is. A sample needs no evaluation, so any other sample is admitted, and still never takes the place of a production build |
 
-**An activation deletes every complete build that it does not keep**, also one that was never activated and one that waits for its
-evaluation. `upsert_records` activates too. So evaluate and activate a production build before you begin the next one. To activate the
-build that is already active changes nothing, so a smaller `keep` works only from the next activation of another build on.
+**An activation deletes complete builds that it does not keep.** A sample activation, including `upsert_records`, keeps complete
+production builds that have never been active. They take space until a production build is activated or they are discarded with
+`discard_build`. A 1.0.x process on the same collection still deletes them. A production activation still supersedes other complete
+builds that it does not keep, also those that wait for evaluation. Activating the already active build changes nothing; a smaller
+`keep` takes effect only at the next switch.
 
 A build is for `production`, unless you call it a `sample` with `kind='sample'`. A production build needs an [evaluation](#evaluation) that it passed with the ranking
 in use. A sample needs none, so it never takes the place of a production build: `activate` and `upsert_records` refuse it, and
@@ -171,7 +173,7 @@ An evaluation asks a build questions of which you know the answers, and compares
 It guards against a model, a text or a ranking that got worse without anybody noticing.
 
 `index.evaluate(build_id, load_set(path))`, with `load_set` from `terminology_semantic_index.evaluation_sets`, asks every question in all three modes, stores the report, and returns it. The build
-passes if vector and hybrid search both reach their floors and every expected record is in the build. It activates nothing.
+passes if vector and hybrid search both reach their floors and every expected record is in the build. With the English plural rule on, lexical search must reach its floors too. It activates nothing.
 
 ```json
 {
@@ -197,18 +199,20 @@ passes if vector and hybrid search both reach their floors and every expected re
 - **To write one:** build, and take `model`, `profile` and `ranking` from `index.evaluation_binding(build_id)`. Set `test_only` to
   `true` and the floors to 0, and evaluate. That measures and cannot admit a production build. Read `hit_at_5` and `mrr_at_10`
   under `results` for `vector` and `hybrid`, set the floors a little below them, set `test_only` to `false`, and evaluate again.
+- **With English plurals:** add `floors.lexical` with the same two metrics. Read the lexical results to set those floors.
+  The plural rule has its own ranking identity. Evaluate an existing production build for that identity before serving it; no rebuild is needed.
 - **`releases`:** for each source the versions for which the set is valid, or `null` for any, as in `{"ncit": null}`. With `null`, a new release needs no new
   set, but it is evaluated like every build. The report names expected records that a release no longer has.
 - **`expected`:** the keys of the records that answer the question; the first one in the ranking counts. If the set has several
   sources, each is an object with `source` and `key`.
-- **The report** that `evaluate` returns says under `passed` whether the build reached every floor and holds every expected record; with a `test_only` set it is always false for a production build. `missing` has the `count` of the records that it lacks and names the first 100. `score` is the smaller of the two `mrr_at_10`. A build that does not pass is no error here: `activate`
+- **The report** that `evaluate` returns says under `passed` whether the build reached every floor and holds every expected record; with a `test_only` set it is always false for a production build. `missing` has the `count` of the records that it lacks and names the first 100. `score` is the smaller `mrr_at_10` of vector and hybrid search. A build that does not pass is no error here: `activate`
   refuses it.
 - **A set is valid for one ranking.** Another store, other weights or a new major version of PostgreSQL or OpenSearch give other scores, so they
   need a set of their own with floors that were measured there.
 - **`test_only`:** such a set measures every build, but for a production build the report does not pass and is not stored.
   Without it, a floor must be above 0.
-- **What admits a build** is in `list_builds`: `reports` holds the latest report for each ranking, and `evidence` the ones that
-  the active build and the kept ones were admitted with.
+- **What admits a build** is in `list_builds`: `reports` holds the latest report for each ranking, and `evidence` holds the
+  latest passing report for each ranking. A later pass replaces the report that originally admitted the build.
 - **Later evaluations:** a failed one does not withdraw a build that was activated, so a rollback to it stays possible. The index
   reports `index_evaluation_regressed`. A build that was never activated needs its latest evaluation to pass.
 
@@ -236,6 +240,7 @@ and the records that answer them:
 (`weighted-0.1` and so on), the ranking of the index (`index`), and [reciprocal rank
 fusion](https://doi.org/10.1145/1571941.1572114) with the constant 60 (`reciprocal-rank`). The last one exists only here. With the default weights, `index` and
 `weighted-0.3` are the same ranking, so their numbers are equal, and if they are the best, `chosen` names `index`.
+The English plural rule, when selected, affects only the `lexical` row.
 
 **Two halves.** One half of the questions chooses the ranking with the highest `mrr_at_10`, and gives numbers for every ranking. The other
 half is set aside, and nothing is ranked or embedded for it. With `final=True` it scores the ranking of the index, the chosen one and the
@@ -328,8 +333,20 @@ second = index.search_page(
   `lexical`, `vector` and `matched_on`, the kind of its best text. `activate` and `rollback` return the `manifest` and `pending`, the superseded builds whose rows could not be deleted yet.
 - **A blank query** is refused in vector and hybrid mode, because a model would give any records for it. So do not search while a field is empty. In lexical mode it finds nothing. Blank is what holds only white space, control characters,
   signs of format (the Unicode categories Cc and Cf, without the few of them that show, such as the Arabic sign for the end of a verse), such as a zero-width space, and what else shows nothing, such as the fillers of Hangul, the empty pattern of Braille and signs that choose a variation. A text of a record that is blank in this sense is dropped. A query only of signs, such as `+++`, is answered, because a record can have that name; its hits by meaning can be without sense.
-- **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but `lutes` and `lut` do not find `lute`, and `GROSSE` does not find `Große`, because `ß` and `ss` count as different. There are no stems, no prefixes and no phrases, and a record that holds one of several words is found. What is no
+- **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but by default `lutes` and `lut` do not find `lute`. A word search for `GROSSE` does not find `Große`, because `ß` and `ss` count as different. There are no stems or prefixes in a word search; by default a record that holds one of several words is found. What is no
   letter or digit separates words, so `tam tam` finds `tam-tam`, and `tamtam` does not. Five signs that do not show count as not there, in a search by words and for an exact name: the soft hyphen (U+00AD), the zero-width non-joiner and joiner (U+200C, U+200D), the word joiner (U+2060) and the byte order mark (U+FEFF). They come with copied text, and `colour` finds a word that holds one. A zero-width space (U+200B) separates words, because that is its meaning: if your texts hold one inside a word, remove it before you build. The stored and the embedded text keep all of them.
+- **English plurals:** `Ranking(plurals='english_v1')` appends singular alternatives in `lexical` mode only. Typed words keep priority if the 64 slots fill. Exact matches still use the typed name. A text with both forms can rank ahead of a text with one. With short, general queries, such as a two-word fragment, the order among similar records can change. `Page.words_searched` holds the words used, even if a form does not occur in the build; it is `None` when the rule is off or the mode is not lexical. A singular query does not add plural forms.
+- **All words in one text:** `search_page` and `search_build` take `word_match='all'` in `lexical` mode. One text has to hold each typed word or one of its searched singular alternatives; together, different texts of a record do not count. Exact names still qualify. The raw word score of each qualifying text is unchanged; scaling uses the qualifying texts. The default is `any`, and `Page.word_match` names the choice. `all` is refused with `invalid_query` if the mode is not lexical or typed words would be left out, and with `missing_capability` if the store cannot do it. The total is exact.
+  OpenSearch refuses a multi-group total above 100,000 distinct records with `exact_total_limit`; narrow the query or filter.
+- **A phrase, or an exact name:** in `lexical` mode, `word_match='phrase'` finds the typed words next to each other, in this order, in one text: `renal cell` finds `Renal-Cell Carcinoma`, but not `Cell, renal` or `Renal clear cell`. Case, accents and signs count as in every word search, and exact names come first. It uses the typed words also with English plurals. `word_match='exact'` finds only records of which one whole name equals the query. Filters, pages, the exact total and matched text work as usual.
+- **Only names:** `names_only=True` in `lexical` mode leaves out the texts of kinds without `exact=True`, such as definitions, for `any`, `all` and `phrase`. So `word_match='all', names_only=True` finds all words within one name.
+- **Where these work:** SQLite and PostgreSQL, also with builds of 1.0.0. OpenSearch can do `exact`; it raises `missing_capability` for `phrase` and `names_only`, because it shows only its best 10,000 records. PostgreSQL stores no order of the words, so it reads every text that holds all of them: a phrase of very common words, such as `of the`, can take seconds there. With `names_only=True` there are far fewer such texts.
+- **Preferred name first:** `Ranking(preferred_name_first=True)` orders exact-name matches by the matching text kind's
+  position in the profile, then by key and source. If `name` comes before `synonym`, a record named `Renal` comes before
+  a record whose synonym is `Renal`, even if the second record has an earlier key. This changes neither scores nor totals,
+  and works on all three stores. It is off by default. Evaluate and admit a production build under the new ranking
+  before serving it with this option; no rebuild is needed.
+- **Matched text:** pass `include_matched_text=True` to `search_page` or `search_build` to get the winning stored text in `Hit.matched_text`. Ranking and scores do not change. If texts tie by the scores that decide the winner, the earlier stored field is shown. Without the option, `matched_text` is `None` and there is no extra read. This text can come from an indexed field that is not in the payload, so only ask for it when the application may show it. A store without this ability raises `missing_capability`; a missing winner is a storage error.
 - **Condition:** a `Filter` with values of which a record needs one (`any_of`) and values that it must not have (`none_of`), for
   each attribute. The values are texts in a tuple, a list or a set. A dictionary is refused. To search without a condition, leave the argument out: `None` is refused.
 - **Pin:** `Pin(build_id=...)` keeps the next pages on the build of the first one. `Pin(releases={'source': 'version'})` asks for
@@ -355,6 +372,45 @@ second = index.search_page(
 
 An index without a provider can do everything that computes no vector: search by words, list, check, activate, roll back and
 discard.
+
+## Complete a name
+
+```python
+choices = index.complete('lung ', limit=10)
+for choice in choices.suggestions:
+    print(choice.text, choice.key, choice.source, choice.kind)
+```
+
+`SemanticIndex.complete` finds the beginnings of whole names of exact-enabled kinds. It uses the same normalization as an exact name search. `%` and `_` are literal, and trailing whitespace is dropped: `lung ` can suggest `Lungs`. One visible normalized character is enough; blank input gives no suggestions on a supported build. The limit defaults to 10 and must be an integer from 1 through 100.
+
+The result includes the serving `manifest`. Suggestions give the original text, ordered by normalized name, key and source in Unicode code-point order. When a record holds the same normalized name more than once, the first kind in the profile wins, then the first text in that kind. A `condition` filters records before the limit, and a `pin` chooses the build as for a search. The build must be admitted, but completion needs no embedding provider or separate evaluation. Only offer completion where the caller may see the original texts.
+
+SQLite can complete names from existing builds. A PostgreSQL or OpenSearch build without completion data raises `missing_capability` with advice to build again. A custom store may also report `missing_capability` if it does not support completion.
+
+### Suggest names while typing
+
+On SQLite and PostgreSQL, `index.complete('carc ren', match='word_starts')` can suggest `Renal Cell Carcinoma`.
+Each typed word must begin a word in **one** original name, in any order. Only kinds enabled for both exact and word
+search count. One name word can match more than one beginning, and there is no plural expansion. At least one word
+must have two characters; digits count. Before then, there are no suggestions and `too_short` is true. More than 64
+words or 10,000 characters is an `invalid_query`.
+
+The result has one suggestion per record. Names beginning with the whole typed text come first, then the kind in
+profile order, the shorter original text, the original text, the key, and the source. Text ties use Unicode code-point
+order. The same rule chooses the text shown for a record. The result names the rule as `order='word_starts_v1'` and sets
+`more` if more records matched than the limit. There is no total. The default `match='name_start'` keeps the whole-name
+behavior above and reports `order='name_start_v1'` and `more=None`, meaning it did not check whether there are more.
+
+Word-start completion uses the existing word index, including on 1.0.0 builds. When the build has an index for whole
+names, the store can use it first and stop if it finds enough distinct records whose names also match by words.
+OpenSearch and custom stores without the optional `store.WordStartCompletion` ability raise `missing_capability`.
+
+In a prototype with 213,992 records and 931,725 texts, PostgreSQL 19 with four sessions gave `re` in 66 ms p95 and
+unfiltered `a in` in 189 ms p95. At p95, 95 of 100 answers came within this time. On SQLite with four threads, `re` took
+144 ms and `in` 127 ms in a short trial, and `a in` 450 ms. These figures are for a local test with empty record
+payloads, not an application timing.
+Several threads of one process on SQLite can be slower than several processes. Wait briefly after each letter before
+sending another request.
 
 ## Embedding provider
 
@@ -453,6 +509,9 @@ Embedding a terminology takes long, so another program can take the vectors of a
 | `vectors.npy` | Row i is the vector of line i in the other file: 32-bit little-endian numbers in NumPy's file format |
 | `texts.jsonl` | One line of JSON for each vector, in the order of key and source: `key`, `source`, `kind` and `text` |
 | `manifest.json` | `format`, `rows`, `dimensions`, `numbers`, `similarity`, `normalised`, `profile` (the digest of the profile), `sha256` of the two files, and the `manifest` of the build with the model, its revision, the text policies and the releases |
+
+A new destination that looks like the address of a server is refused before making any folder. Python raises
+`FileNotFoundError` with `ENOENT`; `tsi export --to` reports `invalid_call` and exits with code 2. Neither quotes the address.
 
 - **Read it** with `numpy.load(path, mmap_mode='r', allow_pickle=False)`, which does not load all of it and runs no code out of the file. Compare
   the digests first.
@@ -574,6 +633,9 @@ as a profile without kinds, is a plain `ValueError`, and a missing temporary dir
 
 `on_event` gets what an operator should know, as a name and plain data: `index_activated`, `index_embedding_progress`, `index_texts_shortened`, `index_kinds_without_texts`,
 `index_build_unfinished` (PostgreSQL and OpenSearch: an earlier build has not ended: it still runs, or its process was killed), `index_store_at_risk` (at the start of each build: the version of SQLite can [damage the file](operations.md#sqlite-version)), `index_build_not_compacted`, `index_build_removal_pending`, `index_evaluation_regressed` and `index_model_revision_unknown`.
+
+`index_activated` includes `superseded_build_ids`: the IDs newly superseded by this switch, in catalog order, or `[]`. These builds
+no longer serve. The event comes before their rows are deleted, so the list is not a deletion receipt.
 
 **`on_event` must not raise.** Its error ends the operation and arrives in your code unchanged. A build that has not ended is then lost. After `index_activated` the new build serves already, although `activate` raised, and the rows of the
 builds it replaced stay in the store until a later step removes them. Catch and log errors inside your function.

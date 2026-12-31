@@ -7,6 +7,7 @@ Requests of the store go to the nodes in turn.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Iterator
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -45,6 +46,7 @@ from index_subject import without_attributes
 import opensearch_client
 from opensearch_subject import Answer
 from opensearch_subject import Server
+from store_contract import ABOUT_NARROWING
 from store_contract import ALIGNED
 from store_contract import ALL
 from store_contract import BUILD
@@ -71,6 +73,7 @@ from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.store import Filter
 
 if TYPE_CHECKING:
+    from terminology_semantic_index.engine import SemanticIndex
     from terminology_semantic_index.ingest import SourceRecord
 
 VARIABLE = 'TSI_TEST_OPENSEARCH_CLUSTER'
@@ -140,7 +143,7 @@ def made() -> Iterator[Cluster]:
         some.close()
 
 
-@pytest.mark.parametrize('check', CHECKS)
+@pytest.mark.parametrize('check', [name for name in CHECKS if name not in ABOUT_NARROWING])
 def test_the_documented_rights_of_a_builder_are_enough_for_every_promise(check: str, made: Cluster) -> None:
     first, second = made.prefix(), made.prefix()
     CHECKS[check](
@@ -183,6 +186,16 @@ def test_the_documented_rights_of_a_reader_are_enough_to_read(made: Cluster) -> 
         assert read(reading, BUILD) != nothing, name
 
 
+def test_the_documented_reader_needs_no_additional_rights_for_completion(made: Cluster) -> None:
+    prefix = made.prefix()
+    writing = OpenSearchStore(made.send, prefix)
+    built(writing, SAMPLE)
+    expected = writing.complete_names(BUILD, 'a', Filter(), 10)
+    assert expected
+    reading = OpenSearchStore(cluster('tsi-reader').send, prefix)
+    assert reading.complete_names(BUILD, 'a', Filter(), 10) == expected
+
+
 def test_a_reader_without_the_right_to_the_settings_is_told_which_one_is_missing(made: Cluster) -> None:
     prefix = made.prefix()
     built(OpenSearchStore(made.send, prefix), SAMPLE)
@@ -203,7 +216,7 @@ def masked(prefix: str, field: str) -> OpenSearchStore:
     return OpenSearchStore(cluster('tsi-masked').send, prefix)
 
 
-@pytest.mark.parametrize('field', ['attributes', 'name', 'all_names', 'all_words', 'record'])
+@pytest.mark.parametrize('field', ['attributes', 'name', 'all_names', 'all_words', 'record', 'name_prefix'])
 def test_a_masked_field_is_noticed_before_a_search_gives_a_wrong_answer(made: Cluster, field: str) -> None:
     """The server then finds nothing by this field and says nothing."""
     prefix = made.prefix()
@@ -525,6 +538,57 @@ def test_no_page_answers_a_filter_if_the_attributes_are_hidden(
     ruled.begin(rule, hidden)
 
     assert not_refused(answers(opened(ruled.store())), hidden) == {}
+
+
+def answers_of_new_searches(index: SemanticIndex) -> dict[str, object]:
+    """What the searches that came with 1.1 give for each filter, or the code of their refusal."""
+    asked: dict[str, Callable[[Filter], object]] = {
+        'all': lambda condition: _shown(index, 'alpha alpha', condition, word_match='all'),
+        'all-on-a-full-page': lambda condition: _shown(index, 'alpha', condition, word_match='all', limit=1),
+        'exact': lambda condition: _shown(index, 'alpha', condition, word_match='exact'),
+        'exact-on-a-full-page': lambda condition: _shown(index, 'alpha', condition, word_match='exact', limit=1),
+        'matched-text': lambda condition: _shown(index, 'alpha', condition, include_matched_text=True),
+        'complete': lambda condition: [one.key for one in index.complete('al', condition=condition).suggestions],
+    }
+    found: dict[str, object] = {}
+    for (name, condition), (search, ask) in itertools.product(FILTERS.items(), asked.items()):
+        try:
+            found[f'{name} {search}'] = ask(condition)
+        except SemanticIndexError as error:
+            found[f'{name} {search}'] = error.code
+    return found
+
+
+def _shown(index: SemanticIndex, text: str, condition: Filter, **options: Any) -> object:
+    page = index.search_page(text, mode='lexical', condition=condition, **{'limit': 1000, **options})
+    return page.total, sorted(hit.record.key for hit in page.hits)
+
+
+@HIDING
+@WHERE
+def test_no_new_search_answers_a_filter_if_the_attributes_are_hidden(
+    ruled: Ruled, place: str, hidden: str, rule: str
+) -> None:
+    _ = ruled.build(with_attributes(place, OTHERS))
+    ruled.begin(None)
+    whole = answers_of_new_searches(opened(ruled.store()))
+    assert [title for title, one in whole.items() if isinstance(one, str)] == []
+    ruled.begin(rule, hidden)
+
+    assert not_refused(answers_of_new_searches(opened(ruled.store())), hidden) == {}
+
+
+@HIDING
+def test_no_new_search_of_an_index_in_use_answers_a_filter_after_the_attributes_are_hidden(
+    ruled: Ruled, rule: str
+) -> None:
+    _ = ruled.build(with_attributes('first', OTHERS))
+    ruled.begin(None)
+    index = opened(ruled.store())
+    assert [title for title, one in answers_of_new_searches(index).items() if isinstance(one, str)] == []
+    ruled.begin(rule)
+
+    assert not_refused(answers_of_new_searches(index)) == {}
 
 
 @HIDING

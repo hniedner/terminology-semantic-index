@@ -5,15 +5,55 @@ Notable changes are recorded here in the [Keep a Changelog](https://keepachangel
 Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary followed by
 `**Upgrade impact:**` and `**Security:**` lines before the grouped changes.
 
-## [Unreleased]
+## [1.1.0] - 2026-12-31
 
-These changes come with version 1.1.0. They are not on PyPI yet.
+1.1 adds more ways to search by words, suggestions while typing, the matched text of a hit and a safe way to publish a
+SQLite index. Searches on PostgreSQL are faster, above all with several users.
 
-**If you use version 1.0.0 with OpenSearch and its security plugin, please read this now:** if a role masks or hides the attributes of the records from the user of `send`, a filter does not work, and there is no error. A filter with `none_of` then shows records that it should leave out. Other masked fields can give wrong answers too. **Until 1.1.0 is out, give `send` a user without `masked_fields`, field-level security and document-level security on the indexes of the collection.** SQLite and PostgreSQL do not have this fault.
+**Upgrade impact:** existing supported builds keep serving ordinary searches without a format migration. To use English plurals
+on a production build, evaluate and admit it under that ranking. Name completion needs a new build on PostgreSQL and
+OpenSearch if the existing build lacks completion data.
+
+**What behaves differently without a change of yours, and which errors are new:**
+
+| Where | What is new | What to do |
+| --- | --- | --- |
+| OpenSearch | A user of `send` for whom a field is masked or hidden is refused, usually with `missing_capability`. Before, answers could be wrong | Give the store a user without such rules, see below |
+| Every store | `verify_active` looks for lost rows each time. If some are missing, the same `SemanticIndex` refuses its searches until the cause is gone | Give a health probe more than one second, see below |
+| PostgreSQL | On a build made with 1.1, a search by words fails with `IndexStorageError` if a hit on the page has lost a text, if its best score is not that of its texts, or if stored word scores are missing. Before, the hit was left out. The best score and the texts of a hit whose exact name was asked for are not checked, but a missing word score of it can also fail the search. A search does not notice every change by hand; `verify_active` counts the rows | Build again, or go back to another build |
+| PostgreSQL | A reader whose right to the table `parts_<build>` is taken away gets errors for hybrid search and search by words, until a new store handle is opened | Open a new handle after a change of rights |
+| Input | Refused now: a required label with nothing visible in it, a record that names another source than its page, a page without records that has a continuation, a blank release version in `read_lines` | Correct the input |
+| Embedding | A dot-product provider is refused if a vector changes in length by more than 1 percent between a batch and a single text | Use a provider that gives the same vector |
+| Paths and roles | A name that looks like the address of a server, now also with `passwd=`, is refused, and for a new export folder before it is created | Choose another name |
+| Error codes | `store_overloaded` stays that code, and a document read that OpenSearch stops is `store_timeout` and no longer `storage` | Look at code that compares them |
+| Builds | Activating a sample no longer removes finished production builds that were never active | They take space until you discard them or activate a production build |
+| Your own store | The names of its [optional abilities](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/adopting.md#write-a-store) have a meaning, such as `mark` or `words_page` | Rename a method that means something else |
+
+On PostgreSQL, search by meaning can send less data for every build. Hybrid search gets the same improvement on builds
+made with 1.1 if the reader can read the extra table, and so does search by words. Older builds still answer both as
+before: build again to make them faster. In a prototype with 213,992 records and vectors of 768 numbers, the extra table
+and its index took 460 MB, which is 11 percent more, and 12 to 16 seconds to make.
+New OpenSearch builds also store `name_prefix` for each named field. In a sample of 20,000 records with 65,347 names
+and vectors of 768 numbers, a build took 2.2 MB more than with 1.0.0, which is 0.8 percent.
+
+**Going back:** 1.0.0 can read and serve a collection containing builds written by 1.1. To go back, remove `plurals`
+from the deployment and use an admission for the old ranking, or evaluate with 1.0.0. Remove 1.1-only call arguments
+such as `word_match`, `include_matched_text`, and the SQLite `published` option.
+
+**Changed input checks:** source files now treat invisible blanks as missing texts, just like builds do. A required
+label containing only invisible text is refused at the source reader; a real label beside an invisible blank is kept.
+A dot-product embedding provider can now be refused if a shared batch vector changes in length by more than 1 percent when the
+same text is embedded alone. Cosine providers still allow positive rescaling in this check.
+
+Exporting to a new folder whose name looks like a server address (including `password=`, `passwd=` or `pwd=`) now fails
+before creating the folder. Choose a local folder name instead. The rule now also refuses `passwd=` in prospective
+SQLite file paths, paths set in the deployment file, and PostgreSQL role names.
+
+**If you use version 1.0.0 with OpenSearch and its security plugin, please read this now:** if a role masks or hides the attributes of the records from the user of `send`, a filter does not work, and there is no error. A filter with `none_of` then shows records that it should leave out. Other masked fields can give wrong answers too. **Until you have upgraded, give `send` a user without `masked_fields`, field-level security and document-level security on the indexes of the collection.** SQLite and PostgreSQL do not have this fault.
 
 With PostgreSQL, a server with little shared memory, as in a container, makes searches fail far less often, and a build is lost at its end less often. More shared memory is still the remedy.
 
-**Upgrade impact:** no change to your code, no new build and no new evaluation. The answers are the same as with 1.0.0. One thing is refused that was not refused before: with OpenSearch, a user of `send` for whom a field of the collection is masked. The error is an `IndexCapabilityError` with the code `missing_capability` that names the field, or for a few fields another refusal, see the page below. A search with a filter also gets this error if a rule that masks or hides the attributes is switched on while your service runs. This setup never gave reliable answers. **Give the store a user without `masked_fields` on its indexes.**
+**OpenSearch upgrade:** the store now refuses a user of `send` for whom a field of the collection is masked. The error is an `IndexCapabilityError` with the code `missing_capability` that names the field, or for a few fields another refusal, see the page below. A search with a filter also gets this error if a rule that masks or hides the attributes is switched on while your service runs. This setup never gave reliable answers. **Give the store a user without `masked_fields` on its indexes.**
 
 **If you call `verify_active` in a health probe, above all with PostgreSQL:** it now looks for lost rows each time, and not only at the first call. In a trial with 214,000 records and 1 million texts a later call took about 0.05 s in SQLite and 0.1 s in PostgreSQL. **With PostgreSQL, about one call in each minute counts all rows and takes longer:** 0.9 to 2.6 s in trials with about 214,000 records. A health probe with a limit of 1 second can miss that one call. Give it a longer limit, or let your service call `verify_active` by itself once a minute and answer the probe with the last result, as long as it is not older than two minutes. A `statement_timeout` that is shorter than the count ends that call with `store_timeout`. The first call of each `SemanticIndex` counts all rows on every store, as before. If the check finds that rows are lost or hidden, the same `SemanticIndex` now refuses its searches too, until the cause is gone. [When to call it, and what to do if it fails](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/operations.md#probe-a-service).
 
@@ -21,10 +61,40 @@ With PostgreSQL, a server with little shared memory, as in a container, makes se
 
 ### Added
 
+- `Ranking(plurals='english_v1')` adds English singular alternatives to lexical queries. The default is off.
+- `Ranking(preferred_name_first=True)` orders equal-name hits by the matching kind in the profile before key and source.
+- `word_match='all'` requires each typed word group in one searchable text. Exact names still qualify and the total
+  counts distinct records. OpenSearch reports `exact_total_limit` above 100,000 distinct records for a multi-group total;
+  narrow the query or filter.
+- `word_match='phrase'` finds the typed words next to each other in one text, and `word_match='exact'` only whole names.
+  `names_only=True` leaves out texts such as definitions. Existing builds need no new stored data. OpenSearch can do only
+  `exact`.
+- `include_matched_text=True` returns the winning original text without changing the ranking.
+- `SemanticIndex.complete` suggests starts of exact-enabled names from the serving build, without an embedding provider.
+- On SQLite and PostgreSQL, `complete(..., match='word_starts')` suggests one original name per record from word
+  beginnings in any order, and reports whether more matched. Existing builds need no new stored data.
+- `publication.publish` makes a verified SQLite snapshot. `SqliteStore(..., published=...)` serves it read-only and
+  checks it against its receipt.
 - **Only for a store of your own:** it can have the optional method `mark(build_id)`, a quick look at a build. If it gives the same value as before the last full count, `verify_active` does not count the rows again. Without it each `verify_active` counts every row. If your store has a method with this name for something else, please rename it. [The optional abilities of a store](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/adopting.md#what-stays-the-same-after-100).
+
+### Changed
+
+- Search by meaning and hybrid search on PostgreSQL can send only the fields that can decide the page. The answers
+  stay the same. Hybrid search on a build made with 1.1 scores the words and checks them in one statement. If the words
+  have 20,000 entries or more, that statement looks them up once, and its parallel workers no longer repeat it for each
+  part of the vectors. It is faster above all for common words, with a filter and with several users. A single search for common words can take a little longer. [How to set PostgreSQL for several users](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/operations.md#many-users-on-postgresql).
+- Search by words on PostgreSQL, with `word_match='any'` or `'all'`, is ranked in the server, which sends only the page.
+  The answers stay the same. It needs a build made with 1.1 and the right to read its parts table. Builds made with
+  1.0 answer as before; build again to make them faster. If a hit without an exact name has lost a
+  text, the search now fails with `IndexStorageError` instead of leaving the hit out.
 
 ### Fixed
 
+- SQLite without FTS5 now reports `missing_capability` and names the missing module.
+- A deployment with `store.path = "/"` now reports `invalid_configuration` and names `store.path`.
+- A read that fails with `store_overloaded` keeps that code, without a second check of the catalog.
+- A production build that reached its evaluation floor exactly could be refused because the score rounded down. A
+  report made again can show a score that differs in the last digit.
 - **OpenSearch: with hidden attributes a filter did not work, and nothing said so.** If a role of the user of `send` masks the field `attributes`, the server finds no record by an attribute. With `any_of` a search then found nothing or too little. With `none_of` it left out nothing, so it showed and counted the records that the filter should hide, and `verify_active` named all modes. Field-level security that is switched on while a service runs did the same. The server itself gives this user no more than before. The harm is in a service that uses `none_of` to hide records from its own users. Now every search with a filter also asks for one record by an attribute that it has, and raises an `IndexCapabilityError` if the server does not find it. That takes at most two small requests more for each search with a filter. In a trial with 100,000 records on one computer the difference was too small to measure: 43 to 87 ms for a search before, and 44 to 87 ms after with `any_of`. If your server is far away, count the way there and back twice. **If you stay on 1.0.0 for now, give `send` a user without `masked_fields` and without field-level security on these indexes.**
 - **OpenSearch: other masked fields made searches wrong as well.** On OpenSearch 2.19.0 a masked `words` or `vector` gave wrong answers. The store now looks for some records by what they hold: `verify_active`, `activate` and `rollback` each time, and a search once for each `SemanticIndex`. That takes four small requests, and one more before the first search by meaning. [What is noticed, and how to find out with 1.0.0](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/operations.md#masked-fields).
 - **A running service did not notice that rows were hidden or lost,** on every store. If an administrator changed the rights while the service ran, for example with a mask or document-level security in OpenSearch, searches could miss hits or put them in another order without an error, and `verify_active` could still name all modes. The same holds for rows that somebody deleted by hand in any store. It counted the rows only once for each `SemanticIndex`. Now it looks again each time, and on PostgreSQL counts about once a minute. In our trials no record that a filter should hide was shown for this reason, except with hidden `attributes`, as described above. **Call `verify_active` after every change of rights, and regularly in a service that runs for long:** between the change and the next check answers can still be wrong.
@@ -33,6 +103,13 @@ With PostgreSQL, a server with little shared memory, as in a container, makes se
 - **Errors leave out the usual forms of an address with its password** if somebody gives it by mistake as an argument of `tsi`, or as the path for `load_deployment`, `load_set`, `load_questions`, `load_source` or `export_vectors`. An error of `tsi` [quotes only what looks like an ordinary name, number or path](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/command.md#output-and-exit-codes), and names any other argument by its option or its place. The class and the code of the errors stay, and `--show-errors` still prints everything.
 - **The clean-up after a failed build could delete the sample that serves,** if several things came together: the server had kept the activation by `upsert_records` but its answer was lost, another process undid the activation at that moment, and the server showed this change but did not keep it, such as with a full disk. The rows are now deleted only after one more write has confirmed the catalog, as in every other removal. This was found by reading the code and shown with a store in memory, not on a real server.
 - The error `no_collection` speaks of a right of OpenSearch only there.
+- Paged input now refuses a record that names another source than its page (`invalid_record`). Previously the build
+  stored it under the source it named.
+- A page with a continuation but no records is refused even when the records come from an iterator.
+- `read_lines` refuses a blank release version with `invalid_release` when called, before it yields any records.
+- A document read that OpenSearch stops now reports `store_timeout` instead of `storage`.
+- Activating a sample no longer supersedes finished production builds that have never been active.
+  `index_activated.details['superseded_build_ids']` identifies the builds superseded by that activation, before removal.
 
 ### Documentation
 

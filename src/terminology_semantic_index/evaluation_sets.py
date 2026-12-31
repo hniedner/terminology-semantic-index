@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 from reprlib import repr as shown
 from typing import TYPE_CHECKING
+from typing import cast
 
 from .addresses import without_address
 from .catalog import Embedding
@@ -83,14 +84,18 @@ class EvaluationSet:
     vector: Floor
     hybrid: Floor
     judgments: tuple[Judgment, ...]
+    lexical: Floor | None = None
 
     def __post_init__(self) -> None:
         # Also for a set that code made or changed: what is unknown on both sides would count as equal.
         if self.model.revision is None:
             raise EvaluationSetError('model.revision must be a text that is not blank')
+        _require_lexical_floor(self.ranking, self.lexical)
         if not self.test_only:
             _require_above_0(self.vector, 'floors.vector')
             _require_above_0(self.hybrid, 'floors.hybrid')
+            if self.lexical is not None:
+                _require_above_0(self.lexical, 'floors.lexical')
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -111,6 +116,22 @@ def _require_above_0(floor: Floor, name: str) -> None:
             raise EvaluationSetError(f'{name}.{part} must be above 0, or the set must be test_only')
 
 
+def _require_lexical_floor(ranking: str, floor: Floor | None) -> None:
+    english = _has_english_plurals(ranking)
+    if english and floor is None:
+        raise EvaluationSetError('floors.lexical is required with ranking.plurals = english_v1')
+    if not english and floor is not None:
+        raise EvaluationSetError('floors.lexical is only allowed with ranking.plurals = english_v1')
+
+
+def _has_english_plurals(ranking: str) -> bool:
+    try:
+        parts = read_object(cast('object', json.loads(ranking)))
+    except (TypeError, ValueError):
+        raise EvaluationSetError('ranking must be a JSON object') from None
+    return parts.get('plurals') == 'english_v1'
+
+
 def load_set(path: Path) -> EvaluationSet:
     """Read a set from its file. An ``OSError`` if the file cannot be read."""
     with without_address(path):
@@ -121,7 +142,8 @@ def load_set(path: Path) -> EvaluationSet:
 def read_set(content: bytes) -> EvaluationSet:
     """Read a set from the bytes of its file, or raise ``EvaluationSetError``.
 
-    Every key is needed and no other is allowed, none twice. Refused are also: a wrong type; blank texts; a query that
+    Every key is needed and no other is allowed, none twice. The lexical floor is needed only for English plurals.
+    Refused are also: a wrong type; blank texts; a query that
     is longer than a search allows, or the same as another one without the blanks around both; no query, or one without
     an expected record; an expected record twice in one query, of a source that ``releases`` does not name, or without a
     source if there are several; a floor outside of 0 to 1, or of 0 in a set that is not ``test_only``, because such a
@@ -130,7 +152,8 @@ def read_set(content: bytes) -> EvaluationSet:
     document = _document(content)
     version, test_only, releases, model, profile, ranking, floors, queries = _version_1(document)
     accepted = _releases(releases)
-    vector, hybrid = _part(floors, 'floors', 'vector', 'hybrid')
+    extra = ('lexical',) if 'lexical' in _object(floors, 'floors') else ()
+    vector, hybrid, *lexical = _part(floors, 'floors', 'vector', 'hybrid', *extra)
     return EvaluationSet(
         version=_text(version, 'version'),
         digest=hashlib.sha256(content).hexdigest(),
@@ -142,6 +165,7 @@ def read_set(content: bytes) -> EvaluationSet:
         vector=_floor(vector, 'floors.vector'),
         hybrid=_floor(hybrid, 'floors.hybrid'),
         judgments=_judgments(queries, set(accepted)),
+        lexical=_floor(lexical[0], 'floors.lexical') if lexical else None,
     )
 
 
@@ -272,9 +296,16 @@ def _similarity(value: object) -> Similarity:
 def _ranking(value: object) -> str:
     parts = _object(value, 'ranking')
     for name, part in parts.items():
-        if isinstance(part, bool) or not isinstance(part, str | int | float):
-            raise EvaluationSetError(f'ranking.{name} must be a text or a number')
+        _require_ranking_part(name, part)
     return json.dumps(parts, sort_keys=True, separators=(',', ':'))
+
+
+def _require_ranking_part(name: str, part: object) -> None:
+    if name == 'preferred_name_first':
+        if part is not True:
+            raise EvaluationSetError('ranking.preferred_name_first must be true if present')
+    elif isinstance(part, bool) or not isinstance(part, str | int | float):
+        raise EvaluationSetError(f'ranking.{name} must be a text or a number')
 
 
 def _floor(value: object, name: str) -> Floor:

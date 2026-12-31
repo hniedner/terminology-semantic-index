@@ -225,6 +225,31 @@ def test_a_call_that_does_not_fail_takes_one_connection_and_keeps_its_workers(ca
     assert not [query for query, _ in lending.sent if 'max_parallel' in query]
 
 
+@pytest.mark.parametrize('state', ['53100', 'XX000'], ids=['retryable', 'not-retryable'])
+def test_a_refused_removal_probe_preserves_the_statement_failure_and_its_retry_rule(state: str) -> None:
+    failure = of_psycopg(state, 'the first statement failed')
+    lending = Lending(answering('total', failure))
+    connects = 0
+
+    def connect() -> Any:
+        nonlocal connects
+        connects += 1
+        if connects == 2:
+            raise ConnectionRefusedError('the removal probe could not connect')
+        return lending.connect()
+
+    store = PostgresStore(connect, 'terms', role=OWNER)
+    if state == '53100':
+        require_the_answer('total', CALLS['total'](store))
+        assert connects == 3
+    else:
+        with pytest.raises(IndexStorageError, match='the first statement failed') as refused:
+            _ = CALLS['total'](store)
+        assert refused.value.__context__ is failure
+        assert connects == 2
+    lending.require_each_given_back_before_the_next()
+
+
 # What is not repeated.
 
 

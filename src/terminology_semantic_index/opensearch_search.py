@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from typing import cast
 
 from .arrays import load_numpy
+from .completion import HEAD_LENGTH
 from .errors import IndexStorageError
 from .store import Candidates
 from .store import RecordId
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
     from .store import RecordRow
 
 __all__ = [
+    'NAME_PREFIX',
     'SCORED',
     'Place',
     'all_of',
@@ -51,6 +53,7 @@ __all__ = [
     'numbers_of',
     'one_of',
     'passing',
+    'products',
     'record_id',
     'record_text',
     'ways_to',
@@ -73,6 +76,7 @@ _PRODUCT = (
 )
 # What a field is asked for beside its score. All of these are unique together, and give the order of the answer.
 SCORED = ('record', 'position', 'kind', 'siblings')
+NAME_PREFIX = 'name_prefix'
 
 # A record, the position of a field in it, the kind of the field, and how many fields the record has.
 type Place = tuple[str, int, int, int]
@@ -119,13 +123,13 @@ def attribute_of(row: RecordRow) -> Json:
     return one_of('attributes', islice(held, 1))
 
 
-def ways_to(rows: Sequence[RecordRow]) -> dict[str, Json]:
+def ways_to(rows: Sequence[RecordRow], *, completion: bool = False) -> dict[str, Json]:
     """For each field by which these records can be found, a query that has to find one of them.
 
     Of the attributes and names the first one. Of the words the first plain one of every text, in both fields that
     hold words: not every text is searched by words, so these two can only be compared with each other.
     """
-    ways = dict(reversed([way for row in rows for way in (*_ways_by_attribute(row), *_ways_by_name(row))]))
+    ways = dict(reversed([way for row in rows for way in (*_ways_by_attribute(row), *_ways_by_name(row, completion))]))
     words = _plain_words(rows)
     own = one_of('record', [record_text(row.id) for row in rows])
     by_words = {'words': _way('field', own, 'words', words), 'all_words': _way('record', own, 'all_words', words)}
@@ -143,11 +147,13 @@ def _ways_by_attribute(row: RecordRow) -> Iterator[tuple[str, Json]]:
         yield from (('attributes', _way('record', own, 'attributes', [attribute_token(name, one)])) for one in values)
 
 
-def _ways_by_name(row: RecordRow) -> Iterator[tuple[str, Json]]:
+def _ways_by_name(row: RecordRow, completion: bool) -> Iterator[tuple[str, Json]]:
     own = one_of('record', [record_text(row.id)])
     for name in (field.name for field in row.fields if field.name is not None):
         yield 'name', _way('field', own, 'name', [digest(name)])
         yield 'all_names', _way('record', own, 'all_names', [digest(name)])
+        if completion:
+            yield NAME_PREFIX, _way('field', own, NAME_PREFIX, [name[:HEAD_LENGTH]])
 
 
 def _way(role: str, own: Json, field: str, values: Sequence[str]) -> Json:
@@ -221,7 +227,7 @@ def assembled(
         record=numpy.array([numbers[text] for text, *_ in places], dtype=numpy.int32),
         kind=_kinds(places),
         lexical=numpy.array([by_words.get(place, math.nan) for place in places], dtype=numpy.float64),
-        similarity=_products(fields, times),
+        similarity=products(fields, times),
     )
 
 
@@ -241,7 +247,7 @@ def _numbered(places: Sequence[Place]) -> dict[str, int]:
     return {text: number for number, text in enumerate(sizes)}
 
 
-def _products(fields: Sequence[tuple[Place, float]], times: float) -> Array[np.float32]:
+def products(fields: Sequence[tuple[Place, float]], times: float) -> Array[np.float32]:
     """What the script compared, or NaN for 0, which it never gives."""
     numpy = load_numpy()
     moved = numpy.array([score for _, score in fields], dtype=numpy.float64)

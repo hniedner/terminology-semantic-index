@@ -108,7 +108,7 @@ def _storage_failure(error: sqlite3.Error | UnicodeDecodeError) -> str | None:
     # The second one is of Python, which cannot decode a message of SQLite that quotes a damaged name.
     if message.startswith(('Could not decode to UTF-8', "'utf-8' codec can't decode")):
         return _UNDECODABLE
-    return message if message.startswith(_DAMAGED) and message != _NO_FULL_TEXT else None
+    return message if message.startswith(_DAMAGED) else None
 
 
 def _cause(error: sqlite3.Error | UnicodeDecodeError, message: str) -> Exception | None:
@@ -128,9 +128,16 @@ def storage_errors(path: Path) -> Generator[None]:
         error.location = error.location or str(path)
         raise
     except (sqlite3.Error, UnicodeDecodeError) as error:
-        message = _storage_failure(error)
-        if message is None:
-            raise
+        _raise_store_failure(error, path)
+        raise
+
+
+def _raise_store_failure(error: sqlite3.Error | UnicodeDecodeError, path: Path) -> None:
+    """Raise what the error says about the store. Return if it says nothing, which is a bug."""
+    if isinstance(error, sqlite3.Error) and str(error) == _NO_FULL_TEXT:
+        raise IndexCapabilityError('SQLite needs the FTS5 full-text search module', location=str(path)) from error
+    message = _storage_failure(error)
+    if message is not None:
         raise _kind(error)(message, location=str(path)) from _cause(error, message)
 
 

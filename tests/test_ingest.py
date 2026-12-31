@@ -57,6 +57,15 @@ def test_the_source_and_the_attributes_of_a_record_pass_through() -> None:
         assert list(records) == [record, SECOND]
 
 
+def test_a_record_from_another_source_prevents_exposing_any_records() -> None:
+    pages = input_pages()
+    pages[CURSOR] = replace(pages[CURSOR], records=(replace(SECOND, source='other-vocabulary'),))
+
+    with pytest.raises(IngestError) as refusal, reconcile_pages(RELEASE, pages.__getitem__):
+        pytest.fail('a release with a record from another source must not expose any records')
+    assert refusal.value.code == 'invalid_record'
+
+
 def test_release_date_is_preserved_in_the_identity_record_but_does_not_gate_pages() -> None:
     dated = replace(RELEASE, date='2026-12-01')
     pages = input_pages()
@@ -418,3 +427,33 @@ def test_records_that_can_be_read_only_once_are_taken_if_nobody_counts_them() ->
 
     with reconcile_pages(RELEASE, lambda _: SourcePage(RELEASE, cast('Any', iter([one])), 1)) as found:
         assert [each.key for each in found] == ['C1']
+
+
+def test_an_empty_iterator_page_cannot_advance_a_continuation() -> None:
+    next_cursor = 'opaque/next+2'
+    pages: dict[str | None, SourcePage] = {
+        None: SourcePage(RELEASE, (FIRST,), 2, CURSOR),
+        CURSOR: SourcePage(RELEASE, cast('Any', iter(())), 2, next_cursor),
+        next_cursor: SourcePage(RELEASE, (SECOND,), 2),
+    }
+    requested: list[str | None] = []
+
+    def read(cursor: str | None) -> SourcePage:
+        requested.append(cursor)
+        return pages[cursor]
+
+    with (
+        pytest.raises(IngestError, match=r'^index page continuation stalled before completion$') as refusal,
+        reconcile_pages(RELEASE, read),
+    ):
+        pytest.fail(f'an empty continuing page exposed records after requesting {requested!r}')
+    assert refusal.value.code == 'incomplete_release'
+    assert requested == [None, CURSOR]
+
+
+def test_a_nonempty_iterator_page_can_advance_a_continuation() -> None:
+    pages = input_pages()
+    pages[None] = SourcePage(RELEASE, cast('Any', iter([FIRST])), 2, CURSOR)
+
+    with reconcile_pages(RELEASE, pages.__getitem__) as records:
+        assert list(records) == [FIRST, SECOND]

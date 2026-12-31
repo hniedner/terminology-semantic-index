@@ -515,6 +515,48 @@ def _refused(error: IngestError, path: str, record: object) -> None:
     assert SENTINEL not in said + repr(error.details)
 
 
+def _read_label_list(way: str, document: dict[str, object]) -> list[SourceRecord]:
+    source = source_of(changed('path = "label"', 'path = "label[]"', _drop('key_pattern = "C[0-9]+"')))
+    if way == 'lines':
+        return list(source.read_lines(lines_of(document), RELEASE))
+    fetch, _ = paged([document])
+    with source.read_pages(RELEASE, fetch) as found:
+        return list(found)
+
+
+@pytest.mark.parametrize('way', ['lines', 'pages'])
+@pytest.mark.parametrize('blank', [' \t', '\u200b'], ids=['ascii-blank', 'zero-width-space'])
+def test_a_blank_label_does_not_count_as_a_second_text(way: str, blank: str) -> None:
+    document = raw('\u200b', label=['pine', blank], meta={'state': '\u200b'})
+
+    [found] = _read_label_list(way, document)
+
+    assert found == SourceRecord(
+        '\u200b',
+        (('label', 'pine'),),
+        payload=document,
+        source='vocab',
+        attributes={'state': ('\u200b',), 'group': ()},
+    )
+
+
+@pytest.mark.parametrize('way', ['lines', 'pages'])
+@pytest.mark.parametrize('blank', [' \t', '\u200b'], ids=['ascii-blank', 'zero-width-space'])
+def test_a_blank_label_does_not_supply_the_required_text(way: str, blank: str) -> None:
+    with pytest.raises(IngestError, match="has no text of the kind 'label'") as refusal:
+        _ = _read_label_list(way, raw(label=[blank]))
+
+    _refused(refusal.value, 'label[]', 'C1')
+
+
+@pytest.mark.parametrize('bad', [7, '\u200b\0'], ids=['number', 'nul'])
+def test_a_malformed_label_is_not_discarded_as_blank(bad: object) -> None:
+    with pytest.raises(IngestError) as refusal:
+        _ = _read_label_list('lines', raw(label=['pine', bad]))
+
+    _refused(refusal.value, 'label[]', 'C1')
+
+
 ALIASES, NOTES, GROUPS = 'aliases[].text', 'props[type=Note Text].value', 'props[type=Group].value'
 REFUSED = {
     # the key: a record without a usable one is named by its number
@@ -670,6 +712,17 @@ def test_only_the_stated_entry_of_must_equal_is_checked(section: str, other: str
     source = source_of(changed(section, ''))
 
     assert [found.key for found in source.read_lines(lines_of(raw(**{other: None})), RELEASE)] == ['C1']
+
+
+@pytest.mark.parametrize('version', ['', ' \t'], ids=['empty', 'whitespace'])
+def test_json_lines_refuses_a_blank_release_before_yielding_records(version: str) -> None:
+    source = source_of(_drop('release = "version"'))
+    release = SourceRelease('vocab', version)
+
+    with pytest.raises(IngestError) as refusal:
+        _ = next(source.read_lines(lines_of(raw(version=None)), release))
+
+    assert refusal.value.code == 'invalid_release'
 
 
 @pytest.mark.parametrize('way', ['lines', 'pages'])

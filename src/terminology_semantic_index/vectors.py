@@ -43,6 +43,7 @@ _MOST_NUMBERS = 65_536
 _SHORTEST, LONGEST = 1e-15, 1e15
 # The cosine of two vectors that a model gives for one text.
 _ALIKE = 0.99
+_NORM_ROUNDING = 1e-2
 # More than the rounding to 32 bits can change a length.
 _ROUNDING = 1e-6
 # The kinds of a NumPy array that would become numbers in silence: complex numbers, dates and spans of time.
@@ -64,13 +65,21 @@ def vector_bytes(vector: Sequence[float]) -> bytes:
     return _list_bytes(list(islice(values, _MOST_NUMBERS + 1)))
 
 
-def is_alike(one: bytes, other: bytes) -> bool:
-    """Whether two packed vectors are the same except for rounding: a model rounds a text of a batch in another way."""
+def is_alike(one: bytes, other: bytes, *, compare_norms: bool = False) -> bool:
+    """Whether the directions agree, and, for dot products, the lengths agree apart from batch rounding."""
     if len(one) != len(other):
         return False
-    ours, theirs = (cast('tuple[float, ...]', struct.unpack(f'<{len(some) // 4}f', some)) for some in (one, other))
-    lengths = math.hypot(*ours) * math.hypot(*theirs)
+    ours, theirs = _numbers(one), _numbers(other)
+    left, right = math.hypot(*ours), math.hypot(*theirs)
+    if compare_norms and not math.isclose(left, right, rel_tol=_NORM_ROUNDING):
+        return False
+    lengths = left * right
     return math.sumprod(ours, theirs) > _ALIKE * lengths if lengths else ours == theirs
+
+
+def _numbers(packed: bytes) -> tuple[float, ...]:
+    """The numbers of a stored vector."""
+    return cast('tuple[float, ...]', struct.unpack(f'<{len(packed) // 4}f', packed))
 
 
 def _holds_no_numbers(vector: Sequence[float]) -> bool:

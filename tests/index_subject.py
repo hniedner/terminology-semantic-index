@@ -17,6 +17,7 @@ from typing import override
 from memory_store import Database
 from memory_store import MemoryStore
 from terminology_semantic_index import catalog
+from terminology_semantic_index.completion import NameCompletion
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexStateError
@@ -27,7 +28,11 @@ from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import Profile
 from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
+from terminology_semantic_index.store import AllWordSearch
 from terminology_semantic_index.store import Filter
+from terminology_semantic_index.store import PageFields
+from terminology_semantic_index.store import PhraseSearch
+from terminology_semantic_index.store import WordStartCompletion
 from terminology_semantic_index.words import name_key
 
 if TYPE_CHECKING:
@@ -461,7 +466,8 @@ def stepping(store: Store, moment: Moment) -> Store:
         return telling
 
     calls = ('catalog_version', 'read_catalog', 'mark', 'counts', 'require_as_made', 'require_vectors')
-    for name in (*calls, 'exact', 'words', 'candidates', 'total', 'read'):
+    optional = ('words_all', 'total_all', 'complete_names', 'complete_word_starts', 'page_fields', 'words_phrase')
+    for name in (*calls, 'exact', 'words', 'candidates', 'total', 'read', *optional):
         if hasattr(store, name):
             setattr(store, name, told(getattr(store, name)))
     return store
@@ -482,9 +488,25 @@ CHANGES: dict[str, Callable[[SemanticIndex, str, str, str], object]] = {
 CALLS: dict[str, Callable[[SemanticIndex], Any]] = {
     'check': lambda index: index.verify_active(),
     'search': lambda index: index.search_page('alpha'),
+    'all-words': lambda index: index.search_page('alpha', mode='lexical', word_match='all'),
+    'phrase': lambda index: index.search_page('alpha', mode='lexical', word_match='phrase'),
+    'completion': lambda index: index.complete('al'),
+    'word-starts': lambda index: index.complete('al', match='word_starts'),
+    'matched-text': lambda index: index.search_page('alpha', include_matched_text=True),
     # Of an index that has not looked at the build before, so it counts, which a later check may not need to.
     'first check': lambda index: index.verify_active(),
 }
+_NEEDS = {
+    'all-words': AllWordSearch,
+    'phrase': PhraseSearch,
+    'completion': NameCompletion,
+    'word-starts': WordStartCompletion,
+    'matched-text': PageFields,
+}
+
+
+def _calls_for(store: Store) -> dict[str, Callable[[SemanticIndex], Any]]:
+    return {name: call for name, call in CALLS.items() if name not in _NEEDS or isinstance(store, _NEEDS[name])}
 
 
 def answers_during(open_at: Callable[[Moment], Store], other: SemanticIndex, change: str) -> dict[str, str]:
@@ -495,7 +517,7 @@ def answers_during(open_at: Callable[[Moment], Store], other: SemanticIndex, cha
     answer as one that is opened now.
     """
     found = dict[str, str]()
-    for name in CALLS:
+    for name in _calls_for(other.store):
         for number in range(100):
             said = _said_at(number, open_at, other, CHANGES[change], name)
             if said is None:
@@ -527,7 +549,7 @@ def _said_at(
 
 
 def _said_later(index: SemanticIndex, fresh: SemanticIndex) -> str:
-    for title, call in CALLS.items():
+    for title, call in _calls_for(index.store).items():
         try:
             if call(index) != call(fresh):
                 return f'another answer to a later {title}'

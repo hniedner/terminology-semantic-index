@@ -23,12 +23,14 @@ from .addresses import without_address
 from .building import embedding_of
 from .building import of_one_model
 from .building import require_kept_model
+from .decoding import read_choice
 from .embeddings import EmbeddingProvider
 from .engine import SemanticIndex
 from .errors import ConfigurationError
 from .errors import SemanticIndexError
 from .evaluation_sets import load_questions
 from .evaluation_sets import load_set
+from .fusion import PLURAL_RULES
 from .fusion import Ranking
 from .opensearch_store import OpenSearchStore
 from .postgres_connection import milliseconds
@@ -37,6 +39,7 @@ from .postgres_connection import storage_error_of
 from .postgres_store import PostgresStore
 from .sources import load_source
 from .sqlite_store import SqliteStore
+from .tables import entries_of
 from .tables import read_format_1
 from .tables import read_table
 from .tables import text_of
@@ -51,6 +54,7 @@ if TYPE_CHECKING:
     from .embeddings import Similarity
     from .evaluation_sets import EvaluationSet
     from .evaluation_sets import Questions
+    from .fusion import PluralRule
     from .opensearch_requests import Send
     from .postgres_connection import Connection
     from .reading import Fetch
@@ -368,20 +372,44 @@ def _keep(value: object) -> int:
 def _ranking(value: object) -> Ranking:
     if value is None:
         return Ranking()
-    weights = read_table(value, 'ranking.', needed=('lexical_weight', 'vector_weight'))
-    if not all(type(weight) in {int, float} for weight in weights.values()):
-        raise ConfigurationError('ranking needs numbers')
+    options = ('plurals', 'preferred_name_first')
+    given = entries_of(value, 'ranking.').keys()
+    keys = () if given and given <= set(options) else ('lexical_weight', 'vector_weight')
+    table = read_table(value, 'ranking.', needed=keys, optional=options)
+    weights = _weights(table, keys)
+    plurals = _plurals(table.get('plurals', 'off'))
     try:
-        return Ranking(**cast('dict[str, float]', weights))
+        return Ranking(
+            plurals=plurals,
+            preferred_name_first=cast('bool', table.get('preferred_name_first', False)),
+            **cast('dict[str, float]', weights),
+        )
     except ValueError as error:
         raise ConfigurationError(f'ranking: {error}') from error
+
+
+def _weights(table: Mapping[str, object], keys: tuple[str, ...]) -> dict[str, object]:
+    weights = {key: table[key] for key in keys}
+    if not all(type(weight) in {int, float} for weight in weights.values()):
+        raise ConfigurationError('ranking needs numbers')
+    return weights
+
+
+def _plurals(value: object) -> PluralRule:
+    try:
+        return read_choice(value, PLURAL_RULES)
+    except ValueError:
+        raise ConfigurationError('ranking.plurals must be off or english_v1') from None
 
 
 def _store(table: Mapping[str, object], function: str | None, folder: pathlib.Path) -> Callable[[], Store]:
     kind = text_of(table, 'kind', 'store.')
     if kind == 'sqlite':
         [path] = _exactly(table, 'path')
-        return partial(SqliteStore, _path(folder, path, 'store.path'))
+        named = _path(folder, path, 'store.path')
+        if not named.name:
+            raise ConfigurationError('store.path must name a file')
+        return partial(SqliteStore, named)
     if kind not in _REMOTE:
         raise ConfigurationError(f'store.kind must be sqlite, {" or ".join(_REMOTE)}')
     return _REMOTE[kind](partial(_Named, cast('str', function)), table)

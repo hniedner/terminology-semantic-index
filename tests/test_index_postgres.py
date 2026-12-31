@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import uuid
 
 import pg8000.dbapi  # pyright: ignore[reportMissingTypeStubs] - it has none
+from psycopg_pool import ConnectionPool
 import pytest
 
 from index_subject import PROFILE
@@ -533,11 +534,14 @@ def test_no_removal_by_another_index_during_a_check_or_a_search_is_taken_for_a_l
 ) -> None:
     """Else the check would stop all searches of a healthy service."""
     schema = database.schema()
-    found = answers_during(
-        lambda moment: stepping(PostgresStore(database.connect, schema, role=OWNER), moment),
-        opened(PostgresStore(database.connect, schema, role=OWNER)),
-        change,
-    )
+    # Keep every read, transaction, build and change point, without opening a new server session for each one.
+    with ConnectionPool(database.address, min_size=1, max_size=4, close_returns=True, open=False) as pool:
+        pool.wait(timeout=60)
+        found = answers_during(
+            lambda moment: stepping(PostgresStore(pool.getconn, schema, role=OWNER), moment),
+            opened(PostgresStore(pool.getconn, schema, role=OWNER)),
+            change,
+        )
 
     assert {moment: said for moment, said in found.items() if said} == {}
     assert {*found} >= {'check 3', 'search 3', 'first check 3'}, 'the change came at too few moments'

@@ -227,7 +227,11 @@ def test_the_whole_way_from_the_first_release_to_the_return_from_the_second(site
     activated = tsi('activate', file, a)
     assert activated.succeeded() == {'manifest': first, 'pending': []}
     assert [event['event'] for event in activated.events] == ['index_activated']
-    assert activated.events[0]['details'] == {'build_id': a, 'releases': {'colours': '1'}}
+    assert activated.events[0]['details'] == {
+        'build_id': a,
+        'releases': {'colours': '1'},
+        'superseded_build_ids': [],
+    }
 
     # The second release comes from the pages of the newest one.
     read = tsi('build', file)
@@ -1038,6 +1042,14 @@ def test_the_message_names_the_key_at_fault(site: Site, tsi: Tsi, content: str, 
     assert f'wrong.toml: {key} ' in tsi('list', '../etc/wrong.toml').failed(2, 'invalid_configuration').replace(
         f'{key}:', f'{key} '
     )
+
+
+def test_sqlite_store_path_must_name_a_file(site: Site, tsi: Tsi) -> None:
+    _ = (site.etc / 'wrong.toml').write_text('format = 1\n[store]\nkind = "sqlite"\npath = "/"\n')
+
+    message = tsi('list', '../etc/wrong.toml').failed(2, 'invalid_configuration')
+
+    assert 'wrong.toml: store.path' in message
 
 
 def on_the_server(address: str, settings: str = '') -> str:
