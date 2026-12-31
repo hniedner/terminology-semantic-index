@@ -234,6 +234,15 @@ def test_equal_raw_word_scores_in_hybrid_do_not_hide_the_better_similarity(tmp_p
     assert (hit.matched_on, _TEXT(hit), hit.lexical, hit.vector) == ('synonym', 'ruby slate', 1.0, 1.0)
 
 
+def test_a_hybrid_hit_that_only_its_meaning_found_shows_its_text(tmp_path: Path) -> None:
+    index = SemanticIndex(SqliteStore(tmp_path / 'meaning.sqlite3'), Directed({'Ruby tree': 1.0, 'Pebble': 8.0}))
+    _ = served(index, [record('words', 'Ruby tree'), record('meaning', 'Pebble')])
+
+    page = showing_text(index, 'ruby', mode='hybrid')
+
+    assert {hit.record.key: _TEXT(hit) for hit in page.hits} == {'words': 'Ruby tree', 'meaning': 'Pebble'}
+
+
 def test_vector_raw_similarity_decides_when_scaling_makes_two_aliases_equal(tmp_path: Path) -> None:
     class WideQuery(Directed):
         @override

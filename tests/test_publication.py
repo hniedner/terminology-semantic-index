@@ -17,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import sqlite3
 import stat
 import subprocess
@@ -706,6 +707,49 @@ def test_two_first_readers_share_one_payload_verification(snapshot: Snapshot, mo
         second = readers.submit(next_reader)
         assert first.result(_WAIT) == second.result(_WAIT) is not None
     assert opens == [snapshot.path]
+
+
+def test_two_threads_in_turn_take_the_rows_of_one_published_read(snapshot: Snapshot) -> None:
+    rows = opened(SqliteStore(snapshot.path, published=snapshot.sha256)).read_vectors(snapshot.manifest.build_id)
+    first = next(rows)
+
+    with ThreadPoolExecutor(max_workers=1) as other:
+        rest = other.submit(list, rows).result(_WAIT)
+
+    plain = opened(SqliteStore(snapshot.path)).read_vectors(snapshot.manifest.build_id)
+    assert [one.key for one in [first, *rest]] == [one.key for one in plain]
+
+
+@pytest.mark.filterwarnings('ignore:.*multi-threaded, use of fork:DeprecationWarning')
+@pytest.mark.skipif(not hasattr(os, 'fork'), reason='the system has no fork')
+def test_a_forked_process_reads_while_a_lost_thread_was_verifying(
+    snapshot: Snapshot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The child has the lock of that thread, but not the thread that would release it."""
+    store = SqliteStore(snapshot.path, published=snapshot.sha256)
+    verifying, forked = Event(), Event()
+    parent = os.getpid()
+
+    def hold() -> None:
+        if os.getpid() == parent:
+            verifying.set()
+            assert forked.wait(_WAIT)
+
+    watch_python_file_opens(monkeypatch, snapshot.path, hold)
+    with ThreadPoolExecutor(max_workers=1) as readers:
+        reading = readers.submit(store.read_catalog)
+        assert verifying.wait(_WAIT)
+        child = os.fork()
+        if child == 0:
+            _ = signal.alarm(_WAIT)  # ends a child that waits for ever
+            found = None
+            try:
+                found = store.read_catalog()
+            finally:
+                os._exit(0 if found is not None else 1)
+        forked.set()
+        assert os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 0
+        assert reading.result(_WAIT) is not None
 
 
 def change_publication(path: Path, change: str) -> None:
