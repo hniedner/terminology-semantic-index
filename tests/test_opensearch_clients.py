@@ -6,10 +6,7 @@ import asyncio
 from collections.abc import Callable
 from collections.abc import Iterator
 from functools import partial
-import http.client
-import threading
 import time
-from urllib.parse import urlsplit
 
 import pytest
 
@@ -27,35 +24,10 @@ from restarting import restart
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 
-
-class Kept:
-    """One connection for each thread, which is closed after every error. The next request opens it again."""
-
-    def __init__(self, address: str) -> None:
-        self._parts = urlsplit(address)
-        self._of_thread = threading.local()
-
-    def __call__(self, method: str, path: str, body: bytes | None) -> Answer:
-        connection: http.client.HTTPConnection | None = getattr(self._of_thread, 'connection', None)
-        if connection is None:
-            connection = http.client.HTTPConnection(self._parts.hostname or '', self._parts.port or 9200, timeout=60)
-            self._of_thread.connection = connection
-        try:
-            connection.request(method, path, body, {'Content-Type': 'application/json'})
-            answer = connection.getresponse()
-            return answer.status, answer.read()
-        except http.client.HTTPException as error:
-            connection.close()
-            raise ConnectionError(type(error).__name__) from None
-        except OSError:
-            connection.close()
-            raise
-
-
 # Each makes the function `send` for an address.
 WAYS: dict[str, Callable[[str], Callable[[str, str, bytes | None], Answer]]] = {
     'new': lambda address: partial(opensearch_client.send, address),
-    'one-for-each-thread': Kept,
+    'one-for-each-thread': opensearch_client.Kept,
 }
 
 
@@ -77,7 +49,7 @@ def is_there(address: str) -> bool:
 
 
 def test_tasks_share_a_handle(made: Server) -> None:
-    index = opened(OpenSearchStore(Kept(made.address), made.prefix()))
+    index = opened(OpenSearchStore(opensearch_client.Kept(made.address), made.prefix()))
     _ = served(index)
     right = answers(index)
 
