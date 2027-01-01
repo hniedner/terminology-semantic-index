@@ -77,6 +77,7 @@ from store_contract import cell
 from store_contract import layout
 from store_contract import pack
 from store_contract import record
+from terminology_semantic_index import opensearch_compact
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
@@ -2107,6 +2108,29 @@ def test_a_refused_merge_fails_at_once_with_the_status_and_kind_of_the_server(cl
     assert f'{status} security_exception' in str(failed.value)
 
 
+def test_an_overloaded_merge_reports_the_refusal_and_leaves_the_completed_build_readable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    keeping, _ = kept(SAMPLE)
+    monkeypatch.setattr(opensearch_compact, 'WORTH', 0)
+    merging = Merging(before=[[copy()]], merge=failure(429, 'es_rejected_execution_exception'))
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        request = urlsplit(path).path.removeprefix(f'/{INDEX}/')
+        if request in ('_flush', '_stats/segments', '_forcemerge'):
+            return merging.send(method, path, body)
+        return keeping.send(method, path, body)
+
+    store = OpenSearchStore(send, 'terms')
+    with pytest.raises(IndexStorageError, match='429 es_rejected_execution_exception') as failed:
+        store.compact(BUILD)
+
+    assert failed.value.code == 'store_overloaded'
+    assert 'The merge did not succeed on every copy' in str(failed.value)
+    requires_the_requests(failed.value)
+    assert store.read(BUILD, [row.id for row in SAMPLE]) == {row.id: row.payload for row in SAMPLE}
+
+
 def requires_a_look_and_perhaps_the_merge(error: IndexStorageError) -> None:
     """The text claims neither that the merge ran nor that it did not, and what it asks for is right in both cases."""
     text = str(error)
@@ -3824,6 +3848,37 @@ def test_a_search_of_an_index_does_not_wait(naps: list[float], read: str) -> Non
         if refusing.refused is None:
             break
     assert number > 1
+
+
+def test_a_search_started_during_a_build_does_not_wait_for_overload(naps: list[float]) -> None:
+    keeping = Keeping()
+    refuse_next = False
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        nonlocal refuse_next
+        if refuse_next:
+            refuse_next = False
+            return failure(429, FULL_QUEUE)
+        return keeping.send(method, path, body)
+
+    index = opened(OpenSearchStore(send, 'terms'))
+    _ = served(index)
+
+    def supplied() -> Iterator[SourceRecord]:
+        nonlocal refuse_next
+        # The build takes the first record before entering its waiting context.
+        yield source_record('C9', 'delta')
+        before = keeping.requests
+        refuse_next = True
+        with pytest.raises(IndexStorageError) as failed:
+            _ = index.search_page('alpha', mode='lexical')
+        assert (failed.value.code, keeping.requests, naps) == ('store_overloaded', before, [])
+        refuse_next = True
+
+    made = index.build(supplied(), [RELEASE], PROFILE, kind='sample')
+
+    assert naps == [PAUSES[0]]
+    assert made.counts is not None and made.counts.records == 1
 
 
 # A server can also refuse a part of a request that it answers with success.

@@ -96,6 +96,7 @@ from .store import RecordId
 from .store import VectorSearch
 from .store import Waiting
 from .store import WordStartCompletion
+from .store import _without_waiting  # pyright: ignore[reportPrivateUsage] - internal store retry scope
 from .words import ANALYSER
 from .words import find_words
 from .words import is_storable
@@ -233,11 +234,16 @@ class SemanticIndex:
     def verify_active(self, *, pin: Pin = _ACTIVE) -> Readiness:
         build = self._serving(pin)
         self._require_model_of(build.manifest)
-        with self._reading(build):
-            # Each time, because a rule can begin to hide rows while a service runs.
-            self._require_whole(build, again=True)
-            self._require_words(build.manifest)
-            modes = self._modes(build.manifest.build_id)
+        try:
+            with self._reading(build):
+                # Each time, because a rule can begin to hide rows while a service runs.
+                self._require_whole(build, again=True)
+                self._require_words(build.manifest)
+                modes = self._modes(build.manifest.build_id)
+        except IndexStorageError as error:
+            # A late failure can come after the successful completeness check was cached.
+            self._forget_after(error)
+            raise
         return Readiness(manifest=deepcopy(build.manifest), modes=modes)
 
     def _require_whole(self, build: Build, *, again: bool = False) -> None:
@@ -330,7 +336,8 @@ class SemanticIndex:
             names_only=names_only,
             include_matched_text=include_matched_text,
         )
-        return self._page(self._serving(pin), asked)
+        with _without_waiting():
+            return self._page(self._serving(pin), asked)
 
     def complete(
         self, prefix: str, *, limit: int = 10, condition: Filter = _ANY, pin: Pin = _ACTIVE, match: str = 'name_start'
@@ -419,7 +426,8 @@ class SemanticIndex:
             names_only=names_only,
             include_matched_text=include_matched_text,
         )
-        return self._page(self._searchable(build_id), asked)
+        with _without_waiting():
+            return self._page(self._searchable(build_id), asked)
 
     def _page(self, build: Build, query: Query) -> Page:
         self._require_model_of(build.manifest)
@@ -632,7 +640,8 @@ class SemanticIndex:
     def _kept(self, old: Build | None, supplied: Container[RecordId]) -> Generator[Entry]:
         """The records of the sample that nothing replaces."""
         if old is not None:
-            yield from (entry for entry in self._stored(old) if entry.id not in supplied)
+            with closing(self._stored(old)) as stored:
+                yield from (entry for entry in stored if entry.id not in supplied)
 
     def _active_sample(self) -> Build | None:
         catalog = self._collection.read() if self._collection.exists() else Catalog()

@@ -775,16 +775,26 @@ def test_the_latest_release_is_asked_once_and_has_the_time_before_the_request(
     assert before <= datetime.fromisoformat(release.retrieved_at) <= during[0]
 
 
+@pytest.mark.parametrize('field', ['version', 'date'])
+def test_the_latest_release_ignores_blank_strings_beside_one_text(field: str) -> None:
+    document = [{field: ''}, {'version': '26.1', 'date': '2026-01-31'}, {field: ' \t'}]
+
+    release = source_of().latest_release(lambda _address: json.dumps(document).encode())
+
+    assert (release.version, release.date) == ('26.1', '2026-01-31')
+
+
 BAD_RELEASES = {
     'not-json': (SENTINEL, None),
     'no-entry': ([], 'version'),
     'two-versions': ([{'version': SENTINEL}, {'version': '2'}], 'version'),
-    'blank': ([{'version': ' ', 'date': SENTINEL}], 'version'),
-    'number': ([{'version': 1, 'date': SENTINEL}], 'version'),
+    'blank': ([{'version': ' ', 'date': SENTINEL}, {'version': ''}], 'version'),
+    'number': ([{'version': SENTINEL}, {'version': 1}, {'version': ''}], 'version'),
     'not-a-list': ({'version': SENTINEL}, 'version'),
     'half-a-surrogate': ([{'version': '\ud800', 'date': SENTINEL}], 'version'),
     'date-with-half-a-surrogate': ([{'version': '1', 'date': '\ud800'}], 'date'),
-    'date-number': ([{'version': SENTINEL, 'date': 1}], 'date'),
+    'date-number': ([{'version': SENTINEL, 'date': '2026-01-31'}, {'date': 1}, {'date': ''}], 'date'),
+    'two-dates': ([{'version': '1', 'date': SENTINEL}, {'date': '2026-01-31'}], 'date'),
 }
 
 
