@@ -14,7 +14,9 @@ words, by meaning, or by both, and every answer names the release that it comes 
 - **Your model:** the package loads none. You pass an object of a small class that turns texts into vectors.
 - **Safe releases:** a build is complete or not visible. A production build is served only after it passed an evaluation, and
   one call goes back to the build before it.
-- **Exhaustive vector comparison:** vector and hybrid searches compare every vector that passes the filter. On OpenSearch, hybrid ranking can miss records outside both candidate windows.
+- **Exhaustive vector comparison:** vector and hybrid searches compare every vector that passes the filter, so time grows
+  with the index. On OpenSearch, hybrid ranking can miss records outside both candidate windows. With 214,000 records
+  and 932,000 texts, a hybrid search [took 1.4 to 2.9 seconds](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/docs/adopting.md#size-and-time), depending on the store.
 
 Start with the [overview and example](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/docs/index.md).
 
