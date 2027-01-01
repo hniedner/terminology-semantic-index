@@ -6,6 +6,7 @@ The conformance suite holds the promises of every store. Damage is made with SQL
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Iterable
 from collections.abc import Iterator
 from contextlib import ExitStack
 from contextlib import closing
@@ -38,6 +39,7 @@ from index_subject import Model
 from index_subject import built as indexed
 from index_subject import counted_by
 from index_subject import opened
+from index_subject import record as source_record
 from index_subject import records
 from index_subject import served
 from store_contract import ALL
@@ -1930,6 +1932,25 @@ def test_an_index_is_created_and_served_under_any_directory_name(
     assert index.search_page('alpha').total == 4
     assert [path.name for path in tmp_path.iterdir()] == [name]
     assert (tmp_path / name / 'index.sqlite3').is_file()
+
+
+def test_vector_search_keeps_its_answers_when_numpy_raises_on_underflow(tmp_path: Path) -> None:
+    class MixedMagnitudes(Model):
+        @override
+        def embed(self, texts: Iterable[str]) -> list[tuple[float, float, float]]:
+            # The vectors have ordinary lengths, but the small component's square underflows in float32.
+            return [(0.0, 1e-30, 1.0) if text == 'beta' else (1.0, 1e-30, 0.0) for text in texts]
+
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'), MixedMagnitudes(3))
+    _ = served(index, [source_record('C1', 'beta'), source_record('C2', 'alpha')])
+    with np.errstate(under='ignore'):
+        usual = index.search_page('nearest', mode='vector')
+    assert [hit.record.key for hit in usual.hits] == ['C2', 'C1']
+
+    with np.errstate(under='raise'):
+        settings = np.geterr()
+        assert index.search_page('nearest', mode='vector') == usual
+        assert np.geterr() == settings
 
 
 @pytest.mark.parametrize('dimensions', [3, 64, 768, 3072])
