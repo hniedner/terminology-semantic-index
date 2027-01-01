@@ -26,7 +26,7 @@ RAW = 'https://raw.githubusercontent.com/hniedner/terminology-semantic-index'
 
 #: Each published page, by its path in the repository, and its name on the site. This is the list the script stages;
 #: the nav in zensical.toml names the same pages, and test_docs_site.py checks that the two agree.
-PAGES = {f'docs/{page}': page for page in ('index.md', 'command.md', 'operations.md', 'adopting.md')}
+PAGES = {f'docs/{page}': page for page in ('index.md', 'command.md', 'operations.md', 'adopting.md', 'table.md')}
 
 # One pass over a page, in this order: code, which stays as it is; an inline link or image `](target)`; a reference
 # definition `[label]: target` that is not a footnote (`[^1]: text`). A target is taken without its anchor and holds no

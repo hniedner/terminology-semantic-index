@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+from ast import literal_eval
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 from http.server import HTTPServer
+from importlib.metadata import version
 import json
 from pathlib import Path
 import re
@@ -129,6 +131,9 @@ HELD: dict[tuple[str, str], str] = {
     ),
     ('docs/operations.md', 'cd /build2'): 'test_a_store_is_copied_checked_and_moved_with_the_commands_of_the_page',
     ('docs/operations.md', 'python -c'): 'test_a_store_is_copied_checked_and_moved_with_the_commands_of_the_page',
+    ('docs/table.md', 'python -m pip install'): 'test_the_table_walkthrough_builds_and_shows_the_rows',
+    ('docs/table.md', "python - <<'PY'"): 'test_the_table_walkthrough_builds_and_shows_the_rows',
+    ('docs/table.md', 'MAX_KEYS ='): 'test_the_page_shows_the_function_of_the_example',
     ('examples/ncit/README.md', 'report = index.evaluate'): 'test_the_steps_after_the_build_of_ncit_activate_it',
 }
 
@@ -166,6 +171,27 @@ def test_the_installation_names_this_package_and_an_extra_that_it_has() -> None:
         name, extra, version = re.fullmatch(r'([\w-]+)\[(\w+)\](?:==(.+))?', command[2]).groups()  # type: ignore[union-attr]
         assert (len(command), name, version or __version__) == (3, project['name'], __version__)
         assert extra in project['optional-dependencies']
+
+
+def test_the_table_walkthrough_builds_and_shows_the_rows(tmp_path: Path) -> None:
+    folder = shutil.copytree(ROOT / 'examples' / 'table', tmp_path / 'table')
+    install, sample = block('docs/table.md', 'python -m pip install').splitlines()
+    assert shlex.split(install) == [
+        'python',
+        '-m',
+        'pip',
+        'install',
+        f'terminology-semantic-index[index]=={__version__}',
+        f'datatables-backend[sqlalchemy]=={version("datatables-backend")}',
+    ]
+
+    commands = sample + '\n' + block('docs/table.md', "python - <<'PY'")
+    rows, found = shell(commands, folder, **{'tsi ': 'python -m terminology_semantic_index '}).splitlines()[-2:]
+    assert literal_eval(rows) == [
+        {'id': 'G', 'name': 'paint G', 'stock': 0},
+        {'id': 'T', 'name': 'paint T', 'stock': 3},
+    ]
+    assert found == '5'
 
 
 def test_the_servers_for_the_tests_are_those_of_ci() -> None:

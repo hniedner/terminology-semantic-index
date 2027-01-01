@@ -1,0 +1,14 @@
+format = 1
+source = "colours"
+key = "id"
+text_policy = "colours-1"
+
+[[text]]
+kind = "name"
+path = "name"
+required = true
+exact = true
+
+[[text]]
+kind = "definition"
+path = "definition"
