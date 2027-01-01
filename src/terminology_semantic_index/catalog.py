@@ -282,7 +282,7 @@ def record_report(catalog: Catalog, build_id: str, ranking: str, report: Report)
     if report.get('build_id') != build_id:
         raise IndexBuildError('The evaluation report belongs to another build')
     recorded = replace(build, latest={**build.latest, ranking: _own(report)})
-    return _with(catalog, recorded if build.activation is None else _frozen(recorded))
+    return _with(catalog, recorded if build.activation is None else _merge_passes(recorded))
 
 
 def _own(report: Report) -> Report:
@@ -293,7 +293,7 @@ def _own(report: Report) -> Report:
         raise IndexBuildError('The evaluation report cannot be stored as JSON') from error
 
 
-def _frozen(build: Build) -> Build:
+def _merge_passes(build: Build) -> Build:
     """Keep the reports that passed, so that a later one that fails does not withdraw the admission.
 
     A sample needs no admission.
@@ -333,7 +333,7 @@ def _leaving_samples(catalog: Catalog) -> Catalog:
     left = {
         key: replace(build, withdrawn=True)
         for key, build in catalog.builds.items()
-        if _served(build) and build.manifest.kind == 'sample'
+        if _kept_activation(build) and build.manifest.kind == 'sample'
     }
     return replace(catalog, builds={**catalog.builds, **left})
 
@@ -360,11 +360,11 @@ def _earlier(catalog: Catalog, build_id: str) -> list[str]:
 
 
 def _kept(catalog: Catalog) -> list[str]:
-    numbers = {key: _served(build) for key, build in catalog.builds.items()}
+    numbers = {key: _kept_activation(build) for key, build in catalog.builds.items()}
     return sorted(filter(numbers.get, numbers), key=numbers.__getitem__, reverse=True)
 
 
-def _served(build: Build) -> int:
+def _kept_activation(build: Build) -> int:
     """The number of its last activation, or 0 if it is not active and not kept for a rollback."""
     return 0 if build.state != 'complete' or build.withdrawn else build.activation or 0
 
@@ -372,12 +372,12 @@ def _served(build: Build) -> int:
 def is_kept(catalog: Catalog, build_id: str) -> bool:
     """Whether the build is active or kept for a rollback."""
     build = catalog.builds.get(build_id)
-    return build is not None and _served(build) > 0
+    return build is not None and _kept_activation(build) > 0
 
 
 def _switched(catalog: Catalog, build: Build) -> Catalog:
     number = 1 + max(other.activation or 0 for other in catalog.builds.values())
-    active = replace(_frozen(build), activation=number, withdrawn=False)
+    active = replace(_merge_passes(build), activation=number, withdrawn=False)
     return replace(_with(catalog, active), active=build.manifest.build_id)
 
 
@@ -441,7 +441,7 @@ def discard(catalog: Catalog, build_id: str) -> Catalog:
     build = _listed(catalog, build_id)
     if build.state in REMOVABLE:
         return catalog
-    if _served(build):
+    if _kept_activation(build):
         raise IndexStateError(f'Build {build_id} is active or kept for a rollback')
     return _with(catalog, replace(build, state='discarded'))
 

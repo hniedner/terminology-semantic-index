@@ -544,7 +544,7 @@ class PostgresStore:
             raise
 
     def _write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
-        # The mark is stored first and goes only together with the rows, so it stays whatever stops the write after it.
+        # Commit the writing marker first. If storing rows fails, the marker stays.
         with self._build(build_id, WRITE) as run:
             state, first, similarity = _locked(run, build_id)
             self._require_open(build_id, state)
@@ -818,18 +818,18 @@ class PostgresStore:
     ) -> Answer | None:
         if hybrid and not self._has_word_parts(build_id):
             return None
-        page = prepare()
+        replayable_page = prepare()
 
-        def find(alone: bool) -> Answer:
+        def run_page_attempt(alone: bool) -> Answer:
             read = (
                 self._narrow(build_id, words, vector, condition, alone=True)
                 if alone
                 else self.narrow(build_id, words, vector, condition)
             )
             with read as narrowed:
-                return page(narrowed)
+                return replayable_page(narrowed)
 
-        return self._once_more(find)
+        return self._once_more(run_page_attempt)
 
     def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
         match = None if words is None and name is None else (_any_of(words or ()), _name(name))

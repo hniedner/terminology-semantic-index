@@ -143,7 +143,7 @@ class Collection:
             stored = self._stored(creates)
             before = Catalog() if stored is None else self._parsed(stored)
             after = change(before)
-            if after == before or self._is_replaced(encode(after), stored):
+            if after == before or self._try_replace_catalog(encode(after), stored):
                 return before, after
         raise CatalogConflictError(f'Other writers changed the catalog {_ATTEMPTS} times meanwhile; try again')
 
@@ -153,8 +153,7 @@ class Collection:
             raise self._absent()
         return stored
 
-    def _is_replaced(self, document: str, stored: StoredCatalog | None) -> bool:
-        """Whether nobody else was faster."""
+    def _try_replace_catalog(self, document: str, stored: StoredCatalog | None) -> bool:
         try:
             _ = self.store.replace_catalog(document, None if stored is None else stored.version)
         except CatalogConflictError:
@@ -185,16 +184,20 @@ class Collection:
         self._report(failures)
         return tuple(failures)
 
-    def _failed_removals(self, superseded: list[str]) -> dict[str, Exception]:
-        if not superseded:
+    def _failed_removals(self, initial_candidates: list[str]) -> dict[str, Exception]:
+        if not initial_candidates:
             return {}
         try:
-            confirmed = self._confirmed()
+            confirmed = self._rewrite_catalog()
         except (IndexStorageError, IndexStateError) as error:
-            return dict.fromkeys(superseded, error)
-        return {build_id: error for build_id in removable(confirmed) if (error := self._removal_error(build_id))}
+            return dict.fromkeys(initial_candidates, error)
+        failures: dict[str, Exception] = {}
+        for build_id in removable(confirmed):
+            if error := self._try_remove(build_id):
+                failures[build_id] = error
+        return failures
 
-    def _confirmed(self) -> Catalog:
+    def _rewrite_catalog(self) -> Catalog:
         """The catalog, written once more as it is.
 
         A server can show a change that it could not write to its disk, and lose it later. What such a change
@@ -202,11 +205,11 @@ class Collection:
         """
         for _ in range(_ATTEMPTS):
             stored = self._stored(may_be_missing=False)
-            if stored is not None and self._is_replaced(stored.document, stored):
+            if stored is not None and self._try_replace_catalog(stored.document, stored):
                 return decode(stored.document)
         raise CatalogConflictError(f'Other writers changed the catalog {_ATTEMPTS} times meanwhile')
 
-    def _removal_error(self, build_id: str) -> Exception | None:
+    def _try_remove(self, build_id: str) -> Exception | None:
         try:
             self.store.remove(build_id)
             _ = self.step(partial(remove, build_id=build_id))
@@ -262,20 +265,20 @@ class Collection:
     def _give_up(self, build_id: str) -> None:
         try:
             _ = self.step(partial(_discard_unserved, build_id=build_id), creates=True)
-            failure = self._removal_error(build_id) if self._may_go(build_id) else None
+            failure = self._try_remove(build_id) if self._confirm_removable(build_id) else None
         except (IndexStorageError, IndexStateError) as error:
             failure = error
         if failure is not None:
             self._report({build_id: failure})
 
-    def _may_go(self, build_id: str) -> bool:
+    def _confirm_removable(self, build_id: str) -> bool:
         """Whether the confirmed catalog says that nobody needs the rows of a build that failed.
 
         Another process can have activated it already. What one undid can be seen now, and be lost later.
         """
         if not self.exists():
             return False
-        build = self._confirmed().builds.get(build_id)
+        build = self._rewrite_catalog().builds.get(build_id)
         return build is None or build.state in REMOVABLE
 
 

@@ -320,7 +320,8 @@ def _shared(texts: list[str], vectors: list[bytes]) -> dict[bytes, list[str]]:
     holders: dict[bytes, dict[str, None]] = {}
     for text, vector in zip(texts, vectors, strict=True):
         same = holders.setdefault(vector, {})
-        same[text] = same.pop(text, None)
+        _ = same.pop(text, None)
+        same[text] = None
     return {vector: list(same) for vector, same in holders.items() if len(same) > 1}
 
 

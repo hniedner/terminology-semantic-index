@@ -140,7 +140,8 @@ def _own_size(value: object) -> int:
 def _require_no_more_than_it_holds(value: object) -> None:
     """Refuse what holds the same objects so often that it would be many times as long when it is written out."""
     sizes = _Sizes()
-    if sizes.of(value) > _MOST_CHARACTERS + _MOST_TIMES * sizes.once:
+    expanded = sizes.of(value)
+    if expanded > _MOST_CHARACTERS + _MOST_TIMES * sizes.once:
         raise ValueError
 
 

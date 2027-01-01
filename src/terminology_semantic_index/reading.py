@@ -169,7 +169,10 @@ def _raw_records(path: Path, answer: object) -> list[object]:
     """All entries, also those that are no records, which are refused later and never left out."""
     if not path.entries:
         return _read(path, answer, lambda found: read_list(_only(found)))
-    found = _read(path, answer, lambda _: path.every(answer))
+    try:
+        found = path.every(answer)
+    except (TypeError, ValueError):
+        raise _unreadable(path) from None
     if not found:
         raise _unreadable(path)
     return found

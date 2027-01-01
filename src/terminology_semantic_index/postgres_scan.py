@@ -164,8 +164,8 @@ _PACKED = (
 # Check how the scanned fields are distributed across records, not just how many there are.
 # A sum of these 64-bit numbers is too large for a bigint.
 _CHECKSUM = 'coalesce(sum({times}hashint4extended({number}, 0)::numeric), 0)::text'
-# The shorter list: of the records that pass, or of the others.
-_SHORTER = (
+# The shorter list of record numbers, preferring matches on a tie.
+_SHORTER_NUMBERS = (
     'coalesce(CASE WHEN 2 * count(*) FILTER (WHERE passes) > count(*) THEN array_agg(number) FILTER (WHERE NOT passes) '
     "ELSE array_agg(number) FILTER (WHERE passes) END, '{{}}')::text"
 )
@@ -194,6 +194,7 @@ class Passing:
 
     @property
     def excluded(self) -> bool:
+        """Whether the list holds nonmatches. Like _SHORTER_NUMBERS, it uses matches on a tie."""
         return self.records > self.others
 
     def condition(self, column: str) -> Part | None:
@@ -344,7 +345,7 @@ class NarrowedScan:
 def find_passing(run: Statements, condition: Part) -> Passing:
     """The records ``r`` that pass the condition."""
     # Without the OFFSET, the server would look at the attributes once more for each of the columns.
-    once, numbers = (' OFFSET 0', _SHORTER) if condition.values else ('', 'NULL')
+    once, numbers = (' OFFSET 0', _SHORTER_NUMBERS) if condition.values else ('', 'NULL')
     checksum = _CHECKSUM.format(times='passes::integer * fields * ', number='number')
     row = run.row(
         'SELECT count(*) FILTER (WHERE passes) AS records, '  # noqa: S608
