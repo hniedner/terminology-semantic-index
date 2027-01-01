@@ -1,5 +1,6 @@
 """Count work, not time, on two SQLite indexes. Change a figure only in the PR that changes the work, and say why.
 
+We count ordinary Python functions: CPython versions differ in whether profiling counts the last resume of a generator.
 These counts do not see a slow statement, a loop inside one function, or work done inside another library.
 """
 
@@ -8,10 +9,15 @@ from __future__ import annotations
 from collections import Counter
 from cProfile import Profile as Profiler
 from functools import partial
+from inspect import CO_GENERATOR
 import os
 from pathlib import Path
+import sqlite3
 from types import CodeType
 from typing import TYPE_CHECKING
+from typing import Any
+from typing import cast
+from typing import override
 
 import terminology_semantic_index
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
@@ -22,10 +28,10 @@ from terminology_semantic_index.profile import Profile
 from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.sqlite_store import SqliteStore
-from test_sqlite_store import statements_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from collections.abc import Iterable
     from collections.abc import Iterator
 
     import pytest
@@ -39,18 +45,59 @@ SOURCE = 'sample'
 MODES: tuple[Mode, ...] = ('lexical', 'vector', 'hybrid')
 # Fixed calls, calls for the additional 16 records, and SQL statements not tied to each record.
 RECORDED = {
-    'build': (1094, 5297, 68),
-    'lexical': (255, 48, 30),
-    'vector': (561, 32, 33),
-    'hybrid': (582, 48, 35),
-    'suggestions': (141, 0, 15),
-    'read': (97, 0, 15),
+    'build': (694, 817, 56),
+    'lexical': (207, 0, 24),
+    'vector': (251, 0, 28),
+    'hybrid': (263, 0, 29),
+    'suggestions': (108, 0, 12),
+    'read': (80, 0, 12),
 }
 # SQLite already sends four writes for each newly built record; the other statements must not grow with the index.
 BUILD_WRITES_PER_RECORD = 4
-# 52 source-changing merges checked, 43 with this API: 38 of 42 comparisons moved fixed calls by at most 3.45%,
-# and the other four by 6.75% or more. Suggestions first appeared at #131 and give only one comparison.
+# 52 source-changing merges checked, 43 with this API: 39 of 42 comparisons moved fixed calls by at most 3.66%,
+# and the other three by at least 8.6%. Suggestions first appeared at #131 and give only one comparison.
 MARGIN = 0.05
+
+
+class _Cursor(sqlite3.Cursor):
+    @override
+    def execute(self, sql: str, parameters: Any = (), /) -> Any:
+        cast('_Connection', self.connection).sent += 1
+        return super().execute(sql, parameters)
+
+    @override
+    def executemany(self, sql: str, seq_of_parameters: Iterable[Any], /) -> Any:
+        return super().executemany(sql, cast('_Connection', self.connection).bindings(seq_of_parameters))
+
+    @override
+    def executescript(self, sql_script: str, /) -> Any:
+        raise AssertionError('Count statements in SQLite scripts before using them here')
+
+
+class _Connection(sqlite3.Connection):
+    sent: int = 0
+
+    def bindings(self, parameters: Iterable[Any]) -> Iterator[Any]:
+        for values in parameters:
+            self.sent += 1
+            yield values
+
+    @override
+    def cursor(self, factory: Any = _Cursor) -> Any:
+        assert factory is _Cursor, 'A custom SQLite cursor would skip statement counting'
+        return super().cursor(factory)
+
+    @override
+    def execute(self, sql: str, parameters: Any = (), /) -> Any:
+        return self.cursor().execute(sql, parameters)
+
+    @override
+    def executemany(self, sql: str, seq_of_parameters: Iterable[Any], /) -> Any:
+        return self.cursor().executemany(sql, seq_of_parameters)
+
+    @override
+    def executescript(self, sql_script: str, /) -> Any:
+        return self.cursor().executescript(sql_script)
 
 
 def workload(index: SemanticIndex, rows: int) -> Iterator[tuple[str, Callable[[], object], object]]:
@@ -88,17 +135,25 @@ def workload(index: SemanticIndex, rows: int) -> Iterator[tuple[str, Callable[[]
 def counted(
     action: Callable[[], object], expected: object, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Counter[str], int]:
+    # Count SQL sent by the package, not the driver's transaction commands or SQL run inside SQLite.
+    connections: list[_Connection] = []
+    connect = sqlite3.connect
+
+    def watch(*args: Any, **kwargs: Any) -> _Connection:
+        connection = connect(*args, factory=_Connection, **kwargs)
+        connections.append(connection)
+        return connection
+
     profile = Profiler()
-    answers: list[object] = []
-    statements = statements_of(monkeypatch, lambda: answers.append(profile.runcall(action)))
-    assert answers == [expected]
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, 'connect', watch)
+        assert profile.runcall(action) == expected
     calls = Counter[str]()
     for entry in profile.getstats():
         code = entry.code
-        if isinstance(code, CodeType) and code.co_filename.startswith(PACKAGE):
+        if isinstance(code, CodeType) and code.co_filename.startswith(PACKAGE) and not code.co_flags & CO_GENERATOR:
             calls[f'{Path(code.co_filename).name}:{code.co_qualname}'] += entry.callcount
-    # Older SQLite can report this internal FTS5 check without the usual comment prefix.
-    return calls, sum(sql != "PRAGMA 'main'.data_version" for sql in statements)
+    return calls, sum(conn.sent for conn in connections)
 
 
 def test_common_operations_do_the_recorded_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
