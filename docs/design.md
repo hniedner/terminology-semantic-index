@@ -710,6 +710,10 @@ table. `finish` creates both before `ANALYZE` in the same transaction. The compl
 there, and reports a lost one if only the marker is left. It uses a bounded cursor, comparing full names where the indexed keys tie. This adds an index entry for each exact-enabled field
 with a stored name, not a second copy of its text. Neither this index nor the parts table changes `builds.totals`.
 
+Version 1.0 removes a build without dropping its parts table. `finish` now marks new parts tables with a comment, so
+the sweep after a removal can recognize those leftovers. An unmarked table, including one made by version 1.1.0,
+can still serve searches and is dropped with its own build. If already orphaned, it is left for the administrator to identify.
+
 - **Connection:** the function `connect` returns a DB-API connection. Each transaction takes one and closes it, so a
   pool can lend them if `close` gives them back. Its driver takes `%s` parameters. The conformance suite passed with
   psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Other

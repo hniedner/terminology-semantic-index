@@ -606,7 +606,7 @@ def _of_role(role: str) -> Generator[None]:
         raise
 
 
-def _begin(connection: Connection, mode: str, names: dict[str, str], access: Access) -> Statements:
+def _rollback_then_begin(connection: Connection, mode: str, names: dict[str, str], access: Access) -> Statements:
     # One that does not show its state can still be in the middle of a transaction, which has an old snapshot.
     _ = connection.rollback()
     run = Statements(connection.cursor(), names, access)
@@ -641,7 +641,7 @@ def transaction(access: Access, mode: str, names: dict[str, str], location: str)
                     'that was made there. So let `connect` commit it if it set something, or else roll back, before '
                     'it returns the connection'
                 )
-            statements = _begin(connection, mode, names, access)
+            statements = _rollback_then_begin(connection, mode, names, access)
         if mode == WRITE:
             settle(statements)
         try:

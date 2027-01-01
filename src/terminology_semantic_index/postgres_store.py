@@ -202,11 +202,13 @@ _COUNT_FIELD_TERMS = (
     'FROM (SELECT record, position, (unnest(words)).lexeme AS word FROM {fields}) terms'
 )
 _QUERIED_PARTS = 'SELECT word, count(*) FROM {parts} WHERE word = ANY(%s::text[]) GROUP BY word'
+_PARTS_MARKER = 'terminology-semantic-index word-score parts'
 _ORPHANS = """
 SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = %s AND c.relkind = 'r'
 AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
 AND c.relname::text COLLATE "C" ~ '^parts_[0-9a-f]{{32}}$'
+AND obj_description(c.oid, 'pg_class') = %s
 AND NOT EXISTS (SELECT FROM {builds} b WHERE b.build = substring(c.relname::text FROM 7))
 AND NOT EXISTS (
     SELECT FROM pg_class base
@@ -629,11 +631,13 @@ class PostgresStore:
     def _sweep_parts(self) -> None:
         """Older writers drop only their four tables. An orphan must not delay or undo a removal."""
         with suppress(IndexStorageError), self._transaction(WRITE) as run:
-            names = cast('list[tuple[str]]', run.rows(_ORPHANS, self._schema))
+            names = cast('list[tuple[str]]', run.rows(_ORPHANS, self._schema, _PARTS_MARKER))
             tables = ', '.join(self._table(name) for (name,) in names if re.fullmatch(r'parts_[0-9a-f]{32}', name))
             if tables:
                 _ = run.run(f'LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE NOWAIT')
-                _ = run.run(f'DROP TABLE {tables}')
+                # READ COMMITTED checks the marker again on the table that the name pointed to when locked.
+                if names == run.rows(_ORPHANS, self._schema, _PARTS_MARKER):
+                    _ = run.run(f'DROP TABLE {tables}')
 
     # Reading
 
@@ -1012,6 +1016,7 @@ def _make_parts(run: Statements, build_id: str) -> None:
     _ = run.run(_MAKE_PARTS, build_id)
     if not _parts_match(run):
         raise IndexStorageError(f'Build {build_id} has damaged word-score parts before it was finished')
+    _ = run.run(f"COMMENT ON TABLE {{parts}} IS '{_PARTS_MARKER}'")
     _ = run.run('CREATE INDEX ON {parts} (word)')
     _ = run.run('ANALYZE {parts}')
 
