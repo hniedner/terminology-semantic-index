@@ -187,10 +187,14 @@ def _only(found: list[object]) -> object:
 
 
 def _optional_text(answer: object, path: Path) -> str | None:
-    [text] = _read(path, answer, lambda found: [read_text(_only(found))] if found else [''])
-    if not is_storable(text):
-        raise _unreadable(path)
-    return text if text.strip() else None
+    texts = _read(path, answer, lambda found: [text for text in map(read_text, found) if text.strip()])
+    match texts:
+        case []:
+            return None
+        case [text] if is_storable(text):
+            return text
+        case _:
+            raise _unreadable(path)
 
 
 def _filled(address: str, release: str, offset: int, size: int) -> str:

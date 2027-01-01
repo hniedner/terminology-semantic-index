@@ -100,7 +100,7 @@ def write_vectors(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText
     folder = Path(folder)
     if folder.exists():
         raise FileExistsError(errno.EEXIST, 'File exists', str(folder))
-    with TemporaryDirectory(dir=folder.parent, prefix=f'.{folder.name}-') as holder:
+    with TemporaryDirectory(dir=folder.parent, prefix='.tsi-') as holder:
         begun = Path(holder) / 'begun'
         begun.mkdir()
         _write_rows(begun, manifest, texts)

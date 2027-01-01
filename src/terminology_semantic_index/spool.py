@@ -20,7 +20,6 @@ from .store import RecordId
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from collections.abc import Iterable
     from collections.abc import Iterator
     from typing import TextIO
 
@@ -73,9 +72,9 @@ def _require_known(store: Store, profile: Profile, row: RecordRow) -> None:
 
 
 @contextmanager
-def spooled(entries: Iterable[Entry]) -> Generator[Iterator[Entry]]:
-    """Read all entries first, and then give them again."""
-    with TemporaryFile(mode='w+t', encoding='utf-8') as file:
+def spooled(entries: Generator[Entry]) -> Generator[Iterator[Entry]]:
+    """Read all entries, closing the owned iterator even if writing the file fails."""
+    with closing(entries), TemporaryFile(mode='w+t', encoding='utf-8') as file:
         for entry in entries:
             _ = file.write(json.dumps((entry.id, entry.payload, entry.texts, dict(entry.attributes))) + '\n')
         _ = file.seek(0)

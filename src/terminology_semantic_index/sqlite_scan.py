@@ -96,7 +96,9 @@ def scan(
         plain = numpy.fromiter(_plain(selection), dtype=_PLAIN)
     except OverflowError:
         raise IndexStorageError('Stored fields have an unknown kind') from None
-    fields = _compare(selection, places, len(plain), numpy.frombuffer(query, dtype='<f4'), similarity)
+    # Tiny components can round to zero when computing float32 norms or products.
+    with numpy.errstate(under='ignore'):
+        fields = _compare(selection, places, len(plain), numpy.frombuffer(query, dtype='<f4'), similarity)
     first = len(fields.record) - len(plain)
     fields.record[first:] = places.of(plain['record'])
     fields.kind[first:] = plain['kind']

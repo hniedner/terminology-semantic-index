@@ -76,6 +76,7 @@ def _explained(state: str, later: str) -> Generator[None]:
         raise kind(
             f'{error.args[0]}. {state}. The build is complete and only takes more space. To free it, send: {later}',
             location=error.location,
+            code=error.code,
         ) from None
 
 

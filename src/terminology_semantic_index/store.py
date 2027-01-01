@@ -29,6 +29,8 @@ the build; and a thread reads an iterator to its end or closes it before it call
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from dataclasses import field
 from typing import TYPE_CHECKING
@@ -517,6 +519,19 @@ class Waiting(Protocol):
     def waiting(self) -> AbstractContextManager[None]:
         """Inside, in this thread, a refused request is sent again after a pause, so that it does not cost a build."""
         ...
+
+
+_retry_pauses: ContextVar[tuple[int, ...]] = ContextVar('retry_pauses', default=())
+
+
+@contextmanager
+def _without_waiting() -> Generator[None]:
+    """A new search starts without the retries of the operation that called it."""
+    before = _retry_pauses.set(())
+    try:
+        yield
+    finally:
+        _retry_pauses.reset(before)
 
 
 @runtime_checkable
