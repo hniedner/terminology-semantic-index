@@ -37,7 +37,7 @@ _MAINTENANCE_OFF = 'SET LOCAL max_parallel_maintenance_workers = 0'
 
 
 class CompletionServer(Noting):
-    """Keep connection boundaries as well as the commit trace."""
+    """Keep connection boundaries as well as the existing commit and rollback trace."""
 
     @override
     def connect(self) -> Any:

@@ -18,8 +18,6 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 - SQLite search by meaning keeps the same results when NumPy is set to raise on underflow, without changing those settings.
 - Vector exports accept folder names up to the filesystem's limit without using a longer name for the temporary folder.
 - PostgreSQL sweeps only marked word-parts tables. Unmarked tables left by earlier versions are not removed automatically.
-- PostgreSQL refuses connections that do not report an idle transaction state, instead of rolling back first. A wrapper
-  must pass through the driver's transaction status.
 
 ## [1.1.0] - 2027-01-01
 

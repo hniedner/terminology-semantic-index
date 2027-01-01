@@ -718,8 +718,7 @@ can still serve searches and is dropped with its own build. If already orphaned,
   pool can lend them if `close` gives them back. Its driver takes `%s` parameters. The conformance suite passed with
   psycopg, psycopg2 and pg8000. The store writes arrays itself, because pg8000 does not quote the text `null`. Other
   settings, such as `lock_timeout` for a removal, belong to the connection. A connection in the middle of a transaction has an old snapshot, and undoing the transaction would lose what was set there. So the store refuses it:
-  `connect` has to [commit a `SET`](adopting.md#what-the-application-supplies) and hand over a connection that reports
-  itself idle. If the driver does not report that state, the store closes the connection without starting work.
+  `connect` has to [commit a `SET`](adopting.md#what-the-application-supplies). If the driver does not show its state, the store rolls back.
 - **Role and time limit:** the application has to name the role, because a connection does not tell which one was meant. Each transaction begins with one message: isolation, time limit, row security, `SAVEPOINT`, `SET LOCAL ROLE`, `SHOW role`. They are never sent one by one, because one of them alone could get into another transaction. So a driver that prepares every statement does not fit.
   `SAVEPOINT` fails outside of a transaction, where `SET LOCAL` would do nothing. `SHOW role` takes no snapshot, which `SELECT current_user` would do before the locks of a read. The isolation is changed in the message, which the server refuses inside of a savepoint, so a transaction does not begin inside of another one.
   The store looks at the role again with the first query of a build, before it gives the rows of each piece that it fetches, and at the end, where it also releases the savepoint. That has a name that no other call of the process has at that time, so it is there only if the transaction is still the same.

@@ -128,6 +128,7 @@ class Connection(Protocol):
 
     def cursor(self) -> Cursor: ...
     def commit(self) -> object: ...
+    def rollback(self) -> object: ...
     def close(self) -> object: ...
 
 
@@ -195,8 +196,7 @@ _ADVICE = (
     '. The index needs every row, so no policy may apply to its role: remove the policy from the tables of the index, '
     'or give the role BYPASSRLS. Who may see what belongs in a filter of your service'
 )
-# How psycopg and psycopg2 report an idle connection and an open or failed transaction.
-_IDLE = 0
+# How psycopg and psycopg2 number an open and a failed transaction.
 _UNFINISHED = (2, 3)
 
 
@@ -471,7 +471,9 @@ def _require_utf8(run: Statements) -> None:
 def _require_usable(connection: Connection) -> None:
     """Refuse what is no connection of a driver, before anything is done with it."""
     pool = _refused_pool(connection)
-    if pool is None and all(_is_plain(getattr(connection, name, None)) for name in ('cursor', 'commit', 'close')):
+    if pool is None and all(
+        _is_plain(getattr(connection, name, None)) for name in ('cursor', 'commit', 'rollback', 'close')
+    ):
         return
     _close_refused(connection)
     if pool is not None:
@@ -513,21 +515,10 @@ def _is_plain(method: object) -> bool:
     return callable(method) and not iscoroutinefunction(method)
 
 
-def _require_idle(connection: Connection) -> None:
+def _is_unfinished(connection: Connection) -> bool:
+    """Whether the connection says that a transaction is open or failed. False if it does not show its state."""
     status = cast('object', getattr(getattr(connection, 'info', None), 'transaction_status', None))
-    in_transaction = cast('object', getattr(connection, '_in_transaction', None))  # pg8000
-    if status in _UNFINISHED or in_transaction is True:
-        raise IndexStorageError(
-            'The connection is in the middle of a transaction. Let `connect` commit it if it set something, '
-            'or else roll back, before it returns the connection'
-        )
-    if status == _IDLE or in_transaction is False:
-        return
-    raise IndexStorageError(
-        'The connection does not report an idle transaction state. It must be open and idle. '
-        'If `connect` wraps the driver connection, pass on its `info.transaction_status` (psycopg) '
-        'or `_in_transaction` (pg8000)'
-    )
+    return status in _UNFINISHED or getattr(connection, '_in_transaction', None) is True  # the latter in pg8000
 
 
 class _InUseError(IndexStorageError):
@@ -614,7 +605,9 @@ def _of_role(role: str) -> Generator[None]:
         raise
 
 
-def _begin(connection: Connection, mode: str, names: dict[str, str], access: Access) -> Statements:
+def _rollback_then_begin(connection: Connection, mode: str, names: dict[str, str], access: Access) -> Statements:
+    # One that does not show its state can still be in the middle of a transaction, which has an old snapshot.
+    _ = connection.rollback()
     run = Statements(connection.cursor(), names, access)
     _require_utf8(run)
     run.begin(mode)
@@ -641,8 +634,13 @@ def transaction(access: Access, mode: str, names: dict[str, str], location: str)
         with beginning:
             if getattr(connection, 'autocommit', False):
                 raise IndexStorageError('The connection is in autocommit mode, and the store needs transactions')
-            _require_idle(connection)
-            statements = _begin(connection, mode, names, access)
+            if _is_unfinished(connection):
+                raise IndexStorageError(
+                    'The connection is in the middle of a transaction. The store would undo it, with every setting '
+                    'that was made there. So let `connect` commit it if it set something, or else roll back, before '
+                    'it returns the connection'
+                )
+            statements = _rollback_then_begin(connection, mode, names, access)
         if mode == WRITE:
             settle(statements)
         try:

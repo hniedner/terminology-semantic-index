@@ -264,10 +264,10 @@ _NEVER_STORED = re.compile('[\0\ud800-\udfff]')
 class PostgresStore:
     """A collection in the schema ``schema``, which the first catalog creates if it does not exist.
 
-    ``connect`` returns a DB-API connection to the primary server whose driver takes ``%s`` parameters, reports an
-    idle transaction state, and returns rows as sequences. Autocommit must be off. Each operation takes one connection,
-    uses it alone and closes it, so a pool can lend it if ``close`` gives it back. The search path is a setting of the
-    connection, and has to hold the type ``vector``.
+    ``connect`` returns a DB-API connection to the primary server whose driver takes ``%s`` parameters, outside of
+    autocommit mode and with rows as sequences. Each operation takes one, uses it alone and closes it, so a pool can
+    lend it if ``close`` gives it back. The search path is a setting of the connection, and has to hold the type
+    ``vector``.
 
     ``role`` is the role of PostgreSQL with whose rights every transaction runs: the login of the connection, or a role
     that was granted to it. The store sets it itself and looks at it, and raises ``StoreRoleError`` if it does not hold.

@@ -37,7 +37,6 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
-from typing import override
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 import uuid
@@ -1849,32 +1848,6 @@ class Observed:
             cursor.execute(f'SHOW {self._setting}')
             self.in_force.extend(cursor.fetchone())
         self._connection.commit()
-
-
-def test_a_connection_that_hides_uncommitted_work_is_refused(made: Server) -> None:
-    handle = new_collection(made)
-    before = handle.read_catalog()
-
-    class Opaque(Observed):
-        @override
-        def __getattr__(self, name: str) -> Any:
-            if name in {'_in_transaction', 'info'}:
-                raise AttributeError(name)
-            return super().__getattr__(name)
-
-        def close(self) -> None:
-            self._connection.close()
-
-    connection = made.connect()
-    connection.cursor().execute(f'UPDATE {made.schemas[0]}.catalog SET document = %s', ('uncommitted',))  # noqa: S608
-    given = Opaque(connection)
-    store = PostgresStore(lambda: given, made.schemas[0], role=OWNER)
-
-    with pytest.raises(IndexStorageError, match='does not report an idle transaction state'):
-        _ = store.read_catalog()
-
-    assert given.sent == []
-    assert handle.read_catalog() == before
 
 
 @pytest.fixture

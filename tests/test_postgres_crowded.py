@@ -142,6 +142,11 @@ class Lending(Pretended):
         return Stated(self, close=partial(self.events.append, ('back', number)))
 
     @override
+    def rollback(self) -> None:
+        self.sent.append(('ROLLBACK', ()))
+        self.point()
+
+    @override
     def commit(self) -> None:
         self.point()
         self.sent.append(('COMMIT', ()))
@@ -155,9 +160,10 @@ class Lending(Pretended):
         """The statements of each transaction that did the work of the call."""
         transactions: list[list[str]] = [[]]
         for query, _ in self.sent:
-            if query.startswith('SET TRANSACTION'):
+            if query == 'ROLLBACK':
                 transactions.append([])
-            transactions[-1].append(query)
+            else:
+                transactions[-1].append(query)
         return [one for one in transactions if any(EACH_TRY[call] in query for query in one)]
 
     def require_each_given_back_before_the_next(self) -> None:
