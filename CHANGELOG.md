@@ -5,7 +5,7 @@ Notable changes are recorded here in the [Keep a Changelog](https://keepachangel
 Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary followed by
 `**Upgrade impact:**` and `**Security:**` lines before the grouped changes.
 
-## [1.1.0] - 2026-12-31
+## [1.1.0] - 2027-01-01
 
 1.1 adds more ways to search by words, suggestions while typing, the matched text of a hit and a safe way to publish a
 SQLite index. Searches on PostgreSQL are faster, above all with several users.
