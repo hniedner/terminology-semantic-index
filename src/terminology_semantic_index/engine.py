@@ -637,7 +637,8 @@ class SemanticIndex:
     def _kept(self, old: Build | None, supplied: Container[RecordId]) -> Generator[Entry]:
         """The records of the sample that nothing replaces."""
         if old is not None:
-            yield from (entry for entry in self._stored(old) if entry.id not in supplied)
+            with closing(self._stored(old)) as stored:
+                yield from (entry for entry in stored if entry.id not in supplied)
 
     def _active_sample(self) -> Build | None:
         catalog = self._collection.read() if self._collection.exists() else Catalog()

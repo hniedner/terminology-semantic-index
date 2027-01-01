@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import replace
+from io import StringIO
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
@@ -36,6 +37,7 @@ from index_subject import served
 from memory_store import Database
 from memory_store import MemoryStore
 from terminology_semantic_index import catalog
+from terminology_semantic_index import spool
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexBuildError
 from terminology_semantic_index.errors import IndexCapabilityError
@@ -264,6 +266,41 @@ def test_a_store_that_gives_a_record_twice_is_damaged_and_the_caller_is_not_blam
 
     with pytest.raises(IndexStorageError, match=r'^A stored record is there twice \(memory://m\)$'):
         _ = index.rebuild(build_id)
+
+
+@pytest.mark.parametrize('operation', ['rebuild', 'upsert_records'])
+def test_a_spool_write_failure_closes_the_store_scan_while_its_error_is_kept(
+    monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    store = MemoryStore(Database('m'))
+    index = opened(store)
+    active = served(index)
+    scan, closed = store.scan, False
+    disk_full = OSError('No space left on device')
+
+    def tracked_scan(build_id: str) -> Generator[RecordRow]:
+        nonlocal closed
+        try:
+            yield from scan(build_id)
+        finally:
+            closed = True
+
+    class Full(StringIO):
+        @override
+        def write(self, text: str, /) -> int:
+            raise disk_full
+
+    monkeypatch.setattr(store, 'scan', tracked_scan)
+    monkeypatch.setattr(spool, 'TemporaryFile', lambda **_: Full())
+
+    with pytest.raises(OSError) as failed:
+        if operation == 'rebuild':
+            _ = index.rebuild(active.build_id)
+        else:
+            _ = index.upsert_records([record('C9', 'delta')], [RELEASE], PROFILE)
+
+    assert failed.value is disk_full
+    assert closed, 'the retained error still holds an open scan'
 
 
 def test_two_earlier_texts_with_the_uses_of_a_required_kind_between_them_do_not_explain_that_it_has_none() -> None:
