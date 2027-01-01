@@ -172,9 +172,10 @@ _SHORTER = (
 # Records whose fields are compared first, to guess a threshold, and the least number of them that has to be above it.
 _SAMPLE = 1000
 _LEAST = 5
-# From this many entries on, the words are looked up once and not by each process of a parallel scan. Below it, that is
-# quicker than to send the similarity of every field to one process.
-_MANY = 20_000
+# From this many entries on, the words are looked up once and not by each process of a parallel scan. Left to itself,
+# the server hashes all vectors, and writes them to the disk, for a single word that it knows to be frequent. In a
+# trial with 930,000 fields that began between 1,000 and 1,500 entries.
+_MANY = 1000
 
 
 @dataclass(frozen=True, slots=True)

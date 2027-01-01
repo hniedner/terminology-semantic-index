@@ -167,13 +167,14 @@ If the server cannot even note that a build failed, the build stays in the list 
 
 **After an activation on PostgreSQL,** each `SemanticIndex` counts the rows of the new build before its first search there. If several threads or processes search at that moment, each of them counts. Each count at the same moment took about 15 MB of the server's memory, measured with 20,000 records. So plan its memory for as many of them as can come at once.
 
-<a id="many-users-on-postgresql"></a>**Several users at once on PostgreSQL:** three settings decide how searches share the server.
+<a id="many-users-on-postgresql"></a>**Several users at once on PostgreSQL:** these settings affect how searches use the server.
 
 | Setting | What it does here |
 | --- | --- |
 | `max_parallel_workers_per_gather` | How many helpers one search by meaning or one hybrid search may take, 2 by default. Each is a process and takes a processor. |
 | `max_parallel_workers` and `max_worker_processes` | How many helpers all searches together can have, 8 each by default. Who comes later gets fewer or none, and its search takes longer. So the same search can take very different times. |
 | `work_mem` | How much memory a sort or a hash in a search may take before it writes to the disk, 4 MB by default. Each search, and each of its helpers, can take it more than once. |
+| `jit` | PostgreSQL can spend time compiling each large search. Try turning this off for the application's login, for example with `ALTER ROLE app_login SET jit = off`. This applies to new connections. |
 
 - **Helpers:** give every search the same small number, and let the server have enough for all of them. Otherwise whoever comes first takes them, and the same search takes very different times. `max_parallel_workers_per_gather` and `max_parallel_workers` can be set for the login of your application alone, with `ALTER ROLE ... SET ...`, and hold for its new connections. `max_worker_processes` needs a restart of the server. The store leaves these settings as they are, with one exception: it counts rows, and repeats a search for which the server had no shared memory, without helpers.
 - **One measurement, on one machine:** a development version of 1.1.0 on 31 December 2026, 213,992 records and 931,725 texts of the NCI Thesaurus, PostgreSQL 18.7 with 12 virtual processors, `max_parallel_workers` 12 and `max_worker_processes` 20, four users at once, vectors computed before. With **2 helpers for each search and `work_mem` at 4 MB**, 95 of 100 hybrid searches took at most:

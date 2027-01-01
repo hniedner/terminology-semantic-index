@@ -743,14 +743,16 @@ with a stored name, not a second copy of its text. Neither this index nor the pa
   they fill usually needs no word scores, and then a missing one is not noticed either. [`verify_active`](operations.md#when-to-ask) counts the rows. A build
   without a readable parts table, and a phrase, send every text that qualifies, and Python ranks them. Both ways give
   the same answers to the last bit.
-- **Hybrid search** on a build with a readable parts table joins the vectors with the scores of the words. If the words have many entries in the build (20,000 or
+- **Hybrid search** on a build with a readable parts table joins the vectors with the scores of the words. If the words have many entries in the build (1,000 or
   more), each scan of the vectors looks them up once, for all its helpers together. A search that needs a second scan
   for its page looks them up again. Otherwise each
   helper would look up all words, and a join that does not fit into `work_mem` would write the vectors to the disk. The
   same statement compares how many entries the words have with how many met their vector row. A filter is
   sent as a list of record numbers: of those that pass, or of those that do not, whichever is shorter.
   In such a scan, with words or without, both together have to be as many records as were written. A hybrid search on a
-  build without a readable parts table does not check this.
+  build without a readable parts table does not check this. If the caller asks for matched text, PostgreSQL computes
+  word scores from the texts of the records on the page, not from the parts table. If no field has the scores used to
+  rank a hit, the lookup raises `IndexStorageError`.
 - **A write** first commits the state `writing`. Only the transaction with all its rows sets it back to `open`. So no
   handle finishes a build whose write stopped after that. If a write fails before, for example without a connection, the
   database does not know of it. The handle remembers it and does not finish the build, but another handle cannot know.

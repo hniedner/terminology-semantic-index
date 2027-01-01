@@ -87,8 +87,9 @@ SQLite file paths, paths set in the deployment file, and PostgreSQL role names.
   [How much you need, and what to do if you cannot change the container](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/adopting.md#many-searches-at-once).
 - Search by meaning and hybrid search on PostgreSQL can send only the fields that can decide the page. The answers
   stay the same. Hybrid search on a build made with 1.1 scores the words and checks them in one statement. If the words
-  have 20,000 entries or more, that statement looks them up once, and its parallel workers no longer repeat it for each
+  have 1,000 entries or more, that statement looks them up once, and its parallel workers no longer repeat it for each
   part of the vectors. It is faster above all for common words, with a filter and with several users. A single search for common words can take a little longer. [How to set PostgreSQL for several users](https://github.com/hniedner/terminology-semantic-index/blob/main/docs/operations.md#many-users-on-postgresql).
+- On PostgreSQL, a hybrid search with `include_matched_text=True` can fail with `IndexStorageError` if the stored word scores were changed by hand; build the index again.
 - Search by words on PostgreSQL, with `word_match='any'` or `'all'`, is ranked in the server, which sends only the page.
   The answers stay the same. It needs a build made with 1.1 and the right to read its parts table. Builds made with
   1.0 answer as before; build again to make them faster. If a hit without an exact name has lost a

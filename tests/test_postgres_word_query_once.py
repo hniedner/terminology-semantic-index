@@ -73,7 +73,7 @@ def made() -> Iterator[Server]:
         yield fresh
 
 
-# Above the limit: every one of these entries holds "alpha", and every third one "beta" too.
+# Every one of these entries holds "alpha", and every third one "beta" too: both are words above the limit.
 
 ENTRIES = 20_500
 
@@ -174,11 +174,15 @@ def shared(node: dict[str, Any]) -> Iterator[dict[str, Any]]:
 def helped(plan: dict[str, Any], table: str) -> list[list[dict[str, Any]]]:
     """What runs in each Gather that launched helpers and scans this table."""
     parts = (list(shared(node)) for node in nodes(plan) if node.get('Workers Launched', 0) > 0)
-    return [part for part in parts if any(node.get('Relation Name') == table for node in part)]
+    return [part for part in parts if reads_table(part, table)]
+
+
+def reads_table(part: list[dict[str, Any]], table: str) -> bool:
+    return any(node.get('Relation Name') == table for node in part)
 
 
 @pytest.mark.parametrize('condition', FILTERS.values(), ids=FILTERS)
-@pytest.mark.parametrize('query', ['alpha', 'alpha beta'], ids=['one-word', 'two-words'])
+@pytest.mark.parametrize('query', ['alpha', 'beta', 'alpha beta'], ids=['one-word', 'a-rarer-word', 'two-words'])
 def test_the_word_query_of_many_entries_runs_once_however_many_helpers_there_are(
     large: Large, query: str, condition: Filter
 ) -> None:
@@ -189,22 +193,38 @@ def test_the_word_query_of_many_entries_runs_once_however_many_helpers_there_are
 
     page = opened(store, Model(3)).search_page(query, condition=condition)
 
-    assert page.total > ENTRIES // 2
+    assert page.total > ENTRIES // 4
     assert len(plans) == 1, 'not one scan of the vectors with the word scores'
     [plan] = plans
+    assert_words_read_once(plan, words_of, vectors, {1, len(query.split())})
+
+
+def assert_words_read_once(plan: dict[str, Any], words_of: str, vectors: str, once: set[int]) -> None:
     scans = helped(plan, vectors)
     assert scans, 'no helper scanned the vectors, so this shows nothing'
-    read = [node for node in nodes(plan) if node.get('Relation Name') == words_of]
+    read = table_reads(plan, words_of)
     assert read, f'the scan does not read {words_of}'
-    beside_vectors = [node for part in scans for node in part]
-    once = {1, len(query.split())}
+    parallel = {id(node) for node in itertools.chain.from_iterable(scans)}
+    assert repeated_reads(read, parallel, once) == [], (
+        'the word query ran in the processes that scan the vectors, or once for each entry'
+    )
+
+
+def table_reads(plan: dict[str, Any], table: str) -> list[dict[str, Any]]:
+    return [node for node in nodes(plan) if node.get('Relation Name') == table]
+
+
+def repeated_reads(read: list[dict[str, Any]], parallel: set[int], once: set[int]) -> list[tuple[str, str, str]]:
+    return [describe_read(node, parallel) for node in read if runs_more_than_once(node, parallel, once)]
+
+
+def runs_more_than_once(node: dict[str, Any], parallel: set[int], once: set[int]) -> bool:
     # A parallel aware node runs once, with its rows shared out. Any other one runs as often as its loops say.
-    repeated = [
-        (node['Node Type'], f'loops {node["Actual Loops"]}', 'in each process' if node in beside_vectors else 'beside')
-        for node in read
-        if node in beside_vectors or (not node['Parallel Aware'] and node['Actual Loops'] not in once)
-    ]
-    assert repeated == [], 'the word query ran in the processes that scan the vectors, or once for each entry'
+    return id(node) in parallel or (not node['Parallel Aware'] and node['Actual Loops'] not in once)
+
+
+def describe_read(node: dict[str, Any], parallel: set[int]) -> tuple[str, str, str]:
+    return node['Node Type'], f'loops {node["Actual Loops"]}', 'in each process' if id(node) in parallel else 'beside'
 
 
 # With a filter.
@@ -282,10 +302,19 @@ def answers(store: PostgresStore) -> dict[str, str]:
         found[f'vector {name}'] = answer(index.search_page('alpha', mode='vector', condition=condition))
         for query, (offset, limit) in itertools.product(ASKED, WINDOWS):
             page = index.search_page(
-                query, condition=condition, offset=offset, limit=limit, include_matched_text=offset == 0
+                query,
+                condition=condition,
+                offset=offset,
+                limit=limit,
+                include_matched_text=shows_matched_text(query, offset),
             )
             found[f'{query!r} {name} from {offset}'] = answer(page)
     return found
+
+
+def shows_matched_text(query: str, offset: int) -> bool:
+    # Keep the late-page parity check for a repeated multi-word query, in addition to each first page.
+    return offset == 0 or query == 'alpha alpha beta'
 
 
 def require_helpers(made: Server, table: str) -> None:

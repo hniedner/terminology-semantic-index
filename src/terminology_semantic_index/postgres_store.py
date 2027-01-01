@@ -869,19 +869,12 @@ class PostgresStore:
             comparing = self._comparing() if vector is not None else nullcontext()
             with comparing, self._read(build_id, alone=alone) as run:
                 compared = _compared(run, build_id, vector) if vector is not None else None
-                hits = self._page_word_hits(run, build_id, words, selected, hybrid=vector is not None)
+                # From the texts of these few records. The stored parts give the same scores to the last bit, but the
+                # server would read them for every field that holds a word.
+                hits = _hits(run, build_id, words, 'f.record, f.position', selected) if words else None
                 return _page_fields(run, selected, compared, hits, set(records))
 
         return self._once_more(find)
-
-    def _page_word_hits(
-        self, run: Statements, build_id: str, words: Sequence[str], selected: Part, *, hybrid: bool
-    ) -> Part | None:
-        if not words:
-            return None
-        if hybrid and self._readable_parts(run, build_id):
-            return _parts_hits(run, build_id, words, selected)
-        return _hits(run, build_id, words, 'f.record, f.position', selected)
 
 
 def _page_fields(
