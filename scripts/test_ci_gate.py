@@ -267,7 +267,13 @@ def test_the_tests_run_on_arm_beside_all_that_run_on_x86() -> None:
             {'python': '3.15', 'runner': 'ubuntu-latest', 'numpy': '2.6.0'},
         ],
     }
-    assert jobs['minimum-versions']['strategy']['matrix'] == {'runner': ['ubuntu-latest', 'ubuntu-24.04-arm']}
+    assert jobs['minimum-versions']['strategy']['matrix'] == {
+        'include': [
+            {'runner': 'ubuntu-latest', 'part': 'full'},
+            {'runner': 'ubuntu-24.04-arm', 'part': 'postgres'},
+            {'runner': 'ubuntu-24.04-arm', 'part': 'rest'},
+        ],
+    }
     assert {jobs[name]['runs-on'] for name in ('tests', 'minimum-versions')} == {'${{ matrix.runner }}'}
 
 
