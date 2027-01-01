@@ -96,6 +96,7 @@ from .store import RecordId
 from .store import VectorSearch
 from .store import Waiting
 from .store import WordStartCompletion
+from .store import _without_waiting  # pyright: ignore[reportPrivateUsage] - internal store retry scope
 from .words import ANALYSER
 from .words import find_words
 from .words import is_storable
@@ -335,7 +336,8 @@ class SemanticIndex:
             names_only=names_only,
             include_matched_text=include_matched_text,
         )
-        return self._page(self._serving(pin), asked)
+        with _without_waiting():
+            return self._page(self._serving(pin), asked)
 
     def complete(
         self, prefix: str, *, limit: int = 10, condition: Filter = _ANY, pin: Pin = _ACTIVE, match: str = 'name_start'
@@ -424,7 +426,8 @@ class SemanticIndex:
             names_only=names_only,
             include_matched_text=include_matched_text,
         )
-        return self._page(self._searchable(build_id), asked)
+        with _without_waiting():
+            return self._page(self._searchable(build_id), asked)
 
     def _page(self, build: Build, query: Query) -> Page:
         self._require_model_of(build.manifest)

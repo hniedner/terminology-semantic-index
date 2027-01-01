@@ -3826,6 +3826,37 @@ def test_a_search_of_an_index_does_not_wait(naps: list[float], read: str) -> Non
     assert number > 1
 
 
+def test_a_search_started_during_a_build_does_not_wait_for_overload(naps: list[float]) -> None:
+    keeping = Keeping()
+    refuse_next = False
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        nonlocal refuse_next
+        if refuse_next:
+            refuse_next = False
+            return failure(429, FULL_QUEUE)
+        return keeping.send(method, path, body)
+
+    index = opened(OpenSearchStore(send, 'terms'))
+    _ = served(index)
+
+    def supplied() -> Iterator[SourceRecord]:
+        nonlocal refuse_next
+        # The build takes the first record before entering its waiting context.
+        yield source_record('C9', 'delta')
+        before = keeping.requests
+        refuse_next = True
+        with pytest.raises(IndexStorageError) as failed:
+            _ = index.search_page('alpha', mode='lexical')
+        assert (failed.value.code, keeping.requests, naps) == ('store_overloaded', before, [])
+        refuse_next = True
+
+    made = index.build(supplied(), [RELEASE], PROFILE, kind='sample')
+
+    assert naps == [PAUSES[0]]
+    assert made.counts is not None and made.counts.records == 1
+
+
 # A server can also refuse a part of a request that it answers with success.
 
 

@@ -16,6 +16,7 @@ from typing import cast
 
 from .errors import IndexStorageError
 from .errors import StoreTimeoutError
+from .store import _retry_pauses  # pyright: ignore[reportPrivateUsage] - internal store retry scope
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -45,9 +46,7 @@ _CREATED, _MISSING, _EXISTS, _BUSY = 201, 404, 409, 429
 # A block of the whole index, for example because the disk is full. It does not go away while the store waits.
 BLOCKED = 'cluster_block_exception'
 _CANCELLED = 'task_cancelled_exception'
-# The pauses of this thread. Others can search through the same handle meanwhile.
-_pauses: ContextVar[tuple[int, ...]] = ContextVar('pauses', default=())
-# Those of its next look into the catalog: for the version, and for the whole catalog if that is another one.
+# Pauses for the next catalog look: for the version, and for the whole catalog if it takes another request.
 _look: ContextVar[tuple[tuple[int, ...], tuple[int, ...]]] = ContextVar('look', default=((), ()))
 # How the server names a full queue and a full memory.
 _FULL = {'es_rejected_execution_exception', 'rejected_execution_exception', 'circuit_breaking_exception'}
@@ -156,11 +155,11 @@ class Requests:
         For building, which can lose hours of work by one refusal. A search is told at once, unless it has read a part
         of its answer. An inner block does not shorten the pauses of an outer one.
         """
-        before = _pauses.set(max(pauses, _pauses.get(), key=len))
+        before = _retry_pauses.set(max(pauses, _retry_pauses.get(), key=len))
         try:
             yield
         finally:
-            _pauses.reset(before)
+            _retry_pauses.reset(before)
 
     def wait_at_next_look(self, pauses: tuple[int, ...]) -> None:
         """If this thread looks into the catalog next, those requests are sent again after these pauses."""
@@ -178,7 +177,7 @@ class Requests:
         """The JSON of a successful answer. ``RefusedRequestError`` for every other one."""
         content = None if body is None else json.dumps(body).encode()
         _ = _look.set(((), ()))
-        for pause in _pauses.get():
+        for pause in _retry_pauses.get():
             answer = self._answer_unless_busy(method, path, content)
             if answer is not None:
                 return answer
