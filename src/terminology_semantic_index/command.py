@@ -458,7 +458,7 @@ def _build(deployment: Deployment, given: _Given) -> _Result:
 
 def _sample(deployment: Deployment, given: _Given) -> _Result:
     with _supplied(deployment, given) as (index, records, releases, profile):
-        return _Result(index.upsert_records(records, releases, profile).to_dict())
+        return _Result(index.upsert_records(records, releases, profile, keep=deployment.keep).to_dict())
 
 
 # Records

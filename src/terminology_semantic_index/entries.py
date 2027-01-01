@@ -49,8 +49,8 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
     """Check a record and choose the texts that are stored, or raise ``IndexBuildError``.
 
     A record may leave out its source if the profile has only one. Blank texts are dropped. A text that a record repeats
-    is stored once, under the first of its kinds; a later kind keeps its own copy only if it has a use (embedded, words
-    or exact) that no stored copy of the text has. Within one kind the texts keep their order.
+    is stored under the first of its kinds; a later kind keeps a copy if it adds a use. Name-only word search needs
+    words and exact names on the same field. Within one kind the texts keep their order.
 
     Refused are: a blank key; a source or an attribute that the profile does not have; an unknown kind; a missing text
     of a required kind; a second text of a single kind, also an equal one; a record without a text that is embedded; a
@@ -67,7 +67,7 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
 
 
 def is_prepared(entry: Entry, profile: Profile) -> bool:
-    """Whether ``prepare`` gives an entry with these texts and attributes. All its kinds are in the profile."""
+    """Whether these are valid stored texts and attributes, including records prepared by an older version."""
     optional_kinds = tuple(replace(kind, required=False) for kind in profile.kinds)
     fields = tuple((optional_kinds[number].name, text) for number, text in entry.texts)
     record = SourceRecord(entry.id.key, fields, source=entry.id.source, attributes=entry.attributes)
@@ -79,10 +79,12 @@ def is_prepared(entry: Entry, profile: Profile) -> bool:
 
 
 def _covers_required_uses(entry: Entry, profile: Profile) -> bool:
-    return all(_is_served(entry, profile, number) for number, kind in enumerate(profile.kinds) if kind.required)
+    return all(
+        _covers_stored_kind(entry, profile, number) for number, kind in enumerate(profile.kinds) if kind.required
+    )
 
 
-def _is_served(entry: Entry, profile: Profile, wanted: int) -> bool:
+def _covers_stored_kind(entry: Entry, profile: Profile, wanted: int) -> bool:
     """Whether a kind has a text, or a text of the kinds before it has all its uses, so that its own was not stored."""
     served: dict[str, set[str]] = {}
     for number, text in entry.texts:
@@ -90,7 +92,9 @@ def _is_served(entry: Entry, profile: Profile, wanted: int) -> bool:
             return True
         if number < wanted:
             served.setdefault(text, set()).update(_uses(profile.kinds[number]))
-    return any(_uses(profile.kinds[wanted]) <= uses for uses in served.values())
+    # Older builds may have split these two uses across fields and dropped the combined kind.
+    required = _uses(profile.kinds[wanted]) - {'name_words'}
+    return any(required <= uses for uses in served.values())
 
 
 def _attributes(record: SourceRecord, profile: Profile) -> dict[str, tuple[str, ...]]:
@@ -200,7 +204,10 @@ def _without_repetitions(profile: Profile, supplied: Mapping[str, Iterable[str]]
 
 
 def _uses(kind: TextKind) -> set[str]:
-    return {use for use, wanted in (('vector', kind.embedded), ('words', kind.words), ('name', kind.exact)) if wanted}
+    uses = {use for use, wanted in (('vector', kind.embedded), ('words', kind.words), ('name', kind.exact)) if wanted}
+    if kind.words and kind.exact:
+        uses.add('name_words')
+    return uses
 
 
 def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, tuple[str, ...]]:

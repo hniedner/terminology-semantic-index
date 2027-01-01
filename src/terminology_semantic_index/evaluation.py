@@ -202,8 +202,10 @@ def first_rank(judgment: Judgment, ranked: Iterable[RecordId]) -> int | None:
 
 
 def _answered(judgment: Judgment, ranked: Sequence[RecordId]) -> Result:
+    searched_query = judgment.query.strip()
     return {
         'query': judgment.query,
+        **({'searched_query': searched_query} if searched_query != judgment.query else {}),
         'category': judgment.category,
         'expected': plain_records(judgment.expected),
         'ranked': plain_records(ranked),

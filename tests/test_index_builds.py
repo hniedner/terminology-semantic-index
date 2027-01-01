@@ -98,6 +98,20 @@ def test_a_build_is_for_production_unless_it_is_called_a_sample() -> None:
 CODE = TextKind(name='code', embedded=False, words=False, exact=True)
 
 
+def test_repeated_text_keeps_one_field_that_searches_both_as_a_name_and_by_words(tmp_path: Path) -> None:
+    kinds = (CODE, TextKind(name='label', words=True), TextKind(name='alias', words=True, exact=True))
+    profile = replace(PROFILE, kinds=kinds)
+    entry = replace(record('C1', 'red cell'), fields=tuple((kind.name, 'red cell') for kind in kinds))
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'))
+    _ = served(index, [entry], profile=profile)
+
+    assert index.search_page('red', mode='lexical').total == 1
+    [hit] = index.search_page('red', mode='lexical', names_only=True).hits
+    assert (hit.record.key, hit.matched_on) == ('C1', 'alias')
+    [suggestion] = index.complete('re', match='word_starts').suggestions
+    assert (suggestion.key, suggestion.text) == ('C1', 'red cell')
+
+
 @pytest.mark.parametrize('step', ['build', 'rebuild', 'upsert_records'])
 def test_a_build_counts_the_texts_of_each_kind_and_names_the_kinds_of_which_no_record_has_one(step: str) -> None:
     database, events = Database('m'), Events()
@@ -610,6 +624,16 @@ def test_a_sample_update_keeps_the_earlier_retrieval_time_or_none(
     manifest = upsert(index, [record('C9', 'nine')], replace(RELEASE, retrieved_at=given))
 
     assert [release.retrieved_at for release in manifest.releases] == [kept]
+
+
+@pytest.mark.parametrize('date', ['2026-01-02', ''])
+def test_a_sample_update_uses_an_explicit_new_date_for_the_same_release(date: str) -> None:
+    index = opened(MemoryStore(Database('first')))
+    _ = served(index, releases=(replace(RELEASE, date='2026-01-01'),))
+
+    manifest = upsert(index, [record('C9', 'nine')], replace(RELEASE, date=date))
+
+    assert [release.date for release in manifest.releases] == [date]
 
 
 @pytest.mark.parametrize(

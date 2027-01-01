@@ -26,7 +26,7 @@ sources = ["colours.toml"]             # all sources of the collection
 evaluation = "colours-set.json"
 provider = "colour_index.model:provider"
 fetch = "colour_index.http:fetch"
-keep = 1                               # earlier builds that an activation keeps
+keep = 1                               # earlier builds that activate and sample keep
 
 [store]
 kind = "sqlite"
