@@ -408,7 +408,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        include:
+          - runner: ubuntu-latest
+            part: full
+          - runner: ubuntu-24.04-arm
+            part: postgres
+          - runner: ubuntu-24.04-arm
+            part: rest
     services:
       # Port 5432 answers only when the server is ready: the image runs its first setup without a network.
       postgres:
@@ -458,9 +464,19 @@ jobs:
           EOF
       - name: Tests
         env:
+          PART: ${{ matrix.part }}
           TSI_TEST_POSTGRES_RESTART: docker restart ${{ job.services.postgres.id }}
           TSI_TEST_OPENSEARCH_RESTART: docker restart ${{ job.services.opensearch.id }}
-        run: .venv-min/bin/python -m pytest
+        run: |
+          # Use the same files as inclusions and exclusions; new files outside this group run in rest.
+          postgres=(tests/test_index_postgres.py tests/test_postgres*.py)
+          case "$PART" in
+            full) args=() ;;
+            postgres) args=("${postgres[@]}") ;;
+            rest) args=("${postgres[@]/#/--ignore=}") ;;
+            *) echo "Unknown minimum-versions part: $PART" >&2; exit 2 ;;
+          esac
+          .venv-min/bin/python -m pytest "${args[@]}"
 
   # The store with only the rights that the design page names, over two nodes and a replica.
   opensearch-cluster:

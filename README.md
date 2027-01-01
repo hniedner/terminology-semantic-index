@@ -3,6 +3,7 @@
 [![CI](https://github.com/hniedner/terminology-semantic-index/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hniedner/terminology-semantic-index/actions/workflows/ci.yml?query=branch%3Amain)
 [![CodeQL](https://github.com/hniedner/terminology-semantic-index/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/hniedner/terminology-semantic-index/actions/workflows/codeql.yml?query=branch%3Amain)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/hniedner/terminology-semantic-index/badge)](https://scorecard.dev/viewer/?uri=github.com/hniedner/terminology-semantic-index)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/19142/badge)](https://www.bestpractices.dev/projects/19142)
 [![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https://raw.githubusercontent.com/hniedner/terminology-semantic-index/main/pyproject.toml)](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/pyproject.toml)
 [![Licence: Apache-2.0](https://img.shields.io/github/license/hniedner/terminology-semantic-index)](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/LICENSE)
 
