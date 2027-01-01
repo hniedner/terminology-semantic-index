@@ -129,8 +129,7 @@ with Path('colours.jsonl').open('rb') as lines:
   `source.read_lines((json.dumps(one).encode() for one in concepts), release)`.
 - **Pages over HTTPS** need `[pages]` with `address`, `size`, `total` and `records`, and to ask for the newest release `[release]`
   with `address`, `version` and `date`. `{release}`, `{offset}` and `{size}` are filled in. An address has no user name, password or fragment.
-  `{release}` in the address or `release` in `[must_equal]` is needed, because only one of them shows a release that
-  changes while its pages are read.
+  Use `{release}` in the address or `release` in `[must_equal]`. The URL relies on the server honoring and freezing the requested release. If records carry a version, use `must_equal.release` to check it.
   `source.latest_release(fetch)` gives the release, and `with source.read_pages(release, fetch) as records` the records.
   `fetch` is your function: it gets an address and returns the bytes, so proxies, credentials, certificates, time limits
   and retries are yours.
@@ -151,7 +150,7 @@ An operator can do all of this with the command [`tsi`](command.md).
 | `upsert_records` | Adds records to the active sample or replaces them there, and activates the result. Of several given records with one key the last one counts. If no sample of the same release is active, the given records alone become the new active sample |
 | `activate` | Serves a build from now on and keeps the builds that were active last, one by default |
 | `rollback` | Leaves the active build, which is its argument, and serves the one before it |
-| `discard_build` | Deletes a build that is neither active nor kept, such as one whose process was killed. In SQLite the next build removes that one. In PostgreSQL and OpenSearch nobody can tell whether its builder still runs, so it stays until you discard it, and every new build reports it with the event `index_build_unfinished` |
+| `discard_build` | Marks a build that is neither active nor kept as discarded and attempts to delete its rows. If deletion fails, `index_build_removal_pending` reports it and `list_builds()` still lists the build. SQLite can clean up a dead builder on the next build; PostgreSQL and OpenSearch report `index_build_unfinished` instead |
 | `list_builds` | Every build with its state and evaluations. `admitted` says whether the build has the evaluation that it needs under the ranking of this index. It does not look at the state or the model. A build of another [rule for words](design.md#rules-for-every-store) never is. A sample needs no evaluation, so any other sample is admitted, and still never takes the place of a production build |
 
 **An activation deletes complete builds that it does not keep.** A sample activation, including `upsert_records`, keeps complete
@@ -333,14 +332,14 @@ second = index.search_page(
   `lexical`, `vector` and `matched_on`, the kind of its best text. `activate` and `rollback` return the `manifest` and `pending`, the superseded builds whose rows could not be deleted yet.
 - **A blank query** is refused in vector and hybrid mode, because a model would give any records for it. So do not search while a field is empty. In lexical mode it finds nothing. Blank is what holds only white space, control characters,
   signs of format (the Unicode categories Cc and Cf, without the few of them that show, such as the Arabic sign for the end of a verse), such as a zero-width space, and what else shows nothing, such as the fillers of Hangul, the empty pattern of Braille and signs that choose a variation. A text of a record that is blank in this sense is dropped. A query only of signs, such as `+++`, is answered, because a record can have that name; its hits by meaning can be without sense.
-- **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but by default `lutes` and `lut` do not find `lute`. A word search for `GROSSE` does not find `Große`, because `ß` and `ss` count as different. There are no stems or prefixes in a word search; by default a record that holds one of several words is found. What is no
+- **Words** are compared whole, without case and without a single accent on a Latin letter: `Querflote` finds `Querflöte`, but by default `lutes` and `lut` do not find `lute`. `GROSSE` and `Große` match as whole names, not as words: `ß` and `ss` differ in word matching. There are no stems or prefixes in a word search; by default a record that holds one of several words is found. What is no
   letter or digit separates words, so `tam tam` finds `tam-tam`, and `tamtam` does not. Five signs that do not show count as not there, in a search by words and for an exact name: the soft hyphen (U+00AD), the zero-width non-joiner and joiner (U+200C, U+200D), the word joiner (U+2060) and the byte order mark (U+FEFF). They come with copied text, and `colour` finds a word that holds one. A zero-width space (U+200B) separates words, because that is its meaning: if your texts hold one inside a word, remove it before you build. The stored and the embedded text keep all of them.
 - **English plurals:** `Ranking(plurals='english_v1')` appends singular alternatives in `lexical` mode only. Typed words keep priority if the 64 slots fill. Exact matches still use the typed name. A text with both forms can rank ahead of a text with one. With short, general queries, such as a two-word fragment, the order among similar records can change. `Page.words_searched` holds the words used, even if a form does not occur in the build; it is `None` when the rule is off or the mode is not lexical. A singular query does not add plural forms.
 - **All words in one text:** `search_page` and `search_build` take `word_match='all'` in `lexical` mode. One text has to hold each typed word or one of its searched singular alternatives; together, different texts of a record do not count. Exact names still qualify. The raw word score of each qualifying text is unchanged; scaling uses the qualifying texts. The default is `any`, and `Page.word_match` names the choice. `all` is refused with `invalid_query` if the mode is not lexical or typed words would be left out, and with `missing_capability` if the store cannot do it. The total is exact.
   OpenSearch refuses a multi-group total above 100,000 distinct records with `exact_total_limit`; narrow the query or filter.
 - **A phrase, or an exact name:** in `lexical` mode, `word_match='phrase'` finds the typed words next to each other, in this order, in one text: `renal cell` finds `Renal-Cell Carcinoma`, but not `Cell, renal` or `Renal clear cell`. Case, accents and signs count as in every word search, and exact names come first. It uses the typed words also with English plurals. `word_match='exact'` finds only records of which one whole name equals the query. For an exact name, case and the amount of white space do not count, but accents and signs do: `querflote` finds `Querflöte` as a word, and not as an exact name. Filters, pages, the exact total and matched text work as usual.
 - **Only names:** `names_only=True` in `lexical` mode leaves out the texts of kinds without `exact=True`, such as definitions, for `any`, `all` and `phrase`. So `word_match='all', names_only=True` finds all words within one name.
-- **Where these work:** SQLite and PostgreSQL, also with builds of 1.0.0. OpenSearch can do `exact`; it raises `missing_capability` for `phrase` and `names_only`, because it shows only its best 10,000 records. PostgreSQL stores no order of the words, so it reads every text that holds all of them: a phrase of very common words, such as `of the`, can take seconds there. With `names_only=True` there are far fewer such texts.
+- **Where these work:** SQLite and PostgreSQL, also with builds of 1.0.0. OpenSearch can do `exact`, including with `names_only=True`, but refuses `phrase` and `names_only` with other word rules. Only the first 1,000 records can be paged there. PostgreSQL reads every text that holds all the phrase's words to check their order, so a phrase of very common words, such as `of the`, can take seconds. With `names_only=True` there are fewer such texts to check.
 - **Preferred name first:** `Ranking(preferred_name_first=True)` orders exact-name matches by the matching text kind's
   position in the profile, then by key and source. If `name` comes before `synonym`, a record named `Renal` comes before
   a record whose synonym is `Renal`, even if the second record has an earlier key. This changes neither scores nor totals,
@@ -499,8 +498,7 @@ Embedding a terminology takes long, so another program can take the vectors of a
 
 - **`index.read_vectors(build_id)`** gives every embedded text in the order of key and source: `key`, `source`, `kind`, `text` and `vector`, an
   array of 32-bit numbers. It raises at its end if something was lost meanwhile, so wait for the end. It does not notice a text
-  that somebody changed in the database. **Read to the end or call `close()`:** in PostgreSQL an unfinished reader keeps its connection, and an activation that
-  removes this build waits for it, also in the same thread. Such a reader still gives every text, and then ends with `build_state`: read the build that is active now.
+  that somebody changed in the database. **Read to the end or call `close()` before discarding the build or activating a build that removes it:** in PostgreSQL the removal waits for the unfinished reader, even on the same thread.
 - **`index.export_vectors(build_id, folder)`** and `tsi export` write three files into a new folder. They appear all at once, but on Linux and macOS
   the folder is there a moment earlier, and empty. **So another program has to wait for `manifest.json`,** not for the folder:
 
@@ -520,7 +518,7 @@ A new destination that looks like the address of a server is refused before maki
 - **Length:** if the similarity of the model is `cosine`, every vector has the length 1 and `normalised` is `true`, whatever the store. A vector of
   zeros stays one. For `dot` the vectors are as the model gave them. Two stores agree to the precision of 32-bit numbers, not to the last bit.
 - **Use them only with the same model:** a query, or a text of the other program, needs the model, revision and parameters that the manifest names.
-- **Size:** 930,000 vectors of 768 numbers take 2.9 GB. If the process is killed, a hidden folder `.<name>-...` beside the target stays and can be deleted.
+- **Size:** 930,000 vectors of 768 numbers take 2.9 GB. A killed export can leave partial files in `.tsi-…/begun/` beside the target. Delete only the directory left by that export, not one in use.
   If that happens in the moment before the files appear, the target stays too, empty, and the next export to it is refused with a `FileExistsError`. Delete the empty folder, and export again.
 
 It needs NumPy, but not the model.

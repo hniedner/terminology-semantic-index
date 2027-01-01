@@ -116,8 +116,8 @@ Based on the official documentation, read on 22 December 2026, and for OpenSearc
 
 ## Interrupted builds
 
-- **An error or an interrupt from the keyboard:** the builder discards its own build, on every store.
-- **A killed process** leaves a build marked `building`. It is never served.
+- **Before completion:** on an error or keyboard interrupt, the builder tries to discard the build. A killed process can leave it marked `building`; it is never served in that state.
+- **After completion:** an interruption during compaction leaves the build complete. Check `tsi list` before rebuilding and discard an unwanted complete build explicitly. Sample activation keeps production builds that have never been active.
 - **SQLite** can tell whether the builder still runs, by the lock file it uses today. The next build then
   removes what a dead builder left, as today. This is an optional ability of a store. The builder holds the lock
   around all other steps: lock, Start, `create`, `write`, `finish`, `counts`, Complete, unlock. So a build is never
