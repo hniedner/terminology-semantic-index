@@ -129,7 +129,7 @@ with Path('colours.jsonl').open('rb') as lines:
   `source.read_lines((json.dumps(one).encode() for one in concepts), release)`.
 - **Pages over HTTPS** need `[pages]` with `address`, `size`, `total` and `records`, and to ask for the newest release `[release]`
   with `address`, `version` and `date`. `{release}`, `{offset}` and `{size}` are filled in. An address has no user name, password or fragment.
-  Use `{release}` in the address or `release` in `[must_equal]`. The URL relies on the server honoring and freezing the requested release. If records carry a version, use `must_equal.release` to check it.
+  Either `{release}` in the address or `release` in `[must_equal]` is required. The URL relies on the server honoring and freezing the requested release. If records carry a version, use `must_equal.release` to check it.
   `source.latest_release(fetch)` gives the release, and `with source.read_pages(release, fetch) as records` the records.
   `fetch` is your function: it gets an address and returns the bytes, so proxies, credentials, certificates, time limits
   and retries are yours.

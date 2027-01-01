@@ -338,7 +338,7 @@ Check this list before you choose the package or a store. "Later" says what lift
 
 | Limit of 1.0.0 | Reason | Later |
 | --- | --- | --- |
-| Vector comparison is exhaustive. OpenSearch still [limits the candidates for hybrid ranking](design.md#rules-for-every-store) | | |
+| Vector comparison is exhaustive, so time grows with the build ([measurements](#size-and-time)). OpenSearch still [limits the candidates for hybrid ranking](design.md#rules-for-every-store) | | |
 | Similarity by `cosine` or `dot` only | Most text models use one of them | An optional ability of a store |
 | One dense vector for each text; no sparse vectors and no several vectors for one text | The rows of a store have one place for a vector | An optional ability of a store and a new kind of ranking |
 | One rule to rank: words and vector, each with a weight that you choose, or one of them alone | A rule must be measured before it serves | Another rule after it won a [comparison](index.md#comparing-rankings) |
