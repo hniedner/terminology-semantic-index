@@ -454,7 +454,7 @@ class OpenSearchStore:
         with self._answers():
             # Not the number that OpenSearch counts up: that would come back after an old copy was restored.
             version = str(uuid.uuid4())
-            condition = self._if_still(expected)
+            condition = self._prepare_catalog_write(expected)
             body = {'format': FORMAT, 'version': version, 'document': document}
             try:
                 # Through an alias that must exist, or else the server would make an index that was deleted meanwhile.
@@ -473,8 +473,8 @@ class OpenSearchStore:
         """Whether the catalog is another one now, or gone. An index that is there without its alias is damage."""
         return error.status == _CONFLICT or (error.missing and not self._exists(f'{self._prefix}-catalog'))
 
-    def _if_still(self, expected: str | None) -> str:
-        """The condition of a write that the catalog has this version, in the terms of OpenSearch."""
+    def _prepare_catalog_write(self, expected: str | None) -> str:
+        """Create the index for a new catalog, or find the write condition for an existing version."""
         if expected is None:
             self._create_catalog_index()
             return 'op_type=create'
@@ -510,13 +510,13 @@ class OpenSearchStore:
             require_settings(name, settings, shown)
         except IndexCapabilityError as error:
             # Only what this call made and nobody used. It would refuse the next attempt too.
-            if is_own and self._is_unused_and_deleted(name):
+            if is_own and self._delete_if_unwritten(name):
                 raise
             raise IndexCapabilityError(
                 f'{error}. To begin the collection, delete the index {name} first, if it holds no catalog'
             ) from None
 
-    def _is_unused_and_deleted(self, name: str) -> bool:
+    def _delete_if_unwritten(self, name: str) -> bool:
         """False if anything is in doubt. A failure here does not hide why the index is refused."""
         with suppress(IndexStorageError):
             if _is_unwritten(self._catalog_statistics(), name):

@@ -84,7 +84,8 @@ def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> R
     held = index.store.read(index.manifest.build_id, records_of(questions.judgments))
     there = [one for one in questions.judgments if not held.keys().isdisjoint(one.expected)]
     measured = index.without_exact(there)
-    parts = _parts(measured, _linked(one.expected for one in questions.judgments))
+    all_question_links = _linked(one.expected for one in questions.judgments)
+    parts = _parts(measured, all_question_links)
     _require_questions(parts, final=final)
     report = {
         **index.described(),

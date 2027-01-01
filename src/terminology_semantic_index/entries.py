@@ -68,17 +68,17 @@ def prepare(record: SourceRecord, profile: Profile) -> Entry:
 
 def is_prepared(entry: Entry, profile: Profile) -> bool:
     """Whether ``prepare`` gives an entry with these texts and attributes. All its kinds are in the profile."""
-    kinds = tuple(replace(kind, required=False) for kind in profile.kinds)
-    fields = tuple((kinds[number].name, text) for number, text in entry.texts)
+    optional_kinds = tuple(replace(kind, required=False) for kind in profile.kinds)
+    fields = tuple((optional_kinds[number].name, text) for number, text in entry.texts)
     record = SourceRecord(entry.id.key, fields, source=entry.id.source, attributes=entry.attributes)
     try:
-        again = prepare(record, replace(profile, kinds=kinds))
+        again = prepare(record, replace(profile, kinds=optional_kinds))
     except IndexBuildError:
         return False
-    return again.texts == entry.texts and _has_required(entry, profile)
+    return again.texts == entry.texts and _covers_required_uses(entry, profile)
 
 
-def _has_required(entry: Entry, profile: Profile) -> bool:
+def _covers_required_uses(entry: Entry, profile: Profile) -> bool:
     return all(_is_served(entry, profile, number) for number, kind in enumerate(profile.kinds) if kind.required)
 
 

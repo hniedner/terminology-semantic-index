@@ -649,7 +649,7 @@ class SqliteStore:
         )
         passes = f'r.build = ? AND {selected}'
         with self._read(build_id) as (conn, build):
-            rows = _page_rows(conn, passes, (build, wanted))
+            rows = _page_rows_in_scan_order(conn, passes, (build, wanted))
             hits = _scored_slots(conn, build_id, words, passes, (build, wanted))
             if vector is None:
                 lexical = {number: score for _, number, _, score in hits}
@@ -699,7 +699,7 @@ class _PageRow(NamedTuple):
         )
 
 
-def _page_rows(conn: sqlite3.Connection, passes: str, values: Sequence[object]) -> tuple[_PageRow, ...]:
+def _page_rows_in_scan_order(conn: sqlite3.Connection, passes: str, values: Sequence[object]) -> tuple[_PageRow, ...]:
     query = (
         'SELECT r.key, r.source, f.id, f.position, f.kind, f.text, f.slot FROM records r '  # noqa: S608
         f'JOIN fields f ON f.build = r.build AND f.record = r.id WHERE {passes} '
@@ -736,14 +736,14 @@ def _score_or_none(score: float | np.float32) -> float | None:
 
 def _scored_page(rows: tuple[_PageRow, ...], candidates: Candidates) -> tuple[PageField, ...]:
     ordered = _page_groups(rows)
-    offsets: dict[RecordId, int] = defaultdict(int)
+    next_field: dict[RecordId, int] = defaultdict(int)
     found = list[PageField]()
     for number, kind, word, vector in zip(
         candidates.record, candidates.kind, candidates.lexical, candidates.similarity, strict=True
     ):
         record = candidates.records[int(number)]
-        field = _ranked_field(ordered[record], offsets[record], kind, vector)
-        offsets[record] += 1
+        field = _ranked_field(ordered[record], next_field[record], kind, vector)
+        next_field[record] += 1
         found.append(field.page_field(_score_or_none(word), _score_or_none(vector)))
     if len(found) != len(rows):
         raise IndexStorageError('The stored fields do not match the page scores')

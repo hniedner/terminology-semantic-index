@@ -481,7 +481,9 @@ def _supplied(deployment: Deployment, given: _Given) -> Generator[_Supplied]:
     sources = deployment.read_sources()
     profile = profile_of(sources)
     with ExitStack() as opened:
-        parts = _parts(sources, given, opened)
+        names = [source.name for source in sources]
+        given.sources = names
+        parts = _parts(sources, names, given, opened)
         fetch = _fetch(deployment, parts)
         index = _embedding(deployment)
         read = [_read(part, fetch, opened) for part in parts]
@@ -492,8 +494,7 @@ def _fetch(deployment: Deployment, parts: list[_Part]) -> Callable[[str], Fetch]
     return None if all(part.lines for part in parts) else deployment.load_fetch()
 
 
-def _parts(sources: list[Source], given: _Given, opened: ExitStack) -> list[_Part]:
-    names = given.sources = [source.name for source in sources]
+def _parts(sources: list[Source], names: list[str], given: _Given, opened: ExitStack) -> list[_Part]:
     files = _by_source('--records', given.records, names)
     versions = _by_source('--release', given.release, names)
     times = _by_source('--retrieved', given.retrieved, names)

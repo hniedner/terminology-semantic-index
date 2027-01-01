@@ -217,17 +217,17 @@ class Requests:
                 _time_limit(details) or 'OpenSearch stopped part of the request', location=self._location
             )
 
-    def _sent(self, method: str, path: str, body: bytes | None) -> object:
+    def _marked_send(self, method: str, path: str, body: bytes | None) -> object:
         """Does nothing else, so that an error that came through here is one of the caller's function."""
         return self._send(method, path, body)
 
     def is_of_send(self, error: BaseException) -> bool:
         """Told by its way. Nothing is noted, because several threads ask at once, and an error holds much."""
-        return any(frame.f_code is type(self)._sent.__code__ for frame, _ in walk_tb(error.__traceback__))
+        return any(frame.f_code is type(self)._marked_send.__code__ for frame, _ in walk_tb(error.__traceback__))
 
     def _answer(self, method: str, path: str, body: bytes | None) -> Json:
         try:
-            answered = self._sent(method, path, body)
+            answered = self._marked_send(method, path, body)
         except OSError as error:
             # Not the cause, whose text can hold the address with a password.
             kind = LateAnswerError if isinstance(error, TimeoutError) else NoAnswerError
