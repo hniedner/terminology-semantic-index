@@ -54,6 +54,8 @@ from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import Filter
+from test_call_counts import SIZES
+from test_call_counts import workload
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -105,6 +107,28 @@ def test_a_page_holds_the_same_records_with_the_same_scores_as_on_sqlite(
         ]
         assert [hit.score for hit in ours.hits] == pytest.approx([hit.score for hit in theirs.hits])
         assert (ours.total, ours.window) == (theirs.total, None)
+
+
+def test_common_operations_send_the_recorded_statements(database: Server) -> None:
+    """Count sends through the cursor, not the driver's transaction commands or statements inside the server."""
+    recorded = {'build': 98, 'lexical': 40, 'vector': 40, 'hybrid': 41, 'suggestions': 25, 'read': 22}
+    sent: list[str] = []
+
+    def count(_: int, query: str) -> None:
+        sent.append(query)
+
+    figures: dict[str, list[int]] = {}
+    for rows in SIZES:
+        index = opened(PostgresStore(database.connect, database.schema(), role=OWNER))
+        for use, action, expected in workload(index, rows):
+            sent.clear()
+            database.before = count
+            try:
+                assert action() == expected
+            finally:
+                database.before = None
+            figures.setdefault(use, []).append(len(sent))
+    assert figures == {use: [count] * len(SIZES) for use, count in recorded.items()}
 
 
 class ExplainingCursor(WatchedCursor):
