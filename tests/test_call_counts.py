@@ -97,7 +97,8 @@ def counted(
         code = entry.code
         if isinstance(code, CodeType) and code.co_filename.startswith(PACKAGE):
             calls[f'{Path(code.co_filename).name}:{code.co_qualname}'] += entry.callcount
-    return calls, len(statements)
+    # Older SQLite can report this internal FTS5 check without the usual comment prefix.
+    return calls, sum(sql != "PRAGMA 'main'.data_version" for sql in statements)
 
 
 def test_common_operations_do_the_recorded_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
