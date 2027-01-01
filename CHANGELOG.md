@@ -5,6 +5,19 @@ Notable changes are recorded here in the [Keep a Changelog](https://keepachangel
 Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary followed by
 `**Upgrade impact:**` and `**Security:**` lines before the grouped changes.
 
+## [Unreleased]
+
+### Fixed
+
+- After a late failure in `verify_active`, the next search checks the build again instead of trusting the earlier check.
+- `rebuild` and `upsert_records` close the database scan if writing the temporary file fails, even if you keep the error.
+- OpenSearch `search_page` and `search_build` no longer inherit a build's overload delays. Completion is unchanged.
+- An interrupt while SQLite takes a build lease no longer leaves the stopped build looking live.
+- OpenSearch compaction keeps the `store_overloaded` code and recovery instructions when the server is busy.
+- Source release discovery ignores blank version or date entries but still rejects malformed or multiple nonblank entries.
+- SQLite search by meaning keeps the same results when NumPy is set to raise on underflow, without changing those settings.
+- Vector exports accept folder names up to the filesystem's limit without using a longer name for the temporary folder.
+
 ## [1.1.0] - 2027-01-01
 
 1.1 adds more ways to search by words, suggestions while typing, the matched text of a hit and a safe way to publish a
