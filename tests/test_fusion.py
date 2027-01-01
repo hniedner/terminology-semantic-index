@@ -286,6 +286,18 @@ def test_exact_matches_of_a_word_search_come_first_and_count_once() -> None:
     ]
 
 
+def test_a_word_score_tie_after_scaling_is_decided_by_record_not_raw_score() -> None:
+    low, high = 0.125, 2.625
+    weaker, stronger = 1.7500000000000002, 1.7500000000000004
+    score = (weaker - low) / (high - low)
+    assert weaker < stronger and score == (stronger - low) / (high - low)
+    fields = [(C, 0, stronger), (D, 0, low), (A, 0, high), (B, 1, weaker)]
+
+    page, total = rank_matches(fields, {A: 0, E: 0}, Span(2, 1))
+
+    assert (page, total) == ([Ranked(B, score, score, 0.0, 1)], 5)
+
+
 def test_a_word_search_without_a_match_is_empty() -> None:
     assert rank_matches([], {}, ALL) == ([], 0)
 

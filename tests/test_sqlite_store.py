@@ -379,6 +379,52 @@ def test_an_unusable_data_directory_is_a_storage_error_that_names_the_index_file
     assert str(path) in str(refused.value)
 
 
+# Scanning records.
+
+
+def test_scan_reads_each_record_payload_from_sqlite_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    written = (
+        record(
+            'K1',
+            cell(' Zèbre\r\n ', kind=2, searched=False, vector=None),
+            cell('alpha', name='alpha', searched=False, vector=None),
+            cell('second of kind 2', kind=2, searched=False, vector=None),
+            source='a',
+            payload='{"record":  "first", "text": "café"}\n',
+            attributes={'status': ('live', 'draft')},
+        ),
+        record(
+            'K1',
+            cell('gamma', kind=1, searched=False, vector=None),
+            cell('beta', name='beta', searched=False, vector=None),
+            source='z',
+            payload='{"record": "second"}\n',
+            attributes={'status': ('archived',)},
+        ),
+    )
+    built(store, written)
+    payload_reads = [0, 0]
+    connect = sqlite3.connect
+
+    def count_payloads(_cursor: sqlite3.Cursor, row: tuple[object, ...]) -> tuple[object, ...]:
+        for index, expected in enumerate(written):
+            payload_reads[index] += row.count(expected.payload)
+        return row
+
+    def watched(*args: Any, **options: Any) -> sqlite3.Connection:
+        connection = connect(*args, **options)
+        connection.row_factory = count_payloads
+        return connection
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, 'connect', watched)
+        scanned = tuple(store.scan(BUILD))
+
+    assert scanned == written
+    assert payload_reads == [1, 1]
+
+
 # Damage.
 
 DAMAGE_SAMPLE = (
@@ -663,9 +709,28 @@ def test_an_error_of_the_text_that_a_caller_decodes_is_no_damage(tmp_path: Path)
         _ = store.read(BUILD, (RecordId(key.decode(), 's') for key in (b'K1', b'\xff')))
 
 
-@pytest.mark.parametrize('missing', ['no such module: fts5', 'no such function: json_object'])
-def test_a_sqlite_that_lacks_an_ability_is_no_damage(tmp_path: Path, missing: str) -> None:
+def test_a_sqlite_without_fts5_reports_the_missing_capability(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class WithoutFts(sqlite3.Connection):
+        @override
+        def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+            if sql.startswith('CREATE VIRTUAL TABLE') and 'USING fts5' in sql:
+                raise sqlite3.OperationalError('no such module: fts5')
+            return super().execute(sql, parameters)
+
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    with monkeypatch.context() as without:
+        without.setattr(sqlite3, 'connect', partial(sqlite3.connect, factory=WithoutFts))
+        with pytest.raises(IndexCapabilityError, match='FTS5') as refused:
+            built(store, SAMPLE)
+    assert refused.value.code == 'missing_capability'
+
+    built(store, SAMPLE)
+    assert store.counts(BUILD).records == len(SAMPLE)
+
+
+def test_a_sqlite_without_a_json_function_is_no_damage(tmp_path: Path) -> None:
     """Somebody who is told that the store is damaged would replace a good one."""
+    missing = 'no such function: json_object'
     with pytest.raises(sqlite3.OperationalError, match=missing), storage_errors(tmp_path):
         raise sqlite3.OperationalError(missing)
 

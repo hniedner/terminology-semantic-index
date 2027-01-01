@@ -12,7 +12,9 @@ from typing import cast
 __all__ = ['is_no_file', 'require_no_address', 'shown_path', 'without_address']
 
 # An address of a server, also without its slashes, or the settings of a connection. `C:/` is the disk of a path.
-_ADDRESS = re.compile(r'://|^[a-z][\w+.-]+:/|^(?![a-z]:[/\\]).*:.*@|(?:password|pwd)\s*=', re.IGNORECASE | re.DOTALL)
+_ADDRESS = re.compile(
+    r'://|^[a-z][\w+.-]+:/|^(?![a-z]:[/\\]).*:.*@|(?:password|passwd|pwd)\s*=', re.IGNORECASE | re.DOTALL
+)
 
 
 def is_no_file(name: str, folder: Path) -> bool:

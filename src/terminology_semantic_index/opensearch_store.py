@@ -18,11 +18,19 @@ from typing import cast
 import uuid
 
 from .catalog import Counts
+from .completion import HEAD_LENGTH
+from .completion import NameRow
+from .completion import after_prefix
+from .completion import first_names
+from .decoding import read_list
 from .decoding import read_number
+from .decoding import read_object
+from .decoding import read_positive
 from .decoding import read_text
 from .embeddings import SIMILARITIES
 from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
+from .errors import IndexQueryError
 from .errors import IndexStateError
 from .errors import IndexStorageError
 from .errors import SemanticIndexError
@@ -40,6 +48,7 @@ from .opensearch_requests import Requests
 from .opensearch_requests import divided
 from .opensearch_requests import kind_of
 from .opensearch_requests import part
+from .opensearch_search import NAME_PREFIX
 from .opensearch_search import SCORED
 from .opensearch_search import all_of
 from .opensearch_search import any_of
@@ -54,11 +63,13 @@ from .opensearch_search import not_found_by
 from .opensearch_search import numbers_of
 from .opensearch_search import one_of
 from .opensearch_search import passing
+from .opensearch_search import products
 from .opensearch_search import record_id
 from .opensearch_search import record_text
 from .opensearch_search import ways_to
 from .store import CatalogConflictError
 from .store import FieldRow
+from .store import PageField
 from .store import RecordId
 from .store import RecordRow
 from .store import StoredCatalog
@@ -77,6 +88,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from contextlib import AbstractContextManager
 
+    from .completion import NameMatch
     from .opensearch_requests import Json
     from .opensearch_requests import Send
     from .opensearch_search import Place
@@ -97,12 +109,18 @@ WINDOW = 1000
 # Documents in one answer: of a search the most that the server gives by default, and of whole records fewer.
 _FOUND = 10_000
 _READ = 500
+# Provisional until composite totals are measured on both server versions.
+_TOTAL_RECORD_LIMIT = 100_000
 # Records at a time whose vectors are read.
 _EMBEDDED = 100
 # A record with the bytes that it stores. A build of a candidate of 1.0.0 does not say them: 50 of its records at once.
 _SIZED = ['record', {'bytes': {'unmapped_type': 'integer', 'missing': MOST_BYTES // 50}}]
 # So many records are looked for by what they hold, before a build is searched.
 _LOOKED = 10
+_COMPLETION = 'name_completion'
+_PREFIX_MAPPING = {'type': 'keyword'}
+_PREFIX_SORT = [NAME_PREFIX, *SCORED]
+type _NamePlace = tuple[str, str, int, int, int]
 # What the server writes for one number of a vector, at most.
 _DIGITS = 16
 # The vectors are not in `_source`, and only a script gives them back on every supported version.
@@ -197,7 +215,20 @@ _SEARCHED: Json = {
 def _mapping(noted: Json) -> Json:
     """Of the index of a build, for what is noted in it: the width of the vectors, their similarity and its creation."""
     vector = {'type': 'knn_vector', 'dimension': noted.get('dimensions')}
-    return {**_BUILD, '_meta': noted, 'properties': {**cast('Json', _BUILD['properties']), 'vector': vector}}
+    properties = {**cast('Json', _BUILD['properties']), 'vector': vector}
+    if _COMPLETION in noted:
+        properties[NAME_PREFIX] = _PREFIX_MAPPING
+    return {**_BUILD, '_meta': noted, 'properties': properties}
+
+
+def _completion_mapping(made: Json) -> bool:
+    noted = cast('Json', made.get('_meta', {}))
+    if _COMPLETION not in noted:
+        return False
+    properties = cast('Json', made.get('properties', {}))
+    if noted[_COMPLETION] != 1 or properties.get(NAME_PREFIX) != _PREFIX_MAPPING:
+        raise IndexStorageError('The build has lost or changed its name completion mapping')
+    return True
 
 
 def _noted(name: str, made: Json) -> Json:
@@ -257,7 +288,8 @@ class OpenSearchStore:
         self._prefix: str = plain(prefix)
         self._requests: Requests = Requests(send, self.location)
         self._failed: set[str] = set()
-        self._layouts: dict[str, tuple[int, str]] = {}
+        self._layouts: dict[str, tuple[int, str, bool]] = {}
+        self._completion_checked: set[str] = set()
         # The builds of which this handle has seen a vector.
         self._looked: set[str] = set()
         # For a build a query that finds one record by its attribute.
@@ -300,7 +332,7 @@ class OpenSearchStore:
     def require_vectors(self, build_id: str) -> None:
         """Whether a search may still bring a script, which an operator can switch off after the build."""
         with self._build(build_id):
-            name, (dimensions, _) = self._name(build_id), self._layout(build_id)
+            name, (dimensions, _, _) = self._name(build_id), self._layout(build_id)
             # No document has this role, so nothing is computed. First without a script: if the server refuses that too,
             # such as for a closed index, scripts are not the reason.
             _ = self._search(name, {'query': all_of([_role('none')])})
@@ -311,7 +343,7 @@ class OpenSearchStore:
         """Look at one vector. Of a masked one OpenSearch 2.19 gives another width, and compares it without an error.
         For OpenSearch 3 no document has it."""
         self._looked.discard(build_id)  # so that the next search looks again if this one refuses
-        name, (dimensions, _) = self._name(build_id), self._layout(build_id)
+        name, (dimensions, _, _) = self._name(build_id), self._layout(build_id)
         with_vector = all_of([_role('field'), {'exists': {'field': 'vector'}}])
         asked: Json = {'query': with_vector, 'sort': [*SCORED], 'size': 1, 'script_fields': _VECTOR}
         hits = _hits(self._search(name, asked))
@@ -522,7 +554,14 @@ class OpenSearchStore:
             creation = uuid.uuid4().hex
             # Without the search structure for near vectors, which an exact search does not use. Until the end of the
             # build nobody searches.
-            mapping = _mapping({'dimensions': layout.dimensions, 'similarity': layout.similarity, 'creation': creation})
+            mapping = _mapping(
+                {
+                    'dimensions': layout.dimensions,
+                    'similarity': layout.similarity,
+                    'creation': creation,
+                    _COMPLETION: 1,
+                }
+            )
             self._create_index(name, {**_SETTINGS, 'index.refresh_interval': '-1'}, mapping)
         with self._build(build_id):  # which can be discarded and removed from now on
             made, settings = cast('Json', self._mappings(name)), self._settings(name)
@@ -533,6 +572,8 @@ class OpenSearchStore:
             self._require_scripts(name, compared([1.0], []))
             require_as_sent(name, mapping, made)
             require_settings(name, _SETTINGS, settings)
+            self._completion_checked.discard(build_id)
+            _ = self._layouts.pop(build_id, None)
             self._failed.discard(build_id)  # from a write before the build existed
 
     def waiting(self) -> AbstractContextManager[None]:
@@ -541,18 +582,27 @@ class OpenSearchStore:
     def require_as_made(self, build_id: str) -> None:
         """Only what can change the answers of a finished build: a newer server can show more than the one before it."""
         name = self._name(build_id)
-        with self._build(build_id):
-            made = cast('Json', self._mappings(name))
-            mapping = _mapping(_noted(name, made))
-            if 'bytes' in cast('Json', part(made, 'properties')):
-                require_kept(name, mapping, made)
-            else:  # a build of a candidate of 1.0.0, of which nobody knows how it was made
-                properties = _without(cast('Json', mapping['properties']), 'bytes')
-                require_as_sent(name, {**mapping, 'properties': properties}, made)
-            require_settings(name, _SEARCHED, self._settings_of_a_reader(name), may_have_more=True)
-            self._require_found(build_id)
+        try:
+            with self._build(build_id):
+                made = cast('Json', self._mappings(name))
+                mapping = _mapping(_noted(name, made))
+                completion = _completion_mapping(made)
+                if 'bytes' in cast('Json', part(made, 'properties')):
+                    require_kept(name, mapping, made)
+                else:  # a build of a candidate of 1.0.0, of which nobody knows how it was made
+                    properties = _without(cast('Json', mapping['properties']), 'bytes')
+                    require_as_sent(name, {**mapping, 'properties': properties}, made)
+                require_settings(name, _SEARCHED, self._settings_of_a_reader(name), may_have_more=True)
+                if completion:
+                    self._require_completion_fields(name)
+                self._require_found(build_id, completion=completion)
+                if completion:
+                    self._completion_checked.add(build_id)
+        except BaseException:
+            self._completion_checked.discard(build_id)
+            raise
 
-    def _require_found(self, build_id: str) -> None:
+    def _require_found(self, build_id: str, *, completion: bool) -> None:
         """Look for some records by what they hold. By a masked field the server finds nothing, and does not say so."""
         name = self._name(build_id)
         # First one with an attribute, because the others can all be without.
@@ -560,7 +610,9 @@ class OpenSearchStore:
         sizes = dict([*first, *self._sizes(name, _records(None), _LOOKED)])
         for texts in islice(divided(sizes.items()), 1):
             rows = self._held(name, texts)
-            self._require_ways(name, texts, rows)
+            has_prefix = self._require_ways(name, texts, rows, completion=completion)
+            if completion and not has_prefix:
+                self._require_prefix_found(name)
             if first:
                 self._known[build_id] = _known_by(rows[0])
 
@@ -610,11 +662,35 @@ class OpenSearchStore:
         """Without the payload, which can be large and is found by nothing."""
         return [_record(one, lean=True) for one in self._part(name, texts, 'stored.fields,stored.attributes')]
 
-    def _require_ways(self, name: str, texts: list[str], rows: Sequence[RecordRow]) -> None:
-        ways = ways_to(rows)
+    def _require_ways(self, name: str, texts: list[str], rows: Sequence[RecordRow], *, completion: bool) -> bool:
+        ways = ways_to(rows, completion=completion)
         field = not_found_by(self._found_by(name, texts, ways)) if ways else None
         if field is not None:
             raise _hidden(name, field)
+        return NAME_PREFIX in ways
+
+    def _require_prefix_found(self, name: str) -> None:
+        # A build's first few records may have no exact texts. Use a known legacy exact field to exercise the keyword.
+        query = all_of([_role('field'), {'exists': {'field': 'name'}}])
+        found = self._search(name, {'query': query, 'sort': [*SCORED], 'size': 1})
+        for hit in _hits(found):
+            record, _, _, _ = _place(hit)
+            if not self._require_ways(name, [record], self._held(name, [record]), completion=True):
+                raise _damaged()
+
+    def _require_completion_fields(self, name: str) -> None:
+        indexed_name = {'exists': {'field': 'name'}}
+        head = {'exists': {'field': NAME_PREFIX}}
+        mismatched = any_of(
+            [
+                {'bool': {'filter': [indexed_name], 'must_not': [head]}},
+                {'bool': {'filter': [head], 'must_not': [indexed_name]}},
+            ]
+        )
+        query = {'query': _role('field'), 'size': 0, 'aggs': {'mismatch': {'filter': mismatched}}}
+        found = self._search(name, query)
+        if read_number(part(found, 'aggregations', 'mismatch', 'doc_count')):
+            raise IndexStorageError('The build has inconsistent name completion fields')
 
     def _found_by(self, name: str, texts: list[str], ways: Mapping[str, Json]) -> dict[str, int]:
         """How many documents of these records each query finds."""
@@ -641,11 +717,14 @@ class OpenSearchStore:
     def write(self, build_id: str, rows: Sequence[RecordRow]) -> None:
         try:
             with self._build(build_id):
-                _, similarity = self._layout(build_id)
+                _, similarity, completion = self._layout(build_id)
                 announced = {'role': 'write', 'records': len(rows), 'fields': sum(len(row.fields) for row in rows)}
                 # First and in a request of its own, so that `finish` misses every row that is not stored after it.
                 self._store(build_id, [(f'write-{uuid.uuid4().hex}', json.dumps(announced).encode())])
-                self._store(build_id, (document for row in rows for document in _documents(row, similarity)))
+                self._store(
+                    build_id,
+                    (document for row in rows for document in _documents(row, similarity, completion=completion)),
+                )
         except BaseException:
             # The server may know nothing of it, for example if there was no connection.
             self._failed.add(build_id)
@@ -682,6 +761,8 @@ class OpenSearchStore:
             require_as_sent(name, _mapping(_noted(name, made)), made)
             require_settings(name, _SETTINGS, self._settings(name), may_have_more=True)
             self._refresh(name)
+            if _completion_mapping(made):
+                self._require_completion_fields(name)
 
     def compact(self, build_id: str) -> None:
         """Give back about two thirds of the space, which can take minutes. A small build stays as it is."""
@@ -692,7 +773,7 @@ class OpenSearchStore:
         totals = self._written_totals(self._name(build_id))
         if totals is None:
             raise IndexStateError(f'Build {build_id} is not finished')
-        dimensions, _ = self._layout(build_id)
+        dimensions, _, _ = self._layout(build_id)
         return 4 * dimensions * totals['field.vector']
 
     def _write_totals(self, name: str, build_id: str) -> None:
@@ -742,6 +823,7 @@ class OpenSearchStore:
 
     def remove(self, build_id: str) -> None:
         name = self._name(build_id)
+        self._completion_checked.discard(build_id)
         with self._answers():
             try:
                 deleted = self._requests.ask('DELETE', f'/{name}')
@@ -801,10 +883,10 @@ class OpenSearchStore:
         """How an index stores its documents, with what the store noted in `_meta` when it created it."""
         return part(self._requests.ask('GET', f'/{name}/_mapping'), name, 'mappings')
 
-    def _layout(self, build_id: str) -> tuple[int, str]:
+    def _layout(self, build_id: str) -> tuple[int, str, bool]:
         """The dimensions and the similarity of a build, which never change."""
         if build_id not in self._layouts:
-            mappings = self._mappings(self._name(build_id))
+            mappings = cast('Json', self._mappings(self._name(build_id)))
             if 'vector' not in cast('Json', part(mappings, 'properties')):  # as field-level security shows it
                 raise _hidden(self._name(build_id), 'vector')
             dimensions = part(mappings, '_meta', 'dimensions')
@@ -813,7 +895,7 @@ class OpenSearchStore:
             similarity = part(mappings, '_meta', 'similarity')
             if similarity not in SIMILARITIES:
                 raise IndexStorageError(f'Build {build_id} is damaged: it states an unknown similarity')
-            self._layouts[build_id] = cast('int', dimensions), cast('str', similarity)
+            self._layouts[build_id] = cast('int', dimensions), cast('str', similarity), _completion_mapping(mappings)
         return self._layouts[build_id]
 
     def _search(self, name: str, body: Json) -> Json:
@@ -895,7 +977,7 @@ class OpenSearchStore:
     def embedded(self, build_id: str) -> Generator[tuple[RecordId, int, str, bytes]]:
         name = self._name(build_id)
         with self._comparing(build_id), self._build(build_id):
-            dimensions, _ = self._layout(build_id)
+            dimensions, _, _ = self._layout(build_id)
             size = max(1, min(_READ, MOST_BYTES // (_DIGITS * dimensions)))
             for records in self._whole(name, most=_EMBEDDED):
                 rows = {row.id: row for row in map(_record, records)}
@@ -922,12 +1004,80 @@ class OpenSearchStore:
         self._require_filter(build_id, condition)
         return kinds
 
+    def complete_names(self, build_id: str, prefix: str, condition: Filter, limit: int) -> tuple[NameMatch, ...]:
+        name = self._name(build_id)
+        with self._build(build_id):
+            if not self._layout(build_id)[2]:
+                raise IndexCapabilityError('This build has no name completion keyword; build again')
+            if build_id not in self._completion_checked:
+                self.require_as_made(build_id)
+            if not prefix:
+                return ()
+            head = prefix[:HEAD_LENGTH]
+            query = all_of([_role('field'), _name_prefix_query(head), *passing(condition)])
+            matches = first_names(self._completion_rows(name, query, head, limit), prefix, limit)
+        self._require_filter(build_id, condition)
+        return matches
+
+    def _completion_rows(self, index: str, query: Json, head: str, limit: int) -> Iterator[NameRow]:
+        for places in self._completion_pages(index, query, head, limit):
+            fields = self._fields_of_places(index, places)
+            for place in places:
+                yield _name_row(place, fields[place[1]])
+
+    def _fields_of_places(self, index: str, places: Sequence[_NamePlace]) -> dict[str, tuple[FieldRow, ...]]:
+        """The stored fields of the records that these places name, read once for each record."""
+        texts = list(dict.fromkeys(record for _, record, _, _, _ in places))
+        held = self._part(index, texts, 'stored.fields')
+        return {record: stored_fields(stored['fields']) for record, stored in held}
+
+    def _completion_pages(self, index: str, query: Json, head: str, limit: int) -> Iterator[list[_NamePlace]]:
+        after: Json = {}
+        size = max(32, limit)
+        seen, total = 0, None
+        previous: tuple[str, str, int] | None = None
+        while total is None or seen < total:
+            with self._requests.waiting(SHORT_PAUSES if seen else ()):
+                found = self._search(
+                    index,
+                    {
+                        'query': query,
+                        'sort': _PREFIX_SORT,
+                        'size': size,
+                        'track_total_hits': total is None,
+                        **after,
+                    },
+                )
+            hits, total = _complete_name_page(found, total, seen, size)
+            if not hits:
+                return
+            places = _ordered_name_places(hits, head, previous)
+            yield places
+            previous = places[-1][:3]
+            seen += len(hits)
+            after = {'search_after': hits[-1]['sort']}
+            size = min(_READ, size * 2)
+
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
         """Only ``exact`` and ``total`` notice that the server cannot apply the filter: ask one of them before you show
         anything of this."""
         with self._build(build_id):
             for (record, _, kind, _), score in self._lexical(
                 build_id, words, self._best_by(build_id, words, condition)
+            ):
+                yield record_id(record), kind, score
+
+    def words_all(
+        self, build_id: str, words: Sequence[str], groups: Sequence[Sequence[str]], condition: Filter
+    ) -> Generator[tuple[RecordId, int, float]]:
+        """Only ``exact`` and ``total_all`` notice that the server cannot apply the filter: ask one of them before
+        you show anything of this.
+        """
+        with self._build(build_id):
+            eligible = _group_filters(groups)
+            window = all_of([*passing(condition), *eligible], scored=any_word('words', words))
+            for (record, _, kind, _), score in self._lexical(
+                build_id, words, self._best(build_id, window), eligible=eligible
             ):
                 yield record_id(record), kind, score
 
@@ -940,11 +1090,13 @@ class OpenSearchStore:
         found = self._search(self._name(build_id), {**body, 'sort': [{'_score': 'desc'}, 'record']})
         return [_named(cast('list[object]', hit['sort'])[1]) for hit in _hits(found)]
 
-    def _lexical(self, build_id: str, words: Sequence[str], records: Iterable[str]) -> Iterator[tuple[Place, float]]:
-        """The fields of these records that hold one of the words."""
+    def _lexical(
+        self, build_id: str, words: Sequence[str], records: Iterable[str], *, eligible: Sequence[Json] = ()
+    ) -> Iterator[tuple[Place, float]]:
+        """The fields of these records that match the flat scoring query and any eligibility filters."""
         if not words:
             return iter(())
-        return self._scored(build_id, all_of([one_of('record', records)], scored=any_word('words', words)))
+        return self._scored(build_id, all_of([one_of('record', records), *eligible], scored=any_word('words', words)))
 
     def _scored(self, build_id: str, query: Json) -> Iterator[tuple[Place, float]]:
         body: Json = {'query': query, 'sort': [*SCORED], 'track_scores': True}
@@ -955,7 +1107,7 @@ class OpenSearchStore:
         """Only ``exact`` and ``total`` notice that the server cannot apply the filter: ask one of them before you show
         anything of this."""
         with self._comparing(build_id), self._build(build_id):
-            dimensions, similarity = self._layout(build_id)
+            dimensions, similarity, _ = self._layout(build_id)
             if len(vector) != 4 * dimensions:
                 raise IndexCompatibilityError('Query embedding dimensions do not match the build')
             if build_id not in self._looked:
@@ -964,11 +1116,40 @@ class OpenSearchStore:
             by_vector = self._best(build_id, compared(numbers, passing(condition)))
             by_words = self._best_by(build_id, words, condition) if words else []
             records = sorted({*by_words, *by_vector})
-            chosen = one_of('record', records)
-            # Every field of these records, also without a vector: that clause only adds a score.
-            query: Json = {'bool': {'filter': [chosen, _role('field')], 'should': [compared(numbers, [chosen])]}}
-            fields = list(self._scored(build_id, query))
+            fields = list(self._vector_fields(build_id, numbers, records))
             return assembled(fields, self._lexical(build_id, words, records), times)
+
+    def _vector_fields(
+        self, build_id: str, numbers: Sequence[float], records: Sequence[str]
+    ) -> Iterator[tuple[Place, float]]:
+        chosen = one_of('record', records)
+        # Every field of these records, also without a vector: that clause only adds a score.
+        query: Json = {'bool': {'filter': [chosen, _role('field')], 'should': [compared(numbers, [chosen])]}}
+        return self._scored(build_id, query)
+
+    def page_fields(
+        self, build_id: str, records: Sequence[RecordId], words: Sequence[str], vector: bytes | None
+    ) -> tuple[PageField, ...]:
+        if not records:
+            return ()
+        wanted = sorted(set(map(record_text, records)))
+        with self._build(build_id):
+            held = dict(chain.from_iterable(self._whole(self._name(build_id), wanted, 'stored.fields')))
+            if held.keys() != set(wanted):
+                raise _damaged()
+            lexical = dict(self._lexical(build_id, words, wanted))
+            similarities = self._page_similarities(build_id, vector, wanted) if vector is not None else None
+            return _stored_page_fields(held, lexical, similarities)
+
+    def _page_similarities(self, build_id: str, vector: bytes, records: Sequence[str]) -> dict[Place, float | None]:
+        with self._comparing(build_id):
+            dimensions, similarity, _ = self._layout(build_id)
+            if len(vector) != 4 * dimensions:
+                raise IndexCompatibilityError('Query embedding dimensions do not match the build')
+            numbers, times = asked_of(vector, similarity)
+            fields = list(self._vector_fields(build_id, numbers, records))
+            scores = products(fields, times).tolist()
+        return {place: None if math.isnan(score) else score for (place, _), score in zip(fields, scores, strict=True)}
 
     def total(self, build_id: str, words: Sequence[str] | None, name: str | None, condition: Filter) -> int:
         clauses = [_role('record'), *passing(condition)]
@@ -979,6 +1160,147 @@ class OpenSearchStore:
             number = self._count(self._name(build_id), all_of(clauses))
         self._require_filter(build_id, condition)
         return number
+
+    def total_all(self, build_id: str, groups: Sequence[Sequence[str]], name: str | None, condition: Filter) -> int:
+        index = self._name(build_id)
+        # Repeated groups do not make it harder for one field to qualify.
+        groups = tuple(dict.fromkeys(tuple(sorted(set(group))) for group in groups))
+        named = one_of('all_names', () if name is None else (digest(name),))
+        passes = passing(condition)
+        with self._build(build_id):
+            if len(groups) <= 1 or not all(groups):
+                number = self._count_by_record_words(index, groups, named, passes)
+            else:
+                fields = all_of([_role('field'), *_group_filters(groups)])
+                exact = all_of([_role('record'), named])
+                number = self._distinct_word_records(index, all_of([*passes, any_of([fields, exact])]))
+        self._require_filter(build_id, condition)
+        return number
+
+    def _count_by_record_words(
+        self, index: str, groups: Sequence[Sequence[str]], named: Json, passes: Sequence[Json]
+    ) -> int:
+        """The count for at most one group, or for a group without words: the words of a whole record can tell it."""
+        words = one_of('all_words', groups[0] if len(groups) == 1 else ())
+        query = all_of([_role('record'), *passes, any_of([named, words])])
+        return _exact_search_count(self._search(index, {'query': query, 'size': 0, 'track_total_hits': True}))
+
+    def _distinct_word_records(self, index: str, query: Json) -> int:
+        size = _FOUND
+        after: str | None = None
+        found = self._word_buckets(index, query, size, after)
+        remaining = _exact_search_count(found)
+        records = 0
+        while True:
+            page = read_object(part(found, 'aggregations', 'records'))
+            count, documents, last = _record_bucket_counts(page, after)
+            remaining -= documents
+            _require_consistent_buckets(count, size, remaining)
+            records += count
+            _require_exact_total_size(records)
+            if not remaining:
+                return records
+            after = _bucket_after(page, last)
+            size = min(_FOUND, _TOTAL_RECORD_LIMIT - records + 1)
+            found = self._word_buckets(index, query, size, after)
+
+    def _word_buckets(self, index: str, query: Json, size: int, after: str | None) -> Json:
+        composite: dict[str, object] = {'size': size, 'sources': [{'record': {'terms': {'field': 'record'}}}]}
+        if after is not None:
+            composite['after'] = {'record': after}
+        return self._search(
+            index,
+            {
+                'query': query,
+                'size': 0,
+                'track_total_hits': after is None,
+                'aggs': {'records': {'composite': composite}},
+            },
+        )
+
+
+def _group_filters(groups: Sequence[Sequence[str]]) -> list[Json]:
+    return [one_of('words', group) for group in groups] or [any_of(())]
+
+
+def _stored_page_fields(
+    held: Mapping[str, Json], lexical: Mapping[Place, float], similarities: Mapping[Place, float | None] | None
+) -> tuple[PageField, ...]:
+    texts = _texts_by_place(held)
+    _require_scores_of_stored_fields(texts, lexical, similarities)
+    return tuple(
+        PageField(
+            record=record_id(place[0]),
+            position=place[1],
+            kind=place[2],
+            text=text,
+            lexical=lexical.get(place),
+            similarity=similarities[place] if similarities is not None else None,
+        )
+        for place, text in texts.items()
+    )
+
+
+def _texts_by_place(held: Mapping[str, Json]) -> dict[Place, str]:
+    texts: dict[Place, str] = {}
+    for record, stored in held.items():
+        fields = stored_fields(stored['fields'])
+        for position, field in enumerate(fields):
+            texts[record, position, field.kind, len(fields)] = field.text
+    return texts
+
+
+def _require_scores_of_stored_fields(
+    texts: Mapping[Place, str],
+    lexical: Mapping[Place, float],
+    similarities: Mapping[Place, float | None] | None,
+) -> None:
+    """Scores by words are for stored fields only. Similarities, if asked for, are for each of them."""
+    if not lexical.keys() <= texts.keys() or (similarities is not None and similarities.keys() != texts.keys()):
+        raise _damaged()
+
+
+def _exact_search_count(found: Json) -> int:
+    if part(found, 'hits', 'total', 'relation') != 'eq':
+        raise IndexStorageError('OpenSearch did not give an exact all-word count')
+    return read_number(part(found, 'hits', 'total', 'value'))
+
+
+def _record_bucket_counts(page: Json, after: str | None) -> tuple[int, int, str | None]:
+    buckets = read_list(part(page, 'buckets'))
+    documents = 0
+    last = after
+    for bucket in buckets:
+        found = read_object(bucket)
+        record = read_text(part(found, 'key', 'record'))
+        if last is not None and record <= last:
+            raise IndexStorageError('OpenSearch returned all-word count records out of order')
+        last = record
+        documents += read_positive(part(found, 'doc_count'))
+    return len(buckets), documents, last
+
+
+def _require_consistent_buckets(count: int, size: int, remaining: int) -> None:
+    """A page holds no more buckets than asked for, and fewer only if no document remains."""
+    if count > size or remaining < 0 or (remaining and count != size):
+        raise IndexStorageError('OpenSearch returned incomplete or inconsistent all-word count buckets')
+
+
+def _bucket_after(page: Json, last: str | None) -> str:
+    after = read_text(part(page, 'after_key', 'record'))
+    if last is None or after < last:
+        raise IndexStorageError('OpenSearch returned a non-advancing all-word count cursor')
+    return after
+
+
+def _require_exact_total_size(records: int) -> None:
+    if records > _TOTAL_RECORD_LIMIT:
+        raise IndexQueryError(
+            'Too many matching records for an exact all-word total; narrow the query or filter',
+            code='exact_total_limit',
+            record_limit=_TOTAL_RECORD_LIMIT,
+            matched_records=records,
+        )
 
 
 def _changed() -> CatalogConflictError:
@@ -1033,6 +1355,64 @@ def _place(hit: Json) -> Place:
     return _named(record), read_number(position), read_number(kind), read_number(siblings)
 
 
+def _name_prefix_query(head: str) -> Json:
+    if len(head) == HEAD_LENGTH:
+        return {'term': {NAME_PREFIX: head}}
+    bounds = {'gte': head}
+    upper = after_prefix(head)
+    if upper is not None:
+        bounds['lt'] = upper
+    return {'range': {NAME_PREFIX: bounds}}
+
+
+def _name_place(hit: Json) -> _NamePlace:
+    head, record, position, kind, siblings = cast('list[object]', hit['sort'])
+    key, text, slot = read_text(head), _named(record), read_number(position)
+    if hit['_id'] != f'{digest(text)}-{slot}':
+        raise _damaged()
+    return key, text, slot, read_number(kind), read_number(siblings)
+
+
+def _ordered_name_places(hits: list[Json], head: str, previous: tuple[str, str, int] | None) -> list[_NamePlace]:
+    places = [_name_place(hit) for hit in hits]
+    for place in places:
+        current = place[:3]
+        _require_next_name(current, head, previous)
+        previous = current
+    return places
+
+
+def _require_next_name(current: tuple[str, str, int], head: str, previous: tuple[str, str, int] | None) -> None:
+    if not current[0].startswith(head) or (previous is not None and current <= previous):
+        raise IndexStorageError('OpenSearch returned name fields out of order or outside their prefix')
+
+
+def _complete_name_page(found: Json, total: int | None, seen: int, size: int) -> tuple[list[Json], int]:
+    if total is None:
+        if part(found, 'hits', 'total', 'relation') != 'eq':
+            raise IndexStorageError('OpenSearch did not give an exact count of matching name fields')
+        total = read_number(part(found, 'hits', 'total', 'value'))
+    hits: list[Json] = [read_object(hit) for hit in read_list(part(found, 'hits', 'hits'))]
+    if len(hits) != min(size, total - seen):
+        raise IndexStorageError('OpenSearch returned an incomplete page of matching name fields')
+    return hits, total
+
+
+def _name_row(place: _NamePlace, fields: Sequence[FieldRow]) -> NameRow:
+    """The row of a name field, checked against the stored fields of its record."""
+    key, record, position, kind, siblings = place
+    field = _field_of_place(fields, position, siblings)
+    if field.kind != kind or field.name is None or field.name[:HEAD_LENGTH] != key:
+        raise IndexStorageError('A name completion key disagrees with its stored field')
+    return NameRow(key, field.name, record_id(record), kind, position, field.text)
+
+
+def _field_of_place(fields: Sequence[FieldRow], position: int, siblings: int) -> FieldRow:
+    if len(fields) != siblings or not 0 <= position < siblings:
+        raise _damaged()
+    return fields[position]
+
+
 def _score(hit: Json) -> float:
     score = hit['_score']
     if isinstance(score, bool) or not isinstance(score, int | float) or not math.isfinite(score):
@@ -1051,20 +1431,26 @@ def _damaged() -> IndexStorageError:
     return IndexStorageError('A stored record is damaged')
 
 
-def _documents(row: RecordRow, similarity: str) -> Iterator[tuple[str, bytes]]:
+def _documents(row: RecordRow, similarity: str, *, completion: bool) -> Iterator[tuple[str, bytes]]:
     """The documents of a record under ids that are the same each time, so that a repeated request changes nothing."""
     text = record_text(row.id)
     shared: Json = {
         'record': text,
         'siblings': len(row.fields),
-        'attributes': [attribute_token(name, value) for name, values in row.attributes.items() for value in values],
+        'attributes': _attribute_tokens(row),
     }
     for position, field in enumerate(row.fields):
         document = {**shared, 'role': 'field', 'position': position, 'kind': field.kind, **_searched(field)}
+        if completion and field.name is not None:
+            document[NAME_PREFIX] = field.name[:HEAD_LENGTH]
         yield f'{digest(text)}-{position}', _packed(document, field.vector, similarity)
     stored = json.dumps(_stored(row))
     document = json.dumps({**shared, 'role': 'record', **_all_searched(row), 'bytes': len(stored)})
     yield digest(text), f'{document[:-1]}, "stored": {stored}}}'.encode()
+
+
+def _attribute_tokens(row: RecordRow) -> list[str]:
+    return [attribute_token(name, value) for name, values in row.attributes.items() for value in values]
 
 
 def _all_searched(row: RecordRow) -> Json:

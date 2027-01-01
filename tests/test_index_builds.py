@@ -154,6 +154,25 @@ def test_a_build_keeps_the_retrieval_time_of_a_release_also_after_a_rebuild(retr
     assert manifest.releases == index.rebuild(manifest.build_id).releases == (release,)
 
 
+def test_a_release_subclass_can_be_built_and_served_with_its_release_metadata() -> None:
+    class SuppliedRelease(SourceRelease):
+        __slots__ = ()
+
+    index = opened(MemoryStore(Database('first')))
+    date, retrieved_at = '2026-01-02', '2026-01-03T02:00:00+02:00'
+    release = SuppliedRelease(SOURCE, VERSION, date, retrieved_at)
+
+    manifest = built(index, [record('C1', 'alpha', source=SOURCE)], releases=(release,))
+    _ = index.activate(manifest.build_id)
+    snapshot = index.get_record_snapshot('C1', source=SOURCE)
+
+    assert snapshot.manifest.build_id == manifest.build_id
+    (stored,) = snapshot.manifest.releases
+    assert (stored.source, stored.version, stored.date, stored.retrieved_at) == (SOURCE, VERSION, date, retrieved_at)
+    assert snapshot.record is not None
+    assert (snapshot.record.key, snapshot.record.source, snapshot.record.release) == ('C1', SOURCE, VERSION)
+
+
 def test_a_long_key_that_is_there_twice_is_shown_in_part() -> None:
     twice = [record('K' * 1_500, 'alpha'), record('K' * 1_500, 'beta')]
 

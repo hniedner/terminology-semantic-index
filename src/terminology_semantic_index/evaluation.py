@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from functools import partial
 import json
+import math
 from typing import TYPE_CHECKING
 from typing import cast
 
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     'DEPTH',
+    'MRR_UNITS',
     'binding',
     'expected_records',
     'first_rank',
@@ -42,6 +44,8 @@ __all__ = [
 
 # The hits of a query that count.
 DEPTH = 10
+# Each reciprocal rank through DEPTH is a whole number of these units.
+MRR_UNITS = math.lcm(*range(1, DEPTH + 1))
 _CUTOFF = 5
 # How many missing records a report names.
 _NAMED = 100
@@ -137,12 +141,15 @@ def report_of(
     """Ask every question in every mode. ``held`` are those of the expected records that the build has."""
     missing = missing_records(judged.judgments, held)
     results: dict[Mode, Result] = {mode: _measured(judged.judgments, partial(ask, mode)) for mode in MODES}
+    floors = {'vector': asdict(judged.vector), 'hybrid': asdict(judged.hybrid)}
+    if judged.lexical is not None:
+        floors['lexical'] = asdict(judged.lexical)
     return {
         'build_id': manifest.build_id,
         'set': {'version': judged.version, 'digest': judged.digest, 'test_only': judged.test_only},
         'releases': versions_of(manifest),
         **binding(manifest, ranking),
-        'floors': {'vector': asdict(judged.vector), 'hybrid': asdict(judged.hybrid)},
+        'floors': floors,
         'evaluated_at': utc_now(),
         'passed': _is_passed(judged, manifest, results) and missing['count'] == 0,
         'score': min(cast('float', results['vector']['mrr_at_10']), cast('float', results['hybrid']['mrr_at_10'])),
@@ -158,7 +165,16 @@ def plain_records(records: Iterable[RecordId]) -> list[dict[str, str]]:
 def _is_passed(judged: EvaluationSet, manifest: Manifest, results: Mapping[Mode, Result]) -> bool:
     if judged.test_only and manifest.kind == 'production':
         return False
-    return _reaches(results['vector'], judged.vector) and _reaches(results['hybrid'], judged.hybrid)
+    return _reaches_floors(judged, results)
+
+
+def _reaches_floors(judged: EvaluationSet, results: Mapping[Mode, Result]) -> bool:
+    """The lexical floor only counts if the set has one."""
+    return (
+        _reaches(results['vector'], judged.vector)
+        and _reaches(results['hybrid'], judged.hybrid)
+        and (judged.lexical is None or _reaches(results['lexical'], judged.lexical))
+    )
 
 
 def _reaches(result: Result, floor: Floor) -> bool:
@@ -177,7 +193,7 @@ def rates(ranks: Sequence[int | None]) -> Result:
     return {
         'hit_at_1': ranks.count(1) / len(ranks),
         'hit_at_5': sum(rank <= _CUTOFF for rank in found) / len(ranks),
-        'mrr_at_10': sum(1 / rank for rank in found) / len(ranks),
+        'mrr_at_10': sum(MRR_UNITS // rank for rank in found if rank <= DEPTH) / (MRR_UNITS * len(ranks)),
     }
 
 

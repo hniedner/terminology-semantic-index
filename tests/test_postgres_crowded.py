@@ -5,7 +5,7 @@ second failure shows what the server said both times.
 
 The tests on a pretended server show each shape of an error and each point of an interrupt. Those on a real server,
 see ``postgres_subject``, make a statement there fail with this state, which also ends its transaction as the real fault
-does. Neither uses up the shared memory of a server.
+does. Neither uses up the shared memory of a server. The last one looks at how much of it a session takes.
 """
 
 from __future__ import annotations
@@ -223,6 +223,31 @@ def test_a_call_that_does_not_fail_takes_one_connection_and_keeps_its_workers(ca
     assert lending.events == [('lent', 0), ('back', 0)]
     assert len(lending.tries(call)) == 1
     assert not [query for query, _ in lending.sent if 'max_parallel' in query]
+
+
+@pytest.mark.parametrize('state', ['53100', 'XX000'], ids=['retryable', 'not-retryable'])
+def test_a_refused_removal_probe_preserves_the_statement_failure_and_its_retry_rule(state: str) -> None:
+    failure = of_psycopg(state, 'the first statement failed')
+    lending = Lending(answering('total', failure))
+    connects = 0
+
+    def connect() -> Any:
+        nonlocal connects
+        connects += 1
+        if connects == 2:
+            raise ConnectionRefusedError('the removal probe could not connect')
+        return lending.connect()
+
+    store = PostgresStore(connect, 'terms', role=OWNER)
+    if state == '53100':
+        require_the_answer('total', CALLS['total'](store))
+        assert connects == 3
+    else:
+        with pytest.raises(IndexStorageError, match='the first statement failed') as refused:
+            _ = CALLS['total'](store)
+        assert refused.value.__context__ is failure
+        assert connects == 2
+    lending.require_each_given_back_before_the_next()
 
 
 # What is not repeated.
@@ -645,3 +670,51 @@ def test_a_repeat_leaves_the_only_place_of_a_pool_free(made: Server, call: str, 
         assert crowded.events == ['lent', 'back'] * (len(crowded.events) // 2)
         with closing(some.connect()) as connection:
             assert connection.info.transaction_status == 0
+
+
+# What a session keeps.
+
+
+class Lent(WatchedConnection):
+    """One session that a pool lends again and again."""
+
+    def close(self) -> None:
+        self._connection.rollback()
+
+
+WORD_SEARCHES: dict[str, Call] = {
+    'words': lambda store: list(store.words(BUILD, ['alpha', 'w3'], ALL)),
+    'page': lambda store: store.words_page(
+        BUILD, ['alpha', 'w3'], ALL, groups=None, kinds=None, without=(), offset=0, limit=5
+    ),
+    'phrase': lambda store: list(store.words_phrase(BUILD, ('alpha', 'w3'), ALL, names_only=False)),
+}
+
+
+@pytest.mark.parametrize('search', WORD_SEARCHES)
+def test_a_search_by_words_takes_no_new_shared_memory_after_workers_compared_vectors(made: Server, search: str) -> None:
+    """Otherwise a session takes 1 MB more for it, also in the second try, which fails if the server has none left.
+
+    A session that once had workers keeps the types of its rows in shared memory. The words of a text are such a type.
+    """
+
+    def pieces() -> set[str]:
+        return {name for (name,) in made.execute("SELECT pg_ls_dir('/dev/shm', true, false)")}
+
+    schema = made.schema()
+    rows = [record(f'K{number:04}', cell(f'alpha w{number % 7}')) for number in range(600)]
+    built(PostgresStore(made.connect, schema, role=OWNER), rows)
+    if not pieces():
+        pytest.skip('the server does not keep its shared memory in /dev/shm')
+    eager = session(made, parallel_setup_cost='0', parallel_tuple_cost='0', min_parallel_table_scan_size='0')
+    with closing(eager()) as connection:
+        lent: Any = Lent(connection, lambda _: None)
+        store = PostgresStore(lambda: lent, schema, role=OWNER)
+        before = pieces()
+        _ = store.candidates(BUILD, [], pack(ALIGNED), ALL)
+        with_workers = pieces()
+        assert with_workers > before, 'no workers'
+
+        assert WORD_SEARCHES[search](store)
+
+        assert pieces() == with_workers

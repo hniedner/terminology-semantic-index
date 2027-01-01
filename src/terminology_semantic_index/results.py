@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import sys
 from typing import TYPE_CHECKING
+from typing import Literal
 from typing import cast
 
 from .catalog import KNOWN_OF_MANIFEST
@@ -28,7 +29,22 @@ if TYPE_CHECKING:
     from .catalog import BuildState
     from .catalog import Report
 
-__all__ = ['Activation', 'BuildStatus', 'Hit', 'Page', 'Readiness', 'Record', 'RecordSnapshot']
+__all__ = [
+    'Activation',
+    'BuildStatus',
+    'Completion',
+    'Completions',
+    'Hit',
+    'Page',
+    'Readiness',
+    'Record',
+    'RecordSnapshot',
+    'WordMatch',
+]
+
+type WordMatch = Literal['any', 'all', 'phrase', 'exact']
+
+WORD_MATCHES: tuple[WordMatch, ...] = ('any', 'all', 'phrase', 'exact')
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -48,7 +64,7 @@ class Record(Answer):
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Hit(Answer):
-    """A record on a page. ``matched_on`` is the kind of its best text, and the two scores are those of this text."""
+    """A ranked record. ``matched_on`` is the winning kind; opt-in ``matched_text`` is the original text."""
 
     record: Record
     rank: int
@@ -56,6 +72,7 @@ class Hit(Answer):
     lexical: float
     vector: float
     matched_on: str
+    matched_text: str | None = None
 
     @classmethod
     def from_dict(cls, value: object) -> Hit:
@@ -68,10 +85,13 @@ class Page(Answer):
     """``total`` counts all records that match. ``window`` is how many of them can be paged, or None for all.
 
     In vector and hybrid mode every record that passes the filter matches. So ``total`` is no number of relevant hits,
-    and is not to be shown as one. In lexical mode a record also holds a word of the query, or has it as its exact name.
+    and is not to be shown as one. In lexical mode a record holds the required words in one text, or has the query as
+    its exact name. ``word_match`` says what is required: one word, all words, the words as a phrase, or the exact name.
 
     ``words_not_searched`` is the number of words of the query that a search by words left out, because there were too
     many or because they are too long. In vector mode it is 0: the model gets the whole query.
+
+    ``words_searched`` is the list sent for an opt-in English plurals search in lexical mode, or None otherwise.
     """
 
     hits: tuple[Hit, ...]
@@ -79,11 +99,34 @@ class Page(Answer):
     window: int | None
     words_not_searched: int
     manifest: Manifest
+    words_searched: tuple[str, ...] | None = None
+    word_match: WordMatch = 'any'
 
     @classmethod
     def from_dict(cls, value: object) -> Page:
         """From the data of ``to_dict``, also of a later version that added fields. ``IndexCompatibilityError``."""
         return read_answer(cls.__name__, _page, _PAGE, value)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Completion:
+    """One exact-enabled text, with its record, kind and original spelling."""
+
+    key: str
+    source: str
+    kind: str
+    text: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Completions:
+    """Suggestions and their build. ``more`` is None when the completion mode does not check it."""
+
+    manifest: Manifest
+    suggestions: tuple[Completion, ...]
+    order: str = 'name_start_v1'
+    more: bool | None = None
+    too_short: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -143,9 +186,12 @@ class BuildStatus(Answer):
 
 # The keys of each answer and of the objects in it.
 _RECORD: Mapping[str, object] = dict.fromkeys(('key', 'source', 'release', 'payload'))
-_HIT: Mapping[str, object] = {**dict.fromkeys(('rank', 'score', 'lexical', 'vector', 'matched_on')), 'record': _RECORD}
+_HIT: Mapping[str, object] = {
+    **dict.fromkeys(('rank', 'score', 'lexical', 'vector', 'matched_on', 'matched_text')),
+    'record': _RECORD,
+}
 _PAGE: Mapping[str, object] = {
-    **dict.fromkeys(('total', 'window', 'words_not_searched')),
+    **dict.fromkeys(('total', 'window', 'words_not_searched', 'words_searched', 'word_match')),
     'hits': _HIT,
     'manifest': KNOWN_OF_MANIFEST,
 }
@@ -154,8 +200,15 @@ _READINESS: Mapping[str, object] = {'manifest': KNOWN_OF_MANIFEST, 'modes': None
 
 
 def _page(value: object) -> Page:
-    hits, total, window, left_out, manifest = read_values(
-        value, 'hits', 'total', 'window', 'words_not_searched', 'manifest'
+    hits, total, window, left_out, manifest, searched, word_match = read_values(
+        {'words_searched': None, 'word_match': 'any', **read_object(value)},
+        'hits',
+        'total',
+        'window',
+        'words_not_searched',
+        'manifest',
+        'words_searched',
+        'word_match',
     )
     return Page(
         hits=tuple(_hit(hit) for hit in read_list(hits)),
@@ -163,12 +216,21 @@ def _page(value: object) -> Page:
         window=read_optional(read_number, window),
         words_not_searched=read_number(left_out),
         manifest=read_manifest(manifest),
+        words_searched=None if searched is None else tuple(map(read_text, read_list(searched))),
+        word_match=read_choice(word_match, WORD_MATCHES),
     )
 
 
 def _hit(value: object) -> Hit:
-    record, rank, score, lexical, vector, matched_on = read_values(
-        value, 'record', 'rank', 'score', 'lexical', 'vector', 'matched_on'
+    record, rank, score, lexical, vector, matched_on, matched_text = read_values(
+        {'matched_text': None, **read_object(value)},
+        'record',
+        'rank',
+        'score',
+        'lexical',
+        'vector',
+        'matched_on',
+        'matched_text',
     )
     return Hit(
         record=_record(record),
@@ -177,6 +239,7 @@ def _hit(value: object) -> Hit:
         lexical=_score(lexical),
         vector=_score(vector),
         matched_on=read_text(matched_on),
+        matched_text=read_optional(read_text, matched_text),
     )
 
 

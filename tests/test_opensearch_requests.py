@@ -33,6 +33,7 @@ import traceback
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
+from typing import override
 from urllib.parse import parse_qs
 from urllib.parse import unquote
 from urllib.parse import urlsplit
@@ -92,6 +93,7 @@ from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import CatalogConflictError
 from terminology_semantic_index.store import FieldRow
 from terminology_semantic_index.store import Filter
+from terminology_semantic_index.store import PageFields
 from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import RecordRow
 from terminology_semantic_index.store import StoredCatalog
@@ -1153,6 +1155,139 @@ def test_a_search_that_the_server_says_it_stopped_is_told_as_a_timeout(name: str
     assert late
     assert is_timeout(failed.value), (type(failed.value).__name__, failed.value.code)
     names_its_place_once(failed.value)
+
+
+@pytest.mark.parametrize('fault', ['timeout', 'shard', 'truncated', 'missing'])
+def test_open_search_completion_refuses_an_incomplete_second_page(fault: str) -> None:
+    head = 'a' * 256
+    keeping, _ = kept([completion_record(position, f'{head}{position:04}') for position in range(160)])
+    searches: list[dict[str, Any]] = []
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        asked = json.loads(body or b'{}')
+        if '/_search' not in path or asked.get('sort', [None])[:1] != ['name_prefix']:
+            return keeping.send(method, path, body)
+        searches.append(asked)
+        status, content = keeping.send(method, path, body)
+        if 'search_after' not in asked:
+            return status, content
+        return incomplete_name_answer(fault, status, content)
+
+    expected = StoreTimeoutError if fault == 'timeout' else IndexStorageError
+    with pytest.raises(expected):
+        _ = OpenSearchStore(send, 'terms').complete_names(BUILD, head, Filter(), 2)
+    assert len(searches) == 2 and 'search_after' in searches[-1]
+
+
+def incomplete_name_answer(fault: str, status: int, content: bytes) -> Answer:
+    if fault == 'missing':
+        return failure(404, 'index_not_found_exception')
+    found = json.loads(content)
+    if fault == 'timeout':
+        found['timed_out'] = True
+    elif fault == 'shard':
+        found['_shards'] = SHARDS | {'failed': 1, 'successful': 0}
+    else:
+        found['hits']['hits'].pop()
+    return answer(status, found)
+
+
+def test_open_search_completion_finishes_an_equal_head_across_requests_before_limiting() -> None:
+    head = 'a' * 256
+    keeping, _ = kept([completion_record(position, f'{head}{159 - position:04}') for position in range(160)])
+    after: list[list[object]] = []
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        asked = json.loads(body or b'{}')
+        if '/_search' in path and asked.get('sort', [None])[:1] == ['name_prefix'] and 'search_after' in asked:
+            after.append(asked['search_after'])
+        return keeping.send(method, path, body)
+
+    found = OpenSearchStore(send, 'terms').complete_names(BUILD, head, Filter(), 2)
+    assert [row.record.key for row in found] == ['K0159', 'K0158']
+    assert after
+
+
+def test_open_search_completion_detects_a_missing_advertised_keyword() -> None:
+    # The affected name is outside the initial sample of records used for the masking probe.
+    keeping, _ = kept([completion_record(position, f'alpha {position:04}') for position in range(32)])
+    fields = [one for one in keeping.builds[f'terms-{BUILD}'].values() if one['role'] == 'field']
+    target = max(fields, key=lambda one: one['record'])
+    _ = target.pop('name_prefix', None)
+
+    with pytest.raises(IndexStorageError, match='name completion'):
+        _ = OpenSearchStore(keeping.send, 'terms').complete_names(BUILD, 'a', Filter(), 2)
+
+
+def test_open_search_completion_keeps_its_capability_during_readiness() -> None:
+    keeping, _ = kept([completion_record(0, 'alpha')])
+    store = OpenSearchStore(keeping.send, 'terms')
+    expected = store.complete_names(BUILD, 'a', Filter(), 2)
+    assert [row.text for row in expected] == ['alpha']
+
+    class ReadinessStarts(set[str]):
+        @override
+        def __contains__(self, value: object, /) -> bool:
+            found = super().__contains__(value)
+            if found:
+                # Another thread begins a readiness check between membership lookups.
+                self.discard(cast('str', value))
+            return found
+
+    checked = store._completion_checked  # pyright: ignore[reportPrivateUsage]
+    store._completion_checked = ReadinessStarts(checked)  # pyright: ignore[reportPrivateUsage]
+    assert store.complete_names(BUILD, 'a', Filter(), 2) == expected
+
+
+def test_open_search_completion_of_a_legacy_build_only_reads_its_mapping() -> None:
+    keeping, _ = kept([completion_record(0, 'alpha')])
+    name = f'terms-{BUILD}'
+    made = keeping.pretended.indexes[name]['mappings']
+    del made['_meta']['name_completion'], made['properties']['name_prefix']
+    for document in keeping.builds[name].values():
+        _ = document.pop('name_prefix', None)
+    requests: list[tuple[str, str]] = []
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        requests.append((method, path))
+        return keeping.send(method, path, body)
+
+    with pytest.raises(IndexCapabilityError, match='build again'):
+        _ = OpenSearchStore(send, 'terms').complete_names(BUILD, 'a', Filter(), 2)
+    assert requests == [('GET', f'/{name}/_mapping')]
+
+
+def test_open_search_completion_checks_again_after_failed_readiness() -> None:
+    keeping, _ = kept([completion_record(0, 'alpha')])
+    store = OpenSearchStore(keeping.send, 'terms')
+    assert store.complete_names(BUILD, 'a', Filter(), 2)
+    [field_doc] = [doc for doc in keeping.builds[f'terms-{BUILD}'].values() if doc['role'] == 'field']
+    del field_doc['name_prefix']
+
+    with pytest.raises(IndexStorageError, match='name completion'):
+        store.require_as_made(BUILD)
+    with pytest.raises(IndexStorageError, match='name completion'):
+        _ = store.complete_names(BUILD, 'a', Filter(), 2)
+
+
+@pytest.mark.parametrize('hidden', [False, True], ids=['shown', 'masked'])
+def test_the_first_names_of_a_build_can_come_after_the_records_that_a_check_looks_at(hidden: bool) -> None:
+    without = [record(f'K{position:04}', cell(f'text {position}')) for position in range(20)]
+    keeping, _ = kept([*without, completion_record(20, 'alpha')])
+    store = OpenSearchStore(keeping.send, 'terms')
+    if not hidden:
+        assert [row.text for row in store.complete_names(BUILD, 'a', Filter(), 2)] == ['alpha']
+        return
+
+    keeping.hiding = MASKED, ('name_prefix',)
+    with pytest.raises(IndexCapabilityError, match='`name_prefix`'):
+        store.require_as_made(BUILD)
+    with pytest.raises(IndexCapabilityError, match='`name_prefix`'):
+        _ = store.complete_names(BUILD, 'a', Filter(), 2)
+
+
+def completion_record(position: int, name: str) -> RecordRow:
+    return record(f'K{position:04}', cell(name, name=name, searched=False))
 
 
 @pytest.mark.parametrize('operation', OPERATIONS)
@@ -2808,9 +2943,19 @@ def aggregated(asked: dict[str, Any], documents: list[dict[str, Any]]) -> dict[s
         if 'filter' in one:
             some = [each for each in documents if matches(one['filter'], '', each)]
             found[name] = {'doc_count': len(some)} | aggregated(one.get('aggs', {}), some)
+        elif 'composite' in one:
+            found[name] = record_buckets(one['composite'], documents)
         else:
             found[name] = {'value': float(sum(each.get(one['sum']['field'], 0) for each in documents))}
     return found
+
+
+def record_buckets(asked: dict[str, Any], documents: list[dict[str, Any]]) -> dict[str, Any]:
+    assert asked['sources'] == [{'record': {'terms': {'field': 'record'}}}]
+    held = Counter(document['record'] for document in documents)
+    after = asked.get('after', {}).get('record', '')
+    keys = [key for key in sorted(held) if key > after][: asked['size']]
+    return {'buckets': [{'key': {'record': key}, 'doc_count': held[key]} for key in keys]}
 
 
 def parts_of_stored(source: object) -> list[str] | None:
@@ -2974,7 +3119,7 @@ class Keeping:
             given.append(hit | ({'fields': values} if values else {}))
         if sizes:
             self.pages.append(sizes)
-        found = NOTHING_FOUND | {'hits': {'total': {'value': total}, 'hits': given}}
+        found = NOTHING_FOUND | {'hits': {'total': {'value': total, 'relation': 'eq'}, 'hits': given}}
         return answer(200, found | {'aggregations': aggregated(asked.get('aggs', {}), everything)})
 
 
@@ -3718,6 +3863,24 @@ def test_a_read_that_the_server_has_no_time_for_is_told_at_once(naps: list[float
     assert (failed.value.code, naps) == ('store_overloaded', [])
 
 
+def test_a_read_with_a_cancelled_multi_get_item_is_told_as_a_timeout() -> None:
+    pretended = Pretended()
+    _ = prepared(pretended)
+    index = f'terms-{BUILD}'
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if urlsplit(path).path != f'/{index}/_mget':
+            return pretended.send(method, path, body)
+        [document_id] = json.loads(body or b'{}')['ids']
+        error = {'type': 'task_cancelled_exception', 'reason': 'by user request'}
+        return answer(200, {'docs': [{'_index': index, '_id': document_id, 'error': error}]})
+
+    with pytest.raises(StoreTimeoutError) as failed:
+        _ = OpenSearchStore(send, 'terms').read(BUILD, [RecordId('K1', 's')])
+
+    assert failed.value.code == 'store_timeout'
+
+
 def test_a_document_that_cannot_be_read_for_another_reason_is_not_waited_for(naps: list[float]) -> None:
     send, _ = without_time_for_documents(brought_to('finished'), 'illegal_state_exception')
     store = OpenSearchStore(send, 'terms')
@@ -4110,6 +4273,83 @@ def test_an_index_in_use_still_searches_without_a_filter_if_the_server_hides_the
     assert answers(index, {'no-filter': Filter()}) == right_answers(supplied, {'no-filter': Filter()})
 
 
+def two_alpha_records() -> list[SourceRecord]:
+    return [
+        source_record('kept', 'Alpha stone spring'),
+        source_record('retired', 'Alpha stone autumn', status='Retired'),
+    ]
+
+
+@HIDING
+@pytest.mark.parametrize('condition', [NOT_RETIRED, Filter(any_of={'status': ('Active',)})], ids=['exclude', 'include'])
+def test_completion_refuses_when_a_previously_working_filter_cannot_be_applied(rule: str, condition: Filter) -> None:
+    keeping, opening, _ = served_from(two_alpha_records())
+    index = opening()
+    assert [choice.key for choice in index.complete('al', condition=condition).suggestions] == ['kept']
+
+    keeping.hiding = rule, HIDDEN['attributes']
+
+    with pytest.raises(IndexCapabilityError, match='`attributes`'):
+        _ = index.complete('al', condition=condition)
+    assert {choice.key for choice in index.complete('al').suggestions} == {'kept', 'retired'}
+
+
+@HIDING
+@pytest.mark.parametrize('groups', [(('alpha',),), (('alpha',), ('stone',))], ids=['direct', 'composite'])
+def test_all_word_total_refuses_when_a_previously_working_filter_cannot_be_applied(
+    rule: str, groups: tuple[tuple[str, ...], ...]
+) -> None:
+    keeping, _, build = served_from(two_alpha_records())
+    store = OpenSearchStore(keeping.send, 'terms')
+    assert store.total_all(build, groups, None, NOT_RETIRED) == 1
+
+    keeping.hiding = rule, HIDDEN['attributes']
+
+    with pytest.raises(IndexCapabilityError, match='`attributes`'):
+        _ = store.total_all(build, groups, None, NOT_RETIRED)
+    assert store.total_all(build, groups, None, Filter()) == 2
+
+
+def read_new_page(
+    index: SemanticIndex, query: str | None, with_text: bool
+) -> tuple[int, list[tuple[str, str | None]]] | None:
+    try:
+        if query is None:
+            found = index.complete('al', condition=NOT_RETIRED).suggestions
+            return len(found), [(choice.key, choice.text) for choice in found]
+        page = index.search_page(
+            query, mode='lexical', word_match='all', condition=NOT_RETIRED, include_matched_text=with_text
+        )
+        return page.total, [(hit.record.key, hit.matched_text) for hit in page.hits]
+    except SemanticIndexError:
+        return None
+
+
+@HIDING
+@pytest.mark.parametrize(
+    ('query', 'with_text'),
+    [(None, False), ('alpha', False), ('alpha stone', False), ('alpha', True), ('alpha stone', True)],
+    ids=['completion', 'one-word', 'two-words', 'one-word-text', 'two-words-text'],
+)
+def test_new_reads_do_not_show_excluded_records_when_a_filter_rule_changes_mid_call(
+    rule: str, query: str | None, with_text: bool
+) -> None:
+    keeping, _, _ = served_from(two_alpha_records())
+    at = [-1]
+    index = opened(OpenSearchStore(beginning(keeping, (rule, HIDDEN['attributes']), at), 'terms'))
+    if with_text:
+        assert isinstance(index.store, PageFields)
+
+    right = (1, [('kept', 'Alpha stone spring' if query is None or with_text else None)])
+    assert read_new_page(index, query, with_text) == right
+    observed: dict[int, object] = {}
+    while keeping.hiding is not None or not observed:
+        keeping.hiding, keeping.requests, at[0] = None, 0, len(observed)
+        observed[len(observed)] = read_new_page(index, query, with_text)
+
+    assert {number: answer for number, answer in observed.items() if answer not in (None, right)} == {}
+
+
 @HIDING
 @pytest.mark.parametrize('used', [True, False], ids=['in-use', 'fresh'])
 def test_a_refused_filter_names_the_index_of_the_build_and_the_attributes(used: bool, rule: str) -> None:
@@ -4203,16 +4443,31 @@ def test_without_totals_nobody_can_tell_hidden_vectors_from_none(state: str) -> 
     assert (failed.value.code, failed.value.location) == ('storage', store.location)
 
 
-def test_a_check_and_a_search_of_an_ordinary_user_take_no_more_requests_than_they_need() -> None:
-    keeping, opening, _ = served_from(with_attributes())
-    index = opening()
-    most = {'first search': 22, 'check': 17, 'later search': 12}
+@pytest.mark.parametrize('completion', [False, True], ids=['legacy', 'completion'])
+def test_a_check_and_a_search_of_an_ordinary_user_take_no_more_requests_than_they_need(completion: bool) -> None:
+    keeping, _, build = served_from(with_attributes())
+    if not completion:
+        mapping = keeping.pretended.indexes[f'terms-{build}']['mappings']
+        del mapping['_meta']['name_completion']
+        del mapping['properties']['name_prefix']
+    completion_checks = list[str]()
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        if '/_search?' in path and b'"mismatch"' in (body or b'') and b'"name_prefix"' in (body or b''):
+            completion_checks.append(path)
+        return keeping.send(method, path, body)
+
+    index = opened(OpenSearchStore(send, 'terms'))
+    most = {'first search': 22 + completion, 'check': 17 + completion, 'later search': 12}
     sent = dict[str, int]()
+    added = dict[str, int]()
     for name, ask in zip(most, (lambda: index.search_page('alpha'), index.verify_active) * 2, strict=False):
-        before = keeping.requests
+        before, checks = keeping.requests, len(completion_checks)
         _ = ask()
         sent[name] = keeping.requests - before
+        added[name] = len(completion_checks) - checks
 
+    assert added == {'first search': int(completion), 'check': int(completion), 'later search': 0}
     assert {name: number for name, number in sent.items() if number > most[name]} == {}
 
 

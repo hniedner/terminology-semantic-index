@@ -24,6 +24,7 @@ import traceback
 from types import ModuleType
 from types import SimpleNamespace
 from typing import Any
+from typing import Never
 from typing import cast
 from typing import override
 from weakref import ref
@@ -120,10 +121,13 @@ def server(**answers: list[list[Any]]) -> Pretended:
         'SHOW': [[('UTF8',)]],
         'set_config': [[(*['on'] * 7, OWNER, '0', 'pg_temp_3 pg_catalog public')]],
         'pg_is_in_recovery': [[(False,)]],
+        'has_table_privilege': [[(False,)]],  # a build written before there were parts
         'to_regclass': [[(True,)]],
         'FOR UPDATE': [[('open', 2, 'cosine')]],
         'SELECT totals': [[(json.dumps(totals),)]],
         'WITH held': [[(json.dumps(totals),)]],
+        'SELECT count(*) AS parts,': [[(4, 0, '42')]],
+        'SELECT count(*) AS terms,': [[(4, '42')]],
         'SELECT similarity': [[('cosine', 3)]],
         'SELECT searched': [[(3, 1.0)]],
         'SELECT 1 FROM "terms".builds': [[(1,)]],
@@ -135,6 +139,17 @@ def server(**answers: list[list[Any]]) -> Pretended:
 
 def store_on(pretended: Pretended) -> PostgresStore:
     return PostgresStore(pretended.connect, 'terms', role=OWNER)
+
+
+@pytest.mark.parametrize('readable', [True, False], ids=['parts-readable', 'parts-not-readable'])
+def test_readiness_mark_checks_word_parts_when_the_search_can_read_them(readable: bool) -> None:
+    database = server(has_table_privilege=[[(readable,)]])
+
+    _ = store_on(database).mark(BUILD)
+
+    [(query, _)] = database.statements('SELECT EXISTS (SELECT FROM')
+    parts = f'SELECT part FROM "terms".parts_{BUILD}'  # noqa: S608 - expected trace, not SQL execution
+    assert (parts in query) == readable
 
 
 class Noting(Pretended):
@@ -478,7 +493,7 @@ def test_the_settings_of_an_answer_hold_only_until_the_end_of_the_transaction() 
 def test_a_write_without_a_connection_is_not_forgotten() -> None:
     pretended = server()
     store = store_on(pretended)
-    pretended.failures = [DatabaseError('no connection'), DatabaseError('no connection')]
+    pretended.failures = [DatabaseError('no connection')]
 
     with pytest.raises(IndexStorageError):
         store.write(BUILD, SAMPLE)
@@ -504,7 +519,7 @@ def test_an_interrupted_write_is_not_forgotten() -> None:
 def test_a_write_before_the_build_existed_does_not_spoil_it() -> None:
     pretended = server()
     store = store_on(pretended)
-    pretended.failures = [DatabaseError('no connection'), DatabaseError('no connection')]
+    pretended.failures = [DatabaseError('no connection')]
     with pytest.raises(IndexStorageError):
         store.write(BUILD, SAMPLE)
 
@@ -808,6 +823,52 @@ def test_a_connection_that_does_not_come_in_time_is_a_timeout(late: BaseExceptio
 
     assert refused.value.code == 'store_timeout'
     assert 'hunter2' not in error_text(store.read_catalog)
+
+
+def test_a_read_keeps_its_connection_refusal_if_the_removal_check_times_out() -> None:
+    socket = '/private/a08-read.sock'
+    credential_marker = 'a08-test-credential'
+    address = f'{socket} password={credential_marker}'
+    refused = ConnectionRefusedError(f'read connection refused at {address}')
+    first = True
+
+    def connect() -> Never:
+        nonlocal first
+        if first:
+            first = False
+            raise refused
+        raise TimeoutError(f'removal check timed out at {address}')
+
+    store = PostgresStore(connect, 'terms', role=OWNER)
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = store.read(BUILD, [rid('K1')])
+
+    error = failed.value
+    assert error.code == 'storage'
+    assert 'No connection: ConnectionRefusedError' in str(error)
+    assert error.__context__ is refused
+
+    shown = ''.join(traceback.format_exception(error)) + repr(error)
+    assert socket not in shown and credential_marker not in shown
+
+
+def test_a_failed_connection_before_a_read_uses_no_removal_probe() -> None:
+    refused = ConnectionRefusedError('the primary connection was refused')
+    connects = 0
+
+    def connect() -> Never:
+        nonlocal connects
+        connects += 1
+        raise refused
+
+    store = PostgresStore(connect, 'terms', role=OWNER)
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = store.read(BUILD, [rid('K1')])
+
+    assert connects == 1
+    assert failed.value.__context__ is refused
 
 
 def test_a_driver_that_stops_waiting_for_a_statement_is_a_timeout() -> None:

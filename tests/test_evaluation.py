@@ -9,6 +9,7 @@ from datetime import UTC
 from datetime import datetime
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 from typing import TYPE_CHECKING
@@ -285,6 +286,29 @@ def test_each_floor_of_vector_and_hybrid_search_blocks_on_its_own(
 
     assert report['passed'] is passed
     assert reports(index, build_id) == {identity(index): report}
+
+
+@pytest.mark.parametrize(('floor', 'passes'), [(0.8, True), (math.nextafter(0.8, 1.0), False)])
+def test_evaluation_admits_an_exact_mrr_floor_but_not_the_next_float(
+    tmp_path: Path, floor: float, passes: bool
+) -> None:
+    index = opened(SqliteStore(tmp_path / 'floors.sqlite3'))
+    build_id = twelve(index)
+    ranks = (10, 2, 1, 1, 1, 1, 1)
+    floors = {mode: {'hit_at_5': 0.8, 'mrr_at_10': floor} for mode in ('vector', 'hybrid')}
+    content = document(index, *(asked(f'unrelated{i}', f'K{rank:02}') for i, rank in enumerate(ranks)), floors=floors)
+
+    report: Any = index.evaluate(build_id, judged(content))
+
+    for mode in ('vector', 'hybrid'):
+        assert [row['first_expected_rank'] for row in report['results'][mode]['queries']] == list(ranks)
+    assert report['passed'] is passes
+    if passes:
+        _ = index.activate(build_id)
+    else:
+        with pytest.raises(IndexEvaluationError):
+            _ = index.activate(build_id)
+    assert report['score'] == 0.8  # (1/10 + 1/2 + 5) / 7
 
 
 class Orthogonal(Model):

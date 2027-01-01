@@ -10,6 +10,8 @@ from .decoding import read_text
 from .errors import shown
 from .ingest import IngestError
 from .ingest import SourceRecord
+from .words import is_blank
+from .words import is_storable
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -68,12 +70,20 @@ def _require_equal(raw: object, key: str, path: Path | None, expected: str) -> N
 
 
 def _of_kind(raw: object, key: str, kind: TextKind, path: Path) -> list[str]:
-    texts = _texts(raw, key, path)
+    values = _texts(raw, key, path)
+    if not all(map(is_storable, values)):
+        raise _refused(key, path, 'has a text with a NUL or a lone surrogate')
+    texts = [text for text in values if not is_blank(text)]
+    _require_count(texts, key, kind, path)
+    return texts
+
+
+def _require_count(texts: list[str], key: str, kind: TextKind, path: Path) -> None:
+    """As many texts as the kind needs and allows."""
     if kind.required and not texts:
         raise _refused(key, path, f'has no text of the kind {kind.name!r}')
     if kind.single and len(texts) > 1:
         raise _refused(key, path, f'has several texts of the kind {kind.name!r}')
-    return texts
 
 
 def _texts(raw: object, record: str | int, path: Path) -> list[str]:

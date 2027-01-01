@@ -31,6 +31,7 @@ from typing import cast
 from typing import override
 import unicodedata
 
+from .addresses import is_no_file
 from .deployment import OperatorFunctionError
 from .deployment import load_deployment
 from .engine import require_release
@@ -435,6 +436,8 @@ def _compare(deployment: Deployment, given: _Given) -> _Result:
 
 
 def _export(deployment: Deployment, given: _Given) -> _Result:
+    if is_no_file(str(given.to), Path()):
+        raise _CallError('`--to` must be a local folder, not the address of a server')
     index = _opened(deployment)
     try:
         manifest = index.export_vectors(given.build_id, given.to)

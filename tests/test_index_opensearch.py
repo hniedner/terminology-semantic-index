@@ -24,6 +24,7 @@ from index_subject import records
 from index_subject import seen_during_a_build
 from index_subject import served
 from index_subject import stepping
+from opensearch_client import Kept
 from opensearch_subject import Server
 from opensearch_subject import server
 from terminology_semantic_index.engine import SemanticIndex
@@ -266,9 +267,11 @@ def test_no_removal_by_another_index_during_a_check_or_a_search_is_taken_for_a_l
     database: Server, prefix: str, change: str
 ) -> None:
     """Else the check would stop all searches of a healthy service."""
+    # With a new connection for each of its many requests, Docker's port forwarding runs out of ports.
+    send = Kept(database.address)
     found = answers_during(
-        lambda moment: stepping(OpenSearchStore(database.send, prefix), moment),
-        opened(OpenSearchStore(database.send, prefix)),
+        lambda moment: stepping(OpenSearchStore(send, prefix), moment),
+        opened(OpenSearchStore(send, prefix)),
         change,
     )
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import closing
 import errno
 import json
 import os
@@ -27,6 +28,7 @@ from terminology_semantic_index.deployment import load_deployment
 from terminology_semantic_index.errors import ConfigurationError
 from terminology_semantic_index.evaluation_sets import load_questions
 from terminology_semantic_index.evaluation_sets import load_set
+from terminology_semantic_index.exporting import write_vectors
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.sources import load_source
@@ -289,7 +291,7 @@ def test_a_file_to_read_that_is_an_address_is_not_shown(
 def test_a_folder_to_export_to_that_is_an_address_is_not_shown(
     folder: Path, address: str, of: type[str | Path]
 ) -> None:
-    """A folder in one that is not there cannot be made. As before, one that can be made is."""
+    """Keep the old missing-path exception without including the address."""
     index = opened(SqliteStore(folder / 'index.sqlite3'))
     build_id = served(index).build_id
 
@@ -297,6 +299,97 @@ def test_a_folder_to_export_to_that_is_an_address_is_not_shown(
         _ = index.export_vectors(build_id, cast('Any', of)(f'{address}/not-there/new'))
 
     assert_hidden(failed.value)
+    assert failed.value.errno == errno.ENOENT
+    assert 'address of a server' in str(failed.value)
+
+
+EXPORT_TARGETS = (
+    pytest.param(f'postgresql://someone:{PASSWORD}@example/terms', id='uri'),
+    pytest.param(f'someone:{PASSWORD}@example', id='userinfo'),
+    pytest.param(
+        f'//someone:{PASSWORD}@example/export',
+        marks=pytest.mark.skipif(os.name == 'nt', reason='do not probe a Windows UNC path'),
+        id='network-style',
+    ),
+    pytest.param(f'host=example user=someone password={PASSWORD}', id='settings'),
+    pytest.param(f'--password={PASSWORD}', id='option-with-equals'),
+    pytest.param(f'passwd={PASSWORD}', id='passwd'),
+)
+ORDINARY_EXPORTS = ('R&D vectors', "Anna's vectors", 'vectors#2', 'vectors [test]', 'vectors@2026-12-30', 'a=b')
+
+
+@pytest.mark.parametrize('target', EXPORT_TARGETS)
+@pytest.mark.parametrize('entry', ['index', 'writer'])
+def test_python_export_refuses_an_address_before_making_a_folder(folder: Path, target: str, entry: str) -> None:
+    path = Path(target)
+    index = opened(SqliteStore(folder / 'index.sqlite3'))
+    manifest = served(index)
+    before = set(folder.rglob('*'))
+
+    with pytest.raises(FileNotFoundError) as failed:
+        if entry == 'index':
+            _ = index.export_vectors(manifest.build_id, path)
+        else:
+            with closing(index.read_vectors(manifest.build_id)) as texts:
+                write_vectors(path, manifest, texts)
+
+    assert failed.value.errno == errno.ENOENT
+    assert 'address of a server' in str(failed.value)
+    assert_hidden(failed.value)
+    assert set(folder.rglob('*')) == before
+
+
+@pytest.mark.parametrize('target', EXPORT_TARGETS)
+def test_tsi_refuses_an_address_as_export_destination_without_quoting_it(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, tsi: Tsi, target: str
+) -> None:
+    site = next(installed(Operator(folder), monkeypatch))
+    file = site.deployment(store='kind = "sqlite"\npath = "../work/index.sqlite3"')
+    build = served(opened(SqliteStore(site.work / 'index.sqlite3')))
+    before = set(site.work.rglob('*'))
+
+    run = tsi('export', file, build.build_id, f'--to={target}', '--show-errors')
+
+    assert 'address of a server' in run.failed(2, 'invalid_call')
+    assert PASSWORD not in run.err and PASSWORD not in run.out
+    assert set(site.work.rglob('*')) == before
+
+
+@pytest.mark.parametrize('name', ORDINARY_EXPORTS)
+def test_export_accepts_ordinary_names_with_punctuation(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, tsi: Tsi, name: str
+) -> None:
+    site = next(installed(Operator(folder), monkeypatch))
+    file = site.deployment(store='kind = "sqlite"\npath = "../work/index.sqlite3"')
+    index = opened(SqliteStore(site.work / 'index.sqlite3'))
+    build = served(index)
+    python = site.work / f'{name}-python'
+
+    assert index.export_vectors(build.build_id, python) == build
+    result = tsi('export', file, build.build_id, '--to', name).succeeded()
+
+    assert result['folder'] == name
+    assert {one.name for one in python.iterdir()} == {'manifest.json', 'texts.jsonl', 'vectors.npy'}
+    assert {one.name for one in (site.work / name).iterdir()} == {'manifest.json', 'texts.jsonl', 'vectors.npy'}
+
+
+def test_an_existing_export_destination_with_an_address_like_name_is_not_replaced_in_either_entry_point(
+    folder: Path, monkeypatch: pytest.MonkeyPatch, tsi: Tsi
+) -> None:
+    site = next(installed(Operator(folder), monkeypatch))
+    file = site.deployment(store='kind = "sqlite"\npath = "../work/index.sqlite3"')
+    index = opened(SqliteStore(site.work / 'index.sqlite3'))
+    build = served(index)
+    existing = site.work / f'password={PASSWORD}'
+    existing.mkdir()
+    (existing / 'keep').touch()
+
+    with pytest.raises(FileExistsError):
+        _ = index.export_vectors(build.build_id, existing)
+    run = tsi('export', file, build.build_id, f'--to={existing.name}')
+
+    assert 'exists' in run.failed(2, 'invalid_call').lower()
+    assert list(existing.iterdir()) == [existing / 'keep']
 
 
 def test_an_error_about_a_file_keeps_its_kind_and_its_number() -> None:

@@ -88,8 +88,12 @@ _LONGEST_LIMIT = 2_147_483.647
 # for all values, because it would not know how many records pass a filter; numbers have all digits; and binary data
 # has the form that every driver reads. The last columns are the role, the time limit in
 # milliseconds, and where names are looked up.
+# The first column makes the session know the type of the words of a text before it has parallel workers. After them,
+# it would need 1 MB more of shared memory for that, also without workers, and a container can have none left. Now the
+# first workers take this 1 MB, and what needs them is done once more without them.
 _SETTLED = (
-    "SELECT pg_catalog.set_config('array_nulls', 'on', true) AS nulls, "
+    "SELECT (SELECT pg_catalog.count(*) FROM pg_catalog.unnest(''::pg_catalog.tsvector)) AS known, "
+    "pg_catalog.set_config('array_nulls', 'on', true) AS nulls, "
     "pg_catalog.set_config('transform_null_equals', 'off', true) AS equals, "
     "pg_catalog.set_config('standard_conforming_strings', 'on', true) AS strings, "
     "pg_catalog.set_config('gin_fuzzy_search_limit', '0', true) AS rows, "

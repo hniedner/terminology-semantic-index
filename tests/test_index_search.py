@@ -11,19 +11,24 @@ from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import wait
 from contextlib import closing
+from contextlib import contextmanager
 from copy import deepcopy
+from dataclasses import replace
 from functools import partial
+import itertools
 import json
 import math
 import multiprocessing
 from pathlib import Path
 import pickle
+import random
 import re
 import sqlite3
 import sys
 import threading
 import time
 from types import MappingProxyType
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
@@ -33,6 +38,7 @@ import unicodedata
 import numpy as np
 import pytest
 
+from index_subject import CALLS
 from index_subject import CHANGES
 from index_subject import KINDS
 from index_subject import ORIGINAL
@@ -57,6 +63,7 @@ from index_subject import served
 from index_subject import stepping
 from memory_store import Database
 from memory_store import MemoryStore
+from memory_store import NarrowingStore
 from terminology_semantic_index import catalog
 from terminology_semantic_index.catalog import Counts
 from terminology_semantic_index.catalog import Pin
@@ -81,20 +88,24 @@ from terminology_semantic_index.fusion import Ranking
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import Profile
+from terminology_semantic_index.profile import TextKind
 from terminology_semantic_index.profile import TextPolicy
 from terminology_semantic_index.results import Page
 from terminology_semantic_index.sqlite_store import SqliteStore
 from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Filter
+from terminology_semantic_index.store import Marking as MarkingStore
 from terminology_semantic_index.store import RecordId
 from terminology_semantic_index.store import StoredCatalog
 from terminology_semantic_index.words import LONGEST_WORD
 from with_keys import WITH_KEYS
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from concurrent.futures import Future
 
     from terminology_semantic_index.store import Candidates
+    from terminology_semantic_index.store import Store
 
 RECORDED = json.loads((Path(__file__).parent / 'fixtures' / 'engine' / 'expected.json').read_text(encoding='utf-8'))
 READS: dict[str, Callable[[SemanticIndex, str], object]] = {
@@ -1629,6 +1640,69 @@ def test_no_change_by_another_index_during_a_check_or_a_search_is_taken_for_a_lo
     assert {*found} >= {'check 3', 'search 3', 'first check 3'}, 'the change came at too few moments'
 
 
+class ReadinessFault(SqliteStore):
+    """The store can still answer individual reads while the whole-build check reports a fault."""
+
+    fault: str | None = None
+
+    @override
+    def mark(self, build_id: str) -> object:
+        return super().mark(build_id), self.fault
+
+    @override
+    def counts(self, build_id: str) -> Counts:
+        counts = super().counts(build_id)
+        return replace(counts, records=counts.records - 1) if self.fault == 'lost' else counts
+
+    def require_as_made(self, _build_id: str) -> None:
+        if self.fault == 'hidden':
+            raise IndexCapabilityError('The store cannot see a field of the build')
+
+
+class WithoutReadinessMark:
+    """The same fixture store, with the read abilities but no mark method."""
+
+    def __init__(self, store: ReadinessFault) -> None:
+        self.store = store
+        self.require_as_made = store.require_as_made
+        self.complete_names = store.complete_names
+        self.words_all = store.words_all
+        self.total_all = store.total_all
+        self.page_fields = store.page_fields
+
+    def __getattr__(self, name: str) -> Any:
+        if name == 'mark':
+            raise AttributeError(name)
+        return getattr(self.store, name)
+
+
+@pytest.mark.parametrize('operation', ['all-words', 'completion', 'matched-text'])
+@pytest.mark.parametrize(('fault', 'code'), [('lost', 'storage'), ('hidden', 'missing_capability')])
+@pytest.mark.parametrize('marked', [True, False], ids=['with-mark', 'without-mark'])
+def test_new_reads_refuse_a_build_that_readiness_rejected_until_the_fault_is_gone(
+    tmp_path: Path, operation: str, fault: str, code: str, marked: bool
+) -> None:
+    store = ReadinessFault(tmp_path / 'index.sqlite3')
+    reading = store if marked else cast('Any', WithoutReadinessMark(store))
+    assert isinstance(reading, MarkingStore) == marked
+    index = opened(reading)
+    _ = served(index)
+    read = CALLS[operation]
+    expected = read(index)  # Warm the handle before the whole-build check begins to fail.
+
+    store.fault = fault
+    with pytest.raises(SemanticIndexError) as rejected:
+        _ = index.verify_active()
+    assert rejected.value.code == code
+
+    with pytest.raises(SemanticIndexError) as refused:
+        _ = read(index)
+    assert refused.value.code == code
+
+    store.fault = None
+    assert read(index) == expected  # Recovery does not require another explicit check.
+
+
 @SHARED
 def test_a_check_and_a_search_go_on_while_another_index_writes_a_build(
     shared: Callable[[Path], Callable[[], MemoryStore | SqliteStore]], tmp_path: Path
@@ -1987,6 +2061,317 @@ def test_a_key_whose_class_tells_another_length_is_found() -> None:
     assert index.get_record_snapshot(Odd('C1')).record is not None
 
 
+# A store that can narrow. The reference is the same data through a store that cannot.
+
+
+class Asked(NarrowingStore):
+    """Notes what a search asks a store that can narrow."""
+
+    def __init__(self, database: Database, **options: Any) -> None:
+        super().__init__(database, **options)
+        self.reads: int = 0
+        self.asked: list[int] = []
+        self.answers: list[Any] = []
+        self.identified: list[int] = []
+        self.sent_all: int = 0
+
+    def answer(self, found: Any, honest: Callable[[int], Any]) -> Any:
+        """What the store sends instead of ``found``; ``honest`` makes the true answer for another number of fields."""
+        return found
+
+    @override
+    @contextmanager
+    def narrow(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Iterator[Any]:
+        self.reads += 1
+        with super().narrow(build_id, words, vector, condition) as read:
+
+            def nearest(fields: int) -> Any:
+                self.asked.append(fields)
+                if len(self.asked) > 3:
+                    pytest.fail(f'the engine asked more than three times: {self.asked}')
+                self.answers.append(self.answer(read.nearest(fields), read.nearest))
+                return self.answers[-1]
+
+            def identify(numbers: Sequence[int]) -> list[RecordId]:
+                self.identified += numbers
+                return read.identify(numbers)
+
+            yield SimpleNamespace(nearest=nearest, identify=identify)
+
+    @override
+    def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Any:
+        self.sent_all += 1
+        return super().candidates(build_id, words, vector, condition)
+
+
+class TooHighAtFirst(Asked):
+    """The first guess keeps one field without a word, and says so."""
+
+    @override
+    def answer(self, found: Any, honest: Callable[[int], Any]) -> Any:
+        return honest(1) if len(self.asked) == 1 else found
+
+
+class TooHighTwice(Asked):
+    @override
+    def answer(self, found: Any, honest: Callable[[int], Any]) -> Any:
+        return honest(1) if len(self.asked) < 3 else found
+
+
+class TooHighUnlessAllAreAsked(Asked):
+    """Every guess is as high as it can be. Only who asks for more than a build can hold gets everything."""
+
+    @override
+    def answer(self, found: Any, honest: Callable[[int], Any]) -> Any:
+        return found if self.asked[-1] >= 2**31 - 1 else honest(1)
+
+
+class FirstTen(Asked):
+    @override
+    def answer(self, found: Any, honest: Callable[[int], Any]) -> Any:
+        return honest(10) if len(self.asked) == 1 else found
+
+
+class FirstThree(Asked):
+    """Its first threshold is exactly the third largest similarity."""
+
+    @override
+    def answer(self, found: Any, honest: Callable[[int], Any]) -> Any:
+        return honest(3) if len(self.asked) == 1 else found
+
+
+class NoNearestOne(Asked):
+    """Its guess lies just above the largest similarity, so it sends only the fields with a word."""
+
+    @override
+    def answer(self, found: Any, honest: Callable[[int], Any]) -> Any:
+        worded = ~np.isnan(found.lexical)
+        values = {name: getattr(found, name)[worded] for name in ('record', 'kind', 'lexical', 'similarity')}
+        threshold = float(np.nextafter(np.float32(found.highest), np.float32(np.inf)))
+        others = {name: getattr(found, name) for name in ('lowest', 'highest', 'total')}
+        return type(found)(**values, **others, threshold=threshold)
+
+
+def same_page(store: Store, database: Database, query: str, **asked: Any) -> None:
+    model = asked.pop('model', Model)
+    ranking = asked.pop('ranking', Ranking())
+    expected = opened(MemoryStore(database), model(), ranking=ranking).search_page(query, **asked)
+    page = opened(store, model(), ranking=ranking).search_page(query, **asked)
+
+    assert (page.hits, page.total) == (expected.hits, expected.total)
+
+
+def narrowed_once(store: Asked) -> None:
+    assert store.asked, 'the engine did not ask for the nearest fields'
+    assert store.reads == 1, 'one search is one read of the build'
+    assert store.sent_all == 0, 'the engine also asked for every field'
+
+
+def many_records() -> list[SourceRecord]:
+    """300 records with three texts, 30 of them with the same name."""
+    draw = random.Random(3)  # noqa: S311 - the same records each time
+    words = [f'w{one}' for one in range(60)]
+
+    def text() -> str:
+        return ' '.join(draw.sample(words, 4))
+
+    return [
+        record(
+            f'C{one:03}',
+            'twin' if one % 10 == 0 else text(),
+            text(),
+            text(),
+            status='Retired' if one % 7 == 0 else 'Active',
+        )
+        for one in range(300)
+    ]
+
+
+@pytest.fixture(scope='module')
+def many() -> Database:
+    database = Database('many')
+    _ = served(opened(MemoryStore(database)), many_records())
+    return database
+
+
+NARROW_PAGES: dict[str, tuple[str, dict[str, Any]]] = {
+    'no word of the query is held': ('zzz', {'limit': 3}),
+    'words': ('w1 w2', {'limit': 3}),
+    'a later page': ('w1', {'limit': 3, 'offset': 6}),
+    'filtered': ('w3', {'limit': 3, 'condition': Filter(none_of={'status': ('Retired',)})}),
+    'more exact matches than the page holds': ('twin', {'limit': 5}),
+    'after the exact matches': ('twin', {'limit': 5, 'offset': 28}),
+}
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+@pytest.mark.parametrize('case', NARROW_PAGES)
+def test_a_store_that_can_narrow_gives_the_same_page(many: Database, case: str, mode: Mode) -> None:
+    store = Asked(many)
+    query, asked = NARROW_PAGES[case]
+
+    same_page(store, many, query, mode=mode, **asked)
+
+    narrowed_once(store)
+
+
+# Chosen similarities. ``code`` is searched by words and not embedded, ``note`` is embedded and not searched by words.
+
+CHOSEN_PROFILE = Profile(
+    kinds=(
+        TextKind(name='code', embedded=False),
+        TextKind(name='name', required=True, single=True, exact=True),
+        TextKind(name='note', words=False),
+    ),
+    policies={SOURCE: TextPolicy(name='chosen-1')},
+)
+SIMILARITY = {
+    'first': 0.1,
+    'near': 1.0,
+    'zulu alpha': 0.9,
+    'zulu bravo': 0.8,
+    'zulu gamma': 0.7,
+    'last': 0.0,
+} | {f'filler{one}': 0.1 + one * 0.004 for one in range(10, 70)}
+
+
+class Chosen(Model):
+    """The similarity of each text to every query is chosen; a query ``void`` is a vector of zeros."""
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        return [[SIMILARITY[text], math.sqrt(1 - SIMILARITY[text] ** 2)] for text in texts]
+
+    @override
+    def embed_query(self, text: str) -> Sequence[float]:
+        return [0.0, 0.0] if text == 'void' else [1.0, 0.0]
+
+
+class Flat(Chosen):
+    """All texts have the same vector."""
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        return [[0.6, 0.8] for _ in texts]
+
+
+def chosen_records() -> list[SourceRecord]:
+    """``C0`` is nearest by a note, ``C1`` to ``C3`` hold ``zulu``, ``C4`` is last and has a code without a vector."""
+    fields: dict[str, tuple[tuple[str, str], ...]] = {
+        'C0': (('name', 'first'), ('note', 'near')),
+        'C1': (('name', 'zulu alpha'),),
+        'C2': (('name', 'zulu bravo'),),
+        'C3': (('name', 'zulu gamma'),),
+        'C4': (('code', 'kilo'), ('name', 'last')),
+    } | {f'C{one}': (('name', f'filler{one}'),) for one in range(10, 70)}
+    return [SourceRecord(key, texts, payload={}) for key, texts in fields.items()]
+
+
+def chosen_database(model: type[Chosen]) -> Database:
+    database = Database(model.__name__)
+    index = opened(MemoryStore(database), model())
+    manifest = index.build(
+        chosen_records(), [SourceRelease(SOURCE, VERSION, '2026-01-02')], CHOSEN_PROFILE, kind='sample'
+    )
+    _ = index.activate(manifest.build_id)
+    return database
+
+
+@pytest.fixture(scope='module')
+def chosen() -> Database:
+    return chosen_database(Chosen)
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+def test_a_store_whose_first_answer_is_enough_is_asked_once(chosen: Database, mode: Mode) -> None:
+    store = Asked(chosen)
+
+    same_page(store, chosen, 'yankee', model=Chosen, mode=mode, limit=3)
+
+    narrowed_once(store)
+    assert len(store.asked) == 1, store.asked
+    assert len(store.identified) < 30, 'the engine asked for the names of far more records than the page needs'
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+@pytest.mark.parametrize(('stand_in', 'times'), [(TooHighAtFirst, 2), (TooHighTwice, 3), (TooHighUnlessAllAreAsked, 3)])
+def test_a_threshold_that_was_too_high_is_asked_again_for_more_fields_and_at_last_for_all(
+    chosen: Database, stand_in: type[Asked], times: int, mode: Mode
+) -> None:
+    store = stand_in(chosen)
+
+    same_page(store, chosen, 'yankee', model=Chosen, mode=mode, limit=3)
+
+    narrowed_once(store)
+    assert len(store.asked) == times, store.asked
+    assert all(later > earlier for earlier, later in itertools.pairwise(store.asked)), store.asked
+
+
+def test_the_scores_are_scaled_up_to_the_largest_similarity_also_if_its_field_is_not_sent(chosen: Database) -> None:
+    store = NoNearestOne(chosen)
+
+    same_page(store, chosen, 'zulu', model=Chosen, limit=3)
+
+    narrowed_once(store)
+    assert len(store.asked) == 1, 'the three records with the word already score above every missing field'
+
+
+def test_a_missing_field_that_would_tie_with_the_last_place_is_asked_for(chosen: Database) -> None:
+    store = FirstThree(chosen)
+
+    same_page(store, chosen, 'yankee', model=Chosen, mode='vector', limit=3)
+
+    narrowed_once(store)
+    assert len(store.asked) == 2, store.asked
+
+
+def test_records_that_tie_at_nought_with_missing_ones_are_taken_in_record_order(chosen: Database) -> None:
+    """With the vector weight 0 every record without the word scores 0, so those not sent tie with the last place."""
+    store = FirstTen(chosen)
+
+    same_page(store, chosen, 'zulu', model=Chosen, ranking=Ranking(lexical_weight=1.0, vector_weight=0.0), limit=5)
+
+    narrowed_once(store)
+    assert len(store.asked) >= 2, store.asked
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+@pytest.mark.parametrize('limit', [3, 65])
+def test_a_field_without_a_vector_and_without_a_word_need_not_be_sent(chosen: Database, limit: int, mode: Mode) -> None:
+    store = Asked(chosen)
+
+    same_page(store, chosen, 'yankee', model=Chosen, mode=mode, limit=limit)
+
+    narrowed_once(store)
+    assert bool(np.isnan(store.answers[-1].similarity).any()) == (limit == 65), 'whether the code was sent'
+
+
+ENDS: dict[str, tuple[type[Chosen], str, dict[str, Any]]] = {
+    'vector weight 0': (Chosen, 'zulu', {'limit': 10, 'ranking': Ranking(lexical_weight=1.0, vector_weight=0.0)}),
+    'an offset beyond the end': (Chosen, 'zulu', {'offset': 1000}),
+    'all vectors equal': (Flat, 'yankee', {'limit': 3}),
+    'a query vector of zeros': (Chosen, 'void', {'limit': 3}),
+    'a filter that nothing passes': (Chosen, 'zulu', {'condition': Filter(any_of={'status': ('unknown',)})}),
+}
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+@pytest.mark.parametrize('stand_in', [Asked, TooHighUnlessAllAreAsked])
+@pytest.mark.parametrize('case', ENDS)
+def test_the_repeats_end_after_three_questions_at_most(case: str, stand_in: type[Asked], mode: Mode) -> None:
+    model, query, asked = ENDS[case]
+    profile = replace(CHOSEN_PROFILE, attributes=('status',))
+    database = Database(case)
+    index = opened(MemoryStore(database), model())
+    releases = [SourceRelease(SOURCE, VERSION, '2026-01-02')]
+    _ = index.activate(index.build(chosen_records(), releases, profile, kind='sample').build_id)
+    store = stand_in(database)
+
+    same_page(store, database, query, model=model, mode=mode, **asked)
+
+    narrowed_once(store)  # a fourth question fails in ``Asked``
+
+
 class OwnStore(MemoryStore):
     """A store of somebody else that says whether it can compare vectors: it raises ``refusal``, if it has one."""
 
@@ -2118,6 +2503,41 @@ def test_a_store_that_has_no_time_now_is_not_asked_whether_the_build_was_changed
     assert (failed.value, store.asked) == (error, 0)
 
 
+def test_a_read_overload_is_preserved_without_a_second_look_at_the_catalog() -> None:
+    overload = IndexStorageError('too much to do', code='store_overloaded')
+
+    class OverloadedRead(MemoryStore):
+        busy: bool = False
+        failed_read: bool = False
+
+        @override
+        def read(self, build_id: str, records: Iterable[RecordId]) -> Mapping[RecordId, str]:
+            if self.busy:
+                self.failed_read = True
+                raise overload
+            return super().read(build_id, records)
+
+        @override
+        def catalog_version(self) -> str | None:
+            if self.failed_read and self.busy:
+                raise IndexStorageError('the diagnostic also failed')
+            return super().catalog_version()
+
+    store = OverloadedRead(Database('overloaded reader'))
+    index = opened(store)
+    _ = served(index)
+    original = index.get_record_snapshot('C1')
+    assert original.record is not None
+    store.busy = True
+
+    with pytest.raises(IndexStorageError) as failed:
+        _ = index.get_record_snapshot('C1')
+
+    assert failed.value is overload
+    store.busy = False
+    assert index.get_record_snapshot('C1') == original
+
+
 @pytest.mark.parametrize('comparing', [IndexStorageError('no answer'), BuildGoneError('gone')], ids=['failed', 'gone'])
 def test_a_loss_is_told_if_nobody_can_say_whether_the_build_was_changed(comparing: Exception) -> None:
     database = Database('first')
@@ -2128,3 +2548,53 @@ def test_a_loss_is_told_if_nobody_can_say_whether_the_build_was_changed(comparin
         _ = opened(store).search_page('alpha')
 
     assert store.asked == 1
+
+
+class Uneven(Model):
+    """Products of very long and very short vectors: the scale from 0 to 1 cannot tell the small ones apart."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.similarity = 'dot'
+
+    @override
+    def embed(self, texts: Iterable[str]) -> Sequence[Sequence[float]]:
+        return [[float(text), 1e-3] for text in texts]
+
+    @override
+    def embed_query(self, text: str) -> Sequence[float]:
+        return [1.0, 0.0]
+
+
+@pytest.mark.parametrize('limit', [1, 2, 3, 40])
+def test_similarities_that_scale_to_one_score_keep_their_order_when_fields_are_left_out(limit: int) -> None:
+    """The larger ones have the later keys, so the order of the keys would be the wrong one."""
+    database = Database('uneven')
+    texts = ['1e6', '-1e6', *(f'{number}e-9' for number in range(1, 60))]
+    supplied = [record(f'C{number:02}', text) for number, text in enumerate(texts)]
+    _ = served(opened(MemoryStore(database), Uneven()), supplied)
+    store = Asked(database)
+
+    for offset in (0, 1, 7):
+        store.asked.clear()
+        same_page(store, database, 'zzz', model=Uneven, mode='vector', limit=limit, offset=offset)
+        assert len(store.asked) == 1, 'what is left out is compared by the same measure, so one question is enough'
+    page = opened(store, Uneven()).search_page('zzz', mode='vector', limit=4)
+
+    assert [hit.record.payload['label'] for hit in page.hits] == ['1e6', '59e-9', '58e-9', '57e-9']
+
+
+@pytest.mark.parametrize('mode', ['vector', 'hybrid'])
+def test_a_store_that_narrows_and_states_another_width_is_damaged_and_the_model_is_not_wrong(mode: Mode) -> None:
+    class Damaged(NarrowingStore):
+        @override
+        def narrow(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Any:
+            raise IndexCompatibilityError('Query embedding dimensions do not match the build')
+
+    database = Database('m')
+    build = served(opened(MemoryStore(database))).build_id
+
+    with pytest.raises(IndexStorageError, match=f'^Build {build} is damaged: .* width') as refused:
+        _ = opened(Damaged(database)).search_page('alpha', mode=mode)
+
+    assert refused.value.location == 'memory://m'

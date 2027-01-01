@@ -20,6 +20,7 @@ from .ingest import IngestError
 from .ingest import SourcePage
 from .ingest import SourceRelease
 from .ingest import reconcile_pages
+from .ingest import require_pinned_release
 from .ingest import utc_now
 from .words import is_storable
 
@@ -72,6 +73,7 @@ class Source:
 
     def read_lines(self, lines: Iterable[bytes], release: SourceRelease) -> Iterator[SourceRecord]:
         """The records of a JSON Lines file, one after the other. ``IngestError`` for one that does not fit."""
+        require_pinned_release(release)
         self._require_own(release)
         return (self.layout.read(_line(line, number), number, release) for number, line in enumerate(lines, start=1))
 

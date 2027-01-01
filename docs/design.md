@@ -1,6 +1,6 @@
-# Design for 1.0
+# Design for 1.1
 
-This page is the design of version 1.0, with the repairs that come with 1.1.0.
+This page describes the 1.1 design and retains earlier measurements where noted.
 "Today" and "as today" mean the first engine, an earlier one that this package no longer contains.
 
 The goal: any embedding model, any store and any terminology, ontology or registry, with the same
@@ -48,7 +48,7 @@ nobody else replaced it since it was read. Every step of a build's life is one s
 | Start | Adds the build as `building` | The build would hold other sources than the builds in the list, not counting `superseded` and `discarded` ones. A collection without builds has no sources yet |
 | Complete | `building` becomes `complete`, with the counts and the model | The build was discarded meanwhile, or anything else in its manifest changed |
 | Record an evaluation | Stores the report as the latest one for its ranking | The build is gone, or the report names another build |
-| Activate | Names the active build. The builds activated last before it stay, as many as the caller asks for, at least one. Every other complete build becomes `superseded`, also one that was never activated, as today. | The build is not complete or not admitted, or it is a sample and a production build is active |
+| Activate | Names the active build and keeps the requested number of earlier active builds, at least one. Other complete builds become `superseded`, except that a sample activation keeps production builds that have never been active. | The build is not complete or not admitted, or it is a sample and a production build is active |
 | Roll back | Marks the active build as withdrawn and names the build activated last among those that are complete and not withdrawn | The build to leave is neither active nor already withdrawn, there is no such build, or that build is not admitted |
 | Discard | A build that is `building`, withdrawn, or complete and not kept, becomes `discarded` | The build is active or kept for rollback |
 | Remove | Drops a `superseded` or `discarded` build from the list | Its rows are not deleted yet |
@@ -58,6 +58,9 @@ nobody else replaced it since it was read. Every step of a build's life is one s
 - **A lost answer:** a step whose result is already in the catalog counts as done.
 - **A sample update** (`upsert_records`) builds as usual. Its last replacement completes and activates the build
   in one step, and is refused if another build is active then.
+- **An activation event** lists only builds made `superseded` by that catalog replacement, in catalog order.
+  `index_activated.details["superseded_build_ids"]` is empty if the replacement superseded nothing. The event precedes
+  row deletion; it does not say that the rows are gone.
 
 So a store needs no transaction over several documents, and the lifecycle rules exist once.
 
@@ -135,7 +138,7 @@ Based on the official documentation, read on 22 December 2026, and for OpenSearc
 
 ## The store interface
 
-A store implements these operations and nothing else:
+A store implements these required operations:
 
 | Operation | Contract |
 | --- | --- |
@@ -154,6 +157,15 @@ A store implements these operations and nothing else:
 | `candidates(build, words, vector, filter)` | For vector and hybrid mode, as arrays, not objects: record, kind, lexical score and similarity of every field of the candidate records |
 | `total(build, words, name, filter)` | The exact number of records after rule 5 below; without words and name, of those that match the filter |
 | `remove(build)` | Deletes the rows; may be repeated |
+
+Optional read paths use the same build and filter:
+
+| Operation | Flow |
+| --- | --- |
+| `words_all` and `total_all` | Typed word groups → eligible fields and distinct-record total → lexical ranking and page. The flat query still scores each eligible field |
+| `page_fields` | Ranked page → one read of its records' stored fields and raw scores → winning text. No lookup when the caller does not ask for it |
+| `complete_names` | Normalized prefix and filter → ordered exact-enabled names → suggestions with no vector, ranking, or evaluation |
+| `narrow` | Vector or hybrid query → candidate fields and whole-query bounds → page if those fields suffice; otherwise ask for more |
 
 The engine refuses a key, source, text or attribute value with a NUL character: PostgreSQL cannot store it, and
 older versions of SQLite cut a value there. It also refuses a key and a source with more than 2,048 bytes together,
@@ -177,7 +189,9 @@ neither by words nor by vector.
 [approximately](https://docs.opensearch.org/latest/aggregations/metric/cardinality/). Its store therefore also
 keeps one document for each record, with the payload, the texts that are searched by words
 and the exact names, and counts those. `total` and `candidates` use the same words of the query, cut at the same
-limit.
+limit. With multiple word groups, the record document cannot tell which words occurred together. `total_all` then
+queries the union of eligible field documents and exact-name record documents. A composite aggregation pages distinct
+record keys. The store reconciles the bucket document counts with the exact hit count before returning the total.
 
 **The field is the unit of a remote store.** One row or document holds one text of one record, its kind and its
 vector, and repeats the record's attributes where a filter needs them. This fits today's scoring, where each
@@ -204,7 +218,10 @@ The reason: OpenSearch's own hybrid search takes minimum and maximum
 [only from the hits that each clause returned](https://docs.opensearch.org/latest/search-plugins/search-pipelines/normalization-processor/),
 so its scores depend on how many hits a request asks for. PostgreSQL has no hybrid search.
 Three implementations of the same rules would drift apart. The cost is that candidates travel to the
-application: all fields for an exact scan, as today with SQLite, and a fixed number for a remote store.
+application. SQLite supplies all fields in an exact scan, and OpenSearch supplies the fields of the records in its
+window. PostgreSQL can supply fewer fields without changing the exact page: it keeps fields with word scores for
+hybrid search, bounds the contribution of the omitted similarities, and increases the cut until the page is decided
+or no relevant field is left out. It still uses the similarity bounds over all fields that pass the filter.
 The times at the size of NCIt are on the page [Adopt this package](adopting.md#size-and-time).
 
 ### Rules for every store
@@ -217,10 +234,13 @@ The times at the size of NCIt are on the page [Adopt this package](adopting.md#s
 3. Records with equal scores are ordered by exact match, key and source. In vector mode the similarity decides before
    that, because two similarities can be so close that they get one score.
 4. A filter removes records before candidates are chosen.
-5. The total is the number of records that match the filter. In lexical mode it is the number of those that also hold
-   at least one word of the query in a text that is searched by words, or have the query as their exact name. Words
-   are joined by "or", in every store: so a record matches exactly if one of its fields does. In a store whose
-   window is "all", the total equals the records that can be paged. A blank query in lexical mode has the total 0. In the other modes it is refused.
+5. The total is the number of records that match the filter. In lexical mode the record must also have the query as
+   its exact name, or have one eligible text. With `word_match='any'`, one searched word suffices in that text. With
+   `word_match='all'`, that same text must contain an alternative from every typed word group. With `'phrase'`, it must
+   hold the typed words next to each other in their order, and with `'exact'` only the exact name counts. `names_only`
+   leaves out the texts of kinds without `exact`. Group membership
+   restricts eligibility, not the raw disjunction score. In a store whose window is "all", the total equals the records
+   that can be paged. A blank query in lexical mode has the total 0. In the other modes it is refused.
 6. **Similarity** is the plain cosine or dot product, larger for closer texts. A store converts what its database
    returns. In OpenSearch the formula depends on the engine and the kind of query, and pgvector returns a distance or a
    negative product. The conformance suite checks the conversion with known vectors. A
@@ -233,13 +253,19 @@ The times at the size of NCIt are on the page [Adopt this package](adopting.md#s
    of the query or that its kind is not searched by words, never that it was not computed. A kind that is not
    embedded has no similarity: it adds nothing to the vector part and does not compete in vector mode. Every
    record needs at least one embedded text.
-8. Scores are scaled to the range from 0 to 1 over the candidates that the store returned. For an exact store
-   these are all matching fields. Without a filter and with the same weights, the scores of the original code do not change for ordinary text; rule 10 names the exceptions.
-   One more is rounding: any similarity can differ from the original by up to 0.000001, and a scaled score by more if all similarities of a search are close together. Equal vectors now have equal similarities, so such records can
-   change places, and if all vectors found are equal, their scaled scores are all 1 and no longer 0 to 1. With a filter, lexical scores
+8. Scores are scaled to the range from 0 to 1 over the fields used for ranking. For an exact store the bounds cover
+   all matching fields, including fields omitted by PostgreSQL's narrowing. Without a filter and with the same weights,
+   the scores of the original code do not change for ordinary text; rule 10 names the exceptions.
+    Rounding can affect similarities and ties. In trials with vectors of up to 768 numbers, the difference from the
+    original calculation was at most 0.000001. With several thousand numbers it can be larger in SQLite, where cosine
+    products and norms are accumulated in float32, and can change the order of nearly tied records. Scaling can magnify
+    a difference when all similarities are close together. Equal vectors now have equal
+    similarities, so such records can change places, and if all vectors found are equal, their scaled scores are all 1
+    and no longer 0 to 1. With a filter, lexical scores
    and possibly ranks differ from the original code, which scaled them over the whole build, although it scaled the vector scores after the filter.
-9. The number of candidates does not depend on the page. A page that ends beyond the window is refused. Each page names
-   the window beside the total, so that a caller can stop in time.
+9. A store's window does not depend on the page. A page that ends beyond it is refused. Each page names the window
+   beside the total, so that a caller can stop in time. An exact store may fetch a larger subset for a deeper page without
+   changing its score bounds or ordering.
 10. **Words are made by the engine, not by the database.** Databases disagree about single characters: the word index of
     SQLite, for example, splits at letters that are newer than Unicode 6.1. So the engine splits texts and queries with
     one analyser, and a store compares the words it gets by code point. It splits nothing, folds nothing, and knows no
@@ -266,8 +292,22 @@ The times at the size of NCIt are on the page [Adopt this package](adopting.md#s
       one is refused with the code `rebuild_required` in every mode, before it is searched, evaluated or activated. A search by
       vector alone would be right, but a build is admitted for the whole ranking. It can still be listed, exported, discarded and
       built again, and a sample can be extended, which makes all its words again.
-    - 1.0.0 has this one analyser. It has a name and a version in the ranking identity, so that another one, for example for
-      scripts without spaces, can be added without a change in any store.
+     - 1.0.0 has this one analyser. It has a name and a version in the ranking identity, so that another one, for example for
+       scripts without spaces, can be added without a change in any store.
+
+### Matched text and completion
+
+Matched text is an opt-in lookup after ranking and counting. The store rereads the fields of the page records, with
+positions and raw scores from the same score source. The engine reuses the ranking's bounds, not bounds computed over
+that page. For an exact match it uses the first stored exact-name field of the winning kind. For other hits it compares
+the scaled scores of fields of that kind; when these tie, lexical and vector mode use the higher raw score, then the
+earlier position. Hybrid mode breaks a tie by position. A missing winner raises rather than substituting another text.
+
+Completion instead queries the start of normalized exact names. SQLite reads them in its existing name-index order.
+PostgreSQL and OpenSearch order by bounded prefix keys, then compare whole names where those keys tie. Each store
+returns the original texts in normalized-name, key and source order, with one entry per name and record. The first
+kind, then the first field of that kind, wins. Filters apply before the limit. The engine attaches the serving manifest.
+Builds on PostgreSQL or OpenSearch without the completion structures can still serve ordinary searches.
 
 ### What belongs to a store
 
@@ -287,7 +327,7 @@ So scores of two stores are not comparable, and evaluation floors are not portab
 ### Identity of a ranking
 
 The identity is one line of JSON with sorted keys: the ranking of the store, the version of the fusion, the version of
-the analyser and both weights. The ranking of the store holds its own version, the number of
+the analyser and both weights. With `Ranking(plurals='english_v1')` it also holds `"plurals":"english_v1"`; the default identity is unchanged. The plural rule adds words to lexical queries only. It does not change `words` in a stored manifest. The ranking of the store holds its own version, the number of
 candidates (its window), the parameters of an approximate index and, for a remote store, the major version of the service. An
 upgrade to another major version can change scores, so it needs a new evaluation. Minor versions are not included, because each of them would stop production builds from
 being served; the conformance suite runs on the lowest and the newest supported version instead. The SQLite
@@ -505,7 +545,9 @@ the index is opened:
 | `rollback` | build id to leave | The same |
 | `discard_build` | build id | Nothing |
 | `load_source` | A path | Source configuration with its profile |
-| `read_pages`, `read_lines` | A source configuration, and the function `fetch`, or a file with its release version and, if known, its retrieval time | Release and records |
+| `Source.latest_release` | `fetch` | The latest release |
+| `Source.read_pages` | Release and `fetch` | Context manager yielding an iterator of records |
+| `Source.read_lines` | Iterable of byte lines and release | Iterator of records |
 | `load_set`, `load_questions` | A path | Evaluation set, questions |
 
 **Rollback** names the build to leave, so that a repeated call is harmless:
@@ -574,7 +616,7 @@ vector_weight = 0.7
   Python: `fetch` takes an address and returns bytes, `connect` returns a connection, and `send` sends one request to
   OpenSearch. An error names the function and says how it is called. The module must be installed. The command does not add
   the current directory to the import path, so a file that lies there cannot become code.
-- **Remote stores** have `kind = "postgresql"` with `schema` and `connect`, or `kind = "opensearch"` with `prefix` and
+- **Remote stores** have `kind = "postgresql"` with `schema`, `role` and `connect`, or `kind = "opensearch"` with `prefix` and
   `send`, instead of `path`.
 - **Ranking:** the activation checks the ranking of the file. An application with another ranking serves the build only
   if it is admitted under that one too. After a change of ranking, evaluate the kept builds under it as well, before the new one is
@@ -634,6 +676,12 @@ that the operations page asks for shows them, and SQLite's `integrity_check`, fo
 **Refused files.** A file of something else or of another schema is not written. If another program was killed in the
 middle of a transaction, SQLite first undoes that transaction, as for every reader.
 
+**Publication.** A read-only `VACUUM INTO` copies a snapshot beside its final directory. The active build of the copy is
+verified, then the file is hashed and flushed before installation. Publication returns a receipt after the parent
+directory flush where supported. The published reader opens the file with `mode=ro`. It checks the receipt once per
+handle and checks file identity, size, change time and SQLite sidecars around reads. It takes no write leases.
+Permissions, not the receipt, keep writers away.
+
 **During the development of 1.0.0** a store carried a schema number above 1000. The released schema is 7, and higher numbers are
 refused, so a store of that time has to be built again.
 
@@ -655,6 +703,12 @@ create, because that can need more rights.
 | `fields_<build>` | `record`, `position`, `kind`, `text`, `name`, `words` as `tsvector`, `length` |
 | `vectors_<build>` | `record`, `position`, `kind`, `embedding`; one row for each field, also without a vector |
 | `words_<build>` | `word`, `holders`; made by `finish` |
+| `parts_<build>` | `word`, `record`, `position`, `part`; the BM25 term factor before rarity weighting, made in the `finish` transaction. Older builds have no parts table |
+
+Name completion adds a partial B-tree index on `left(name, 256) COLLATE "C"` to `fields_<build>` and a marker on the
+table. `finish` creates both before `ANALYZE` in the same transaction. The completion read takes the index if it is
+there, and reports a lost one if only the marker is left. It uses a bounded cursor, comparing full names where the indexed keys tie. This adds an index entry for each exact-enabled field
+with a stored name, not a second copy of its text. Neither this index nor the parts table changes `builds.totals`.
 
 - **Connection:** the function `connect` returns a DB-API connection. Each transaction takes one and closes it, so a
   pool can lend them if `close` gives them back. Its driver takes `%s` parameters. The conformance suite passed with
@@ -679,18 +733,47 @@ create, because that can need more rights.
   a function in a schema on the path could have it run with the rights of the one who searches or builds. In a database that comes from PostgreSQL 14 or older, `public` can
   still be open to everybody.
 - **A read** is one transaction with one snapshot. It first locks the build against a removal, and nothing else.
-- **No space left** (SQLSTATE 53100, on the disk or in the shared memory): a comparison for a search by meaning or a hybrid one, the count of hits and the end of a build are done once more in a new transaction without parallel workers, which take most of the shared memory. If that fails too, the error shows what the server said both times. The server can need some shared memory without workers as well, probably for its statistics, so the end of a build can fail twice.
+- **No space left** (SQLSTATE 53100, on the disk or in the shared memory): a comparison for a search by meaning or a hybrid one, a search by words that the server ranks, the count of hits and the end of a build are done once more in a new transaction without parallel workers, which take most of the shared memory. If that fails too, the error shows what the server said both times. The server can need some shared memory without workers as well, probably for its statistics, so the end of a build can fail twice.
+- **Search by words** with `any` or `all` is ranked in the server, from `parts_<build>`: the best text of each record, the
+  lowest and the highest score for the scale, the total and the order. Only the page is sent. Before it is given, the
+  best score of each hit without an exact name and the number of its texts that qualify are computed once more from `fields_<build>`, and a
+  difference is an error. So is a missing word score of any text that qualifies, also of a record with an exact name, and a lost record whose score reaches the page. Not
+  noticed are a lost record that a filter would look at, a changed score of a text that is not the best one of a hit,
+  though it can move the scale, and other changes to hits with an exact name: they are not ranked by words. A page that
+  they fill usually needs no word scores, and then a missing one is not noticed either. [`verify_active`](operations.md#when-to-ask) counts the rows. A build
+  without a readable parts table, and a phrase, send every text that qualifies, and Python ranks them. Both ways give
+  the same answers to the last bit.
+- **Hybrid search** on a build with a readable parts table joins the vectors with the scores of the words. If the words have many entries in the build (1,000 or
+  more), each scan of the vectors looks them up once, for all its helpers together. A search that needs a second scan
+  for its page looks them up again. Otherwise each
+  helper would look up all words, and a join that does not fit into `work_mem` would write the vectors to the disk. The
+  same statement compares how many entries the words have with how many met their vector row. A filter is
+  sent as a list of record numbers: of those that pass, or of those that do not, whichever is shorter.
+  In such a scan, with words or without, both together have to be as many records as were written. A hybrid search on a
+  build without a readable parts table does not check this. If the caller asks for matched text, PostgreSQL computes
+  word scores from the texts of the records on the page, not from the parts table. If no field has the scores used to
+  rank a hit, the lookup raises `IndexStorageError`.
 - **A write** first commits the state `writing`. Only the transaction with all its rows sets it back to `open`. So no
   handle finishes a build whose write stopped after that. If a write fails before, for example without a connection, the
   database does not know of it. The handle remembers it and does not finish the build, but another handle cannot know.
-- **Damage.** `counts` finds lost records, fields, vectors, words, names, values of attributes and rows of the word
-  statistics, by their numbers. It does not compare contents, and it does not check the indexes. A
-  vector search also finds a record that lacks a row in `vectors`. A word search does not compare the statistics with
-  the fields. A build that lost its row in `builds` or its table of records is damaged, not gone.
+- **Damage at `finish` and `counts`.** Before finishing a build, the store compares two checksums of the words and
+  their fields, and checks that every stored word-score factor is positive and finite. If any check fails, the build
+  stays unfinished and the new table rolls back. The handle calls `counts` before its first search of a build. It checks
+  the numbers of records, fields, vectors, words, names, attribute values and rows of word statistics. When the parts
+  table is readable, `counts` also checks that its number of rows equals the sum of `holders` in the words table.
+  See [what a later check can miss](operations.md#when-to-ask).
+- **Damage during search.** The narrowed vector scan checks field counts per record with a checksum. A hybrid search
+  using stored parts checks that each queried word has as many parts as its `holders` count, before filtering. The
+  lexical-only search does not compare the statistics with the fields. A build that lost its row in `builds` or its
+  table of records is damaged, not gone.
 - **Vectors** of a cosine build are stored with the length 1, so that a similarity is one product.
 - **Limits of PostgreSQL:** a vector at most 16,000 dimensions, and the different words of one field about 1 MB. Key and
   source together could have about 2,700 bytes; the engine already refuses more than 2,048. A text cannot hold the character NUL or a lone surrogate. A write that exceeds one raises. A word
   counts at most 256 times in one field.
+
+**Prior prototype cost:** On NCIt 26.11e with PostgreSQL 18 and pgvector 1.0.0, the [December prototype](https://github.com/hniedner/terminology-semantic-index/issues/106#issuecomment-8041400182)
+stored about 7.74 million parts. The table and its index used 460 MB (about 11% extra storage), and creating them took
+12–16 seconds. These are prototype figures; the current implementation has not been measured on the full build.
 
 **Measured** in a container with 2 GB of memory on a busy laptop, for 200,000 records with 900,000 fields and vectors of
 768 dimensions. The tables take 4.2 GB, so not all of them fit into memory. Medians in seconds:
@@ -719,7 +802,7 @@ So the search is exact and has no window.
 | Index | Documents |
 | --- | --- |
 | `<prefix>-catalog` | One: `version`, `document`, `format`. Each version is a new random UUID. It is the `routing` of the document too, because OpenSearch gives that without loading the document. With one shard, a routing changes nothing else. A catalog that a candidate of 1.0.0 wrote has none until its next change |
-| `<prefix>-<build>` | For each field its words, the hash of its name, its vector and the attributes of the record. For each record its payload and its texts, and all words and names of its fields for the exact total. For each call of `write` how many records and fields it brings. At the end the totals |
+| `<prefix>-<build>` | For each field its words, the hash of its name, its vector and the attributes of the record. A named field in a new build also stores `name_prefix`, at most 256 normalized characters, for completion. For each record its payload and its texts, and all words and names of its fields for the exact total. For each call of `write` how many records and fields it brings. At the end the totals |
 
 Each index has an alias `<index>-write`. Every write goes through it and requires it, so a write never makes an index.
 
@@ -753,7 +836,7 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   - **A refused template can leave an empty index of the catalog behind,** if the server could not start it or does not let the store look at it, such as with an allocation to nodes that do not exist, or with `index.blocks.metadata` or `index.blocks.read_only`. Correct the template. If the next build is still refused and there was no collection before, delete the index with `DELETE /<prefix>-catalog`. **Never do that if the collection has builds,** because the catalog is all that knows them.
   - **An index behind an alias of its name is not served.** The store asks for its indexes by their own names. So a copy, or a snapshot that was restored under another name, does not serve with an alias of the old name (`An answer of OpenSearch lacks <index>.mappings`). Restore a snapshot under the same name.
   - **If a finished index is refused:** set back what was changed, which loses nothing. If that is not possible, `rebuild` makes a new build from the stored records, and is refused if the change hides some of them.
-  - **Masked fields:** the store looks for one record that has an attribute, reads what it and up to ten others keep, without their payload, and asks the server for a record by an attribute, a name and a word that it holds. If the server does not find it, `IndexCapabilityError` names the field. These are four requests, whatever the size of the build. **After every answer to a filter** it asks for that one record again, by its id and an attribute that it has, because a rule can come at any time, and `none_of` would then leave out nothing. OpenSearch 2.19.0 and 3.10.1 find no value of a masked field, also not one that the pattern of the mask leaves as it is, so one record is enough. A test on a real server holds that. Before the first search by meaning of a handle, and in `verify_active`, one vector is read: OpenSearch 2.19 gives a masked one another width, and for OpenSearch 3 no document has one. If none is found, the store compares with the number of vectors that it wrote down at the end of the build. If that number is lost, it raises an error, because nobody can tell. **After a check has found a difference,** the handle forgets that it has checked the build, so each later search checks it as a first one does, and is refused until the difference is gone. A time limit, a lock or a server with too much to do does not count as a difference. After a lost connection the next search checks once.
+  - **Masked fields:** the store looks for one record that has an attribute, reads what it and up to ten others keep, without their payload, and asks the server for a record by an attribute, a name and a word that it holds. If the server does not find it, `IndexCapabilityError` names the field. With a mask on `record`, OpenSearch 2.19.0 can fail with an error of its own, and the reader is refused with that `IndexStorageError`. These are four requests, whatever the size of the build. When a filter is in use, `exact`, `total`, `total_all` and `complete_names` ask for that known record by its id and attribute after collecting their result, before returning it. Completion with a blank prefix does not search for names. `words`, `words_all` and `candidates` do not repeat the check. In a filtered search the engine calls `page_fields` only after a checked read and after the total is known. OpenSearch 2.19.0 and 3.10.1 find no value of a masked field, also not one that the pattern of the mask leaves as it is, so one record is enough. A test on a real server holds that. Before the first search by meaning of a handle, and in `verify_active`, one vector is read: OpenSearch 2.19 gives a masked one another width, and for OpenSearch 3 no document has one. If none is found, the store compares with the number of vectors that it wrote down at the end of the build. If that number is lost, it raises an error, because nobody can tell. **After a check has found a difference,** the handle forgets that it has checked the build, so each later search checks it as a first one does, and is refused until the difference is gone. A time limit, a lock or a server with too much to do does not count as a difference. After a lost connection the next search checks once.
   - `verify_active`, `activate` and `rollback` compare again each time, together with the numbers of rows and the scores, and a search once for each `SemanticIndex`. For a finished build it accepts what was only added, because a newer server can show more than the one before: OpenSearch 3.10 shows `doc_values` for a vector and 2.19 does not. A `search_analyzer`, `norms` or `boost` that somebody added is refused. In a build of 1.0.0rc1 or 1.0.0rc2, which was not compared when it was made, everything added to the mapping is refused. What counts only while documents are written is not compared then: the limits of a mapping (`mapping.*`), `translog.*`, `default_pipeline` and `final_pipeline`.
   - This was tried on 2.19.0 and 3.10.1, and not on Amazon OpenSearch Service. If a service adds a setting by itself, a build is refused there although nothing is wrong: please [report it](https://github.com/hniedner/terminology-semantic-index/issues) with the message.
 - **A lost catalog:** if the document of the catalog is gone while its index is there, the statistics of the index still tell that something was written. The store then says that the catalog is lost, and begins no new collection beside the old indexes. A role that may not read the statistics gets `no_collection`, and the message says that this can be the reason.
@@ -791,6 +874,8 @@ Each index has an alias `<index>-write`. Every write goes through it and require
   which are 1 for the cosine. Records that are closer to each other than that can count as equal, and are then ordered by key
   and source.
 - **Window:** 1,000 records by words and 1,000 by vector. The first 1,000 records of a search can be paged.
+- **Page fields:** the optional matched-text read recomputes raw scores only for page records and reads their stored
+  fields in batches bounded by the records' stored-byte counts. It does not retrieve the payload again.
 - **Long texts:** names and values of attributes are stored as SHA-256 beside the text, because OpenSearch indexes no value of more
   than 32,766 bytes.
 

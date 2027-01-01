@@ -39,7 +39,11 @@ vector_weight = 0.7
 
 - **Required** are `format` and `[store]`. Everything else is needed only by the steps that use it, and the ranking shown is the
   default.
-- **Paths** in this file are relative to it, and paths in arguments, such as those of `--records`, `--questions` and `--to`, to the current directory. In this file, a text that looks like the address of a server or has `password=` in it is refused, because errors name the path, unless a file of this name is there. In an argument it is an ordinary path that is not there. `sources` are [source files](index.md#source-files), `evaluation` is an
+- **Plurals:** set `plurals = "english_v1"` in `[ranking]` to select the English rule for lexical searches. Omit both
+  weights to keep the default weights. The default for `plurals` is `"off"`.
+- **Preferred name first:** set `preferred_name_first = true` in `[ranking]` to order exact-name matches by their
+  kind in the profile before key and source. It defaults to `false`; you may omit both weights.
+- **Paths** in this file are relative to it, and paths in arguments, such as those of `--records`, `--questions` and `--to`, to the current directory. In this file, a text that looks like the address of a server, including `password=`, `passwd=` or `pwd=`, is refused unless a file of this name is there. `export --to` likewise refuses an address as a new folder, before opening the store or making the folder. Other path arguments treat it as a path that is not there. `sources` are [source files](index.md#source-files), `evaluation` is an
   [evaluation set](index.md#evaluation).
 - **PostgreSQL:** `kind = "postgresql"`, `schema = "..."`, `role = "..."` and `connect = "package.module:function"`, without `path`. `role` is the role with whose rights
   every step works: the login of the connection, or one that was granted to it ([rights and time limits](adopting.md#what-the-application-supplies)). `statement_timeout = 5.0` is optional, in seconds, for each statement. **Without it `tsi` promises no time limit.**
@@ -79,9 +83,10 @@ used as they are, like the arguments of the same name in Python.
 | `rebuild` | build id | The new build, with the same records and the model of the file |
 | `sample` | the records as below; of several with one key in a file of `--records` the last one counts | The sample, which is active |
 
-**`activate` and `sample` delete every other finished build that was never active,** also a production build that waits for its evaluation,
-and `--keep` does not save it: it counts only builds that were active before. So keep samples in
-[a collection of their own](index.md#builds). Once a production build is active, `sample` is refused in its collection.
+**Activating a sample keeps finished production builds that have never been active.** They take space until a production activation
+or `discard`. A 1.0.x writer on the collection still deletes them. A production activation still deletes other finished builds that
+were never active; `--keep` counts only builds that were active before. Keep samples in [a collection of their own](index.md#builds).
+Once a production build is active, `sample` is refused in its collection.
 
 **Records** come over HTTPS if the source file has `[pages]`: the newest release, or the one of `--release SOURCE=VERSION`. To read a
 file of JSON lines instead, give `--records SOURCE=FILE` and `--release SOURCE=VERSION`, and `--retrieved SOURCE=TIME` if you know

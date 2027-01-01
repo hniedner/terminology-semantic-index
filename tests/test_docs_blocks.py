@@ -106,6 +106,10 @@ HELD: dict[tuple[str, str], str] = {
     ('docs/index.md', 'from terminology_semantic_index.catalog'): (
         'test_the_search_example_of_the_overview_pages_through_the_first_example'
     ),
+    (
+        'docs/index.md',
+        'choices = index.complete(',
+    ): 'test_the_completion_example_of_the_overview_prints_the_original_name',
     ('docs/index.md', 'from sentence_transformers'): (
         'test_the_provider_of_the_overview_embeds_and_tells_which_texts_it_shortens'
     ),

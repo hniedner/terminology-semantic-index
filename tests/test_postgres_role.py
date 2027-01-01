@@ -821,6 +821,7 @@ SEEN_BY_KEY = {
     'fields': "record::text <> '1'",
     'vectors': "record::text <> '1'",
     'words': "word <> '1'",
+    'parts': "record::text <> '1'",
 }
 
 
@@ -1139,6 +1140,14 @@ def test_a_row_that_another_session_commits_before_the_lock_of_a_read_is_seen(
 
 
 # The reads of a build, as a whole.
+
+
+def test_a_reader_needs_no_additional_rights_for_completion(made: Server, roles: Roles, filled: Collection) -> None:
+    writing = PostgresStore(made.connect, filled.schema, role=filled.builder)
+    expected = writing.complete_names(BUILD, 'a', ALL, 10)
+    assert expected
+    reader = PostgresStore(made.connect, filled.schema, role=roles.reader(filled.schema))
+    assert reader.complete_names(BUILD, 'a', ALL, 10) == expected
 
 
 @pytest.mark.parametrize('name', BUILD_READS)

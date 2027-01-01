@@ -341,7 +341,7 @@ def _require_vectors_of_their_own(provider: EmbeddingProvider, texts: list[str],
         return
     given = max(shared, key=lambda vector: len({text.casefold() for text in shared[vector]}))
     [alone], _ = _embed(provider, [_to_ask(shared[given])])
-    if not is_alike(alone, given):
+    if not is_alike(alone, given, compare_norms=provider.similarity == 'dot'):
         raise IndexCompatibilityError(
             'Embedding provider gave several texts one vector, and gives one of them alone another one. Perhaps it '
             'fills one array again for each text and returns that array several times: each text needs an array of its '

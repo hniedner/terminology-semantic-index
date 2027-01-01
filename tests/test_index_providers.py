@@ -45,6 +45,7 @@ from terminology_semantic_index.sqlite_store import SqliteStore
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from terminology_semantic_index.embeddings import Similarity
     from terminology_semantic_index.fusion import Mode
     from terminology_semantic_index.ingest import SourceRecord
     from terminology_semantic_index.store import Candidates
@@ -1033,6 +1034,41 @@ def test_one_more_text_is_embedded_if_any_two_different_texts_share_a_vector(
 
     assert build.counts is not None and build.counts.vectors == len(texts)
     assert model.asked == [texts, *([alone] if alone else [])]
+
+
+@pytest.mark.parametrize(
+    'alone',
+    [(4.0, 0.0, 0.0, 0.0), (2.1, 0.0, 0.0, 0.0), (0.0, 2.0, 0.0, 0.0)],
+    ids=['different-magnitude', 'five-percent-longer', 'different-direction'],
+)
+def test_dot_refuses_a_shared_vector_that_changes_when_embedded_alone(alone: Sequence[float]) -> None:
+    model = OneArray(lambda text: alone if text == 'alpha' else (2.0, 0.0, 0.0, 0.0))
+    model.similarity = 'dot'
+    index = opened(MemoryStore(Database('m')), model)
+
+    with pytest.raises(IndexCompatibilityError, match='array of its own') as refused:
+        _ = built(index, numbered(['alpha', 'beta']))
+
+    assert refused.value.code == 'incompatible'
+    assert model.asked == [['alpha', 'beta'], ['alpha']]
+    assert index.list_builds() == ()
+
+
+@pytest.mark.parametrize(
+    ('similarity', 'magnitude'),
+    [('dot', 2.0), ('dot', 2.0 + 2**-22), ('dot', 2.01), ('cosine', 4.0)],
+    ids=['dot-matching', 'dot-rounding', 'dot-half-percent-longer', 'cosine-scaled'],
+)
+def test_a_shared_vector_that_agrees_under_the_providers_similarity_is_accepted(
+    similarity: Similarity, magnitude: float
+) -> None:
+    model = OneArray(lambda text: (magnitude if text == 'alpha' else 2.0, 0.0, 0.0, 0.0))
+    model.similarity = similarity
+
+    build = built(opened(MemoryStore(Database('m')), model), numbered(['alpha', 'beta']))
+
+    assert build.counts is not None and build.counts.vectors == 2
+    assert model.asked == [['alpha', 'beta'], ['alpha']]
 
 
 def test_vectors_without_an_end_are_refused_and_leave_no_build() -> None:
