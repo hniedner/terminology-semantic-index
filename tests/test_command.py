@@ -337,6 +337,57 @@ def test_a_sample_grows_the_active_sample_and_a_build_can_be_rebuilt(site: Site,
     assert again == site.listed()[again['build_id']]['manifest']
 
 
+def test_sample_keeps_the_number_of_predecessors_in_the_deployment(site: Site, tsi: Tsi) -> None:
+    file = site.deployment(keep='2')
+    builds = [
+        tsi('sample', file, '--records', site.records({'R': value}), '--release', '1').succeeded()['build_id']
+        for value in ('red', 'green', 'blue', 'black')
+    ]
+
+    assert site.complete() == set(builds[-3:])
+    index = site.index()
+    assert index.search_build(builds[1], 'green', mode='lexical').total == 1
+    assert index.search_build(builds[2], 'blue', mode='lexical').total == 1
+
+
+def test_a_local_sample_update_keeps_the_date_from_the_same_paged_release(site: Site, tsi: Tsi) -> None:
+    file = site.deployment(fetch=site.function('http', pages({'R': 'red'})))
+    first = tsi('sample', file).succeeded()
+    assert first['releases'][0]['date'] == '2026-02-01'
+
+    updated = tsi('sample', file, '--records', site.records({'G': 'green'}), '--release', '2').succeeded()
+
+    assert updated['counts']['records'] == 2
+    assert updated['releases'] == [{'source': 'colours', 'version': '2', 'date': '2026-02-01', 'retrieved_at': None}]
+
+
+@pytest.mark.parametrize('empty', [False, True])
+def test_a_multi_source_build_reports_which_source_contributed_no_records(site: Site, tsi: Tsi, empty: bool) -> None:
+    file = site.deployment(sources=['colours.toml', 'shapes.toml'])
+    colours = site.records({'R': 'red'}, 'colours.jsonl')
+    shapes = site.records({} if empty else {'C': 'circle'}, 'shapes.jsonl')
+
+    result = tsi(
+        'build',
+        file,
+        '--sample',
+        '--records',
+        f'colours={colours}',
+        '--records',
+        f'shapes={shapes}',
+        '--release',
+        'colours=1',
+        '--release',
+        'shapes=1',
+    )
+
+    manifest = result.succeeded()
+    assert manifest['counts']['records'] == (1 if empty else 2)
+    assert {release['source'] for release in manifest['releases']} == {'colours', 'shapes'}
+    reported = [event['details'] for event in result.events if event['event'] == 'index_sources_without_records']
+    assert reported == ([{'build_id': manifest['build_id'], 'sources': ['shapes']}] if empty else [])
+
+
 @pytest.mark.parametrize(
     ('in_file', 'argument', 'earlier'),
     [(None, None, 1), ('2', None, 2), ('2', '1', 1), (None, '2', 2)],

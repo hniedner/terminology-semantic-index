@@ -75,6 +75,7 @@ from terminology_semantic_index.errors import IndexCursorError
 from terminology_semantic_index.errors import IndexEvaluationError
 from terminology_semantic_index.errors import IndexModelRevisionError
 from terminology_semantic_index.errors import IndexQueryError
+from terminology_semantic_index.errors import IndexReleaseError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import NoActiveIndexError
@@ -789,6 +790,23 @@ def test_a_pin_on_a_build_that_is_not_served_is_told_why_it_can_be(
     said = str(refused.value)
     for reason in ('not served', 'removed', 'never( been)? activated', 'never existed'):
         assert re.search(reason, said), (reason, said)
+
+
+def test_a_pin_with_conflicting_releases_names_the_build_that_conflicts() -> None:
+    index = opened(MemoryStore(Database('m')))
+    first = served(index, releases=(SourceRelease(SOURCE, 'first'),))
+    _ = served(index, releases=(SourceRelease(SOURCE, 'second'),))
+
+    with pytest.raises(IndexReleaseError, match='without the pinned build ID') as refused:
+        _ = index.search_page('alpha', mode='lexical', pin=Pin(build_id=first.build_id, releases={SOURCE: 'second'}))
+
+    assert refused.value.code == 'other_release'
+    assert refused.value.details == {
+        'requested': {SOURCE: 'second'},
+        'served': {SOURCE: 'second'},
+        'build_id': first.build_id,
+        'pinned': {SOURCE: 'first'},
+    }
 
 
 def test_a_value_that_a_filter_repeats_is_compared_once() -> None:

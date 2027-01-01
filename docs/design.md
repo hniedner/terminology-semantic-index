@@ -356,9 +356,8 @@ what the caller declares. The manifest stores the name and the kinds; a search u
 the stored kinds, so a changed profile affects only new builds. A digest of the whole profile, with the order of the
 kinds, is its identity. A calibration is bound to it, because the order decides between equal scores.
 
-**Repeated text:** blank text is dropped. Text that a record repeats is stored once, under the first of its kinds,
-as today. A later kind keeps its own copy only if it has a use (embedded, words or exact) that no stored copy of
-the text has, so that no exact match is lost.
+**Repeated text:** blank text is dropped. The first kind keeps the text. A later kind keeps a copy if it adds a use:
+embedding, words, exact names, or both words and exact names on one field for names-only search.
 
 ### Attributes
 
@@ -536,7 +535,7 @@ the index is opened:
 | `list_builds` | | Every build with state, start, last activation, the mark of a rollback, reports, whether it is admitted under the ranking of this index, which one of another rule for words never is, and, if known, whether its builder is dead |
 | `build` | records, releases, profile, kind | Manifest |
 | `rebuild` | build id | Manifest |
-| `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |
+| `upsert_records` | records, releases, profile, optional `keep` | Manifest of the active sample; keeps one earlier build by default |
 | `evaluate` | build id, evaluation set | Report |
 | `read_vectors` | build id | Every embedded text with its vector |
 | `export_vectors` | build id, a new folder | Manifest |

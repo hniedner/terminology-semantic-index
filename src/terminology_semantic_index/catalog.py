@@ -310,9 +310,13 @@ def activate(catalog: Catalog, build_id: str, ranking: str, *, keep: int = 1) ->
     A sample keeps complete production builds that have never been active. It cannot replace an active production
     build.
     """
+    require_keep(keep)
+    return _activated(catalog, _admitted(catalog, build_id, ranking), keep)
+
+
+def require_keep(keep: int) -> None:
     if isinstance(keep, bool) or not isinstance(cast('object', keep), SupportsIndex) or index(keep) < 1:
         raise ValueError('An activation keeps at least one earlier build')
-    return _activated(catalog, _admitted(catalog, build_id, ranking), keep)
 
 
 def _activated(catalog: Catalog, build: Build, keep: int) -> Catalog:
@@ -389,7 +393,7 @@ def _admitted(catalog: Catalog, build_id: str, ranking: str) -> Build:
     return build
 
 
-def complete_and_activate(catalog: Catalog, manifest: Manifest, *, expected: str | None) -> Catalog:
+def complete_and_activate(catalog: Catalog, manifest: Manifest, *, expected: str | None, keep: int = 1) -> Catalog:
     """Publish a sample in one step, unless another build than ``expected`` is active.
 
     Like every sample, it never replaces a production build.
@@ -403,7 +407,7 @@ def complete_and_activate(catalog: Catalog, manifest: Manifest, *, expected: str
     # A number means that this step succeeded before, and that a rollback or another activation followed.
     if catalog.active != expected or build.activation is not None:
         raise IndexStateError('The active build changed meanwhile; retry the update of the sample')
-    return _activated(completed, build, keep=1)
+    return _activated(completed, build, keep=keep)
 
 
 def _require_no_production(catalog: Catalog) -> None:
@@ -472,7 +476,7 @@ def _pinned(catalog: Catalog, build_id: str, releases: Mapping[str, str]) -> Bui
     if build is None or build.state != 'complete' or build.activation is None:
         raise IndexCursorError(dict(releases), _versions(catalog), build_id=build_id)
     if not _holds(build, releases):
-        raise IndexReleaseError(dict(releases), _versions(catalog))
+        raise IndexReleaseError(dict(releases), _versions(catalog), build_id=build_id, pinned=_release_versions(build))
     return build
 
 
@@ -484,12 +488,16 @@ def _holding(catalog: Catalog, releases: Mapping[str, str]) -> Build:
 
 
 def _holds(build: Build, releases: Mapping[str, str]) -> bool:
-    return releases.items() <= {release.source: release.version for release in build.manifest.releases}.items()
+    return releases.items() <= _release_versions(build).items()
+
+
+def _release_versions(build: Build) -> dict[str, str]:
+    return {release.source: release.version for release in build.manifest.releases}
 
 
 def _versions(catalog: Catalog) -> dict[str, str]:
     active = catalog.builds.get(catalog.active or '')
-    return {} if active is None else {release.source: release.version for release in active.manifest.releases}
+    return {} if active is None else _release_versions(active)
 
 
 def _listed(catalog: Catalog, build_id: str) -> Build:

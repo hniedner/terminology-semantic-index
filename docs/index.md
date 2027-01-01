@@ -121,7 +121,7 @@ with Path('colours.jsonl').open('rb') as lines:
   entries that have this text there. What is absent, null or blank gives no text; a value of another type is refused, also where a text is compared. In a list of objects, as with `names[].text`, each entry must be an object: `{"text": null}` gives no text, and an entry that is null itself is refused.
   So a wrong path gives a kind without texts and no error. The manifest of a build has in `texts` how many texts it holds of each kind, and the index
   reports `index_kinds_without_texts` with the names of the empty ones. A text that repeats one of an earlier kind is not counted again unless
-  the build keeps a copy of it.
+  the build keeps a copy of it. For names-only word search, one copy must support both exact names and words.
   Nothing joins two fields or fills a template. If a text needs that, make the records in Python, or prepare a file of records before.
 - **Optional keys:** `key_pattern` is a regular expression for the whole key. `[must_equal]` has the paths `source` and
   `release`, whose values must be those of the build.
@@ -173,6 +173,7 @@ It guards against a model, a text or a ranking that got worse without anybody no
 
 `index.evaluate(build_id, load_set(path))`, with `load_set` from `terminology_semantic_index.evaluation_sets`, asks every question in all three modes, stores the report, and returns it. The build
 passes if vector and hybrid search both reach their floors and every expected record is in the build. With the English plural rule on, lexical search must reach its floors too. It activates nothing.
+To replay a question from an `evaluate` or `compare` report, use `searched_query` when present, otherwise `query`.
 
 ```json
 {
@@ -634,6 +635,8 @@ as a profile without kinds, is a plain `ValueError`, and a missing temporary dir
 
 `index_activated` includes `superseded_build_ids`: the IDs newly superseded by this switch, in catalog order, or `[]`. These builds
 no longer serve. The event comes before their rows are deleted, so the list is not a deletion receipt.
+
+`index_sources_without_records` names any declared `sources` with no records in the `build_id`. The build can still complete.
 
 **`on_event` must not raise.** Its error ends the operation and arrives in your code unchanged. A build that has not ended is then lost. After `index_activated` the new build serves already, although `activate` raised, and the rows of the
 builds it replaced stay in the store until a later step removes them. Catch and log errors inside your function.

@@ -186,7 +186,23 @@ class IndexReleaseError(SemanticIndexError):
 
     code: str = 'other_release'
 
-    def __init__(self, requested: dict[str, str], served: dict[str, str]) -> None:
+    def __init__(
+        self,
+        requested: dict[str, str],
+        served: dict[str, str],
+        *,
+        build_id: str | None = None,
+        pinned: dict[str, str] | None = None,
+    ) -> None:
+        if build_id is not None:
+            super().__init__(
+                'The pinned build holds another release. To page, start again without the pinned build ID.',
+                requested=requested,
+                served=served,
+                build_id=build_id,
+                pinned=pinned,
+            )
+            return
         super().__init__(
             'The index holds another release. Rebuild it for the requested release.', requested=requested, served=served
         )
