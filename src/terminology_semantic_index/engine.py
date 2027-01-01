@@ -251,19 +251,20 @@ class SemanticIndex:
 
         With ``allow_cached_count``, a matching non-null mark skips only the count, not the storage check.
         """
-        build_id, cache_at_start = build.manifest.build_id, self._passed
+        build_id, passed_cache = build.manifest.build_id, self._passed
         try:
             mark = self._mark(build_id)
-            if not allow_cached_count or mark is None or cache_at_start.get(build_id) != mark:
+            if not allow_cached_count or mark is None or passed_cache.get(build_id) != mark:
                 self._require_rows(build)
             self._require_as_made(build_id)
         except (IndexCapabilityError, IndexStorageError) as error:
             self._forget_after(error)
             raise
-        cache_at_start[build_id] = mark
+        passed_cache[build_id] = mark
 
     def _forget_after(self, error: SemanticIndexError) -> None:
         if not _is_passing(error):
+            # A check that holds the old cache must not repopulate the new one.
             self._passed = {}
 
     def _mark(self, build_id: str) -> object:

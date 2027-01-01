@@ -84,8 +84,8 @@ def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> R
     held = index.store.read(index.manifest.build_id, records_of(questions.judgments))
     there = [one for one in questions.judgments if not held.keys().isdisjoint(one.expected)]
     measured = index.without_exact(there)
-    split_groups = _linked(one.expected for one in questions.judgments)
-    parts = _parts(measured, split_groups)
+    all_question_links = _linked(one.expected for one in questions.judgments)
+    parts = _parts(measured, all_question_links)
     _require_questions(parts, final=final)
     report = {
         **index.described(),
@@ -325,8 +325,8 @@ def _interval(
 
 def _numbered(expected: Sequence[Sequence[RecordId]]) -> list[int]:
     """The number of the group of each question, by the order of records: the order of questions does not count."""
-    measured_groups = _linked(expected)
-    groups = [measured_groups[records[0]] for records in expected]
+    linked = _linked(expected)
+    groups = [linked[records[0]] for records in expected]
     numbers = {group: number for number, group in enumerate(sorted(set(groups)))}
     return [numbers[group] for group in groups]
 

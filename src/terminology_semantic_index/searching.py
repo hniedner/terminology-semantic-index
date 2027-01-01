@@ -392,7 +392,7 @@ class Search:
         *,
         skip_word_rows: bool,
     ) -> tuple[list[Ranked], int]:
-        """From the exact matches alone if word rows are not needed for the page or total.
+        """From the exact matches alone if there are no query words or word rows can be skipped.
 
         Otherwise by the store if it can, and if not from every text that qualifies.
         """

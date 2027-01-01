@@ -498,7 +498,7 @@ def _best_fields(
         if score < low:  # noqa: PLR1730 - avoid a function call per matching field
             low = score
         held = best.get(record)
-        # A higher score, or an equal one of a kind that comes first.
+        # Higher score wins; on a tie, lower kind wins.
         if held is None or (score, -kind) > (held[0], -held[1]):
             best[record] = (score, kind)
     return best, _Scale(low, max(map(itemgetter(0), best.values()), default=-math.inf))
