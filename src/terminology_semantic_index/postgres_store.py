@@ -202,11 +202,13 @@ _COUNT_FIELD_TERMS = (
     'FROM (SELECT record, position, (unnest(words)).lexeme AS word FROM {fields}) terms'
 )
 _QUERIED_PARTS = 'SELECT word, count(*) FROM {parts} WHERE word = ANY(%s::text[]) GROUP BY word'
+_PARTS_MARKER = 'terminology-semantic-index word-score parts'
 _ORPHANS = """
 SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE n.nspname = %s AND c.relkind = 'r'
 AND c.relowner = (SELECT oid FROM pg_roles WHERE rolname = current_user)
 AND c.relname::text COLLATE "C" ~ '^parts_[0-9a-f]{{32}}$'
+AND obj_description(c.oid, 'pg_class') = %s
 AND NOT EXISTS (SELECT FROM {builds} b WHERE b.build = substring(c.relname::text FROM 7))
 AND NOT EXISTS (
     SELECT FROM pg_class base
@@ -262,10 +264,10 @@ _NEVER_STORED = re.compile('[\0\ud800-\udfff]')
 class PostgresStore:
     """A collection in the schema ``schema``, which the first catalog creates if it does not exist.
 
-    ``connect`` returns a DB-API connection to the primary server whose driver takes ``%s`` parameters, outside of
-    autocommit mode and with rows as sequences. Each operation takes one, uses it alone and closes it, so a pool can
-    lend it if ``close`` gives it back. The search path is a setting of the connection, and has to hold the type
-    ``vector``.
+    ``connect`` returns a DB-API connection to the primary server whose driver takes ``%s`` parameters, reports an
+    idle transaction state, and returns rows as sequences. Autocommit must be off. Each operation takes one connection,
+    uses it alone and closes it, so a pool can lend it if ``close`` gives it back. The search path is a setting of the
+    connection, and has to hold the type ``vector``.
 
     ``role`` is the role of PostgreSQL with whose rights every transaction runs: the login of the connection, or a role
     that was granted to it. The store sets it itself and looks at it, and raises ``StoreRoleError`` if it does not hold.
@@ -629,11 +631,13 @@ class PostgresStore:
     def _sweep_parts(self) -> None:
         """Older writers drop only their four tables. An orphan must not delay or undo a removal."""
         with suppress(IndexStorageError), self._transaction(WRITE) as run:
-            names = cast('list[tuple[str]]', run.rows(_ORPHANS, self._schema))
+            names = cast('list[tuple[str]]', run.rows(_ORPHANS, self._schema, _PARTS_MARKER))
             tables = ', '.join(self._table(name) for (name,) in names if re.fullmatch(r'parts_[0-9a-f]{32}', name))
             if tables:
                 _ = run.run(f'LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE NOWAIT')
-                _ = run.run(f'DROP TABLE {tables}')
+                # The name may have pointed to a different table before the lock.
+                if names == run.rows(_ORPHANS, self._schema, _PARTS_MARKER):
+                    _ = run.run(f'DROP TABLE {tables}')
 
     # Reading
 
@@ -1012,6 +1016,7 @@ def _make_parts(run: Statements, build_id: str) -> None:
     _ = run.run(_MAKE_PARTS, build_id)
     if not _parts_match(run):
         raise IndexStorageError(f'Build {build_id} has damaged word-score parts before it was finished')
+    _ = run.run(f"COMMENT ON TABLE {{parts}} IS '{_PARTS_MARKER}'")
     _ = run.run('CREATE INDEX ON {parts} (word)')
     _ = run.run('ANALYZE {parts}')
 

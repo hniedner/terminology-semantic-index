@@ -76,6 +76,7 @@ class Pretended:
     sent: list[tuple[str, Sequence[Any]]] = field(default_factory=list[tuple[str, Sequence[Any]]])
     failures: list[BaseException] = field(default_factory=list[BaseException])
     autocommit: bool = False
+    _in_transaction = False
     rowcount: int = 1
     _rows: list[Any] = field(default_factory=list[Any])
 
@@ -88,9 +89,6 @@ class Pretended:
         return self
 
     def commit(self) -> None:
-        pass
-
-    def rollback(self) -> None:
         pass
 
     def close(self) -> None:
@@ -159,10 +157,6 @@ class Noting(Pretended):
     def commit(self) -> None:
         self.sent.append(('COMMIT', ()))
 
-    @override
-    def rollback(self) -> None:
-        self.sent.append(('ROLLBACK', ()))
-
 
 class Status(IntEnum):
     """``TransactionStatus`` of psycopg 3; psycopg2 gives the plain numbers."""
@@ -184,7 +178,7 @@ class Stated:
 
 
 def psycopg(inside: Any, status: int) -> Stated:
-    return Stated(inside, info=SimpleNamespace(transaction_status=status))
+    return Stated(inside, info=SimpleNamespace(transaction_status=status), _in_transaction=None)
 
 
 def pg8000_shape(inside: Any, in_transaction: bool) -> Stated:
@@ -231,9 +225,9 @@ def test_what_is_no_connection_of_the_db_api_is_refused_with_what_is_needed(give
     assert 'postgresql://' not in text
 
 
-@pytest.mark.parametrize('missing', ['cursor', 'commit', 'rollback', 'close'])
+@pytest.mark.parametrize('missing', ['cursor', 'commit', 'close'])
 def test_each_method_that_the_store_calls_is_asked_for(missing: str) -> None:
-    methods = dict.fromkeys(('cursor', 'commit', 'rollback', 'close'), print) | {missing: None}
+    methods = dict.fromkeys(('cursor', 'commit', 'close'), print) | {missing: None}
 
     with pytest.raises(IndexStorageError, match='connection of the Python DB-API'):
         _ = PostgresStore(lambda: cast('Any', SimpleNamespace(**methods)), 'terms', role=OWNER).read_catalog()
@@ -249,7 +243,7 @@ def test_what_is_refused_as_no_connection_is_closed(fails: bool) -> None:
         if fails:
             raise DatabaseError('gone away')
 
-    given: Any = SimpleNamespace(commit=print, rollback=print, close=close)
+    given: Any = SimpleNamespace(commit=print, close=close)
 
     with pytest.raises(IndexStorageError, match='connection of the Python DB-API'):
         _ = PostgresStore(lambda: given, 'terms', role=OWNER).read_catalog()
@@ -312,14 +306,6 @@ def test_a_connection_in_a_transaction_is_refused_before_anything_is_sent(
         assert (refused.value.code, pretended.sent) == ('storage', [])
     else:
         assert store.read_catalog() is not None
-
-
-def test_a_connection_that_tells_no_state_is_rolled_back_before_it_is_used() -> None:
-    pretended = Noting(server().answers)
-
-    assert store_on(pretended).read_catalog() is not None
-
-    assert pretended.sent[0] == ('ROLLBACK', ())
 
 
 def test_a_driver_that_does_not_tell_its_autocommit_mode_is_accepted() -> None:
@@ -451,11 +437,14 @@ def test_every_transaction_on_a_build_sets_first_what_an_answer_depends_on(opera
     with suppress(IndexStorageError, IndexStateError):  # the pretended server has no rows
         _ = operations[operation]()
 
-    transactions = ' '.join(query.split()[0] if 'set_config' not in query else 'SETTLE' for query, _ in pretended.sent)
-    begun = [one.split() for one in transactions.split('ROLLBACK') if one.strip()]
-    assert begun
+    transactions = ' '.join(
+        'BEGIN' if query.startswith('SET TRANSACTION') else 'SETTLE' if 'set_config' in query else query.split()[0]
+        for query, _ in pretended.sent
+    )
+    before_begin, *begun = transactions.split('BEGIN')
+    assert begun and set(before_begin.split()) <= {'SHOW'}, transactions
     for one in begun:
-        rest = list(itertools.dropwhile(lambda word: word in {'SET', 'SHOW', 'LOCK'}, one))
+        rest = list(itertools.dropwhile(lambda word: word in {'SET', 'SHOW', 'LOCK'}, one.split()))
         assert rest[:1] == ['SETTLE'], transactions
 
 
@@ -957,16 +946,11 @@ def test_a_refused_role_stays_the_error_if_the_connection_cannot_be_given_back(f
         _ = PostgresStore(lambda: lent, 'terms', role=OWNER).read_catalog()
 
 
-@pytest.mark.parametrize('failing', ['rollback', 'SET', 'SHOW'])
+@pytest.mark.parametrize('failing', ['SET', 'SHOW'])
 def test_a_connection_that_fails_as_a_transaction_begins_is_told_without_the_words_of_the_driver(failing: str) -> None:
     """A pooler that lends another server connection makes psycopg fail here. A driver can quote the address."""
 
     class Refusing(Pretended):
-        @override
-        def rollback(self) -> None:
-            if failing == 'rollback':
-                raise DatabaseError('postgresql://someone:hunter2@db.example/terms')
-
         @override
         def execute(self, query: str, values: Sequence[Any] = ()) -> None:
             if query.startswith(failing):

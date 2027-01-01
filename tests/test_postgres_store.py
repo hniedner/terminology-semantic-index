@@ -37,6 +37,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
+from typing import override
 from urllib.parse import unquote
 from urllib.parse import urlsplit
 import uuid
@@ -1850,6 +1851,32 @@ class Observed:
         self._connection.commit()
 
 
+def test_a_connection_that_hides_uncommitted_work_is_refused(made: Server) -> None:
+    handle = new_collection(made)
+    before = handle.read_catalog()
+
+    class Opaque(Observed):
+        @override
+        def __getattr__(self, name: str) -> Any:
+            if name in {'_in_transaction', 'info'}:
+                raise AttributeError(name)
+            return super().__getattr__(name)
+
+        def close(self) -> None:
+            self._connection.close()
+
+    connection = made.connect()
+    connection.cursor().execute(f'UPDATE {made.schemas[0]}.catalog SET document = %s', ('uncommitted',))  # noqa: S608
+    given = Opaque(connection)
+    store = PostgresStore(lambda: given, made.schemas[0], role=OWNER)
+
+    with pytest.raises(IndexStorageError, match='does not report an idle transaction state'):
+        _ = store.read_catalog()
+
+    assert given.sent == []
+    assert handle.read_catalog() == before
+
+
 @pytest.fixture
 def reader(made: Server) -> Iterator[tuple[PostgresStore, str]]:
     """A collection, and a role that may read it."""
@@ -2963,6 +2990,9 @@ def test_a_removal_clears_what_a_removal_of_1_0_left_and_no_other_table(
     make(f'{elsewhere}.parts_{orphan}')
     make(f'{schema}.parts_{other_build("a")}')
     _ = made.execute(f'ALTER TABLE {schema}.parts_{other_build("a")} OWNER TO {another_role}')
+    unrelated = f'{schema}.parts_{orphan}'
+    make(unrelated)
+    _ = made.execute(f'INSERT INTO {unrelated} VALUES (%s)', ('keep this row',))  # noqa: S608
     before = tables_of(made)
 
     store.remove(BUILD)
@@ -2971,6 +3001,7 @@ def test_a_removal_clears_what_a_removal_of_1_0_left_and_no_other_table(
     orphans = {f'{schema}.parts_{build}' for build in left}
     assert before >= own | orphans
     assert sorted(before - tables_of(made)) == sorted(own | orphans)
+    assert made.execute(f'SELECT word FROM {unrelated}') == [('keep this row',)]  # noqa: S608
 
 
 def test_a_removal_leaves_the_parts_of_a_build_that_is_being_finished(made: Server, store: PostgresStore) -> None:
@@ -3007,6 +3038,25 @@ def left_by_1_0(made: Server, store: PostgresStore) -> str:
     require_parts(made, orphan)
     removed_as_by_1_0(made, orphan)
     return orphan
+
+
+def test_a_removal_keeps_an_unrelated_table_that_replaced_a_left_table(made: Server, store: PostgresStore) -> None:
+    orphan = left_by_1_0(made, store)
+    table = f'{made.schemas[0]}.parts_{orphan}'
+
+    def replace_before_lock(_number: int, query: str) -> None:
+        if query.startswith('LOCK TABLE') and f'parts_{orphan}' in query:
+            made.before = None
+            _ = made.execute(f'ALTER TABLE {table} RENAME TO put_aside')
+            _ = made.execute(f'CREATE TABLE {table} (word text)')
+
+    made.before = replace_before_lock
+    store.remove(BUILD)
+
+    assert made.before is None, 'the table was not replaced'
+    assert has_parts(made, orphan)
+    with pytest.raises(BuildGoneError):
+        _ = store.counts(BUILD)
 
 
 def test_a_removal_does_not_wait_for_ever_for_a_left_table_that_somebody_holds(

@@ -538,7 +538,7 @@ def test_a_role_that_connect_set_and_lost_is_set_again(made: Server, filled: Col
 
 
 class Hidden:
-    """A wrapper with the four methods that the store needs, which shows neither autocommit nor state."""
+    """A wrapper that shows the driver's transaction state but not its autocommit setting."""
 
     def __init__(self, connection: Any) -> None:
         self._connection = connection
@@ -549,8 +549,9 @@ class Hidden:
     def commit(self) -> None:
         self._connection.commit()
 
-    def rollback(self) -> None:
-        self._connection.rollback()
+    @property
+    def _in_transaction(self) -> bool:
+        return bool(self._connection._in_transaction)
 
     def close(self) -> None:
         self._connection.close()
@@ -1270,13 +1271,14 @@ def test_what_is_read_with_another_role_is_not_taken_for_damage_or_a_lost_race(
 
 
 class Sharing:
-    """A connection that several calls share, behind a wrapper that does not show which one it is."""
+    """A wrapper that lets tests exercise changes to a session after the idle check."""
+
+    _in_transaction = False
 
     def __init__(self, connection: Any, before: Callable[[str], None] = lambda _: None) -> None:
         self._connection = connection
         self._before = before
         self.commit = connection.commit
-        self.rollback = connection.rollback
 
     def cursor(self) -> Any:
         return WatchedCursor(self._connection.cursor(), self._before)
@@ -1300,6 +1302,7 @@ def test_a_transaction_does_not_end_inside_of_another_one_on_its_connection(
 
     def before(query: str) -> None:
         while query.startswith('SELECT format') and waiting:
+            shared.rollback()
             _ = next(waiting.pop(0))
 
     store = PostgresStore(lambda: Sharing(shared, before), filled.schema, role=filled.builder)
@@ -1313,21 +1316,15 @@ def test_a_transaction_does_not_end_inside_of_another_one_on_its_connection(
 def test_a_transaction_does_not_begin_inside_of_another_one(
     made: Server, roles: Roles, filled: Collection, kind: str, call: str
 ) -> None:
-    """The later calls did their rollback before the first one began. One with another role begins before the first
-    one works on the data, and one with its role after that, so that the end of the first one looks right."""
+    """The later calls saw the connection idle before the first call began. They must not join its transaction."""
     shared = driver(kind, made.address, 'tsi', {})()
-
-    def joining() -> Any:
-        lent = Sharing(shared)
-        lent.rollback = lambda: None
-        return lent
 
     begins = {('SELECT format', 'UPDATE'): roles.stranger(filled.builder), ('RELEASE',): filled.builder}
     later: list[Generator[object]] = []
 
     def before(query: str) -> None:
         for at in [at for at in begins if query.startswith(at)]:
-            rows = PostgresStore(joining, filled.schema, role=begins.pop(at)).embedded(BUILD)
+            rows = PostgresStore(lambda: Sharing(shared), filled.schema, role=begins.pop(at)).embedded(BUILD)
             later.append(rows)
             with suppress(IndexStorageError):
                 _ = next(rows)
@@ -1368,6 +1365,7 @@ def test_a_piece_is_not_given_out_of_the_transaction_of_another_call(
             return
         for rows in later:
             rows.close()
+        shared.rollback()
         later.append(PostgresStore(lambda: Sharing(shared), filled.schema, role=others.pop(0)).embedded(BUILD))
         _ = next(later[-1])
 
@@ -1384,10 +1382,6 @@ class Late(Sharing):
 
     The driver has refused its first message, without a state of the server. What it sends now comes late.
     """
-
-    def __init__(self, connection: Any) -> None:
-        super().__init__(connection)
-        self.rollback = lambda: None
 
     def cursor(self) -> Any:
         return LateCursor(self._connection.cursor(), lambda _: None)
