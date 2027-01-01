@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from contextlib import ExitStack
 from contextlib import closing
 from dataclasses import replace
 from functools import partial
@@ -1630,6 +1631,33 @@ def test_a_lease_that_ends_during_the_question_is_abandoned(tmp_path: Path, monk
     monkeypatch.setattr(sqlite3, 'connect', end_the_lease_first)
 
     assert store.is_abandoned(BUILD)
+
+
+def test_an_interrupted_lease_acquisition_does_not_leave_the_build_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    observer = SqliteStore(store.path)
+    with store.lease(BUILD):
+        assert not observer.is_abandoned(BUILD)
+
+    interrupt = KeyboardInterrupt()
+    with ExitStack() as cleanup:
+
+        class Interrupted(sqlite3.Connection):
+            @override
+            def execute(self, sql: str, parameters: Any = (), /) -> sqlite3.Cursor:
+                _ = cleanup.callback(self.close)
+                _ = super().execute(sql, parameters)
+                raise interrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sqlite3, 'connect', partial(sqlite3.connect, factory=Interrupted))
+            with pytest.raises(KeyboardInterrupt) as caught, store.lease(BUILD):
+                pytest.fail('build work started')
+
+        assert caught.value is interrupt
+        assert observer.is_abandoned(BUILD)
 
 
 def test_a_lease_file_that_cannot_be_opened_is_a_storage_error(tmp_path: Path) -> None:

@@ -338,14 +338,15 @@ class SqliteStore:
         self._require_writable()
         file = self._lease_file(build_id)
         self._make_directory()  # the first build takes its lease before the collection exists
-        lock = self._locked(file, 'rwc')
-        if lock is None:
-            raise IndexStateError(f'Another process holds the lease of build {build_id}')
+        taken = False
         try:
-            yield
+            with self._locked(file, 'rwc') as taken:
+                if not taken:
+                    raise IndexStateError(f'Another process holds the lease of build {build_id}')
+                yield
         finally:
-            lock.close()
-            _delete(file)
+            if taken:
+                _delete(file)
 
     def is_abandoned(self, build_id: str) -> bool:
         file = self._lease_file(build_id)
@@ -357,28 +358,29 @@ class SqliteStore:
     def _is_lease_free(self, file: Path) -> bool:
         """Whether nobody holds the lock of this lease: it is taken for a moment to find out."""
         try:
-            lock = self._locked(file, 'rw')
+            with self._locked(file, 'rw') as taken:
+                return taken
         except IndexStorageError:
             if self._exists(file):
                 raise
             return True  # the owner has just finished
-        if lock is None:
-            return False
-        lock.close()
-        return True
 
-    def _locked(self, file: Path, mode: str) -> sqlite3.Connection | None:
-        """The file of a lease, locked, or None if somebody else has locked it."""
+    @contextmanager
+    def _locked(self, file: Path, mode: str) -> Generator[bool]:
+        """Try to lock the file; close the connection even if acquisition is interrupted."""
         with storage_errors(self.path):
             lock = sqlite3.connect(f'{file.as_uri()}?mode={mode}', uri=True, timeout=0)
-            try:
-                _ = lock.execute('BEGIN EXCLUSIVE')
-            except sqlite3.Error as error:
-                lock.close()
-                if error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
-                    return None
-                raise
-            return lock
+        with closing(lock):
+            with storage_errors(self.path):
+                try:
+                    _ = lock.execute('BEGIN EXCLUSIVE')
+                except sqlite3.Error as error:
+                    if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                        raise
+                    taken = False
+                else:
+                    taken = True
+            yield taken
 
     def create(self, build_id: str, layout: Layout) -> None:
         self._require_writable()
