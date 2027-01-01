@@ -13,6 +13,7 @@ import hashlib
 from importlib import import_module
 import json
 import math
+import os
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -332,6 +333,27 @@ def tree(root: Path) -> dict[str, tuple[int, bytes | None]]:
     }
 
 
+@pytest.mark.skipif(not hasattr(os, 'pathconf'), reason='needs the filesystem component limit')
+def test_an_export_folder_can_use_the_full_filesystem_component_length(tmp_path: Path) -> None:
+    database = Database('m')
+    manifest = build_of(database)
+    index = SemanticIndex(MemoryStore(database))
+    out = tmp_path / ('x' * os.pathconf(tmp_path, 'PC_NAME_MAX'))
+
+    assert index.export_vectors(manifest.build_id, out) == manifest
+
+    assert list(tmp_path.iterdir()) == [out]
+    assert {path.name for path in out.iterdir()} == {'manifest.json', 'texts.jsonl', 'vectors.npy'}
+    _, texts, vectors = read_export(out)
+    assert [(row['key'], row['kind'], row['text']) for row in texts] == list(EXPECTED)
+    require_vectors(vectors, 'cosine')
+    before = tree(tmp_path)
+    with pytest.raises(FileExistsError) as refused:
+        _ = index.export_vectors(manifest.build_id, out)
+    assert (refused.value.errno, refused.value.filename) == (errno.EEXIST, str(out))
+    assert tree(tmp_path) == before
+
+
 @pytest.mark.parametrize('there', ['empty-folder', 'folder-with-files', 'file'])
 def test_an_export_to_a_path_that_is_taken_raises_and_changes_nothing(tmp_path: Path, there: str) -> None:
     database = Database('m')
@@ -352,7 +374,7 @@ def test_an_export_to_a_path_that_is_taken_raises_and_changes_nothing(tmp_path: 
     assert tree(tmp_path) == before
 
 
-def test_an_unfinished_export_is_in_a_hidden_folder_beside_the_target_that_is_named_after_it(tmp_path: Path) -> None:
+def test_an_unfinished_export_is_in_a_hidden_folder_beside_the_target(tmp_path: Path) -> None:
     database = Database('m')
     build_id = build_of(database).build_id
     seen: list[str] = []
@@ -360,7 +382,7 @@ def test_an_unfinished_export_is_in_a_hidden_folder_beside_the_target_that_is_na
 
     _ = SemanticIndex(store).export_vectors(build_id, tmp_path / 'out')
 
-    assert len(seen) == 1 and seen[0].startswith('.out-')
+    assert len(seen) == 1 and seen[0].startswith('.')
 
 
 def test_an_export_on_windows_where_a_rename_replaces_no_folder_is_complete(
