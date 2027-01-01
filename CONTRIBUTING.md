@@ -1,9 +1,14 @@
 # Contributing
 
+Report bugs and request enhancements in [GitHub Issues](https://github.com/hniedner/terminology-semantic-index/issues).
+Report suspected vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+
 Use the [development commands](README.md#develop) to install the locked environment and run the
 local checks. Open a pull request against `main` with a Conventional Commit title. CI checks the
 contributor commits and the title that becomes the squash subject. When the API changes
 incompatibly, include `!` in the title (for example `fix(api)!: ...`); the squash body is blank.
+
+Add or update automated tests for new or changed behavior. CI requires at least 95% coverage of changed lines.
 
 Code that reads input from outside has property-based tests, in `tests/test_*_properties.py`.
 [`tests/conftest.py`](tests/conftest.py) says how they run and how to run them with random inputs. If

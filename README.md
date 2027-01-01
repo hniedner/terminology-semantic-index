@@ -34,6 +34,11 @@ The extra `index` installs NumPy 2.5.2 or later, which search by vectors and the
 
 Python 3.12 or later is needed. A driver for PostgreSQL, an HTTP client for OpenSearch and the library that runs your model are yours to choose.
 
+## Feedback and contributions
+
+Report bugs and request enhancements in [GitHub Issues](https://github.com/hniedner/terminology-semantic-index/issues).
+Contributions are welcome; see [Contributing](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/CONTRIBUTING.md) for how to send a change.
+
 ## Before you rely on it
 
 **What the package does not do**
