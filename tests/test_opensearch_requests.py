@@ -77,6 +77,7 @@ from store_contract import cell
 from store_contract import layout
 from store_contract import pack
 from store_contract import record
+from terminology_semantic_index import opensearch_compact
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
@@ -2105,6 +2106,29 @@ def test_a_refused_merge_fails_at_once_with_the_status_and_kind_of_the_server(cl
     assert clock == []
     requires_the_requests(failed.value)
     assert f'{status} security_exception' in str(failed.value)
+
+
+def test_an_overloaded_merge_reports_the_refusal_and_leaves_the_completed_build_readable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    keeping, _ = kept(SAMPLE)
+    monkeypatch.setattr(opensearch_compact, 'WORTH', 0)
+    merging = Merging(before=[[copy()]], merge=failure(429, 'es_rejected_execution_exception'))
+
+    def send(method: str, path: str, body: bytes | None) -> Answer:
+        request = urlsplit(path).path.removeprefix(f'/{INDEX}/')
+        if request in ('_flush', '_stats/segments', '_forcemerge'):
+            return merging.send(method, path, body)
+        return keeping.send(method, path, body)
+
+    store = OpenSearchStore(send, 'terms')
+    with pytest.raises(IndexStorageError, match='429 es_rejected_execution_exception') as failed:
+        store.compact(BUILD)
+
+    assert failed.value.code == 'store_overloaded'
+    assert 'The merge did not succeed on every copy' in str(failed.value)
+    requires_the_requests(failed.value)
+    assert store.read(BUILD, [row.id for row in SAMPLE]) == {row.id: row.payload for row in SAMPLE}
 
 
 def requires_a_look_and_perhaps_the_merge(error: IndexStorageError) -> None:
