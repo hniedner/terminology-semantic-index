@@ -1353,6 +1353,38 @@ def test_after_a_check_that_lost_its_connection_one_search_checks_again(kind: ty
     assert (store.compared, store.counted) == ([build], [build])
 
 
+def test_a_search_after_a_readiness_probe_loses_its_connection_refuses_missing_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = Database('first')
+    active = served(opened(MemoryStore(database)))
+    store = Marked(database)
+    index = opened(store)
+    assert index.verify_active().manifest == active
+    right = index.search_page('alpha', mode='lexical')
+    assert index.verify_active().manifest == active
+    assert store.counted == [active.build_id]
+
+    disconnected = IndexStorageError('the database connection was lost')
+
+    def lose_connection(*_: object) -> None:
+        raise disconnected
+
+    with monkeypatch.context() as offline:
+        offline.setattr(store, 'words', lose_connection)
+        with pytest.raises(IndexStorageError) as failed:
+            _ = index.verify_active()
+        assert failed.value is disconnected
+
+    rows = database.builds[active.build_id].rows
+    lost = rows.pop(RecordId('C4', SOURCE))
+    with pytest.raises(IndexStorageError, match='has lost rows'):
+        _ = index.search_page('alpha', mode='lexical')
+
+    rows[lost.id] = lost
+    assert index.search_page('alpha', mode='lexical') == right
+
+
 @pytest.mark.parametrize('step', ['count', 'compare'])
 def test_the_mark_of_a_check_that_did_not_end_is_not_kept(step: str) -> None:
     store = Marked(Database('first'))

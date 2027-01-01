@@ -233,11 +233,16 @@ class SemanticIndex:
     def verify_active(self, *, pin: Pin = _ACTIVE) -> Readiness:
         build = self._serving(pin)
         self._require_model_of(build.manifest)
-        with self._reading(build):
-            # Each time, because a rule can begin to hide rows while a service runs.
-            self._require_whole(build, again=True)
-            self._require_words(build.manifest)
-            modes = self._modes(build.manifest.build_id)
+        try:
+            with self._reading(build):
+                # Each time, because a rule can begin to hide rows while a service runs.
+                self._require_whole(build, again=True)
+                self._require_words(build.manifest)
+                modes = self._modes(build.manifest.build_id)
+        except IndexStorageError as error:
+            # A late failure can come after the successful completeness check was cached.
+            self._forget_after(error)
+            raise
         return Readiness(manifest=deepcopy(build.manifest), modes=modes)
 
     def _require_whole(self, build: Build, *, again: bool = False) -> None:
