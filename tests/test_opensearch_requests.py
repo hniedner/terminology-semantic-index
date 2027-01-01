@@ -1270,6 +1270,22 @@ def test_open_search_completion_checks_again_after_failed_readiness() -> None:
         _ = store.complete_names(BUILD, 'a', Filter(), 2)
 
 
+@pytest.mark.parametrize('hidden', [False, True], ids=['shown', 'masked'])
+def test_the_first_names_of_a_build_can_come_after_the_records_that_a_check_looks_at(hidden: bool) -> None:
+    without = [record(f'K{position:04}', cell(f'text {position}')) for position in range(20)]
+    keeping, _ = kept([*without, completion_record(20, 'alpha')])
+    store = OpenSearchStore(keeping.send, 'terms')
+    if not hidden:
+        assert [row.text for row in store.complete_names(BUILD, 'a', Filter(), 2)] == ['alpha']
+        return
+
+    keeping.hiding = MASKED, ('name_prefix',)
+    with pytest.raises(IndexCapabilityError, match='`name_prefix`'):
+        store.require_as_made(BUILD)
+    with pytest.raises(IndexCapabilityError, match='`name_prefix`'):
+        _ = store.complete_names(BUILD, 'a', Filter(), 2)
+
+
 def completion_record(position: int, name: str) -> RecordRow:
     return record(f'K{position:04}', cell(name, name=name, searched=False))
 

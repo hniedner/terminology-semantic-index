@@ -144,6 +144,13 @@ def test_completion_uses_the_locked_read_and_the_existing_record_filter() -> Non
     assert list(parameters) == ['al', 'am', 'status', '{"open","new"}', 'stage', '{"hidden"}']
 
 
+def test_the_first_of_two_texts_with_the_same_name_is_suggested_in_whatever_order_they_come() -> None:
+    rows = [('alpha', 'alpha', 'A', 's', 0, 1, 'ALPHA'), ('alpha', 'alpha', 'A', 's', 0, 0, 'Alpha')]
+    database = pretend(**{_STATUS: [[(_MARK, True)]], _FETCH: [rows, []]})
+
+    assert store_on(database).complete_names(BUILD, 'al', Filter(), 2) == (NameMatch(RecordId('A', 's'), 0, 'Alpha'),)
+
+
 @pytest.mark.parametrize('supported', [True, False], ids=['present', 'legacy'])
 def test_a_blank_prefix_still_checks_for_completion_data_under_the_read_lock(supported: bool) -> None:
     database = pretend(**{_STATUS: [[(_MARK if supported else None, supported)]]})
@@ -182,3 +189,16 @@ def test_completion_retries_the_entire_tuple_once_after_a_late_53100(fails_again
     assert not any('max_parallel' in query for query in first)
     assert 'COMMIT' not in first
     assert ('COMMIT' in second) == (not fails_again)
+
+
+def test_word_starts_are_looked_up_once_more_without_workers() -> None:
+    names = 'WITH names AS'
+    database = pretend(**{_STATUS: [[(None, False)]], names: [[disk_full()], [('A', 's', 0, 'Red Alpha')]]})
+
+    found = store_on(database).complete_word_starts(BUILD, 'red al', ('red', 'al'), Filter(), 2)
+
+    assert found == (NameMatch(RecordId('A', 's'), 0, 'Red Alpha'),)
+    first, second = database.attempts(_LOCK_READ)
+    ordered(first, _LOCK_READ, names, 'CLOSE')
+    assert _GATHER_OFF not in first
+    ordered(second, _GATHER_OFF, _LOCK_READ, names, 'COMMIT', 'CLOSE')

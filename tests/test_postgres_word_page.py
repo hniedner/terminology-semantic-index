@@ -179,13 +179,13 @@ def every_answer(store: PostgresStore, build: str) -> dict[str, str]:
     answers: dict[str, str] = {}
     plain = asking(opened(store), answers)
     preferred = asking(opened(store, ranking=Ranking(preferred_name_first=True)), answers)
-    singular = asking(opened(store, ranking=Ranking(plurals='off')), answers)
+    plurals = asking(opened(store, ranking=Ranking(plurals='english_v1')), answers)
     for query, match in itertools.product(QUERIES, ('any', 'all')):
         for names, (name, condition) in itertools.product((False, True), CONDITIONS.items()):
             options = {'word_match': match, 'names_only': names, 'condition': condition}
             plain(f'{query!r} {match} names={names} {name}', query, **options)
         preferred(f'{query!r} {match} preferred', query, word_match=match, limit=3)
-        singular(f'{query!r} {match} no plurals', query, word_match=match)
+        plurals(f'{query!r} {match} plurals', query, word_match=match)
         plain(f'{query!r} {match} matched text', query, word_match=match, include_matched_text=True, limit=8)
         answers[f'{query!r} {match} search_build'] = answer(
             opened(store).search_build(build, query, mode='lexical', word_match=match, include_matched_text=True)
@@ -206,6 +206,11 @@ def test_a_search_by_words_answers_the_same_without_the_table_of_parts(made: Ser
     assert any(hit.record.key == 'code-only' for hit in page.hits), 'no exact name without a searched text'
     tied = opened(store).search_page('tied cyst', mode='lexical', word_match='all', limit=6)
     assert len({hit.score for hit in tied.hits}) == 1, 'no case of equal scores'
+    typed, also_singular = (
+        opened(store, ranking=Ranking(plurals=rule)).search_page('renal tumors', mode='lexical', word_match='all')
+        for rule in ('off', 'english_v1')
+    )
+    assert typed.total < also_singular.total, 'no plural that finds more'
 
     drop_parts(made, build)  # as 1.0 made it
     with pooled(made) as reusing:

@@ -26,6 +26,7 @@ from test_matched_text import aliases
 from test_matched_text import bits
 from test_matched_text import without_matched_text
 from test_postgres_statements import DatabaseError
+from test_postgres_statements import failed
 from test_postgres_statements import server
 from test_postgres_statements import store_on
 from test_postgres_store import drop_parts
@@ -165,6 +166,19 @@ def test_postgres_matched_text_replays_each_pages_own_scores(made: Server, with_
         assert [(bits(field.lexical), bits(field.similarity)) for field in fields] == expected
 
 
+@pytest.mark.parametrize('match', ['any', 'all'])
+def test_postgres_shows_the_best_of_two_matching_names_on_a_page_that_the_server_ranked(
+    made: Server, match: WordMatch
+) -> None:
+    index = SemanticIndex(of_the_collection(made), Directed({}))
+    rows = [aliases(TARGET.key, TITLE, HYBRID_ALIAS, LEXICAL_ALIAS), record('low', 'zinc apple and other weather')]
+    require_parts(made, served(index, rows).build_id)
+
+    page = index.search_page(QUERY, mode='lexical', word_match=match, include_matched_text=True)
+
+    assert {hit.record.key: hit.matched_text for hit in page.hits}[TARGET.key] == LEXICAL_ALIAS
+
+
 @pytest.mark.parametrize(
     ('vector', 'with_parts', 'expected'),
     [(None, True, 'flat'), (VECTOR, True, 'parts'), (VECTOR, False, 'flat')],
@@ -187,3 +201,20 @@ def test_postgres_page_fields_reads_the_same_word_score_source_at_the_driver(
 
     with pytest.raises(IndexStorageError, match=f'{expected} field score read'):
         _ = reader.page_fields(BUILD, (TARGET,), ('zinc',), vector)
+
+
+def test_postgres_reads_the_page_fields_once_more_without_workers() -> None:
+    database = server(
+        **{
+            'SELECT word, holders': [[('zinc', 1)]],
+            'cardinality(positions)': [[failed('53100', 'pg8000')], [DatabaseError('the second try')]],
+        },
+    )
+
+    with pytest.raises(IndexStorageError, match='the second try'):
+        _ = page_reader(store_on(database)).page_fields(BUILD, (TARGET,), ('zinc',), None)
+
+    sent = [query for query, _ in database.sent]
+    first, second = (place for place, query in enumerate(sent) if 'cardinality(positions)' in query)
+    workers_off = [place for place, query in enumerate(sent) if 'max_parallel_workers_per_gather = 0' in query]
+    assert len(workers_off) == 1 and first < workers_off[0] < second

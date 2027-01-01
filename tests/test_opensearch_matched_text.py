@@ -100,6 +100,7 @@ def test_opensearch_page_fields_match_the_ranker_by_position_and_reject_a_lost_f
     fields = store.page_fields(BUILD, (page,), words, vector)
 
     assert len(fields) == len(texts)
+    assert fields[2].similarity is None  # and not `nan`, which would be refused as damage
     assert server.field_reads == [[digest('page\0s')]]
     for position, (row, at) in enumerate(zip(fields, slots, strict=True)):
         assert (row.record, row.position, row.text, row.kind) == (page, position, texts[position], ranked.kind[at])
