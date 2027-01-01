@@ -209,7 +209,10 @@ def test_a_repeated_text_is_stored_again_only_for_a_use_that_no_copy_has(
 
 
 def test_a_stored_record_can_lack_the_combined_name_and_word_field_dropped_by_earlier_builders() -> None:
-    profile = replace(PROFILE, kinds=(*KINDS[:-1], replace(KINDS[LABEL], required=True)))
+    profile = replace(
+        PROFILE,
+        kinds=(replace(KINDS[NAME], embedded=False), *KINDS[1:-1], replace(KINDS[LABEL], required=True, embedded=True)),
+    )
     entry = prepare(record(('name', 'n'), ('synonym', 'a'), ('code', 'a'), ('label', 'a')), profile)
     legacy = entry._replace(texts=((NAME, 'n'), (SYNONYM, 'a'), (CODE, 'a')))
 

@@ -626,13 +626,14 @@ def test_a_sample_update_keeps_the_earlier_retrieval_time_or_none(
     assert [release.retrieved_at for release in manifest.releases] == [kept]
 
 
-def test_a_sample_update_uses_an_explicit_new_date_for_the_same_release() -> None:
+@pytest.mark.parametrize('date', ['2026-01-02', ''])
+def test_a_sample_update_uses_an_explicit_new_date_for_the_same_release(date: str) -> None:
     index = opened(MemoryStore(Database('first')))
     _ = served(index, releases=(replace(RELEASE, date='2026-01-01'),))
 
-    manifest = upsert(index, [record('C9', 'nine')], replace(RELEASE, date='2026-01-02'))
+    manifest = upsert(index, [record('C9', 'nine')], replace(RELEASE, date=date))
 
-    assert [release.date for release in manifest.releases] == ['2026-01-02']
+    assert [release.date for release in manifest.releases] == [date]
 
 
 @pytest.mark.parametrize(

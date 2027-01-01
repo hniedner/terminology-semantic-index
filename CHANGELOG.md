@@ -10,7 +10,9 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 ### Fixed
 
 - `tsi sample` honors the deployment's `keep` and preserves a known date when a local update omits it for the same release.
-- New builds keep a repeated text when that copy is needed for names-only word search. Rebuild from the original input if an older build dropped it.
+- New builds keep a repeated text when that copy is needed for names-only word search. Rebuild from the original input
+  if an older build dropped it. Upgrade processes that run `rebuild` or `upsert_records` before writing affected new
+  builds: older versions can reject the added field when copying the stored records.
 - Builds report declared sources with no records without rejecting the build.
 - Conflicting pins show the pinned build's versions. Evaluation and comparison reports show the searched query when it differs from the original question.
 - After a late failure in `verify_active`, the next search checks the build again instead of trusting the earlier check.

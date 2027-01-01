@@ -918,7 +918,7 @@ def _merged(old: Iterable[SourceRelease], new: Iterable[SourceRelease]) -> tuple
     return tuple(
         replace(
             release,
-            date=release.date or previous[release.source].date,
+            date=previous[release.source].date if release.date is None else release.date,
             retrieved_at=_earlier(previous[release.source].retrieved_at, release.retrieved_at),
         )
         for release in new

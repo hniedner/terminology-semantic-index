@@ -356,9 +356,8 @@ what the caller declares. The manifest stores the name and the kinds; a search u
 the stored kinds, so a changed profile affects only new builds. A digest of the whole profile, with the order of the
 kinds, is its identity. A calibration is bound to it, because the order decides between equal scores.
 
-**Repeated text:** blank text is dropped. Text that a record repeats is stored once, under the first of its kinds,
-as today. A later kind keeps its own copy only if it has a use (embedded, words or exact) that no stored copy of
-the text has, so that no exact match is lost.
+**Repeated text:** blank text is dropped. The first kind keeps the text. A later kind keeps a copy if it adds a use:
+embedding, words, exact names, or both words and exact names on one field for names-only search.
 
 ### Attributes
 
