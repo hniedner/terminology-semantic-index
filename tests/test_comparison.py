@@ -666,6 +666,9 @@ def test_each_question_is_embedded_once_without_outer_blanks_and_read_at_most_tw
     assert sorted(model.texts) == sorted(f'name {key}' for key in SMALL)
     assert 0 < store.reads <= 2 * len(SMALL)
     assert report['answers'][0]['ranks']['index'] == 1
+    assert {one['query']: one['searched_query'] for one in report['answers']} == {
+        f' \tname {key} \n': f'name {key}' for key in SMALL
+    }
 
 
 def test_the_order_of_the_questions_and_of_their_records_does_not_change_the_parts() -> None:

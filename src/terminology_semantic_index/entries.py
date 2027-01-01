@@ -90,7 +90,9 @@ def _is_served(entry: Entry, profile: Profile, wanted: int) -> bool:
             return True
         if number < wanted:
             served.setdefault(text, set()).update(_uses(profile.kinds[number]))
-    return any(_uses(profile.kinds[wanted]) <= uses for uses in served.values())
+    # Older builds may have split these two uses across fields and dropped the combined kind.
+    required = _uses(profile.kinds[wanted]) - {'name_words'}
+    return any(required <= uses for uses in served.values())
 
 
 def _attributes(record: SourceRecord, profile: Profile) -> dict[str, tuple[str, ...]]:
@@ -200,7 +202,10 @@ def _without_repetitions(profile: Profile, supplied: Mapping[str, Iterable[str]]
 
 
 def _uses(kind: TextKind) -> set[str]:
-    return {use for use, wanted in (('vector', kind.embedded), ('words', kind.words), ('name', kind.exact)) if wanted}
+    uses = {use for use, wanted in (('vector', kind.embedded), ('words', kind.words), ('name', kind.exact)) if wanted}
+    if kind.words and kind.exact:
+        uses.add('name_words')
+    return uses
 
 
 def _values(record: SourceRecord, profile: Profile, name: str) -> tuple[str, tuple[str, ...]]:

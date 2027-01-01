@@ -39,6 +39,7 @@ from .catalog import discard
 from .catalog import find_complete
 from .catalog import is_admitted
 from .catalog import record_report
+from .catalog import require_keep
 from .catalog import require_own_words
 from .catalog import rollback
 from .catalog import start
@@ -612,13 +613,15 @@ class SemanticIndex:
             yield from stored_entries(self.store, build.manifest)
 
     def upsert_records(
-        self, records: Iterable[SourceRecord], releases: Sequence[SourceRelease], profile: Profile
+        self, records: Iterable[SourceRecord], releases: Sequence[SourceRelease], profile: Profile, *, keep: int = 1
     ) -> Manifest:
         """Add records to the active sample, or replace them there, and activate the result.
 
         Of several records with one key the last one counts. If no sample of these releases is active, the records are a
-        new sample. It is refused if a production build is active, or if another build is active at the end.
+        new sample. Keep ``keep`` earlier active builds for rollback. It is refused if a production build is active,
+        or if another build is active at the end.
         """
+        require_keep(keep)
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, 'sample')
         entries = _require_first(_prepare_entries(records, manifest.profile))
@@ -632,7 +635,7 @@ class SemanticIndex:
                 before, after = self._build(
                     manifest,
                     chain(kept, supplied_by_id.values()),
-                    partial(_publish_sample, active=active, extended=old is not None),
+                    partial(_publish_sample, active=active, extended=old is not None, keep=keep),
                 )
             activated = self._announce_and_clean(before, after).manifest
             self._compact(manifest.build_id)
@@ -910,10 +913,15 @@ def _of_same_releases(active: Build | None, manifest: Manifest) -> Build | None:
 
 
 def _merged(old: Iterable[SourceRelease], new: Iterable[SourceRelease]) -> tuple[SourceRelease, ...]:
-    """The new releases, each read from the earlier of the two times on, or from none if one is not known."""
-    times = {release.source: release.retrieved_at for release in old}
+    """Same source and version: keep a known date and use the earlier retrieval time if both are known."""
+    previous = {release.source: release for release in old}
     return tuple(
-        replace(release, retrieved_at=_earlier(times[release.source], release.retrieved_at)) for release in new
+        replace(
+            release,
+            date=release.date or previous[release.source].date,
+            retrieved_at=_earlier(previous[release.source].retrieved_at, release.retrieved_at),
+        )
+        for release in new
     )
 
 
@@ -927,10 +935,10 @@ def _other_vectors(build_id: str) -> IndexCompatibilityError:
     )
 
 
-def _publish_sample(catalog: Catalog, manifest: Manifest, active: Build | None, *, extended: bool) -> Catalog:
-    if active is None:
-        return complete_and_activate(catalog, manifest, expected=None)
-    build_id = active.manifest.build_id
-    if extended and manifest.embedding != active.manifest.embedding:
-        raise _other_vectors(build_id)
-    return complete_and_activate(catalog, manifest, expected=build_id)
+def _publish_sample(
+    catalog: Catalog, manifest: Manifest, active: Build | None, *, extended: bool, keep: int
+) -> Catalog:
+    if active is not None and extended and manifest.embedding != active.manifest.embedding:
+        raise _other_vectors(active.manifest.build_id)
+    expected = None if active is None else active.manifest.build_id
+    return complete_and_activate(catalog, manifest, expected=expected, keep=keep)

@@ -536,7 +536,7 @@ the index is opened:
 | `list_builds` | | Every build with state, start, last activation, the mark of a rollback, reports, whether it is admitted under the ranking of this index, which one of another rule for words never is, and, if known, whether its builder is dead |
 | `build` | records, releases, profile, kind | Manifest |
 | `rebuild` | build id | Manifest |
-| `upsert_records` | records, releases, profile | Manifest of the active sample; keeps one earlier build |
+| `upsert_records` | records, releases, profile, optional `keep` | Manifest of the active sample; keeps one earlier build by default |
 | `evaluate` | build id, evaluation set | Report |
 | `read_vectors` | build id | Every embedded text with its vector |
 | `export_vectors` | build id, a new folder | Manifest |

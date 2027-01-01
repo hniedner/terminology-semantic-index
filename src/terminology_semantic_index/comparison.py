@@ -346,8 +346,11 @@ def _in_order(answers: Iterable[_Answer], questions: Questions) -> list[Result]:
 
 
 def _plain(answer: _Answer) -> Result:
+    query = answer.judgment.query
+    searched_query = query.strip()
     return {
-        'query': answer.judgment.query,
+        'query': query,
+        **({'searched_query': searched_query} if searched_query != query else {}),
         'category': answer.judgment.category,
         'expected': plain_records(answer.judgment.expected),
         'part': answer.part,

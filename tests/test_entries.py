@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from terminology_semantic_index.entries import embedded_texts
+from terminology_semantic_index.entries import is_prepared
 from terminology_semantic_index.entries import prepare
 from terminology_semantic_index.entries import store_row
 from terminology_semantic_index.errors import IndexBuildError
@@ -184,7 +185,10 @@ def test_a_long_name_of_the_source_leaves_less_room_for_the_key() -> None:
         ([('name', 'n'), ('synonym', 'a'), ('synonym', 'a')], [(NAME, 'n'), (SYNONYM, 'a')]),
         ([('name', 'n'), ('synonym', 'a'), ('code', 'a')], [(NAME, 'n'), (SYNONYM, 'a'), (CODE, 'a')]),
         ([('name', 'n'), ('code', 'a'), ('note', 'a')], [(NAME, 'n'), (CODE, 'a'), (NOTE, 'a')]),
-        ([('name', 'n'), ('synonym', 'a'), ('code', 'a'), ('label', 'a')], [(NAME, 'n'), (SYNONYM, 'a'), (CODE, 'a')]),
+        (
+            [('name', 'n'), ('synonym', 'a'), ('code', 'a'), ('label', 'a')],
+            [(NAME, 'n'), (SYNONYM, 'a'), (CODE, 'a'), (LABEL, 'a')],
+        ),
         ([('name', 'a'), ('synonym', 'A')], [(NAME, 'a'), (SYNONYM, 'A')]),
     ],
     ids=[
@@ -194,7 +198,7 @@ def test_a_long_name_of_the_source_leaves_less_room_for_the_key() -> None:
         'twice-in-one-kind',
         'adds-exact',
         'adds-words',
-        'uses-held-by-two-copies',
+        'adds-words-in-a-name',
         'another-letter-case-is-another-text',
     ],
 )
@@ -202,6 +206,14 @@ def test_a_repeated_text_is_stored_again_only_for_a_use_that_no_copy_has(
     fields: list[tuple[str, str]], stored: list[tuple[int, str]]
 ) -> None:
     assert prepare(record(*fields), PROFILE).texts == tuple(stored)
+
+
+def test_a_stored_record_can_lack_the_combined_name_and_word_field_dropped_by_earlier_builders() -> None:
+    profile = replace(PROFILE, kinds=(*KINDS[:-1], replace(KINDS[LABEL], required=True)))
+    entry = prepare(record(('name', 'n'), ('synonym', 'a'), ('code', 'a'), ('label', 'a')), profile)
+    legacy = entry._replace(texts=((NAME, 'n'), (SYNONYM, 'a'), (CODE, 'a')))
+
+    assert is_prepared(legacy, profile)
 
 
 NAMED = ('name', 'alpha')

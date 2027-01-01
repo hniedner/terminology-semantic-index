@@ -258,6 +258,9 @@ def test_a_query_is_searched_without_the_blanks_around_it_and_reported_as_writte
 
     assert set(model.texts) == {'alpha  beta'}
     assert [row['query'] for one in report['results'].values() for row in one['queries']] == [' \talpha  beta\n'] * 3
+    assert [row['searched_query'] for one in report['results'].values() for row in one['queries']] == [
+        'alpha  beta'
+    ] * 3
 
 
 @pytest.mark.parametrize(

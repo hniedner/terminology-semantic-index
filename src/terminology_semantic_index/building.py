@@ -140,6 +140,7 @@ class _Writer:
     records: int = 0
     vectors: int = 0
     words_left_out: int = 0
+    sources: set[str] = field(default_factory=set[str])
     # The kinds of all texts.
     texts: Counter[int] = field(default_factory=Counter[int])
     # The kinds of the texts that the model shortened, or None once the provider could not say it.
@@ -178,6 +179,7 @@ class _Writer:
 
     def _row(self, entry: Entry, vectors: Sequence[bytes]) -> RecordRow:
         row, left_out = store_row(entry, self.manifest.profile, vectors)
+        self.sources.add(row.id.source)
         self.words_left_out += left_out
         self.texts.update(one.kind for one in row.fields)
         return row
@@ -218,6 +220,7 @@ def write_build(
     collection.require_rows(finished)
     _tell_shortened(collection, finished)
     _tell_empty(collection, finished)
+    _tell_empty_sources(collection, finished, writer.sources)
     return finished
 
 
@@ -231,6 +234,12 @@ def _tell_empty(collection: Collection, finished: Manifest) -> None:
     without = [name for name, number in (finished.texts or {}).items() if not number]
     if without:
         collection.notify('index_kinds_without_texts', {'build_id': finished.build_id, 'kinds': without})
+
+
+def _tell_empty_sources(collection: Collection, finished: Manifest, sources: set[str]) -> None:
+    absent = [release.source for release in finished.releases if release.source not in sources]
+    if absent:
+        collection.notify('index_sources_without_records', {'build_id': finished.build_id, 'sources': absent})
 
 
 def _asked(provider: EmbeddingProvider, texts: list[str]) -> list[bool] | None:
