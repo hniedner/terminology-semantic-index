@@ -362,16 +362,15 @@ class Search:
         exact = self.exact()  # before the fields, because a store is asked nothing while it is read
         total_before_window = self._total_before_page(words, counted)
         scales = self._traced(words)
-        is_full = self._names_fill_page(exact)
-        page, total = self._ranked(words, rows, exact, scales, is_full=is_full)
+        skip_word_rows = self._can_skip_word_rows(exact)
+        page, total = self._ranked(words, rows, exact, scales, skip_word_rows=skip_word_rows)
         if total_before_window is not None:
             total = total_before_window
-        elif is_full or self._has_window(words):  # which do not give all that there are
+        elif skip_word_rows or self._has_window(words):  # which do not give all that there are
             total = counted(name_key(self.query.text))
         return page, total
 
-    def _names_fill_page(self, exact: Mapping[RecordId, int]) -> bool:
-        # Very many records can share a name. If they fill the page, no field is read for it.
+    def _can_skip_word_rows(self, exact: Mapping[RecordId, int]) -> bool:
         return len(exact) >= self._end and not self._counts_rows
 
     def _has_window(self, words: tuple[str, ...]) -> bool:
@@ -391,14 +390,14 @@ class Search:
         exact: Mapping[RecordId, int],
         scales: PageScales | None,
         *,
-        is_full: bool,
+        skip_word_rows: bool,
     ) -> tuple[list[Ranked], int]:
-        """From the exact matches alone if they fill the page or there are no words.
+        """From the exact matches alone if there are no query words or word rows can be skipped.
 
         Otherwise by the store if it can, and if not from every text that qualifies.
         """
         first, span = self.ranking.preferred_name_first, self.query.span
-        if is_full or not words:
+        if skip_word_rows or not words:
             return rank_matches((), exact, span, scales=scales, preferred_name_first=first)
         by_store = self._word_page(words, exact)
         if by_store is not None:

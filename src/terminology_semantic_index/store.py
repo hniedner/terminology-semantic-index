@@ -283,7 +283,8 @@ class Store(Protocol):
     def finish(self, build_id: str) -> None:
         """Make every row visible to every reader and build the search structures.
 
-        A second call changes nothing. It may raise ``IndexStateError``.
+        On an intact, finished build, SQLite raises ``IndexStateError`` and PostgreSQL returns. OpenSearch reapplies the
+        write block, validates the index and refreshes it without writing totals again.
         """
         ...
 

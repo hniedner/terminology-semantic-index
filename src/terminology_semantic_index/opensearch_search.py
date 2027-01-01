@@ -214,9 +214,10 @@ def compared(vector: Sequence[float], clauses: Sequence[Json]) -> Json:
 def assembled(
     fields: Sequence[tuple[Place, float]], lexical: Iterable[tuple[Place, float]], times: float
 ) -> Candidates:
-    """The fields in their order, each with its similarity as the script gives it, or 0 if it has no vector.
+    """The fields in their order, with similarities decoded from the script's scores.
 
-    The script gives ``times`` the product, as ``asked_of`` says.
+    An input score of 0 marks a missing vector; the output similarity is NaN for that field. Other scores encode
+    ``times`` the product, as ``asked_of`` says.
     """
     numpy = load_numpy()
     places = [place for place, _ in fields]

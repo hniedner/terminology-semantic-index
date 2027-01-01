@@ -206,11 +206,11 @@ _UNFINISHED = (2, 3)
 _NUMBERED: dict[int, ref[object]] = {}
 
 
-def _number_of(transaction: object) -> int:
-    return next(number for number in count() if _is_first(number, transaction))
+def _reserve_savepoint_number(transaction: object) -> int:
+    return next(number for number in count() if _try_reserve_number(number, transaction))
 
 
-def _is_first(number: int, transaction: object) -> bool:
+def _try_reserve_number(number: int, transaction: object) -> bool:
     # The reference comes to `pop` as what it gives if nothing is there. No interrupt can stop it halfway.
     used = ref(transaction, partial(_NUMBERED.pop, number))
     return _NUMBERED.setdefault(number, used) is used  # in one step, also without the global lock of Python
@@ -222,7 +222,8 @@ class Statements:
     def __init__(self, cursor: Cursor, names: dict[str, str], access: Access) -> None:
         quoted = access.role.replace('"', '""')
         self._cursor: Cursor = cursor
-        self._names: dict[str, str] = {**names, 'role': f'"{quoted}"', 'begun': f'tsi_{_number_of(self)}'}
+        savepoint = f'tsi_{_reserve_savepoint_number(self)}'
+        self._names: dict[str, str] = {**names, 'role': f'"{quoted}"', 'begun': savepoint}
         self._access: Access = access
 
     def run(self, statement: str, *values: object) -> Cursor:

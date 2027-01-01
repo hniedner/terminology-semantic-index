@@ -237,7 +237,7 @@ class SemanticIndex:
         try:
             with self._reading(build):
                 # Each time, because a rule can begin to hide rows while a service runs.
-                self._require_whole(build, again=True)
+                self._require_whole(build, allow_cached_count=True)
                 self._require_words(build.manifest)
                 modes = self._modes(build.manifest.build_id)
         except IndexStorageError as error:
@@ -246,25 +246,25 @@ class SemanticIndex:
             raise
         return Readiness(manifest=deepcopy(build.manifest), modes=modes)
 
-    def _require_whole(self, build: Build, *, again: bool = False) -> None:
+    def _require_whole(self, build: Build, *, allow_cached_count: bool = False) -> None:
         """Before a build serves: it has all its rows, and is kept in the way in which the store made it.
 
-        If not, the next search checks it again, and is refused until that is undone. ``again``: if the build has passed
-        before, and the store finds cheaply that it is still the same, its rows are not counted.
+        With ``allow_cached_count``, a matching non-null mark skips only the count, not the storage check.
         """
-        build_id, passed = build.manifest.build_id, self._passed
+        build_id, passed_cache = build.manifest.build_id, self._passed
         try:
             mark = self._mark(build_id)
-            if not again or mark is None or passed.get(build_id) != mark:
+            if not allow_cached_count or mark is None or passed_cache.get(build_id) != mark:
                 self._require_rows(build)
             self._require_as_made(build_id)
         except (IndexCapabilityError, IndexStorageError) as error:
             self._forget_after(error)
             raise
-        passed[build_id] = mark
+        passed_cache[build_id] = mark
 
     def _forget_after(self, error: SemanticIndexError) -> None:
         if not _is_passing(error):
+            # A check that holds the old cache must not repopulate the new one.
             self._passed = {}
 
     def _mark(self, build_id: str) -> object:
@@ -557,7 +557,7 @@ class SemanticIndex:
         """
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, kind)
-        entries = _prepared(records, manifest.profile)
+        entries = _require_first(_prepare_entries(records, manifest.profile))
         with self._waiting():
             _, after = self._build(manifest, entries, complete)
             self._compact(manifest.build_id)
@@ -621,19 +621,20 @@ class SemanticIndex:
         """
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, 'sample')
-        supplied = {entry.id: entry for entry in _prepared(records, manifest.profile)}
+        entries = _require_first(_prepare_entries(records, manifest.profile))
+        supplied_by_id = {entry.id: entry for entry in entries}
         with self._waiting():
             active = self._active_sample()
             old = _of_same_releases(active, manifest)
             if old is not None:
                 manifest = self._extending(old.manifest, manifest)
-            with spooled(self._kept(old, supplied)) as kept:
+            with spooled(self._kept(old, supplied_by_id)) as kept:
                 before, after = self._build(
                     manifest,
-                    chain(kept, supplied.values()),
+                    chain(kept, supplied_by_id.values()),
                     partial(_publish_sample, active=active, extended=old is not None),
                 )
-            activated = self._announced(before, after).manifest
+            activated = self._announce_and_clean(before, after).manifest
             self._compact(manifest.build_id)
             return activated
 
@@ -757,12 +758,12 @@ class SemanticIndex:
             self._require_whole(changed.builds[build_id])
             return changed
 
-        return self._announced(*self._collection.step(change))
+        return self._announce_and_clean(*self._collection.step(change))
 
     def rollback(self, build_id: str) -> Activation:
         """Withdraw this build, which is active, and serve the one that was active before it.
 
-        A repeated call changes nothing.
+        A repeated call does not switch builds again, but can retry removal of superseded builds.
         """
 
         def change(catalog: Catalog) -> Catalog:
@@ -771,9 +772,9 @@ class SemanticIndex:
                 self._require_whole(changed.builds[changed.active])
             return changed
 
-        return self._announced(*self._collection.step(change))
+        return self._announce_and_clean(*self._collection.step(change))
 
-    def _announced(self, before: Catalog, after: Catalog) -> Activation:
+    def _announce_and_clean(self, before: Catalog, after: Catalog) -> Activation:
         """Report the switch, which is done, and delete what it superseded. A failure of that does not undo it."""
         if after.active is None:
             raise IndexStateError('No build is active')
@@ -808,7 +809,7 @@ def _newly_superseded(before: Catalog, after: Catalog) -> list[str]:
     return [key for key in _superseded(after) if key not in already]
 
 
-def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
+def _require_first(entries: Iterable[Entry]) -> Iterable[Entry]:
     remaining = iter(entries)
     first = next(remaining, None)
     if first is None:
@@ -816,11 +817,11 @@ def _nonempty(entries: Iterable[Entry]) -> Iterable[Entry]:
     return chain((first,), remaining)
 
 
-def _prepared(records: Iterable[SourceRecord], profile: Profile) -> Iterable[Entry]:
+def _prepare_entries(records: Iterable[SourceRecord], profile: Profile) -> Iterable[Entry]:
     found = iterator_of(records)
     if found is None:
         raise IndexBuildError('The records of a build must be a list, or another collection, of SourceRecord')
-    return _nonempty(prepare(record, profile) for record in cast('Iterator[SourceRecord]', found))
+    return (prepare(record, profile) for record in cast('Iterator[SourceRecord]', found))
 
 
 def _new_manifest(releases: Sequence[SourceRelease], profile: Profile, kind: BuildKind) -> Manifest:

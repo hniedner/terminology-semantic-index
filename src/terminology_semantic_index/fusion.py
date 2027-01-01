@@ -206,8 +206,9 @@ def rank_candidates(  # noqa: PLR0913 - rank inputs and optional bounds for the 
     """A page in vector or hybrid mode.
 
     ``exact`` are the records with a field that equals the query and pass the filter, with the kind of that field. They
-    come first in the order of ``RecordId`` with score 1, also if they are not among the candidates; their vector score
-    is 1, and their lexical score is 1 in hybrid mode and 0 in vector mode.
+    come first with score 1, also if they are not among the candidates. They are ordered by kind then ``RecordId`` if
+    ``preferred_name_first`` is set, otherwise by ``RecordId`` alone. Their vector score is 1, and their lexical score
+    is 1 in hybrid mode and 0 in vector mode.
 
     The others: each of the two scores is scaled to 0 to 1 over all fields that have it (1 if all are equal). A field
     without a word of the query has the lexical score 0. A field without a vector has the vector score 0 and does not
@@ -497,7 +498,7 @@ def _best_fields(
         if score < low:  # noqa: PLR1730 - avoid a function call per matching field
             low = score
         held = best.get(record)
-        # A higher score, or an equal one of a kind that comes first.
-        if held is None or (held[0], kind) < (score, held[1]):
+        # Higher score wins; on a tie, lower kind wins.
+        if held is None or (score, -kind) > (held[0], -held[1]):
             best[record] = (score, kind)
     return best, _Scale(low, max(map(itemgetter(0), best.values()), default=-math.inf))
