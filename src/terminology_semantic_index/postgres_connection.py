@@ -521,11 +521,13 @@ def _require_idle(connection: Connection) -> None:
             'The connection is in the middle of a transaction. Let `connect` commit it if it set something, '
             'or else roll back, before it returns the connection'
         )
-    if status != _IDLE and in_transaction is not False:
-        raise IndexStorageError(
-            'The connection does not report an idle transaction state. Let `connect` return the driver connection '
-            'itself, or pass on its `info.transaction_status` (psycopg) or `_in_transaction` (pg8000)'
-        )
+    if status == _IDLE or in_transaction is False:
+        return
+    raise IndexStorageError(
+        'The connection does not report an idle transaction state. It must be open and idle. '
+        'If `connect` wraps the driver connection, pass on its `info.transaction_status` (psycopg) '
+        'or `_in_transaction` (pg8000)'
+    )
 
 
 class _InUseError(IndexStorageError):

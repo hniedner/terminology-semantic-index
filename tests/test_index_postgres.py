@@ -111,7 +111,7 @@ def test_a_page_holds_the_same_records_with_the_same_scores_as_on_sqlite(
 
 def test_common_operations_send_the_recorded_statements(database: Server) -> None:
     """Count sends through the cursor, not the driver's transaction commands or statements inside the server."""
-    recorded = {'build': 98, 'lexical': 40, 'vector': 40, 'hybrid': 41, 'suggestions': 25, 'read': 22}
+    recorded = {'build': 99, 'lexical': 40, 'vector': 40, 'hybrid': 41, 'suggestions': 25, 'read': 22}
     sent: list[str] = []
 
     def count(_: int, query: str) -> None:

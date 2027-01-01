@@ -2952,7 +2952,7 @@ def another_role(made: Server) -> Iterator[str]:
         _ = made.execute(f'DROP ROLE {role}')
 
 
-def test_a_removal_clears_what_a_removal_of_1_0_left_and_no_other_table(
+def test_a_removal_clears_marked_parts_left_by_1_0_and_no_other_table(
     made: Server, store: PostgresStore, another_role: str
 ) -> None:
     built(store, SAMPLE)
@@ -2963,6 +2963,11 @@ def test_a_removal_clears_what_a_removal_of_1_0_left_and_no_other_table(
         removed_as_by_1_0(made, build)
     schema, elsewhere = made.schemas[0], made.schema()
     _ = made.execute(f'CREATE SCHEMA {elsewhere}')
+    legacy = other_build('b')
+    built(store, SAMPLE, build=legacy)
+    _ = made.execute(f'COMMENT ON TABLE {schema}.parts_{legacy} IS NULL')
+    removed_as_by_1_0(made, legacy)
+    require_parts(made, legacy)
 
     def make(name: str) -> None:
         _ = made.execute(f'CREATE TABLE {name} (word text)')
@@ -3001,6 +3006,7 @@ def test_a_removal_clears_what_a_removal_of_1_0_left_and_no_other_table(
     orphans = {f'{schema}.parts_{build}' for build in left}
     assert before >= own | orphans
     assert sorted(before - tables_of(made)) == sorted(own | orphans)
+    assert has_parts(made, legacy)
     assert made.execute(f'SELECT word FROM {unrelated}') == [('keep this row',)]  # noqa: S608
 
 

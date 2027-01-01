@@ -1271,7 +1271,7 @@ def test_what_is_read_with_another_role_is_not_taken_for_damage_or_a_lost_race(
 
 
 class Sharing:
-    """A wrapper that lets tests exercise changes to a session after the idle check."""
+    """Report an idle state so the tests can model interference after the idle check."""
 
     _in_transaction = False
 

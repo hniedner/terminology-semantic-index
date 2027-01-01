@@ -635,7 +635,7 @@ class PostgresStore:
             tables = ', '.join(self._table(name) for (name,) in names if re.fullmatch(r'parts_[0-9a-f]{32}', name))
             if tables:
                 _ = run.run(f'LOCK TABLE {tables} IN ACCESS EXCLUSIVE MODE NOWAIT')
-                # The name may have pointed to a different table before the lock.
+                # READ COMMITTED checks the marker again on the table that the name pointed to when locked.
                 if names == run.rows(_ORPHANS, self._schema, _PARTS_MARKER):
                     _ = run.run(f'DROP TABLE {tables}')
 
