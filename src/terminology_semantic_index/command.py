@@ -5,26 +5,33 @@ The section "Command for operators" on the design page describes the steps, the 
 
 from __future__ import annotations
 
+from argparse import ArgumentError
 from argparse import ArgumentParser
 from argparse import Namespace
 from collections.abc import Callable
 from contextlib import ExitStack
 from contextlib import contextmanager
+from contextlib import redirect_stderr
 from contextlib import redirect_stdout
 from dataclasses import replace
 from io import StringIO
 from itertools import chain
 import json
+import os
 from pathlib import Path
+import re
 import sys
 import traceback
 from typing import TYPE_CHECKING
 from typing import BinaryIO
 from typing import NamedTuple
 from typing import NoReturn
+from typing import TextIO
 from typing import cast
 from typing import override
+import unicodedata
 
+from .addresses import is_no_file
 from .deployment import OperatorFunctionError
 from .deployment import load_deployment
 from .engine import require_release
@@ -60,15 +67,21 @@ _SUCCESS, _UNEXPECTED, _WRONG_CALL, _NO_STORE, _OPERATOR_FUNCTION, _REFUSED, _IN
 
 
 class _CallError(SemanticIndexError):
-    """The arguments of the command do not fit."""
+    """The arguments of the command do not fit. The message quotes none of their values."""
 
     code: str = 'invalid_call'
+
+
+class _ValueError(_CallError):
+    """A value does not fit, and the message can quote it."""
 
 
 class _Parser(ArgumentParser):
     @override
     def error(self, message: str) -> NoReturn:
-        raise _CallError(message)
+        """What argparse says up to the value, which it puts in quotes."""
+        told = re.split('[\'"]', message, maxsplit=1)[0].rstrip(' :')
+        raise _CallError(f'{told}. `{self.prog} --help` says what is possible')
 
 
 class _Result(NamedTuple):
@@ -78,19 +91,77 @@ class _Result(NamedTuple):
     good: bool = True
 
 
+class _Heard:
+    """Standard error. If nobody reads it any more, the step goes on: its result and its exit code still tell the truth.
+
+    Also for the functions of the operator, whose output goes there. All but writing is that of the stream itself.
+    """
+
+    def __init__(self, stream: TextIO | None) -> None:
+        self.is_lost: bool = stream is None  # it was closed
+        self._stream: TextIO = stream or StringIO()
+
+    def write(self, text: str) -> int:
+        self._try(lambda: self._stream.write(text))
+        return len(text)
+
+    def writelines(self, lines: Iterable[str]) -> None:
+        for line in lines:
+            _ = self.write(line)
+
+    def flush(self) -> None:
+        self._try(self._stream.flush)
+
+    def _try(self, action: Callable[[], object]) -> None:
+        if self.is_lost:
+            return
+        try:
+            _ = action()
+        except UnicodeError:  # a ValueError too, and the stream is whole
+            raise
+        except (OSError, ValueError):  # the second one of a stream that was closed
+            self.is_lost, self._stream = True, StringIO()
+
+    def __getattr__(self, name: str) -> object:
+        return cast('object', getattr(self._stream, name))
+
+
 def main(arguments: Sequence[str] | None = None) -> int:
     """Run one step and return its exit code. ``arguments`` are those of the command line by default."""
+    heard = _Heard(sys.stderr)
+    with redirect_stderr(cast('TextIO', cast('object', heard))):
+        code = _main(arguments)
+    heard.flush()  # a rest can still be there that nobody reads
+    if heard.is_lost:
+        sys.stderr = StringIO()  # else Python writes again at its end, and fails with another exit code
+    return code
+
+
+def _main(arguments: Sequence[str] | None) -> int:
     given = _Given()
+    words = sys.argv[1:] if arguments is None else arguments
     try:
-        _ = _parser().parse_args(arguments, given)  # `--help` ends here with `SystemExit`
+        _parse(words, given)  # `--help` ends here with `SystemExit`
     except (SemanticIndexError, KeyboardInterrupt) as error:
-        return _ended(error)
+        return _ended(error, is_shown='--show-errors' in words)
     try:
         return _run(given)
     except BaseException as error:  # also what is no `Exception`, such as a task of `asyncio` that was cancelled
         if given.show_errors:
             _uncover(error)
-        return _ended(error, is_shown=given.show_errors)
+        return _ended(error, _unlike_a_name(given), is_shown=given.show_errors)
+
+
+def _parse(words: Sequence[str], given: _Given) -> None:
+    _, unknown = _parser().parse_known_args(words, given)
+    if unknown:
+        first = unknown[0]
+        # What is one too many can stand there twice, first in its right place.
+        place = words.index(first) + 1 if first.startswith('-') else len(words) - words[::-1].index(first)
+        # The word after an option that is not known can be a password.
+        raise _CallError(f'Argument {place} is not known. `tsi {given.step} --help` says what is possible') from (
+            ArgumentError(None, f'unrecognized arguments: {" ".join(unknown)}')
+        )
 
 
 def _uncover(error: BaseException) -> None:
@@ -103,17 +174,23 @@ def _uncover(error: BaseException) -> None:
         inner = inner.__cause__ or inner.__context__
 
 
-def _ended(error: BaseException, *, is_shown: bool = False) -> int:
+def _ended(error: BaseException, unlike: str | None = None, *, is_shown: bool) -> int:
+    """Tell the error. ``unlike`` names an argument that can hold a password: then nothing is told that can quote it."""
     match error:
         case KeyboardInterrupt():
             return _fail(_INTERRUPTED, 'interrupted', 'The step was interrupted', {})
         case SemanticIndexError():
-            if is_shown:
-                traceback.print_exception(error)
-            return _fail(_exit_code(error), error.code, str(error), error.details)
+            _print_if(is_shown, error)
+            return _fail(_exit_code(error), error.code, *_told(error, error.details, unlike))
         case _:
-            traceback.print_exception(error)
-            return _fail(_UNEXPECTED, 'unexpected', f'{type(error).__name__}: {error}', {})
+            _print_if(is_shown or unlike is None, error)
+            message, _ = _told(error, {}, unlike)
+            return _fail(_UNEXPECTED, 'unexpected', f'{type(error).__name__}: {message}', {})
+
+
+def _print_if(is_wanted: bool, error: BaseException) -> None:
+    if is_wanted:
+        traceback.print_exception(error)
 
 
 def _run(given: _Given) -> int:
@@ -121,8 +198,10 @@ def _run(given: _Given) -> int:
     with redirect_stdout(sys.stderr):
         result = step(load_deployment(given.deployment), given)
     try:
+        if sys.stdout is None:
+            raise OSError('standard output is closed')
         print(json.dumps(result.value), flush=True)  # noqa: T201
-    except OSError as error:
+    except (OSError, ValueError) as error:  # the second one of a stream that was closed
         sys.stdout = StringIO()  # else Python writes again at its end, and fails with another exit code
         return _fail(_UNEXPECTED, 'unexpected', f'The step was done, but its result was not written: {error}', {})
     return _SUCCESS if result.good else _REFUSED
@@ -145,17 +224,36 @@ def _fail(exit_code: int, code: str, message: str, details: Mapping[str, object]
     return exit_code
 
 
+def _told(error: BaseException, details: Mapping[str, object], unlike: str | None) -> tuple[str, Mapping[str, object]]:
+    if unlike is None or type(error) is _CallError:
+        return str(error), details
+    message = (
+        f'The message is left out, because {unlike} does not look like an ordinary one, so it can hold a password. '
+        '`--show-errors` after the step prints it: use it only on your own screen'
+    )
+    return message, {name: _kept(one) for name, one in details.items()}
+
+
+def _kept(value: object) -> object:
+    """A detail beside an argument that can hold a password. Its name stays, because a program can look for it."""
+    is_harmless = _is_name(value) if isinstance(value, str) else value is None or isinstance(value, int | float)
+    return value if is_harmless else 'left out, see the message'
+
+
 def _type_name(value: object) -> str:
     return type(value).__name__
 
 
-def _say(event: str, details: Mapping[str, object], **more: object) -> None:
+def _line(event: str, details: Mapping[str, object], **more: object) -> str:
     # An error out of a function of the operator can hold anything in its details, also itself.
     try:
-        line = json.dumps({'event': event, **more, 'details': details}, default=_type_name, allow_nan=False)
+        return json.dumps({'event': event, **more, 'details': details}, default=_type_name, allow_nan=False)
     except (TypeError, ValueError, RecursionError) as error:
-        line = json.dumps({'event': event, **more, 'details': {'unreadable': type(error).__name__}})
-    print(line, file=sys.stderr, flush=True)  # noqa: T201
+        return json.dumps({'event': event, **more, 'details': {'unreadable': type(error).__name__}})
+
+
+def _say(event: str, details: Mapping[str, object], **more: object) -> None:
+    print(_line(event, details, **more), file=sys.stderr, flush=True)  # noqa: T201
 
 
 # Arguments
@@ -178,10 +276,15 @@ class _Given(Namespace):
     records: Sequence[str] = ()
     release: Sequence[str] = ()
     retrieved: Sequence[str] = ()
+    sources: list[str] | None = None  # the names, as soon as the deployment said them
 
 
 def _parser() -> ArgumentParser:
-    parser = _Parser(prog='tsi', description='Build, evaluate and serve an index as a deployment file describes it.')
+    parser = _Parser(
+        prog='tsi',
+        description='Build, evaluate and serve an index as a deployment file describes it.',
+        allow_abbrev=False,
+    )
     steps = parser.add_subparsers(dest='step', metavar='step', required=True, parser_class=_Parser)
     parsers = {
         name: steps.add_parser(name, help=help_, description=help_, allow_abbrev=False)
@@ -221,6 +324,63 @@ def _add_records(parser: ArgumentParser) -> None:
         ('--retrieved', 'TIME', 'when the file was retrieved'),
     ):
         _ = parser.add_argument(name, action='append', default=[], metavar=f'[SOURCE=]{value}', help=help_)
+
+
+# What an error may quote
+
+# Beside the letters and digits of any script, and the disk of a path of Windows.
+_SIGNS = frozenset(' ._-+,()/\\~')
+_DISK = re.compile(r'\A[a-z]:(?=[/\\])', re.IGNORECASE)
+# The address of a release, as ontologies have it: without a user, a query and a fragment.
+_WEB = re.compile(r'https?://[a-z0-9.-]+(?::[0-9]+)?(?=/|\Z)', re.IGNORECASE)
+_TIME = re.compile(r'[0-9TZ:.+ -]+')
+_BUILD_ID = re.compile('[0-9a-f]{0,32}')  # also a part of one, or none if the step needs none
+
+
+def _is_name(text: str) -> bool:
+    """Whether this is an ordinary name, number or path. No list says how a password can be written, but this can."""
+    signs = _DISK.sub('', text)
+    is_option = text.startswith('-')  # perhaps with its value, if both were put into quotes
+    return not is_option and all(
+        sign.isalnum() or sign in _SIGNS or unicodedata.category(sign)[0] == 'M' for sign in signs
+    )
+
+
+def _is_path(text: str) -> bool:
+    return _is_name(text) or os.path.lexists(text)
+
+
+def _is_version(text: str) -> bool:
+    return _is_name(_WEB.sub('', text, count=1) if _WEB.match(text) else text)
+
+
+def _is_time(text: str) -> bool:
+    return _is_name(text) or _TIME.fullmatch(text) is not None
+
+
+def _is_build_id(text: str) -> bool:
+    return _BUILD_ID.fullmatch(text) is not None
+
+
+def _stated(given: _Given) -> Iterator[tuple[str, str, Callable[[str], bool]]]:
+    """How an error calls each argument, its value, and what an ordinary value of it is."""
+    yield 'the deployment file', str(given.deployment), _is_path
+    yield 'the id of the build', given.build_id, _is_build_id
+    yield '`--to`', str(given.to), _is_path
+    yield '`--questions`', str(given.questions), _is_path
+    if given.sources is None:  # so nobody has looked at the others yet
+        return
+    for option, values, is_ordinary in (
+        ('`--records`', given.records, _is_path),
+        ('`--release`', given.release, _is_version),
+        ('`--retrieved`', given.retrieved, _is_time),
+    ):
+        yield from ((option, _split(one, given.sources)[1] or one, is_ordinary) for one in values)
+
+
+def _unlike_a_name(given: _Given) -> str | None:
+    """The first argument that is no ordinary name, number or path."""
+    return next((name for name, value, is_ordinary in _stated(given) if not is_ordinary(value)), None)
 
 
 # Steps
@@ -276,11 +436,13 @@ def _compare(deployment: Deployment, given: _Given) -> _Result:
 
 
 def _export(deployment: Deployment, given: _Given) -> _Result:
+    if is_no_file(str(given.to), Path()):
+        raise _CallError('`--to` must be a local folder, not the address of a server')
     index = _opened(deployment)
     try:
         manifest = index.export_vectors(given.build_id, given.to)
     except OSError as error:
-        raise _CallError(f'{given.to} cannot be written: {error.strerror}') from error
+        raise _ValueError(f'{given.to} cannot be written: {error.strerror}') from error
     return _Result({'folder': str(given.to), 'manifest': manifest.to_dict()})
 
 
@@ -331,7 +493,7 @@ def _fetch(deployment: Deployment, parts: list[_Part]) -> Callable[[str], Fetch]
 
 
 def _parts(sources: list[Source], given: _Given, opened: ExitStack) -> list[_Part]:
-    names = [source.name for source in sources]
+    names = given.sources = [source.name for source in sources]
     files = _by_source('--records', given.records, names)
     versions = _by_source('--release', given.release, names)
     times = _by_source('--retrieved', given.retrieved, names)
@@ -355,7 +517,7 @@ def _release(source: str, version: str | None, retrieved: str | None) -> SourceR
     try:
         require_release(release)
     except IndexBuildError as error:
-        raise _CallError(f'--release or --retrieved of {source}: {error}') from error
+        raise _ValueError(f'--release or --retrieved of {source}: {error}') from error
     return release
 
 
@@ -394,8 +556,11 @@ def _by_source(option: str, values: Iterable[str], names: list[str]) -> dict[str
 def _split(value: str, names: list[str]) -> tuple[str, str]:
     if len(names) == 1 and '=' not in value:
         return names[0], value
-    source, _, stated = value.partition('=')
-    return source, stated
+    # The longest name first, because a name can hold the sign too.
+    for name in sorted(names, key=len, reverse=True):
+        if value.startswith(f'{name}='):
+            return name, value.removeprefix(f'{name}=')
+    return '', ''
 
 
 type _Read = tuple[SourceRelease, Iterator[SourceRecord]]

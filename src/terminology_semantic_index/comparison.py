@@ -8,14 +8,15 @@ from __future__ import annotations
 from dataclasses import asdict
 from dataclasses import dataclass
 import hashlib
-import math
 from typing import TYPE_CHECKING
 from typing import Literal
 from typing import cast
 
 from .arrays import load_numpy
+from .building import require_kept_model
 from .errors import IndexEvaluationError
 from .evaluation import DEPTH
+from .evaluation import MRR_UNITS
 from .evaluation import binding
 from .evaluation import first_rank
 from .evaluation import missing_records
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from collections.abc import Sequence
 
+    from .catalog import Embedding
     from .catalog import Manifest
     from .embeddings import EmbeddingProvider
     from .evaluation_sets import Judgment
@@ -65,8 +67,6 @@ _CONSTANT = 60
 _DRAWS, _SEED = 2000, 85
 # With fewer independent groups a bootstrap gives intervals that are too narrow, and with one an interval of no width.
 _FEWEST_GROUPS = 10
-# A multiple of every rank that counts.
-_WHOLE = math.lcm(*range(1, DEPTH + 1))
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +107,7 @@ def compare_rankings(index: Measured, questions: Questions, *, final: bool) -> R
     return {**report, 'answers': _in_order(answers, questions)}
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class Measured:
     """The build that is searched, with the ranking and the model of the index."""
 
@@ -115,10 +115,12 @@ class Measured:
     manifest: Manifest
     ranking: Ranking
     provider: EmbeddingProvider
+    # Of the provider, when the comparison began, with the revision as soon as it is known.
+    model: Embedding
 
     def search(self, judgment: Judgment) -> Search:
         query = Query(text=judgment.query.strip(), limit=DEPTH, mode='hybrid', offset=0, condition=Filter())
-        return Search(self.store, self.manifest, query)
+        return Search(self.store, self.manifest, query, self.ranking)
 
     def without_exact(self, judgments: Iterable[Judgment]) -> list[Judgment]:
         """The questions that equal no name. Every ranking puts the same records first for the others."""
@@ -147,7 +149,8 @@ class Measured:
     def _found(self, judgment: Judgment) -> _Found:
         search = self.search(judgment)
         vector = search.vector(self.provider)
-        words, _ = search.by_words()
+        self.model = require_kept_model(self.provider, self.model)
+        words, _ = search.by_words(search.lexical_words())
         return _Found(words, search.candidates('hybrid', vector), self.ranking, search.query.span)
 
     def words_of_texts(self, wanted: Iterable[RecordId]) -> _Texts:
@@ -203,7 +206,7 @@ def _linked(expected: Iterable[Sequence[RecordId]]) -> dict[RecordId, RecordId]:
 
     def smallest(record: RecordId) -> RecordId:
         while (next_ := above.setdefault(record, record)) != record:
-            record = next_
+            above[record] = record = above[next_]  # a shorter way for the next question
         return record
 
     for records in expected:
@@ -314,9 +317,9 @@ def _interval(
     means: list[float] = []
     for _ in range(_DRAWS):
         drawn = draw.integers(0, len(sums), len(sums))
-        means.append(float(sums[drawn].sum() / sizes[drawn].sum()) / _WHOLE)
+        means.append(float(sums[drawn].sum() / sizes[drawn].sum()) / MRR_UNITS)
     low, high = cast('list[float]', numpy.percentile(means, (2.5, 97.5)).tolist())
-    return {'mrr_at_10': sum(gains) / len(gains) / _WHOLE, 'low': low, 'high': high}
+    return {'mrr_at_10': sum(gains) / len(gains) / MRR_UNITS, 'low': low, 'high': high}
 
 
 def _numbered(expected: Sequence[Sequence[RecordId]]) -> list[int]:
@@ -333,7 +336,7 @@ def _number_of_groups(judgments: Iterable[Judgment]) -> int:
 
 def _worth(rank: int | None) -> int:
     """1 / rank in whole numbers, so that equal sums are equal and an interval that ends at 0 ends at 0."""
-    return 0 if rank is None else _WHOLE // rank
+    return 0 if rank is None else MRR_UNITS // rank
 
 
 def _in_order(answers: Iterable[_Answer], questions: Questions) -> list[Result]:

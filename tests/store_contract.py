@@ -11,15 +11,18 @@ iterator is read to its end before the next call.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 from collections.abc import Mapping
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from dataclasses import replace
 import functools
 import itertools
+import json
 import math
 import random
 import re
@@ -53,6 +56,8 @@ from terminology_semantic_index.words import LONGEST_WORD
 from terminology_semantic_index.words import split_words
 
 if TYPE_CHECKING:
+    from collections.abc import Generator
+
     from terminology_semantic_index.embeddings import Similarity
 
 SMALL = 8
@@ -66,6 +71,8 @@ ATTRIBUTES = (*NAMES, 'type')
 ALIGNED = (1.0, 0.0, 0.0)
 ACROSS = (0.0, 1.0, 0.0)
 ALL = Filter()
+# More records than any test stores.
+EVERY = 1_000_000
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -73,7 +80,7 @@ class Subject:
     """One store under test, on collections that are empty at the start.
 
     ``open`` returns a new handle on the same collection, ``other`` one on a second collection. What a store cannot do
-    is stated here: ``tells_abandoned`` and ``weighs_rarity``; whether it has a window is its ``window``. ``secrets``
+    is stated here: ``tells_abandoned``, ``weighs_rarity`` and ``narrows``; whether it has a window is its ``window``. ``secrets``
     are the credentials that the handles were given. The three hooks make the database misbehave; a subject that cannot
     do one leaves it out, and the check that needs it is skipped.
     """
@@ -82,6 +89,8 @@ class Subject:
     other: Callable[[], Store]
     tells_abandoned: bool
     weighs_rarity: bool = True
+    # The store has the ability ``Narrowing``: it need not send every field.
+    narrows: bool = False
     secrets: tuple[str, ...] = ()
     # The next ``write`` fails after it has stored some of its rows, with ``IndexStorageError``.
     fail_next_write: Callable[[], None] | None = None
@@ -98,9 +107,18 @@ type Check = Callable[[Subject], None]
 CHECKS: dict[str, Check] = {}
 
 
+# Those among them about an optional ability, which nobody need run on a store without it.
+ABOUT_NARROWING: set[str] = set()
+
+
 def check(function: Check) -> Check:
     CHECKS[function.__name__] = function
     return function
+
+
+def check_of_narrowing(function: Check) -> Check:
+    ABOUT_NARROWING.add(function.__name__)
+    return check(function)
 
 
 def require[T](ability: T | None, what: str) -> T:
@@ -167,6 +185,43 @@ def filled(subject: Subject, *rows: RecordRow, similarity: Similarity = 'cosine'
     return subject.open()
 
 
+# What Python starts while a check looks: compiled or executed code, modules, pickles and programs.
+
+# Audit events of Python itself. A module that is there already gives no ``import``, so a test does everything once before.
+_STARTS = (
+    'compile',
+    'exec',
+    'import',
+    'pickle.',
+    'marshal.',
+    'subprocess.',
+    'ctypes.',
+    'os.system',
+    'os.exec',
+    'os.posix_spawn',
+)
+_looking: list[list[str]] = []
+
+
+def _note(event: str, arguments: tuple[object, ...]) -> None:
+    if _looking and event.startswith(_STARTS):
+        _looking[-1].append(f'{event} {arguments!r:.200}')
+
+
+sys.addaudithook(_note)  # which stays until the process ends
+
+
+@contextmanager
+def started_code() -> Generator[list[str]]:
+    """The list of what was started, which is complete when the block ends."""
+    started: list[str] = []
+    _looking.append(started)
+    try:
+        yield started
+    finally:
+        _ = _looking.pop()
+
+
 # Answers of reads in a comparable form.
 
 
@@ -224,7 +279,7 @@ READS: dict[str, tuple[Read, object]] = {
     'counts': (lambda store, build: store.counts(build), Counts(records=0, fields=0, vectors=0)),
     'read': (lambda store, build: dict(store.read(build, [rid('K1'), rid('K2')])), {}),
     'scan': (lambda store, build: list(store.scan(build)), []),
-    'exact': (lambda store, build: dict(store.exact(build, 'alpha', ALL)), {}),
+    'exact': (lambda store, build: dict(store.exact(build, 'alpha', ALL, EVERY)), {}),
     'words': (lambda store, build: hits(store, 'alpha', build=build), []),
     'candidates': (lambda store, build: table(store, ['alpha'], build=build), []),
     'total': (lambda store, build: store.total(build, None, None, ALL), 0),
@@ -515,12 +570,15 @@ def a_refused_write_leaves_nothing_for_a_later_build(subject: Subject) -> None:
 
 @check
 def every_read_of_a_build_that_is_not_there_raises(subject: Subject) -> None:
-    gone = (removed(subject), NOT_BUILT)
     store = subject.open()
+    built(store, SAMPLE)
+    for read, _ in READS.values():  # so that a store that remembers its answers has them
+        _ = read(store, BUILD)
+    subject.open().remove(BUILD)
 
-    for build in gone:
+    for build in (BUILD, NOT_BUILT):
         for name, (read, _) in READS.items():
-            with pytest.raises(BuildGoneError):
+            with pytest.raises(BuildGoneError, match=build):
                 _ = read(store, build)
                 pytest.fail(f'{name} answered for a build that is not there')
 
@@ -575,6 +633,41 @@ def a_payload_comes_back_to_the_byte(subject: Subject) -> None:
 
     assert dict(store.read(BUILD, [rid('K1')])) == {rid('K1'): payload}
     assert [row.payload for row in store.scan(BUILD)] == [payload]
+
+
+# Texts that Python, a shell, a template or a database would run. The last one is a pickle.
+PROGRAMS = (
+    '__import__("tsi_must_not_run")',
+    '$(tsi-must-not-run)',
+    '{{ self.tsi_must_not_run() }}',
+    "'); SELECT tsi_must_not_run(); --",
+    'ctsi_must_not_run\nrun\n(tR.',
+)
+
+
+@check
+def a_stored_value_is_never_run(subject: Subject) -> None:
+    def everything(build: str, texts: Sequence[str]) -> list[object]:
+        rows = [
+            record(text, cell(text, name=text), payload=json.dumps(text), attributes={'status': (text,)})
+            for text in sorted(texts)
+        ]
+        built(subject.open(), rows, build)
+        store = subject.open()
+        ids = [row.id for row in rows]
+        assert dict(store.read(build, ids)) == {row.id: row.payload for row in rows}
+        assert {row.id.key for row in store.scan(build)} == set(texts)
+        for text in texts:
+            only = Filter(any_of={'status': (text,)})
+            assert [found.key for found in store.exact(build, text, only, EVERY)] == [text]
+        return [read(store, build) for read, _ in READS.values()]
+
+    _ = everything(OTHER_BUILD, ['harmless'])  # which imports what the store needs
+
+    with started_code() as started:
+        _ = everything(BUILD, PROGRAMS)
+
+    assert started == []
 
 
 @check
@@ -645,7 +738,7 @@ def keys_with_any_characters_stay_apart(subject: Subject) -> None:
     assert [row.id for row in store.scan(BUILD)] == sorted(ids)
     for row in rows:
         [name] = [one.name for one in row.fields]
-        assert dict(store.exact(BUILD, name or '', ALL)) == {row.id: 0}, row.id
+        assert dict(store.exact(BUILD, name or '', ALL, EVERY)) == {row.id: 0}, row.id
 
 
 @check
@@ -738,7 +831,7 @@ def no_result_is_cut_without_a_word(subject: Subject) -> None:
     store = filled(subject, *(record(f'K{one:05}', cell('apple', name='n')) for one in range(CUT)))
     taken = CUT if store.window is None else min(store.window, CUT)
 
-    assert len(store.exact(BUILD, 'n', ALL)) == CUT
+    assert len(store.exact(BUILD, 'n', ALL, EVERY)) == CUT
     assert len(list(store.scan(BUILD))) == CUT
     assert [one[0] for one in store.embedded(BUILD)] == [rid(f'K{one:05}') for one in range(CUT)]
     assert store.counts(BUILD) == Counts(records=CUT, fields=CUT, vectors=CUT)
@@ -919,6 +1012,12 @@ def characters() -> tuple[str, ...]:
     return tuple(sorted({one for text in everything for word in split_words(text) for one in word}))
 
 
+@functools.cache
+def marks() -> tuple[str, ...]:
+    """Every accent, vowel sign and other mark that this version of Python knows. No word of ``words-2`` holds one."""
+    return tuple(one for one in map(chr, range(sys.maxunicode + 1)) if unicodedata.category(one)[0] == 'M')
+
+
 def parts(size: int) -> list[str]:
     return [''.join(some) for some in itertools.batched(characters(), size)]
 
@@ -944,6 +1043,21 @@ def every_word_finds_its_field(subject: Subject) -> None:
 
     for some in queries(store, words):
         assert len(finds(store, *some)) == len(some), ascii(some)
+
+
+@check
+def a_word_with_a_mark_is_kept_whole(subject: Subject) -> None:
+    """So that a later analyser can keep the marks in the words of Hindi or Thai, without a change in any store."""
+    rows = [
+        record(f'K{at}', cell(' '.join(f'a{one}b' for one in some)))
+        for at, some in enumerate(itertools.batched(marks(), 1000))
+    ]
+    store = filled(subject, *rows)
+
+    assert finds(store, 'a', 'b', 'ab') == set()
+    for at, some in enumerate(itertools.batched(marks(), 1000)):
+        for one in (some[0], some[-1]):
+            assert finds(store, f'a{one}b') == {f'K{at}'}, ascii(one)
 
 
 @check
@@ -1089,9 +1203,9 @@ def exact_finds_only_a_field_with_that_whole_name(subject: Subject) -> None:
     names = ('alpha', 'Alpha', 'alpha ', 'alpha beta', 'alph', None, 'a%', 'a_pha')
     store = filled(subject, *(record(f'K{at}', cell('alpha', name=name)) for at, name in enumerate(names, 1)))
 
-    assert dict(store.exact(BUILD, 'alpha', ALL)) == {rid('K1'): 0}
-    assert dict(store.exact(BUILD, 'a%', ALL)) == {rid('K7'): 0}
-    assert dict(store.exact(BUILD, 'omega', ALL)) == {}
+    assert dict(store.exact(BUILD, 'alpha', ALL, EVERY)) == {rid('K1'): 0}
+    assert dict(store.exact(BUILD, 'a%', ALL, EVERY)) == {rid('K7'): 0}
+    assert dict(store.exact(BUILD, 'omega', ALL, EVERY)) == {}
 
 
 ODD_NAMES = ("x' or '1'='1", "it's", '%', '_', 'e\u0301', '\u00e9', 'n' * 1000, 'n' * 999 + 'm')
@@ -1102,7 +1216,7 @@ def a_name_is_compared_as_text_character_by_character(subject: Subject) -> None:
     store = filled(subject, *(record(f'K{at}', cell(name=name)) for at, name in enumerate(ODD_NAMES)))
 
     for at, name in enumerate(ODD_NAMES):
-        assert dict(store.exact(BUILD, name, ALL)) == {rid(f'K{at}'): 0}, ascii(name[:20])
+        assert dict(store.exact(BUILD, name, ALL, EVERY)) == {rid(f'K{at}'): 0}, ascii(name[:20])
         assert store.total(BUILD, None, name, ALL) == 1, ascii(name[:20])
         assert store.total(BUILD, ['omega'], name, ALL) == 1, ascii(name[:20])
 
@@ -1113,15 +1227,26 @@ def exact_gives_the_first_kind_in_the_order_of_priority(subject: Subject) -> Non
 
     store = filled(subject, record('K1', *fields))
 
-    assert dict(store.exact(BUILD, 'n', ALL)) == {rid('K1'): 1}
+    assert dict(store.exact(BUILD, 'n', ALL, EVERY)) == {rid('K1'): 1}
+
+
+@check
+def exact_gives_only_the_first_records_in_their_order(subject: Subject) -> None:
+    """Very many records can share a name. The last record that is given still has the first of its kinds."""
+    ids = [rid(key, source) for key in ('K2', 'K10', '\u00e9', 'a', 'B', 'K1') for source in ('t', 's')]
+    rows = [record(key, cell(kind=2, name='n'), cell(kind=1, name='n'), source=source) for key, source in ids]
+    store = filled(subject, *rows, record('A', cell(name='other')))
+
+    for limit in range(1, len(ids) + 2):
+        assert list(store.exact(BUILD, 'n', ALL, limit).items()) == [(one, 1) for one in sorted(ids)[:limit]], limit
 
 
 @check
 def exact_does_not_depend_on_the_word_index(subject: Subject) -> None:
     store = filled(subject, record('K1', cell('other text', searched=False, name='alpha', vector=None), cell(kind=1)))
 
-    assert dict(store.exact(BUILD, 'alpha', ALL)) == {rid('K1'): 0}
-    assert dict(store.exact(BUILD, 'other', ALL)) == {}
+    assert dict(store.exact(BUILD, 'alpha', ALL, EVERY)) == {rid('K1'): 0}
+    assert dict(store.exact(BUILD, 'other', ALL, EVERY)) == {}
 
 
 NULLS = ('null', 'Null', 'NULL')  # an array of PostgreSQL without quotes reads each as no value
@@ -1144,7 +1269,7 @@ def the_text_null_is_a_text_like_any_other(subject: Subject) -> None:
     }
     for one in NULLS:
         condition = Filter(any_of={'status': (one,)})
-        assert dict(store.exact(BUILD, one, ALL)) == {rid(one, one): 0}, one
+        assert dict(store.exact(BUILD, one, ALL, EVERY)) == {rid(one, one): 0}, one
         assert {one} <= finds(store, one) <= set(NULLS), one
         assert [found.key for found in store.candidates(BUILD, [], pack(ALIGNED), condition).records] == [one]
         assert store.total(BUILD, None, None, Filter(none_of={'status': (one,)})) == len(NULLS), one
@@ -1162,7 +1287,7 @@ def embedded_gives_the_fields_with_a_vector_in_their_order(subject: Subject) -> 
         cell('second of kind 2', kind=2, vector=(0.0, 0.0, 1.0)),
         cell('again', kind=1),
     )
-    rows = (record('K2', cell('other')), record('K1', *fields), record('K0', cell(vector=None)))
+    rows = (record('K2', cell('other')), record('K1', *fields))
 
     store = filled(subject, *rows, similarity='dot')
 
@@ -1247,6 +1372,23 @@ def candidates_are_arrays_of_one_length_and_the_stated_types(subject: Subject) -
 
 
 @check
+def rows_can_be_taken_in_one_thread_after_another(subject: Subject) -> None:
+    """As ``asyncio.to_thread(next, rows)`` does, which takes any thread that is free."""
+    store = filled(subject, *SAMPLE)
+    reads: list[Callable[[], Generator[object]]] = [lambda: store.scan(BUILD), lambda: store.embedded(BUILD)]
+    # Both live until the end, because a new thread can get the number of one that has ended.
+    with ThreadPoolExecutor(1) as one, ThreadPoolExecutor(1) as another:
+        for read in reads:
+            expected, rows = list(read()), read()
+            found = [
+                pool.submit(next, rows).result(timeout=30) for pool, _ in zip((one, another), expected, strict=True)
+            ]
+            one.submit(rows.close).result(timeout=30)
+
+            assert found == expected
+
+
+@check
 def candidate_records_are_in_order_and_each_has_a_field(subject: Subject) -> None:
     store = subject.open()
     built(store, many(window_of(store) + 5))
@@ -1298,6 +1440,26 @@ def cosine_similarity_is_the_plain_cosine(subject: Subject) -> None:
 @check
 def dot_similarity_is_the_plain_dot_product(subject: Subject) -> None:
     similarities_are(subject, 'dot')
+
+
+def of_length(length: float, vector: Sequence[float]) -> tuple[float, ...]:
+    return tuple((np.array(vector) / np.linalg.norm(vector) * length).tolist())
+
+
+@check
+def dot_products_of_very_short_and_very_long_vectors_are_exact(subject: Subject) -> None:
+    """Also those below 0. A store that brings a product into another form can lose the small ones."""
+    lengths = {BUILD: 1e-15, OTHER_BUILD: 1e15}
+    for build, length in lengths.items():
+        rows = [record(f'K{at}', cell(vector=of_length(length, vector))) for at, vector in enumerate(VECTORS)]
+        built(subject.open(), rows, build, 'dot')
+    for build, length in lengths.items():
+        for asked in (1e-15, 1e-6, 1.0, 1e15):
+            found = [row[3] for row in table(subject.open(), query=of_length(asked, QUERY), build=build)]
+
+            shares = [None if one is None else one / length / asked for one in found]
+            expected = [expected_similarity(vector, 'cosine') for vector in VECTORS]
+            assert shares == pytest.approx(expected, abs=1e-5, rel=0), (length, asked)
 
 
 @check
@@ -1423,7 +1585,7 @@ def selections(store: Store, condition: Filter) -> dict[str, list[str]]:
     """The records that each search selects with this filter."""
     return {
         'words': sorted(found.key for found, _, _ in hits(store, 'alpha', condition=condition)),
-        'exact': sorted(found.key for found in store.exact(BUILD, 'alpha', condition)),
+        'exact': sorted(found.key for found in store.exact(BUILD, 'alpha', condition, EVERY)),
         'candidates': sorted(found.key for found in store.candidates(BUILD, [], pack(ALIGNED), condition).records),
     }
 
@@ -1593,7 +1755,7 @@ def total_is_filtered_like_every_search(subject: Subject) -> None:
     store = filtered(subject)
 
     for condition in (Filter(any_of={'type': ('a',)}), Filter(none_of={'status': ('active',)})):
-        expected = len(store.exact(BUILD, 'alpha', condition))
+        expected = len(store.exact(BUILD, 'alpha', condition, EVERY))
         assert expected == 2
         assert store.total(BUILD, ['alpha'], None, condition) == expected
         assert store.total(BUILD, None, 'alpha', condition) == expected
@@ -1960,3 +2122,250 @@ def the_ranking_is_named_and_the_same_for_every_handle(subject: Subject) -> None
 
     assert ranking.strip()
     assert [store.ranking for store in (first, *later)] == [ranking] * 3
+
+
+# The ability ``Narrowing``: a store that sends only the fields that can decide the first places.
+
+type Sent = dict[RecordId, list[tuple[int, float | None, float | None]]]
+EVERYTHING = 2**62
+
+
+def narrowing(subject: Subject) -> None:
+    if not subject.narrows:
+        pytest.skip('the subject has not the ability to narrow')
+
+
+def narrow(
+    store: Store,
+    words: Sequence[str] = (),
+    condition: Filter = ALL,
+    build: str = BUILD,
+    query: Sequence[float] = ALIGNED,
+) -> Any:
+    """One search in one read of the build."""
+    method = getattr(store, 'narrow', None)
+    assert method is not None, "the store has no 'narrow'"
+    return method(build, words, pack(query), condition)
+
+
+def by_record(found: Any) -> list[tuple[int, list[tuple[int, float | None, float | None]]]]:
+    """The fields of each record in the order in which they came, which has to be that of the record numbers."""
+    types = (found.record.dtype, found.kind.dtype, found.lexical.dtype, found.similarity.dtype)
+    assert types == (np.int32, np.int8, np.float64, np.float32)
+    records = found.record.tolist()
+    assert records == sorted(records), 'the fields are not ordered by record'
+    rows = zip(records, found.kind.tolist(), found.lexical.tolist(), found.similarity.tolist(), strict=True)
+    return [
+        (of, [(kind, number(lexical), number(similar)) for _, kind, lexical, similar in some])
+        for of, some in itertools.groupby(rows, key=lambda row: row[0])
+    ]
+
+
+def named_fields(asked: Any, found: Any) -> Sent:
+    groups = by_record(found)
+    ids = asked.identify([of for of, _ in groups])
+    return {record: rows for record, (_, rows) in zip(ids, groups, strict=True)}
+
+
+def every_field(store: Store, words: Sequence[str], condition: Filter) -> Sent:
+    """The same from ``candidates``, which sends everything."""
+    found = store.candidates(BUILD, words, pack(ALIGNED), condition)
+    rows = zip(
+        found.record.tolist(), found.kind.tolist(), found.lexical.tolist(), found.similarity.tolist(), strict=True
+    )
+    return {
+        found.records[at]: [(kind, number(lexical), number(similar)) for _, kind, lexical, similar in some]
+        for at, some in itertools.groupby(rows, key=lambda row: row[0])
+    }
+
+
+def is_part(some: Sequence[object], of: Sequence[object]) -> bool:
+    """Whether all of ``some`` are in ``of``, in the same order."""
+    rest = iter(of)
+    return all(one in rest for one in some)
+
+
+def keeps_the_promise(found: Any, sent: Sent, every: Sent, fields: int, case: object) -> None:
+    assert sent.keys() <= every.keys(), case
+    for record, rows in every.items():
+        kept = sent.get(record, [])
+        assert is_part(kept, rows), (case, record, kept, rows)
+        for kind, lexical, similar in Counter(rows) - Counter(kept):
+            assert lexical is None, (case, record, kind, 'holds a word and is missing')
+            assert found.threshold > -math.inf, (case, record, kind, 'missing although none is said to be')
+            assert similar is None or similar < found.threshold, (case, record, kind, similar, found.threshold)
+    similarities = [similar for rows in every.values() for _, _, similar in rows if similar is not None]
+    bounds = (min(similarities), max(similarities)) if similarities else (None, None)
+    assert (number(found.lowest), number(found.highest)) == bounds, case
+    assert found.total == len(every), case
+    if fields >= sum(map(len, every.values())):
+        assert found.threshold == -math.inf, case
+        assert sent == every, case
+
+
+def turned(angle: float, length: float = 1.0) -> tuple[float, float, float]:
+    return (length * math.cos(angle), length * math.sin(angle), 0.0)
+
+
+def mixed(count: int) -> list[RecordRow]:
+    """Records with fields of every sort, in another order than that of their kinds.
+
+    Every seventh has the same vector, so that many similarities are equal.
+    """
+    draw = random.Random(7)  # noqa: S311 - the same records each time
+    rows: list[RecordRow] = []
+    for one in range(count):
+        angle = 0.3 if one % 7 == 0 else draw.uniform(0, math.pi)
+        fields = (
+            cell('apple' if one % 11 == 0 else 'fig', kind=2, vector=turned(angle, draw.uniform(0.5, 2))),
+            cell('pear', kind=0, searched=False, vector=turned(draw.uniform(0, math.pi))),
+            cell('apple plum' if one % 13 == 0 else 'plum', kind=1, vector=None),
+            cell('kiwi', kind=3, vector=(0.0, 0.0, 0.0)),
+        )
+        attributes = {'status': ('rare' if one % 50 == 3 else 'active',), 'type': (str(one % 3),)}
+        rows.append(record(f'K{one:05}', *fields[: 2 + one % 3], attributes=attributes))
+    return rows
+
+
+NARROWED = (
+    ALL,
+    Filter(any_of={'type': ('0',)}),
+    Filter(none_of={'status': ('rare',)}),
+    Filter(any_of={'type': ('0', '1')}, none_of={'status': ('rare',)}),
+    Filter(any_of={'status': ('rare',)}),
+    Filter(any_of={'status': ('unknown',)}),
+)
+
+
+@check_of_narrowing
+def nearest_sends_fields_as_candidates_has_them_and_says_what_it_left_out(subject: Subject) -> None:
+    narrowing(subject)
+    store = subject.open()
+    rows = mixed(400)
+    builds: dict[str, Similarity] = {BUILD: 'cosine', OTHER_BUILD: 'dot'}
+    for build, similarity in builds.items():
+        built(store, rows, build, similarity)
+        for condition, words in itertools.product(NARROWED, ((), ('apple',), ('apple', 'apple', 'plum', 'nobody'))):
+            found = store.candidates(build, words, pack(ALIGNED), condition)
+            fields_of = zip(
+                found.record.tolist(),
+                found.kind.tolist(),
+                found.lexical.tolist(),
+                found.similarity.tolist(),
+                strict=True,
+            )
+            every = {
+                found.records[at]: [(kind, number(lexical), number(similar)) for _, kind, lexical, similar in some]
+                for at, some in itertools.groupby(fields_of, key=lambda row: row[0])
+            }
+            with narrow(store, words, condition, build) as asked:
+                for fields in (1, 40, EVERYTHING):
+                    answer = asked.nearest(fields)
+                    case = (similarity, words, condition, fields)
+                    keeps_the_promise(answer, named_fields(asked, answer), every, fields, case)
+
+
+@check_of_narrowing
+def nearest_sends_far_fewer_fields_than_a_large_build_has(subject: Subject) -> None:
+    """6,000 fields, of which about 100 are asked. "About" is taken widely: from a quarter to ten times as many."""
+    narrowing(subject)
+    draw = random.Random(11)  # noqa: S311 - the same records each time
+    rows = [
+        record(
+            f'K{one:05}',
+            *(cell('fig', kind=kind, vector=turned(draw.uniform(0, math.pi))) for kind in range(3)),
+            attributes={'status': ('rare' if one % 500 == 3 else 'active',)},
+        )
+        for one in range(2000)
+    ]
+    store = filled(subject, *rows)
+
+    for condition, passing in ((ALL, 2000), (Filter(none_of={'status': ('rare',)}), 1996)):
+        every = every_field(store, (), condition)
+        with narrow(store, (), condition) as asked:
+            found = asked.nearest(100)
+            sent = named_fields(asked, found)
+        with narrow(subject.open(), (), condition) as asked:
+            again = asked.nearest(100)
+            repeated = named_fields(asked, again)
+
+        assert 25 <= len(found.record) <= 1000, (condition, len(found.record))
+        assert found.total == passing
+        keeps_the_promise(found, sent, every, 100, condition)
+        assert (repeated, again.threshold, again.lowest, again.highest, again.total) == (
+            sent,
+            found.threshold,
+            found.lowest,
+            found.highest,
+            found.total,
+        ), 'the same question gave another answer'
+
+
+def numbered(asked: Any) -> dict[RecordId, int]:
+    """The number that the store gave each record."""
+    numbers = [of for of, _ in by_record(asked.nearest(EVERYTHING))]
+    return dict(zip(asked.identify(numbers), numbers, strict=True))
+
+
+@check_of_narrowing
+def identify_gives_the_records_in_the_order_asked(subject: Subject) -> None:
+    narrowing(subject)
+    ids = [rid(key, source) for key in ('b', 'a', 'é') for source in ('t', 's')]
+    store = filled(subject, *(record(one.key, source=one.source) for one in ids))
+
+    with narrow(store) as asked:
+        numbers = numbered(asked)
+        for wanted in (sorted(ids), sorted(ids, reverse=True), ids, ids[2:3]):
+            assert asked.identify([numbers[one] for one in wanted]) == wanted
+        assert asked.identify([]) == []
+    for unknown in (max(numbers.values()) + 1000, -1):
+        with pytest.raises(IndexStorageError), narrow(store) as asked:
+            _ = asked.identify([numbers[rid('a')], unknown])
+    if subject.lose_record is not None:
+        subject.lose_record(BUILD, rid('a'))
+        with pytest.raises(IndexStorageError), narrow(subject.open()) as asked:
+            _ = asked.identify([numbers[rid('a')]])
+
+
+@check_of_narrowing
+def a_narrowed_read_of_a_build_that_is_not_there_raises(subject: Subject) -> None:
+    narrowing(subject)
+    gone = (removed(subject), NOT_BUILT)
+    store = subject.open()
+
+    for build in gone:
+        with pytest.raises(BuildGoneError), narrow(store, ['alpha'], build=build) as asked:
+            _ = asked.nearest(10)
+            pytest.fail('nearest answered for a build that is not there')
+        with pytest.raises(BuildGoneError), narrow(store, build=build) as asked:
+            _ = asked.identify([0])
+            pytest.fail('identify answered for a build that is not there')
+
+
+def narrowed_answer(store: Store, build: str) -> object:
+    """A whole narrowed search of ``SAMPLE``, in a comparable form."""
+    with narrow(store, ['alpha'], build=build) as asked:
+        found = asked.nearest(10)
+        sent = named_fields(asked, found)
+    return sent, found.threshold, found.lowest, found.highest, found.total
+
+
+@check_of_narrowing
+def a_narrowed_read_that_a_removal_interrupts_is_complete_or_raises(subject: Subject) -> None:
+    narrowing(subject)
+    hook = require(subject.during_next_read, 'act during a read')
+    built(subject.open(), SAMPLE)
+    complete = narrowed_answer(subject.open(), BUILD)
+    removals: list[str] = []
+
+    def remove() -> None:
+        subject.open().remove(BUILD)
+        removals.append(BUILD)
+
+    hook(remove)
+    try:
+        answer = narrowed_answer(subject.open(), BUILD)
+    except BuildGoneError:
+        answer = complete
+    assert removals == [BUILD], 'the hook did not run'
+    assert answer == complete

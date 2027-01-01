@@ -7,9 +7,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from collections.abc import Iterator
+from contextlib import closing
 from importlib import import_module
 from importlib.metadata import entry_points
+from io import BytesIO
 from io import StringIO
+from io import TextIOWrapper
 import json
 import os
 from pathlib import Path
@@ -19,6 +22,7 @@ import subprocess
 import sys
 from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 from typing import override
 import uuid
 
@@ -28,13 +32,20 @@ import pytest
 from operator_site import PROVIDER
 from operator_site import Operator
 from operator_site import installed
+from postgres_client import OWNER
+from postgres_client import connect
+from postgres_subject import Server
+from postgres_subject import server
+from terminology_semantic_index import command
 from terminology_semantic_index import evaluation_sets
+from terminology_semantic_index.addresses import is_no_file
 from terminology_semantic_index.command import main
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.evaluation_sets import read_set
 from terminology_semantic_index.fusion import Ranking
 from terminology_semantic_index.ingest import SourceRelease
+from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.sources import load_source
 from terminology_semantic_index.sources import profile_of
 from terminology_semantic_index.sqlite_store import SCHEMA_VERSION
@@ -216,7 +227,11 @@ def test_the_whole_way_from_the_first_release_to_the_return_from_the_second(site
     activated = tsi('activate', file, a)
     assert activated.succeeded() == {'manifest': first, 'pending': []}
     assert [event['event'] for event in activated.events] == ['index_activated']
-    assert activated.events[0]['details'] == {'build_id': a, 'releases': {'colours': '1'}}
+    assert activated.events[0]['details'] == {
+        'build_id': a,
+        'releases': {'colours': '1'},
+        'superseded_build_ids': [],
+    }
 
     # The second release comes from the pages of the newest one.
     read = tsi('build', file)
@@ -280,6 +295,20 @@ def test_a_value_can_hold_an_equals_sign_if_the_source_is_named(site: Site, tsi:
     named = tsi('build', site.deployment(), '--records', f'colours={records}', '--release', 'colours=1=2').succeeded()
 
     assert named['releases'][0]['version'] == '1=2'
+
+
+def test_a_source_with_an_equals_sign_in_its_name_can_be_named(site: Site, tsi: Tsi) -> None:
+    names = ['a', 'a=b']
+    for number, name in enumerate(names):
+        _ = (site.etc / f'{number}.toml').write_text(source_file(name))
+    file = site.deployment(sources=['0.toml', '1.toml'])
+    options = [
+        part
+        for name, records in zip(names, ({'R': 'red'}, COLOURS), strict=True)
+        for part in ('--records', f'{name}={site.records(records, f"{len(name)}.jsonl")}', '--release', f'{name}=1')
+    ]
+
+    assert tsi('build', file, '--sample', *options).succeeded()['counts']['records'] == 4
 
 
 def test_the_function_that_fetches_is_not_imported_if_every_record_comes_from_a_file(site: Site, tsi: Tsi) -> None:
@@ -522,6 +551,131 @@ NO_NEW_FOLDER = {
 }
 
 
+@pytest.mark.parametrize('name', ['v1:2@home.sqlite3', '2026-12-24T10:15@host.sqlite3', 'my password = x.sqlite3'])
+def test_a_file_that_is_there_is_no_address_whatever_its_name_is(site: Site, tsi: Tsi, name: str) -> None:
+    _ = site.built()
+    _ = site.store.rename(site.etc / name)
+    file = site.etc / 'odd.toml'
+    _ = file.write_text(f'format = 1\n[store]\nkind = "sqlite"\npath = "{name}"\n')
+
+    assert len(tsi('list', str(file)).succeeded()) == 1
+
+
+def test_a_disk_with_a_letter_is_no_address() -> None:
+    assert not is_no_file('C:\\data\\a@b.sqlite3', Path())
+
+
+ENDLESS = {
+    'embed': """
+    def embed(self, texts):
+        while True:
+            yield [1.0, 0.0]
+""",
+    'shortened': """
+    def shortened(self, texts):
+        while True:
+            yield True
+""",
+}
+
+
+@pytest.mark.parametrize('method', ENDLESS.values(), ids=ENDLESS)
+def test_an_answer_of_the_model_without_an_end_ends_the_step(site: Site, tsi: Tsi, method: str) -> None:
+    file = site.deployment(provider=site.function('endless', provider_with(method)))
+
+    message = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(
+        5, 'incompatible'
+    )
+
+    assert 'unexpected' in message
+
+
+REFILLED = """
+    def embed(self, texts):
+        row = [0.0] * 128
+        for vector in super().embed(texts):
+            row[:] = vector
+            yield row
+"""
+
+
+def test_a_provider_may_fill_one_row_again_for_each_text(site: Site) -> None:
+    provider = site.function('refills', provider_with(REFILLED))
+
+    code = main(
+        ['build', site.deployment(provider=provider), '--sample', '--records', site.records(COLOURS), '--release', '1']
+    )
+
+    assert code == 0
+    index = SemanticIndex(SqliteStore(site.store))
+    [status] = index.list_builds()
+    vectors = list(index.read_vectors(status.manifest.build_id))
+    [*expected] = HashingEmbeddingProvider().embed([one.text for one in vectors])
+    assert len(vectors) > 2
+    for one, vector in zip(vectors, expected, strict=True):
+        assert one.vector.tolist() == pytest.approx(vector, abs=1e-6)
+
+
+CHANGING = """
+    def __init__(self):
+        super().__init__()
+        self.revision = None
+
+    def embed(self, texts):
+        for number, vector in enumerate(super().embed(texts)):
+            self.revision = f'v{number}'
+            yield vector
+"""
+
+
+def test_a_provider_whose_revision_changes_between_the_vectors_ends_the_build(site: Site, tsi: Tsi) -> None:
+    file = site.deployment(provider=site.function('changing', provider_with(CHANGING)))
+
+    message = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(
+        5, 'incompatible'
+    )
+
+    assert 'The model changed' in message
+
+
+REPLACED = """
+    left, used, shown = {reading}, set(), set()
+
+    def now(self):
+        return 'v1' if Provider.left > 0 else 'v2'
+
+    @property
+    def revision(self):
+        Provider.left -= 1
+        found = self.now() if self.used else None
+        self.shown.add(found)
+        return found
+
+    @revision.setter
+    def revision(self, value):
+        pass
+
+    def embed(self, texts):
+        self.used.add(self.now())
+        return super().embed(texts)
+"""
+
+
+def test_a_build_of_a_deployment_never_names_another_model_than_that_of_its_vectors(site: Site, tsi: Tsi) -> None:
+    records, codes = site.records(COLOURS), set[int]()
+    for reading in range(1, 30):
+        name = site.function(f'replaced{reading}', provider_with(REPLACED.format(reading=reading)))
+        run = tsi('build', site.deployment(provider=name), '--sample', '--records', records, '--release', '1')
+        codes.add(run.code)
+        if run.code == 0:
+            model = import_module(name.partition(':')[0]).Provider
+            built = {one.manifest.embedding for one in SemanticIndex(SqliteStore(site.store)).list_builds()}
+            assert {one and one.revision for one in built} == model.used or not model.used & model.shown, reading
+            site.store.unlink()
+
+    assert codes == {0, 5}
+
+
 @pytest.mark.parametrize(('folder', 'there', 'reason'), NO_NEW_FOLDER.values(), ids=NO_NEW_FOLDER)
 def test_export_to_a_folder_that_cannot_be_made_ends_with_2_and_says_why(
     site: Site, tsi: Tsi, folder: str, there: str | None, reason: str
@@ -582,6 +736,12 @@ WRONG_SOURCES = {
         ONE_SOURCE,
         ['--records', 'other=records.jsonl', '--release', 'other=1'],
         '--records',
+        'colours',
+    ),
+    'release-without-value': (
+        ONE_SOURCE,
+        ['--records', 'records.jsonl', '--release', 'colours='],
+        '--release needs',
         'colours',
     ),
     'release-of-unknown': (ONE_SOURCE, [*FILE, '--release', 'other=1'], '--release', 'colours'),
@@ -758,7 +918,7 @@ def test_without_arguments_in_the_call_those_of_the_process_are_read(
 # The deployment, source and set files
 
 SQLITE = 'kind = "sqlite"\npath = "index.sqlite3"'
-POSTGRES = 'kind = "postgresql"\nschema = "terms"\nconnect = "operator.database:connect"'
+POSTGRES = 'kind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = "operator.database:connect"'
 OPENSEARCH = 'kind = "opensearch"\nprefix = "terms"\nsend = "operator.search:send"'
 HEAD = f'format = 1\n[store]\n{SQLITE}\n'
 
@@ -777,10 +937,16 @@ WRONG_DEPLOYMENTS = {
     'no-kind': 'format = 1\n[store]\npath = "index.sqlite3"\n',
     'unknown-kind': 'format = 1\n[store]\nkind = "files"\npath = "index.sqlite3"\n',
     'sqlite-without-path': 'format = 1\n[store]\nkind = "sqlite"\n',
+    'sqlite-with-an-address': HEAD.replace(SQLITE, 'kind = "sqlite"\npath = "postgresql://me:word@db.test/x"'),
     'sqlite-with-schema': HEAD + 'schema = "terms"\n',
     'sqlite-with-connect': HEAD + 'connect = "operator.database:connect"\n',
     'postgresql-without-schema': f'format = 1\n[store]\n{POSTGRES}\n'.replace('schema = "terms"\n', ''),
-    'postgresql-without-connect': 'format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\n',
+    'postgresql-without-connect': 'format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nrole = "owner"\n',
+    'postgresql-without-role': f'format = 1\n[store]\n{POSTGRES}\n'.replace('role = "owner"\n', ''),
+    'sqlite-with-role': HEAD + 'role = "owner"\n',
+    'sqlite-with-statement-timeout': HEAD + 'statement_timeout = 5\n',
+    'opensearch-with-role': f'format = 1\n[store]\n{OPENSEARCH}\nrole = "owner"\n',
+    'opensearch-with-statement-timeout': f'format = 1\n[store]\n{OPENSEARCH}\nstatement_timeout = 5\n',
     'postgresql-with-path': f'format = 1\n[store]\n{POSTGRES}\npath = "index.sqlite3"\n',
     'postgresql-with-send': f'format = 1\n[store]\n{POSTGRES}\nsend = "operator.search:send"\n',
     'opensearch-without-prefix': f'format = 1\n[store]\n{OPENSEARCH}\n'.replace('prefix = "terms"\n', ''),
@@ -830,11 +996,32 @@ def test_a_wrong_deployment_file_is_refused_and_named(site: Site, tsi: Tsi, cont
         ('format = 1\n[store]\nkind = " "\n', 'store.kind'),
         ('format = 1\n[store]\nkind = "sqlite"\n', 'store.path'),
         ('format = 1\n[store]\nkind = "sqlite"\npath = 3\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "postgresql://db.test/x"\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "postgresql:/me:word@db.test/x"\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "me:word@db.test/x"\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "host=db.test password=word"\n', 'store.path'),
+        (with_top('sources = ["a.toml", "https://me:word@db.test/x"]'), 'sources[1]'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "me:wo/rd@db.test/x"\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "PGPASSWORD=word"\n', 'store.path'),
+        ('format = 1\n[store]\nkind = "sqlite"\npath = "server=x;pwd=word"\n', 'store.path'),
+        (with_top('evaluation = "https://me:word@db.test/x"'), 'evaluation'),
         (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"terms"', '"no name"'), 'store.schema'),
-        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = 1\n', 'store.connect'),
-        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nconnect = "x"\n', 'store.connect'),
+        ('format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = 1\n', 'store.connect'),
+        (
+            'format = 1\n[store]\nkind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = "x"\n',
+            'store.connect',
+        ),
         ('format = 1\n[store]\nkind = "opensearch"\nprefix = "terms"\n', 'store.send'),
         (f'format = 1\n[store]\n{OPENSEARCH}\n'.replace('"terms"', '"Terms"'), 'store.prefix'),
+        (f'format = 1\n[store]\n{POSTGRES}\n'.replace('role = "owner"\n', ''), 'store.role'),
+        (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"owner"', '""'), 'store.role'),
+        (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"owner"', '"none"'), 'store.role'),
+        (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"owner"', '1'), 'store.role'),
+        (f'format = 1\n[store]\n{POSTGRES}\n'.replace('"owner"', '"a%b"'), 'store.role'),
+        (f'format = 1\n[store]\n{POSTGRES}\nstatement_timeout = "5"\n', 'store.statement_timeout'),
+        (f'format = 1\n[store]\n{POSTGRES}\nstatement_timeout = true\n', 'store.statement_timeout'),
+        (f'format = 1\n[store]\n{POSTGRES}\nstatement_timeout = 0\n', 'store.statement_timeout'),
+        (f'format = 1\n[store]\n{POSTGRES}\nstatement_timeout = nan\n', 'store.statement_timeout'),
         (with_top('provider = " "'), 'provider'),
         (with_top('evaluation = 1'), 'evaluation'),
         (with_top('sources = [""]'), 'sources[0]'),
@@ -855,6 +1042,103 @@ def test_the_message_names_the_key_at_fault(site: Site, tsi: Tsi, content: str, 
     assert f'wrong.toml: {key} ' in tsi('list', '../etc/wrong.toml').failed(2, 'invalid_configuration').replace(
         f'{key}:', f'{key} '
     )
+
+
+def test_sqlite_store_path_must_name_a_file(site: Site, tsi: Tsi) -> None:
+    _ = (site.etc / 'wrong.toml').write_text('format = 1\n[store]\nkind = "sqlite"\npath = "/"\n')
+
+    message = tsi('list', '../etc/wrong.toml').failed(2, 'invalid_configuration')
+
+    assert 'wrong.toml: store.path' in message
+
+
+def on_the_server(address: str, settings: str = '') -> str:
+    """A module whose function connects to the test server."""
+    return f"""
+from postgres_client import connect
+
+def make():
+    return connect({address!r}{settings})
+"""
+
+
+@pytest.mark.parametrize('limit', ['', 'statement_timeout = 30\n', 'statement_timeout = 1.5\n'])
+def test_the_role_of_the_deployment_file_is_the_one_of_the_store(site: Site, tsi: Tsi, limit: str) -> None:
+    name = site.function('database', on_the_server(server()))
+    role = f'tsi_test_{uuid.uuid4().hex}'
+    store = f'kind = "postgresql"\nschema = "terms"\nrole = "{role}"\n{limit}connect = "{name}"'
+
+    message = tsi('list', site.deployment(store=store, provider=None)).failed(3, 'store_role')
+
+    assert role in message
+
+
+NOTING = """
+sent = []
+
+class DatabaseError(Exception):
+    pass
+
+class Connection:
+    def commit(self):
+        pass
+
+    def rollback(self):
+        pass
+
+    def close(self):
+        pass
+
+    def cursor(self):
+        return self
+
+    def execute(self, query, values=()):
+        sent.append(str(query))
+        if 'client_encoding' not in sent[-1]:
+            raise DatabaseError('the server went away')
+
+    def fetchone(self):
+        return ('UTF8',)
+
+def make():
+    return Connection()
+"""
+
+
+@pytest.mark.parametrize(
+    ('limit', 'said'),
+    [('', []), ('statement_timeout = 1.5\n', ['statement_timeout = 1500'])],
+    ids=['no-limit', 'limit'],
+)
+def test_the_time_limit_of_the_deployment_file_is_sent_to_the_server(
+    site: Site, tsi: Tsi, limit: str, said: list[str]
+) -> None:
+    name = site.function('database', NOTING)
+    store = f'kind = "postgresql"\nschema = "terms"\nrole = "owner"\n{limit}connect = "{name}"'
+
+    _ = tsi('list', site.deployment(store=store, provider=None)).failed(3, 'storage')
+
+    sent = '\n'.join(import_module(name.partition(':')[0]).sent)
+    assert 'SET LOCAL ROLE' in sent
+    assert re.findall(r'statement_timeout = \d+', sent) == said
+
+
+def test_the_time_limit_of_the_deployment_file_ends_a_statement(site: Site, tsi: Tsi) -> None:
+    """The limit of the connection for a lock ends the wait if the store has none, as another error."""
+    made = Server(server())
+    schema = made.schema()
+    try:
+        _ = PostgresStore(made.connect, schema, role=OWNER).replace_catalog('{}', None)
+        name = site.function('database', on_the_server(made.address, ", lock_timeout='5s'"))
+        store = (
+            f'kind = "postgresql"\nschema = "{schema}"\nrole = "{OWNER}"\nstatement_timeout = 0.3\nconnect = "{name}"'
+        )
+        with closing(connect(made.address)) as blocking:
+            blocking.cursor().execute(f'LOCK TABLE {schema}.catalog')
+
+            _ = tsi('list', site.deployment(store=store, provider=None)).failed(3, 'store_timeout')
+    finally:
+        made.close()
 
 
 def test_an_unknown_kind_of_store_is_answered_with_the_kinds_that_there_are(site: Site, tsi: Tsi) -> None:
@@ -1310,7 +1594,8 @@ def test_an_error_of_the_package_keeps_its_code_also_out_of_a_function(
 
     assert 'the reason' in plain.failed(exit_code, code)
     assert plain.events[-1]['details']['cause'] == 'object'
-    assert f'{name}: the reason' in shown.err.partition('{')[0]
+    trace = '\n'.join(line for line in shown.err.splitlines() if not line.startswith('{'))  # without the events
+    assert f'{name}: the reason' in trace
 
 
 @pytest.mark.parametrize(
@@ -1442,6 +1727,12 @@ CONNECTIONS = {
         'operator_function',
         'IndexStateError',
     ),
+    'network-in-module': (
+        connecting(module=SECRET.replace('RuntimeError', 'ConnectionError')),
+        4,
+        'operator_function',
+        'ConnectionError',
+    ),
     'driver-in-module': (
         connecting(module=SECRET.replace('RuntimeError', 'OperationalError')),
         3,
@@ -1462,7 +1753,7 @@ def test_a_failing_connection_is_told_by_its_type_and_never_by_its_message(  # n
     site: Site, tsi: Tsi, body: str | None, exit_code: int, code: str, kind: str
 ) -> None:
     name = f'{site.package}.absent:make' if body is None else site.function('database', body)
-    store = f'kind = "postgresql"\nschema = "terms"\nconnect = "{name}"'
+    store = f'kind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = "{name}"'
 
     run = tsi('list', site.deployment(store=store, provider=None))
 
@@ -1494,6 +1785,7 @@ SENDERS = {
     'text-returned': (sending('return 200, "{}"'), 4, 'operator_function', STATED),
     'no-answer': (sending(UNLUCKY), 3, 'storage', 'gave no answer: ConnectionResetError'),
     'refusal': (sending(f'return 401, b"password={SENTINEL}"'), 3, 'storage', '401'),
+    'time-out': (sending(f'raise TimeoutError("password={SENTINEL}")'), 3, 'store_timeout', 'TimeoutError'),
 }
 
 
@@ -1540,6 +1832,9 @@ class DatabaseError(Exception):
     pass
 
 class Connection:
+    def commit(self):
+        pass
+
     def rollback(self):
         pass
 
@@ -1554,7 +1849,7 @@ def make():
     return opened[-1]
 """
     name = site.function('database', connection)
-    store = f'kind = "postgresql"\nschema = "terms"\nconnect = "{name}"'
+    store = f'kind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = "{name}"'
 
     message = tsi('list', site.deployment(store=store, provider=None)).failed(3, 'storage')
 
@@ -1568,6 +1863,9 @@ class DatabaseError(Exception):
     pass
 
 class Connection:
+    def commit(self):
+        pass
+
     def rollback(self):
         pass
 
@@ -1611,7 +1909,7 @@ def test_an_interrupt_while_the_arguments_are_read_ends_with_130(tsi: Tsi, monke
     def interrupted(*_: object) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr('argparse.ArgumentParser.parse_args', interrupted)
+    monkeypatch.setattr('argparse.ArgumentParser.parse_known_args', interrupted)
 
     _ = tsi('list', 'deployment.toml').failed(130, 'interrupted')
 
@@ -1664,7 +1962,7 @@ def make(address):
 
 # The errors of the functions, on request
 
-POSTGRES_OF = 'kind = "postgresql"\nschema = "terms"\nconnect = "{}"'
+POSTGRES_OF = 'kind = "postgresql"\nschema = "terms"\nrole = "owner"\nconnect = "{}"'
 OPENSEARCH_OF = 'kind = "opensearch"\nprefix = "terms"\nsend = "{}"'
 # The key of the file that names the function, its module, and how the call ends.
 SHOWN = {
@@ -1679,6 +1977,13 @@ SHOWN = {
         3,
         'storage',
         'OperationalError',
+    ),
+    'connect-time-limit': (
+        'connect',
+        connecting(connect=SECRET.replace('RuntimeError', 'TimeoutError')),
+        3,
+        'store_timeout',
+        'TimeoutError',
     ),
     'send': ('send', sending(SECRET), 4, 'operator_function', 'RuntimeError'),
     'send-no-answer': ('send', sending(UNLUCKY), 3, 'storage', 'ConnectionResetError'),
@@ -1776,14 +2081,33 @@ def test_an_interrupted_build_ends_with_130_and_leaves_no_complete_build(site: S
     assert site.complete() == {kept}
 
 
-def test_an_unexpected_exception_ends_with_1(site: Site, tsi: Tsi) -> None:
+def test_a_number_of_the_model_that_fails_is_a_failure_of_its_function(site: Site, tsi: Tsi) -> None:
     method = """
     def embed(self, texts):
-        return [['no number'] for _ in texts]
+        class Odd:
+            def __float__(self):
+                raise RuntimeError('not a number after all')
+
+        return [[Odd()] for _ in texts]
 """
     file = site.deployment(provider=site.function('odd', provider_with(method)))
 
-    _ = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(1, 'unexpected')
+    _ = tsi('build', file, '--sample', '--records', site.records(COLOURS), '--release', '1').failed(
+        4, 'operator_function'
+    )
+
+
+def test_an_unexpected_exception_ends_with_1(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(_path: object) -> object:
+        raise RuntimeError('a bug')
+
+    monkeypatch.setattr(command, 'load_deployment', broken)
+
+    assert main(['list', site.deployment(provider=None)]) == 1
+
+    assert json.loads(capsys.readouterr().err.splitlines()[-1])['code'] == 'unexpected'
 
 
 # The installed command
@@ -1833,6 +2157,157 @@ def test_a_result_that_cannot_be_written_is_an_error_and_not_a_success(site: Sit
     line = json.loads(done.stderr.splitlines()[-1])
     assert (line['code'], line['details']) == ('unexpected', {})
     assert ('Broken pipe' if closed else 'Bad file descriptor') in line['message']
+
+
+class Gone(StringIO):
+    """The writing end of a pipe that nobody reads any more."""
+
+    @override
+    def write(self, text: str, /) -> int:
+        raise BrokenPipeError('Broken pipe')
+
+
+@pytest.mark.parametrize('stream', [Gone, lambda: None], ids=['broken', 'closed'])
+def test_a_step_that_was_done_is_a_success_also_if_nobody_reads_the_events(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, stream: Callable[[], Any]
+) -> None:
+    file = site.deployment()
+    monkeypatch.setattr(sys, 'stderr', stream())
+
+    code = main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1'])
+
+    assert (code, json.loads(capsys.readouterr().out)['counts']['records']) == (0, 3)
+
+
+def test_a_character_that_standard_error_cannot_write_does_not_silence_the_step(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    talking = PROVIDER.replace(
+        'def make():', 'import sys\n\ndef make():\n    print(sys.stderr.encoding)\n    print("\\u00e9")'
+    )
+    file = site.deployment(provider=site.function('talking', talking))
+    written = BytesIO()
+    monkeypatch.setattr(sys, 'stderr', TextIOWrapper(written, encoding='ascii', errors='strict', write_through=True))
+
+    code = main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1'])
+
+    lines = written.getvalue().decode().splitlines()
+    assert lines[0] == 'ascii'
+    assert (code, json.loads(lines[-1])['code']) == (4, 'operator_function')
+
+
+class Unread(StringIO):
+    """Takes a text into its buffer, and finds out only later that nobody reads it."""
+
+    @override
+    def flush(self) -> None:
+        raise BrokenPipeError('Broken pipe')
+
+
+def test_a_rest_that_nobody_reads_any_more_does_not_change_the_exit_code(
+    site: Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = site.deployment(
+        provider=site.function(
+            'short', PROVIDER.replace('def make():', 'import sys\n\ndef make():\n    sys.stderr.write(".")')
+        )
+    )
+    unread = Unread()
+    monkeypatch.setattr(sys, 'stderr', unread)
+
+    assert main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1']) == 0
+
+    assert sys.stderr is not unread, 'Python would write the rest at its end, and fail'
+
+
+def test_what_nobody_reads_is_not_collected() -> None:
+    for stream in (None, Gone()):
+        heard = command._Heard(stream)  # pyright: ignore[reportPrivateUsage]
+        for _ in range(3):
+            _ = heard.write('x' * 1000)
+
+        assert heard.is_lost and cast('Any', heard).getvalue() == ''
+
+
+def test_lines_arrive_as_they_were_written() -> None:
+    stream = StringIO()
+
+    command._Heard(stream).writelines(['one\n', 'two'])  # pyright: ignore[reportPrivateUsage]
+
+    assert stream.getvalue() == 'one\ntwo'
+
+
+def test_a_function_that_closes_standard_error_does_not_fail_the_step(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closing = PROVIDER.replace('def make():', 'import sys\n\ndef make():\n    sys.stderr.close()\n    print("late")')
+    file = site.deployment(provider=site.function('closing', closing))
+    monkeypatch.setattr(sys, 'stderr', StringIO())
+
+    code = main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1'])
+
+    assert (code, json.loads(capsys.readouterr().out)['counts']['records']) == (0, 3)
+
+
+def test_a_function_that_prints_does_not_fail_the_step_if_nobody_reads_it(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    talking = PROVIDER.replace(
+        'def make():',
+        'import sys\n\ndef make():\n    print("a", flush=True)\n    print("b", file=sys.stderr)\n    sys.stderr.writelines(["c"])',
+    )
+    file = site.deployment(provider=site.function('talking', talking))
+    monkeypatch.setattr(sys, 'stderr', Gone())
+
+    code = main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1'])
+
+    assert (code, json.loads(capsys.readouterr().out)['counts']['records']) == (0, 3)
+
+
+@pytest.mark.parametrize('stream', [Gone, lambda: None], ids=['broken', 'closed'])
+@pytest.mark.parametrize(('arguments', 'code'), [(['list', 'absent.toml'], 2), (['list', 'failing.toml'], 1)])
+def test_an_error_keeps_its_exit_code_and_stays_out_of_the_result_if_nobody_reads_it(  # noqa: PLR0913, PLR0917
+    site: Site,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    stream: Callable[[], Any],
+    arguments: list[str],
+    code: int,
+) -> None:
+    raises = site.function('database', LATE.format(raises='raise SystemExit("ended")'))
+    file = site.deployment(store=POSTGRES_OF.format(raises), provider=None)
+    monkeypatch.setattr(sys, 'stderr', stream())
+
+    ended = main([arguments[0], file if 'failing' in arguments[1] else arguments[1]])
+
+    assert (ended, capsys.readouterr().out) == (code, '')
+
+
+def test_a_closed_standard_output_is_an_error_and_not_a_success(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _ = site.built()
+    file = site.deployment(provider=None)
+    monkeypatch.setattr(sys, 'stdout', None)
+
+    assert main(['list', file]) == 1
+
+    assert 'its result was not written' in json.loads(capsys.readouterr().err.splitlines()[-1])['message']
+
+
+def test_a_function_that_closes_standard_output_does_not_hide_that_the_step_was_done(
+    site: Site, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closing = PROVIDER.replace('def make():', 'import sys\n\ndef make():\n    sys.output_of_this_test.close()')
+    file = site.deployment(provider=site.function('closes_output', closing))
+    output = StringIO()
+    monkeypatch.setattr(sys, 'stdout', output)
+    # Not `sys.__stdout__` itself, which also belongs to whatever runs the tests.
+    monkeypatch.setattr(sys, 'output_of_this_test', output, raising=False)
+
+    assert main(['build', file, '--sample', '--records', site.records(COLOURS), '--release', '1']) == 1
+
+    assert 'The step was done, but its result was not written' in capsys.readouterr().err.splitlines()[-1]
 
 
 def test_a_result_that_fails_when_it_is_flushed_is_an_error_and_not_a_success(

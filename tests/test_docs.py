@@ -5,6 +5,8 @@ import importlib
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tomllib
 from types import ModuleType
@@ -14,8 +16,14 @@ from typing import Any
 
 import numpy as np
 
+from index_subject import SOURCE
+from index_subject import opened
+from index_subject import record
+from index_subject import served
 from memory_store import Database
 from memory_store import MemoryStore
+from store_contract import CHECKS
+from terminology_semantic_index import __version__
 from terminology_semantic_index.embeddings import HashingEmbeddingProvider
 from terminology_semantic_index.engine import SemanticIndex
 from terminology_semantic_index.evaluation_sets import read_set
@@ -32,6 +40,15 @@ if TYPE_CHECKING:
     import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_the_readme_links_to_the_files_of_its_own_version() -> None:
+    """It is the page on PyPI too, where a relative link leads nowhere and one to `main` changes with each commit."""
+    links = re.findall(r'\]\(([^)]+)\)', (ROOT / 'README.md').read_text(encoding='utf-8'))
+    files = [link for link in links if '/blob/' in link or '://' not in link]
+    start = f'https://github.com/hniedner/terminology-semantic-index/blob/v{__version__}/'
+    assert files and [link for link in files if not link.startswith(start)] == []
+    assert [link for link in files if not (ROOT / link.removeprefix(start).partition('#')[0]).is_file()] == []
 
 
 def test_readme_development_commands_use_the_locked_environment_and_project_scripts() -> None:
@@ -94,6 +111,17 @@ def test_the_search_example_of_the_overview_pages_through_the_first_example(
     exec(compile(example_of('python', 'Search'), 'docs/index.md', 'exec'), example)  # noqa: S102 - our own page
 
     assert ([hit.record.key for hit in example['first'].hits], example['second'].total) == (['G', 'R'], 2)
+
+
+def test_the_completion_example_of_the_overview_prints_the_original_name(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    index = opened(SqliteStore(tmp_path / 'names.sqlite3'))
+    _ = served(index, [record('L', 'Lungs'), record('O', 'Other')])
+
+    exec(compile(example_of('python', 'Complete a name'), 'docs/index.md', 'exec'), {'index': index})  # noqa: S102
+
+    assert capsys.readouterr().out == f'Lungs L {SOURCE} name\n'
 
 
 def test_the_evaluation_set_of_the_overview_fits_the_example_except_for_the_shortened_digest(
@@ -224,3 +252,36 @@ def test_the_adoption_page_names_only_modules_and_names_that_exist_and_says_what
     classes = set(re.findall(r'^\| `.*?` \| `(\w+)` ', codes, re.MULTILINE)) - {'OperatorFunctionError'}
     public = {name for key, module in modules.items() if key not in alone for name in module.__all__} | named
     assert classes and classes <= public
+
+
+def test_the_page_on_who_can_send_what_names_only_checks_and_tests_that_exist() -> None:
+    page = (ROOT / 'docs' / 'trust.md').read_text(encoding='utf-8')
+    rows = re.findall(r'^\| (.+?) \| (.+) \|$', page, re.MULTILINE)
+    tests = {
+        path.name: set(re.findall(r'^def (test_\w+)', path.read_text(encoding='utf-8'), re.MULTILINE))
+        for path in (ROOT / 'tests').glob('test_*.py')
+    }
+
+    held = 0
+    for never, by in rows:
+        if never in {'Must never happen', '---'}:
+            continue
+        file, before = '', held
+        for name in re.findall(r'`([\w.]+)`', by):
+            if name.endswith('.py'):
+                file = name
+            else:
+                assert name in (tests[file] if name.startswith('test_') else CHECKS), (never, file, name)
+                held += 1
+        assert held > before, never
+    assert held > 20
+
+
+def test_the_conformance_suite_needs_no_other_file_of_the_tests(tmp_path: Path) -> None:
+    """As the page for adopters says to those who write a store."""
+    _ = shutil.copy(ROOT / 'tests' / 'store_contract.py', tmp_path)
+    code = f'import sys; sys.path.insert(0, {str(tmp_path)!r}); import store_contract; assert store_contract.CHECKS'
+
+    done = subprocess.run([sys.executable, '-I', '-c', code], capture_output=True, text=True, check=False, cwd=tmp_path)  # noqa: S603 - this Python
+
+    assert (done.returncode, done.stderr) == (0, '')

@@ -13,12 +13,15 @@ from dataclasses import field
 from dataclasses import replace
 from functools import partial
 import json
+from operator import index
 from typing import Literal
+from typing import SupportsIndex
 from typing import cast
 
 from .decoding import EACH
 from .decoding import Answer
 from .decoding import read_answer
+from .decoding import read_build_id
 from .decoding import read_choice
 from .decoding import read_flag
 from .decoding import read_json
@@ -42,15 +45,17 @@ from .errors import NoActiveIndexError
 from .ingest import SourceRelease
 from .profile import Profile
 from .profile import read_profile
+from .words import ANALYSER
 
-FORMAT = 1
+# The first format has no rule for words in a manifest. Only the candidates of 1.0.0 wrote it.
+_FIRST_FORMAT, FORMAT = 1, 2
 
 type BuildState = Literal['building', 'complete', 'superseded', 'discarded']
 type BuildKind = Literal['sample', 'production']
 type Report = Mapping[str, object]
 
 _STATES: tuple[BuildState, ...] = ('building', 'complete', 'superseded', 'discarded')
-_KINDS: tuple[BuildKind, ...] = ('sample', 'production')
+BUILD_KINDS: tuple[BuildKind, ...] = ('sample', 'production')
 # The keys of a manifest and of the objects in it.
 KNOWN_OF_MANIFEST: Mapping[str, object] = {
     'build_id': None,
@@ -67,6 +72,7 @@ KNOWN_OF_MANIFEST: Mapping[str, object] = {
     'words_left_out': None,
     'texts': None,
     'shortened': dict.fromkeys(('limit', 'kinds')),
+    'words': None,
 }
 # Whether a build in this state has its results; one that is discarded can have been building or complete.
 _FINISHED: dict[BuildState, tuple[bool, ...]] = {
@@ -113,7 +119,8 @@ class Manifest(Answer):
 
     ``words_left_out`` is the number of words that were too long for the word index, and ``texts`` the number of texts
     that the build holds of each kind. They, ``counts`` and ``embedding`` are None until the build is complete.
-    ``shortened`` stays None if the provider cannot say it.
+    ``shortened`` stays None if the provider cannot say it. ``words`` names the rule by which the texts were split into
+    words and the names compared; it is None in a build of a candidate of 1.0.0.
     """
 
     build_id: str
@@ -126,6 +133,7 @@ class Manifest(Answer):
     words_left_out: int | None = None
     texts: Mapping[str, int] | None = None
     shortened: Shortened | None = None
+    words: str | None = None
 
     @classmethod
     def from_dict(cls, value: object) -> Manifest:
@@ -165,9 +173,25 @@ class Catalog:
 
 def is_admitted(build: Build, ranking: str) -> bool:
     """Whether the build may be served with this ranking. Once activated, only a report that passed counts."""
+    if build.manifest.words != ANALYSER:
+        return False
     if build.manifest.kind == 'sample' or ranking in build.passing:
         return True
     return build.activation is None and _passed(build.latest.get(ranking))
+
+
+def require_own_words(manifest: Manifest) -> None:
+    """Refuse a build of another rule for words, in which a search would miss records without a sign."""
+    if manifest.words != ANALYSER:
+        made = 'of a candidate of 1.0.0' if manifest.words is None else manifest.words
+        raise IndexCompatibilityError(
+            f'Build {manifest.build_id} holds its words by the rule {made}, and this version searches by {ANALYSER}. '
+            'Build it again, from the source or with rebuild(). The version that made it can use it only if this '
+            'version has not changed the collection yet',
+            code='rebuild_required',
+            build_id=manifest.build_id,
+            differences={'words': {'build': manifest.words, 'package': ANALYSER}},
+        )
 
 
 def _passed(report: Report | None) -> bool:
@@ -283,9 +307,10 @@ def _frozen(build: Build) -> Build:
 def activate(catalog: Catalog, build_id: str, ranking: str, *, keep: int = 1) -> Catalog:
     """Name the active build, keep the builds that were active last, and supersede the other complete ones.
 
-    What is active after a production build has passed an evaluation too: a sample is refused then.
+    A sample keeps complete production builds that have never been active. It cannot replace an active production
+    build.
     """
-    if keep < 1:
+    if isinstance(keep, bool) or not isinstance(cast('object', keep), SupportsIndex) or index(keep) < 1:
         raise ValueError('An activation keeps at least one earlier build')
     return _activated(catalog, _admitted(catalog, build_id, ranking), keep)
 
@@ -295,8 +320,9 @@ def _activated(catalog: Catalog, build: Build, keep: int) -> Catalog:
     if build_id == catalog.active:
         return catalog
     kept = {build_id, *_earlier(catalog, build_id)[:keep]}
-    remaining = _superseding(catalog, kept)
-    if build.manifest.kind == 'sample':
+    sample = build.manifest.kind == 'sample'
+    remaining = _superseding(catalog, kept, keep_waiting_production=sample)
+    if sample:
         _require_no_production(catalog)
         return _switched(remaining, build)
     return _switched(_leaving_samples(remaining), build)
@@ -312,13 +338,20 @@ def _leaving_samples(catalog: Catalog) -> Catalog:
     return replace(catalog, builds={**catalog.builds, **left})
 
 
-def _superseding(catalog: Catalog, kept: set[str]) -> Catalog:
+def _superseding(catalog: Catalog, kept: set[str], *, keep_waiting_production: bool) -> Catalog:
     superseded = {
         key: replace(build, state='superseded')
         for key, build in catalog.builds.items()
-        if build.state == 'complete' and key not in kept
+        if key not in kept and _can_be_superseded(build, keep_waiting_production=keep_waiting_production)
     }
     return replace(catalog, builds={**catalog.builds, **superseded})
+
+
+def _can_be_superseded(build: Build, *, keep_waiting_production: bool) -> bool:
+    """A complete build, and if wanted not a production build that still waits for its first activation."""
+    return build.state == 'complete' and not (
+        keep_waiting_production and build.manifest.kind == 'production' and build.activation is None
+    )
 
 
 def _earlier(catalog: Catalog, build_id: str) -> list[str]:
@@ -350,6 +383,7 @@ def _switched(catalog: Catalog, build: Build) -> Catalog:
 
 def _admitted(catalog: Catalog, build_id: str, ranking: str) -> Build:
     build = find_complete(catalog, build_id)
+    require_own_words(build.manifest)
     if not is_admitted(build, ranking):
         raise IndexEvaluationError(f'Build {build_id} has not passed an evaluation with this ranking')
     return build
@@ -459,7 +493,7 @@ def _versions(catalog: Catalog) -> dict[str, str]:
 
 
 def _listed(catalog: Catalog, build_id: str) -> Build:
-    build = catalog.builds.get(build_id)
+    build = catalog.builds.get(build_id) if isinstance(cast('object', build_id), str) else None
     if build is None:
         raise IndexStateError(f'Unknown build {build_id}; list the available builds')
     return build
@@ -500,13 +534,14 @@ def decode(document: str) -> Catalog:
 
 def _catalog(value: object) -> Catalog:
     version = read_number(read_object(value).get('format'))
-    if version != FORMAT:
+    if version not in {_FIRST_FORMAT, FORMAT}:
         raise IndexCompatibilityError(
-            f'The catalog has format {version}; this version of the package reads {FORMAT}', code='unsupported_format'
+            f'The catalog has format {version}; this version of the package reads {_FIRST_FORMAT} and {FORMAT}',
+            code='unsupported_format',
         )
     _, builds, active = read_values(value, 'format', 'builds', 'active')
     catalog = Catalog(
-        builds={key: _build(key, build) for key, build in read_object(builds).items()},
+        builds={read_build_id(key): _build(key, build) for key, build in read_object(builds).items()},
         active=read_optional(read_text, active),
     )
     _require_order(catalog)
@@ -575,8 +610,8 @@ def _reports(build_id: str, value: object) -> dict[str, Report]:
 
 
 def read_manifest(value: object) -> Manifest:
-    build_id, kind, releases, started_at, profile, embedding, counts, words_left_out, texts, shortened = read_values(
-        value,
+    build_id, kind, releases, started_at, profile, embedding, counts, left_out, texts, shortened, words = read_values(
+        {'words': None, **read_object(value)},  # a candidate of 1.0.0 wrote none
         'build_id',
         'kind',
         'releases',
@@ -587,19 +622,21 @@ def read_manifest(value: object) -> Manifest:
         'words_left_out',
         'texts',
         'shortened',
+        'words',
     )
     read = read_profile(profile)
     return Manifest(
         build_id=read_text(build_id),
-        kind=read_choice(kind, _KINDS),
+        kind=read_choice(kind, BUILD_KINDS),
         releases=tuple(_release(release) for release in read_list(releases)),
         started_at=read_text(started_at),
         profile=read,
         embedding=read_optional(_embedding, embedding),
         counts=read_optional(_counts, counts),
-        words_left_out=read_optional(read_number, words_left_out),
+        words_left_out=read_optional(read_number, left_out),
         texts=read_optional(partial(_numbers, {kind.name for kind in read.kinds}), texts),
         shortened=read_optional(partial(_shortened, read), shortened),
+        words=read_optional(read_text, words),
     )
 
 

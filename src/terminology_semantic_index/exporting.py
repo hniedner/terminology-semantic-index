@@ -8,14 +8,17 @@ import errno
 import hashlib
 import json
 import os
+from os import fspath
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING
 from typing import NamedTuple
 
+from .addresses import is_no_file
 from .arrays import load_numpy
 from .errors import IndexStateError
 from .errors import IndexStorageError
+from .profile import has_kind
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -48,7 +51,7 @@ def embedded_texts_of(store: Store, manifest: Manifest) -> Generator[EmbeddedTex
     (vectors, dimensions), found = _shape(manifest), 0
     with closing(store.embedded(manifest.build_id)) as rows:
         for record, kind, text, packed in rows:
-            if not _is_sound(packed, dimensions) or not 0 <= kind < len(manifest.profile.kinds):
+            if not _is_sound(packed, dimensions) or not has_kind(manifest.profile, kind):
                 raise IndexStorageError('A stored vector is damaged', location=store.location)
             found += 1
             yield EmbeddedText(*record, manifest.profile.kinds[kind].name, text, _vector(packed, manifest))
@@ -90,8 +93,11 @@ def write_vectors(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText
 
     Row i of ``vectors.npy`` belongs to line i of ``texts.jsonl``. ``manifest.json`` says what they are, with the
     SHA-256 of both. The rows are written one by one as the store gives them.
-    ``FileExistsError`` if the folder is there.
+    ``FileExistsError`` if the folder is there. ``FileNotFoundError`` for a new path that looks like a server address.
     """
+    if is_no_file(fspath(folder), Path()):
+        raise FileNotFoundError(errno.ENOENT, 'The export destination is the address of a server')
+    folder = Path(folder)
     if folder.exists():
         raise FileExistsError(errno.EEXIST, 'File exists', str(folder))
     with TemporaryDirectory(dir=folder.parent, prefix=f'.{folder.name}-') as holder:
@@ -100,10 +106,10 @@ def write_vectors(folder: Path, manifest: Manifest, texts: Iterable[EmbeddedText
         _write_rows(begun, manifest, texts)
         about = _described(manifest) | {'sha256': {name: _digest(begun / name) for name in _FILES}}
         _ = (begun / 'manifest.json').write_text(json.dumps(about, indent=2) + '\n', encoding='utf-8')
-        _publish(begun, folder)
+        publish_folder(begun, folder)
 
 
-def _publish(begun: Path, folder: Path) -> None:
+def publish_folder(begun: Path, folder: Path) -> None:
     """Give the folder its name, or ``FileExistsError`` if somebody else has taken it meanwhile."""
     if os.name == 'nt':
         _ = begun.rename(folder)  # which replaces nothing there

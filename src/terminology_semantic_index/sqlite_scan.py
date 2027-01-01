@@ -5,13 +5,17 @@ from __future__ import annotations
 from array import array
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cache
 import sys
 from typing import TYPE_CHECKING
 from typing import cast
 
 from .arrays import load_numpy
+from .errors import IndexCapabilityError
 from .errors import IndexCompatibilityError
 from .errors import IndexStorageError
+from .sqlite_turns import blocks
+from .sqlite_turns import rows_of
 from .store import Candidates
 from .store import RecordId
 
@@ -24,7 +28,7 @@ if TYPE_CHECKING:
 
     from .arrays import Array
 
-__all__ = ['NO_SLOT', 'Selection', 'scan']
+__all__ = ['NO_SLOT', 'Selection', 'require_right_products', 'scan']
 
 _ROWS = 256
 # Vectors of which the lengths are computed at once.
@@ -88,7 +92,10 @@ def scan(
     """
     numpy = load_numpy()
     records, places = _records(selection)
-    plain = numpy.fromiter(_plain(selection), dtype=_PLAIN)
+    try:
+        plain = numpy.fromiter(_plain(selection), dtype=_PLAIN)
+    except OverflowError:
+        raise IndexStorageError('Stored fields have an unknown kind') from None
     fields = _compare(selection, places, len(plain), numpy.frombuffer(query, dtype='<f4'), similarity)
     first = len(fields.record) - len(plain)
     fields.record[first:] = places.of(plain['record'])
@@ -110,7 +117,7 @@ def _records(selection: Selection) -> tuple[list[RecordId], _Places]:
     rows = selection.rows(
         'SELECT r.id, r.key, r.source FROM records r WHERE r.build = ? AND {condition} ORDER BY r.key, r.source'
     )
-    for number, key, source in cast('Iterable[tuple[int, str, str]]', rows):
+    for number, key, source in cast('Iterable[tuple[int, str, str]]', rows_of(rows)):
         numbers.append(number)
         # One text for each source, not one for each record: a large build has very many records.
         records.append(RecordId(key, sys.intern(source)))
@@ -130,12 +137,13 @@ def _plain(selection: Selection) -> Iterable[tuple[int, int, int]]:
         'SELECT f.record, f.id, f.kind FROM fields f INDEXED BY fields_plain CROSS JOIN records r ON r.id = f.record '
         'WHERE f.build = ? AND f.slot IS NULL AND {condition} ORDER BY f.id'
     )
-    return cast('Iterable[tuple[int, int, int]]', rows)
+    return cast('Iterable[tuple[int, int, int]]', rows_of(rows))
 
 
 def _compare(selection: Selection, places: _Places, plain: int, query: Array[np.float32], similarity: str) -> _Fields:
     """Every embedded field, and after them room for the plain ones, so that no array is copied to append them."""
     numpy = load_numpy()
+    require_right_products()
     joined = 'FROM vectors v CROSS JOIN records r ON r.id = v.record WHERE v.build = ? AND {condition}'
     (size,) = cast('tuple[int]', selection.rows(f'SELECT coalesce(sum(length(v.kinds)), 0) {joined}').fetchone())
     fields = _Fields(
@@ -175,7 +183,7 @@ def _similarities(blobs: bytes, query: Array[np.float32], similarity: str) -> Ar
 def _batches(
     rows: sqlite3.Cursor, width: int
 ) -> Iterator[tuple[tuple[int, ...], tuple[bytes, ...], tuple[bytes, ...]]]:
-    while chunk := cast('list[tuple[int, bytes, bytes]]', rows.fetchmany(_ROWS)):
+    for chunk in cast('Iterable[list[tuple[int, bytes, bytes]]]', blocks(rows, _ROWS)):
         numbers, kinds, blobs = cast(
             'tuple[tuple[int, ...], tuple[bytes, ...], tuple[bytes, ...]]', tuple(zip(*chunk, strict=True))
         )
@@ -201,6 +209,24 @@ def _lexical(
     return lexical
 
 
+@cache  # which keeps no error, so a wrong one is found each time
+def require_right_products() -> None:
+    """Refuse a NumPy whose products are wrong without an error, as with OpenBLAS 0.3.33 on Linux with an ARM processor.
+
+    There, products were wrong from 2 rows of 64 numbers on. It takes wider ones, because another processor can begin
+    later. The rows differ, or the fault could hide. 32 bits hold these whole numbers and their sums without rounding.
+    """
+    numpy = load_numpy()
+    rows, query = numpy.arange(1, 2049).reshape(2, 1024) % 1009 + 1, numpy.arange(1024) % 11 + 1
+    matrix = numpy.frombuffer(rows.astype('<f4').tobytes(), dtype='<f4').reshape(2, 1024)
+    if not numpy.array_equal(_products(matrix, query.astype(numpy.float32)), (rows * query).sum(axis=1)):
+        raise IndexCapabilityError(
+            'NumPy, or the library OpenBLAS that it uses, computes wrong similarities on this machine. Install '
+            'numpy>=2.5.2 from PyPI, or another version of OpenBLAS',
+            capability='semantic/hybrid index scoring',
+        )
+
+
 def _products(matrix: np.ndarray[tuple[int, int], np.dtype[np.float32]], query: Array[np.float32]) -> Array[np.float32]:
     """The dot product of each row on its own.
 
@@ -212,8 +238,7 @@ def _products(matrix: np.ndarray[tuple[int, int], np.dtype[np.float32]], query: 
 def _cosines(blobs: bytes, query: Array[np.float32]) -> Array[np.float32]:
     numpy = load_numpy()
     width = len(query)
-    float32_le = numpy.dtype(numpy.float32).newbyteorder('<')
-    matrix = numpy.frombuffer(blobs, dtype=float32_le).reshape(-1, width)
+    matrix = numpy.frombuffer(blobs, dtype='<f4').reshape(-1, width)
     if not numpy.isfinite(matrix).all():
         raise IndexStorageError('Stored vectors contain non-finite values')
     scores = numpy.zeros(len(matrix), dtype=numpy.float32)
@@ -227,8 +252,8 @@ def _cosines(blobs: bytes, query: Array[np.float32]) -> Array[np.float32]:
 
 def _unit(values: Sequence[float] | Array[np.float32]) -> Array[np.float32]:
     numpy = load_numpy()
-    float32_le = numpy.dtype(numpy.float32).newbyteorder('<')
-    query = numpy.asarray(values, dtype=float32_le)
+    # Not a type made anew with `newbyteorder`: the norm below would keep it in memory after every search.
+    query: Array[np.float32] = numpy.asarray(values, dtype='<f4')
     if not numpy.isfinite(query).all():
         raise IndexCompatibilityError('The query embedding contains non-finite values')
     norm = numpy.linalg.norm(query)

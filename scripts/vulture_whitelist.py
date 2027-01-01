@@ -24,6 +24,7 @@ admitted
 pending
 search_page
 search_build
+words_searched
 modes
 evidence
 to_dict
@@ -34,3 +35,4 @@ read_pages
 load_source
 profile_of
 __suppress_context__  # read by the traceback module
+writelines  # of standard error in tsi, for the functions of the operator

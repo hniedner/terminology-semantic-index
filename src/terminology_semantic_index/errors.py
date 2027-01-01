@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from reprlib import Repr
+from typing import TYPE_CHECKING
 from typing import override
+
+if TYPE_CHECKING:
+    from collections.abc import Generator
 
 __all__ = [
     'ConfigurationError',
@@ -20,6 +26,8 @@ __all__ = [
     'NoActiveIndexError',
     'SemanticIndexError',
     'StoreLockedError',
+    'StoreRoleError',
+    'StoreTimeoutError',
 ]
 
 
@@ -105,7 +113,7 @@ class NoActiveIndexError(SemanticIndexError):
 
 
 class IndexStorageError(SemanticIndexError):
-    """The database file cannot be opened, read or written."""
+    """The store cannot be opened, read or written, or it is damaged."""
 
     code: str = 'storage'
 
@@ -122,10 +130,49 @@ class IndexStorageError(SemanticIndexError):
         return message if self.location is None else f'{message} ({self.location})'
 
 
+_SHORT = Repr(maxstring=200)
+
+
+def shown(name: object) -> str:
+    """A key or a name for a message, with at most 200 characters of its begin and its end.
+
+    A wrong one can be a whole document, and keys often begin alike.
+    """
+    if isinstance(name, str):
+        return _SHORT.repr(str.__str__(name))
+    return str(name) if isinstance(name, int) else f'of the type {type(name).__name__}'
+
+
+@contextmanager
+def located(location: str) -> Generator[None]:
+    """Names the store in every storage error from inside that names none yet."""
+    try:
+        yield
+    except IndexStorageError as error:
+        error.location = error.location or location
+        raise
+
+
 class StoreLockedError(IndexStorageError):
     """Another connection locks the store. The same call can succeed when the lock is gone."""
 
     code: str = 'store_locked'
+
+
+class StoreTimeoutError(IndexStorageError):
+    """The store was stopped before its end, by a time limit or by a person.
+
+    A search changed nothing, so it can be asked once more after a pause, and not in a loop: the server can still be at
+    work on it. After a step that writes nobody knows whether it was done, so look at the builds first.
+    """
+
+    code: str = 'store_timeout'
+
+
+class StoreRoleError(IndexStorageError):
+    """The database does not work with the rights of the role that the store was given, so nothing was asked of it."""
+
+    code: str = 'store_role'
 
 
 class IndexCapabilityError(SemanticIndexError):
@@ -146,13 +193,14 @@ class IndexReleaseError(SemanticIndexError):
 
 
 class IndexCursorError(SemanticIndexError):
-    """The build that a page belongs to is no longer served. Sources are named as in IndexReleaseError."""
+    """The pinned build is not served. Sources are named as in IndexReleaseError."""
 
     code: str = 'build_replaced'
 
     def __init__(self, requested: dict[str, str], served: dict[str, str], *, build_id: str) -> None:
         super().__init__(
-            'The active index build changed. Restart the search against the active build.',
+            'The pinned build is not served: it was removed, was never activated, or never existed. To page, start '
+            'again without the pin. To repeat an earlier result, this build is needed.',
             requested=requested,
             served=served,
             build_id=build_id,

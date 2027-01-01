@@ -9,6 +9,8 @@ from datetime import datetime
 import json
 from pathlib import Path
 import re
+from typing import Any
+from typing import cast
 from urllib.parse import parse_qs
 from urllib.parse import urlsplit
 
@@ -141,7 +143,7 @@ def test_a_file_gives_its_name_kinds_policy_and_attributes_in_its_order(tmp_path
     path = tmp_path / 'source.toml'
     _ = path.write_bytes(CONFIG.encode())
 
-    for source in (read_source(CONFIG.encode()), load_source(path)):
+    for source in (read_source(CONFIG.encode()), load_source(path), load_source(cast('Any', str(path)))):
         assert source.name == 'vocab'
         assert source.kinds == (
             TextKind(name='label', required=True, single=True, exact=True),
@@ -254,6 +256,7 @@ INVALID = {
     'size-float': (changed('size = 2', 'size = 2.0'), 'pages.size'),
     'size-text': (changed('size = 2', 'size = "2"'), 'pages.size'),
     'size-true': (changed('size = 2', 'size = true'), 'pages.size'),
+    'size-enormous': (changed('size = 2', 'size = 0x' + 'f' * 5_000), 'pages.size'),
     # paths, wherever the file has one
     'path-key': (changed('key = "code"', 'key = "co de"'), 'key'),
     'path-text': (changed('path = "aliases[].text"', 'path = "aliases[].sub[].text"'), 'text[1].path'),
@@ -265,6 +268,12 @@ INVALID = {
     'path-total': (changed('total = "found.total"', 'total = "found[x].total"'), 'pages.total'),
     'path-records': (changed('records = "found.items"', 'records = "found.ítems"'), 'pages.records'),
 }
+
+
+def test_the_largest_page_is_accepted() -> None:
+    pages = read_source(changed('size = 2', 'size = 1_000_000').encode()).pages
+
+    assert pages is not None and pages.size == 1_000_000
 
 
 @pytest.mark.parametrize(('config', 'named'), INVALID.values(), ids=INVALID.keys())
@@ -311,6 +320,16 @@ def test_an_unknown_key_is_refused_by_name_and_its_value_is_not_repeated(after: 
         'https://[::1/x',
         'https://source.test:99999/x',
         'https://source.test/x?from={offset}#{release}',
+        'https://{release}/x',
+        'https://data{release}.source.test/x',
+        'https://data{.source.test/x',
+        'https://data}.source.test/x',
+        'https://source.test:{offset}/x',
+        ' https://source.test/x',
+        'https://source.test/x\\ny',
+        'https://source .test/x',
+        'https://source.test/x y',
+        'https://source.test/\\u007f',
     ],
 )
 def test_only_an_https_address_with_a_host_and_without_a_user_is_accepted(section: str, address: str) -> None:
@@ -496,6 +515,48 @@ def _refused(error: IngestError, path: str, record: object) -> None:
     assert SENTINEL not in said + repr(error.details)
 
 
+def _read_label_list(way: str, document: dict[str, object]) -> list[SourceRecord]:
+    source = source_of(changed('path = "label"', 'path = "label[]"', _drop('key_pattern = "C[0-9]+"')))
+    if way == 'lines':
+        return list(source.read_lines(lines_of(document), RELEASE))
+    fetch, _ = paged([document])
+    with source.read_pages(RELEASE, fetch) as found:
+        return list(found)
+
+
+@pytest.mark.parametrize('way', ['lines', 'pages'])
+@pytest.mark.parametrize('blank', [' \t', '\u200b'], ids=['ascii-blank', 'zero-width-space'])
+def test_a_blank_label_does_not_count_as_a_second_text(way: str, blank: str) -> None:
+    document = raw('\u200b', label=['pine', blank], meta={'state': '\u200b'})
+
+    [found] = _read_label_list(way, document)
+
+    assert found == SourceRecord(
+        '\u200b',
+        (('label', 'pine'),),
+        payload=document,
+        source='vocab',
+        attributes={'state': ('\u200b',), 'group': ()},
+    )
+
+
+@pytest.mark.parametrize('way', ['lines', 'pages'])
+@pytest.mark.parametrize('blank', [' \t', '\u200b'], ids=['ascii-blank', 'zero-width-space'])
+def test_a_blank_label_does_not_supply_the_required_text(way: str, blank: str) -> None:
+    with pytest.raises(IngestError, match="has no text of the kind 'label'") as refusal:
+        _ = _read_label_list(way, raw(label=[blank]))
+
+    _refused(refusal.value, 'label[]', 'C1')
+
+
+@pytest.mark.parametrize('bad', [7, '\u200b\0'], ids=['number', 'nul'])
+def test_a_malformed_label_is_not_discarded_as_blank(bad: object) -> None:
+    with pytest.raises(IngestError) as refusal:
+        _ = _read_label_list('lines', raw(label=['pine', bad]))
+
+    _refused(refusal.value, 'label[]', 'C1')
+
+
 ALIASES, NOTES, GROUPS = 'aliases[].text', 'props[type=Note Text].value', 'props[type=Group].value'
 REFUSED = {
     # the key: a record without a usable one is named by its number
@@ -538,6 +599,13 @@ def test_a_key_that_the_pattern_refuses_names_the_entry_of_the_source_file() -> 
         _ = list(source_of().read_lines(lines_of(raw('C2x')), RELEASE))
 
 
+def test_a_very_long_key_that_the_pattern_refuses_is_shown_in_part() -> None:
+    with pytest.raises(IngestError, match=r'\bkey_pattern\b') as refused:
+        _ = list(source_of().read_lines(lines_of(raw('x' * 5_000)), RELEASE))
+
+    assert len(str(refused.value)) < 500 and refused.value.details['record'] == 'x' * 200
+
+
 @pytest.mark.parametrize(('more', 'path', 'record'), REFUSED.values(), ids=REFUSED.keys())
 def test_a_refused_record_is_named_with_its_path_and_without_its_content(
     more: dict[str, object], path: str, record: object
@@ -572,6 +640,71 @@ def test_a_line_that_is_no_json_object_is_refused_by_its_number(bad: bytes, told
     assert SENTINEL not in str(refusal.value) + repr(refusal.value.details)
 
 
+# Behind the last key of a record that is right otherwise.
+REPEATED = [f', "note": "{SENTINEL}", "note": "b"}}', ', "of": [{"note": 1, "note": 1}]}']
+
+
+@pytest.mark.parametrize('bad', REPEATED, ids=['at-the-top', 'inside-and-equal'])
+def test_a_key_that_an_object_has_twice_is_refused_by_its_name(bad: str) -> None:
+    """Python keeps the last value alone, so the first one would be lost without a sign."""
+    second = json.dumps(raw('C2')).removesuffix('}') + bad
+
+    with pytest.raises(IngestError, match=r"Record 2 .*'note' twice") as refusal:
+        _ = list(source_of().read_lines([line(raw('C1')), second.encode()], RELEASE))
+
+    assert (refusal.value.code, refusal.value.details['record']) == ('invalid_record', 2)
+    assert SENTINEL not in str(refusal.value) + repr(refusal.value.details)
+
+
+@pytest.mark.parametrize('bad', REPEATED, ids=['at-the-top', 'inside-and-equal'])
+def test_a_page_with_an_object_that_has_a_key_twice_is_refused_by_the_name_of_the_key(bad: str) -> None:
+    only = json.dumps(raw('C1')).removesuffix('}') + bad
+    page = f'{{"found": {{"total": 1, "items": [{only}]}}}}'.encode()
+
+    with pytest.raises(IngestError, match="'note' twice") as refusal, source_of().read_pages(RELEASE, lambda _: page):
+        pytest.fail('records of a refused page')
+
+    assert refusal.value.code == 'invalid_page'
+    assert SENTINEL not in str(refusal.value) + repr(refusal.value.details)
+
+
+def test_a_key_that_is_twice_in_an_object_of_a_page_is_placed_among_the_objects_that_have_it() -> None:
+    """Each object counts once, also one that has another such object inside, and no object without the key."""
+    objects = [
+        json.dumps(raw('C1', note=1)),
+        json.dumps(raw('C2')),
+        json.dumps(raw('C3', note=1, of=[{'note': 2}])).removesuffix('}')
+        + f', "more": {{"note": "{SENTINEL}", "note": "b"}}}}',
+        json.dumps(raw('C4', note=1)),
+    ]
+    page = f'{{"found": {{"total": 4, "items": [{", ".join(objects)}]}}}}'.encode()
+
+    with pytest.raises(IngestError) as refusal, source_of().read_pages(RELEASE, lambda _: page):
+        pytest.fail('records of a refused page')
+
+    # C1, then C3 and the object in it, then the one that has the key twice.
+    assert "'note' twice" in str(refusal.value) and 'in object 4 of those with this key' in str(refusal.value)
+    assert refusal.value.code == 'invalid_page'
+    assert SENTINEL not in str(refusal.value) + repr(refusal.value.details)
+
+
+def test_a_key_that_is_twice_in_an_object_whose_place_is_taken_later_is_found_too() -> None:
+    page = b'{"found": {"note": 1, "note": 2}, "found": 3}'
+
+    with pytest.raises(IngestError, match="'note' twice in one object, in object 1 of those with this key"):
+        _ = source_of().read_pages(RELEASE, lambda _: page).__enter__()
+
+
+def test_a_page_with_a_key_twice_that_is_no_json_further_on_is_refused_as_such() -> None:
+    with pytest.raises(IngestError) as refusal, source_of().read_pages(RELEASE, lambda _: b'[{"a": 1, "a": 2}, '):
+        pytest.fail('records of a refused page')
+
+    assert (str(refusal.value), refusal.value.code) == (
+        'The answer of the source is not JSON in UTF-8',
+        'invalid_page',
+    )
+
+
 @pytest.mark.parametrize(
     ('section', 'other'), [('release = "version"\n', 'version'), ('source = "origin.name"\n', 'origin')]
 )
@@ -579,6 +712,17 @@ def test_only_the_stated_entry_of_must_equal_is_checked(section: str, other: str
     source = source_of(changed(section, ''))
 
     assert [found.key for found in source.read_lines(lines_of(raw(**{other: None})), RELEASE)] == ['C1']
+
+
+@pytest.mark.parametrize('version', ['', ' \t'], ids=['empty', 'whitespace'])
+def test_json_lines_refuses_a_blank_release_before_yielding_records(version: str) -> None:
+    source = source_of(_drop('release = "version"'))
+    release = SourceRelease('vocab', version)
+
+    with pytest.raises(IngestError) as refusal:
+        _ = next(source.read_lines(lines_of(raw(version=None)), release))
+
+    assert refusal.value.code == 'invalid_release'
 
 
 @pytest.mark.parametrize('way', ['lines', 'pages'])
@@ -657,6 +801,17 @@ def test_a_release_response_without_exactly_one_version_is_refused(document: obj
 
 
 # Pages
+
+
+@pytest.mark.parametrize('version', ['.', '..'])
+def test_a_release_that_would_be_a_step_in_the_address_is_refused(version: str) -> None:
+    release = SourceRelease('vocab', version)
+
+    with pytest.raises(IngestError) as refusal, source_of().read_pages(release, unexpected):
+        pass
+
+    assert refusal.value.code == 'invalid_release'
+    assert 'part of an address' in str(refusal.value)
 
 
 def test_pages_are_all_read_before_the_first_record_from_addresses_with_encoded_values() -> None:
@@ -739,6 +894,17 @@ def test_a_page_response_without_total_and_records_is_refused(content: bytes, na
     assert (named or 'JSON') in str(refusal.value)
     assert str(refusal.value.details.get('path', '')).startswith(named or '')
     assert SENTINEL not in str(refusal.value)
+
+
+@pytest.mark.parametrize('content', [None, '[]', 7, [b'[]']], ids=str)
+def test_what_the_function_that_fetches_returns_must_be_bytes(content: Any) -> None:
+    for ask in (
+        lambda: source_of().latest_release(lambda _address: content),
+        lambda: source_of().read_pages(RELEASE, lambda _address: content).__enter__(),
+    ):
+        with pytest.raises(IngestError, match='bytes') as refusal:
+            _ = ask()
+        assert refusal.value.code == 'invalid_page'
 
 
 class OfflineError(ValueError):

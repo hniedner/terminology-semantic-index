@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import suppress
 import itertools
+import json
 from typing import TYPE_CHECKING
 
 import pytest
@@ -15,14 +16,19 @@ import pytest
 from index_subject import PROFILE
 from index_subject import RELEASE
 from index_subject import Events
+from index_subject import answers_during
 from index_subject import built
 from index_subject import opened
 from index_subject import record
 from index_subject import records
+from index_subject import seen_during_a_build
 from index_subject import served
+from index_subject import stepping
+from opensearch_client import Kept
 from opensearch_subject import Server
 from opensearch_subject import server
 from terminology_semantic_index.engine import SemanticIndex
+from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexQueryError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import SemanticIndexError
@@ -221,3 +227,60 @@ def test_a_running_build_of_another_host_is_reported_and_loses_against_a_discard
     assert left.state == 'complete'
     assert reported['build_id'] != left.manifest.build_id
     assert builds_with_indexes(database, prefix) == {left.manifest.build_id}
+
+
+SWITCHED_OFF = {
+    # As 2.19.7 and 3.10.0 answer a search with an inline script that they forbid.
+    'inline-scripts': (400, 'search_phase_execution_exception', 'cannot execute [inline] scripts'),
+    'expensive-queries': (400, 'exception', 'search.allow_expensive_queries is false'),
+}
+
+
+@pytest.mark.parametrize('setting', SWITCHED_OFF)
+def test_after_scripts_are_switched_off_words_are_searched_and_vectors_are_a_missing_capability(
+    database: Server, store: OpenSearchStore, setting: str
+) -> None:
+    """The setting is one of the whole server, so it is not changed: the answers are those of a server that has it."""
+    index = opened(store)
+    _ = served(index)
+    words = index.search_page('alpha', mode='lexical')
+    assert index.verify_active().modes == MODES
+    status, kind, reason = SWITCHED_OFF[setting]
+
+    def refuse(_method: str, _path: str, body: bytes | None, on: Callable[[bytes | None], Answer]) -> Answer:
+        if b'"script"' not in (body or b''):
+            return on(body)
+        error = {'type': kind, 'reason': reason}
+        return status, json.dumps({'error': {'root_cause': [error], **error}, 'status': status}).encode()
+
+    database.instead = refuse
+
+    assert index.verify_active().modes == ('lexical',)
+    assert index.search_page('alpha', mode='lexical') == words
+    for mode in ('vector', 'hybrid'):
+        with pytest.raises(IndexCapabilityError):
+            _ = index.search_page('alpha', mode=mode)
+
+
+@pytest.mark.parametrize('change', ['supersede', 'roll-back-and-discard'])
+def test_no_removal_by_another_index_during_a_check_or_a_search_is_taken_for_a_loss(
+    database: Server, prefix: str, change: str
+) -> None:
+    """Else the check would stop all searches of a healthy service."""
+    # With a new connection for each of its many requests, Docker's port forwarding runs out of ports.
+    send = Kept(database.address)
+    found = answers_during(
+        lambda moment: stepping(OpenSearchStore(send, prefix), moment),
+        opened(OpenSearchStore(send, prefix)),
+        change,
+    )
+
+    assert {moment: said for moment, said in found.items() if said} == {}
+    assert {*found} >= {'check 3', 'search 3'}, 'the change came at too few moments'
+
+
+def test_a_check_and_a_search_go_on_while_another_index_writes_a_build(database: Server, prefix: str) -> None:
+    index = opened(OpenSearchStore(database.send, prefix))
+    active = served(index).build_id
+
+    assert seen_during_a_build(index, opened(OpenSearchStore(database.send, prefix))) == [(active, 4)] * 2

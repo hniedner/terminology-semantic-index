@@ -15,7 +15,7 @@ _KEY = r'[A-Za-z0-9_-]+'
 _PRINTABLE = r'[ -Z\\^-~]+'  # ASCII without brackets
 _KEYS = rf'{_KEY}(?:\.{_KEY})*'
 _PATH = re.compile(
-    rf'(?:(?P<before>{_KEYS})|(?=\[\]))(?P<entries>\[(?:(?P<key>{_KEY})=(?P<text>{_PRINTABLE}))?\])?(?P<after>(?:\.{_KEY})*)'
+    rf'(?:(?P<before>{_KEYS})|(?=\[\]))(?P<entries>\[(?:(?P<key>{_KEY})=(?P<text>{_PRINTABLE}))?\])?(?P<after>(?(entries)(?:\.{_KEY})*|))'
 )
 
 

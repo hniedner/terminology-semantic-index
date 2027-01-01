@@ -24,14 +24,15 @@ _RECORDS = st.builds(
     SourceRecord,
     st.text(st.characters(), min_size=1, max_size=3),
     st.lists(st.tuples(_ANY_TEXT, _ANY_TEXT), max_size=2).map(tuple),
-    st.none() | _ANY_TEXT,
     st.dictionaries(_ANY_TEXT, JSON, max_size=2),
+    st.none() | st.just(_RELEASE.source),
 )
 # What a source can get wrong in one page.
 _FAULTS: st.SearchStrategy[dict[str, Any]] = st.one_of(
     st.fixed_dictionaries({'total': st.integers(-1, 6) | st.booleans()}),
     st.fixed_dictionaries({'continuation': st.sampled_from([None, '', '1', '2', 'unknown'])}),
     st.fixed_dictionaries({'records': st.lists(_RECORDS, max_size=2).map(tuple)}),
+    st.fixed_dictionaries({'records': _RECORDS.map(lambda row: (replace(row, source='other'),))}),
     st.fixed_dictionaries({'expected_count': st.integers(0, 3)}),
     st.fixed_dictionaries({'release': st.builds(SourceRelease, st.just('source'), st.sampled_from(['1', '2']))}),
 )
@@ -88,5 +89,6 @@ def test_any_pages_give_a_complete_release_or_are_refused(pages: Pages) -> None:
     sent = [pages[cursor] for cursor in read]
     assert written(received) == written([record for page in sent for record in page.records])
     assert len({record.key for record in received}) == len(received)
+    assert all(record.source in (None, _RELEASE.source) for record in received)
     assert {(page.release, page.total) for page in sent} == {(_RELEASE, len(received))}
     assert all(page.expected_count in (None, len(page.records)) for page in sent)

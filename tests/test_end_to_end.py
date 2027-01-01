@@ -23,6 +23,7 @@ from opensearch_subject import Server as OpenSearchServer
 from opensearch_subject import server as opensearch_server
 from operator_site import Operator
 from operator_site import installed
+from postgres_client import OWNER
 from postgres_subject import Server
 from postgres_subject import server
 from terminology_semantic_index.engine import SemanticIndex
@@ -79,8 +80,8 @@ def postgresql_place(operator: Operator) -> Iterator[Place]:
     schema = made.schema()
     connection = operator.function('database', CONNECTION)
     try:
-        table = f'kind = "postgresql"\nschema = "{schema}"\nconnect = "{connection}"'
-        yield Place(table, partial(PostgresStore, made.connect, schema))
+        table = f'kind = "postgresql"\nschema = "{schema}"\nrole = "{OWNER}"\nconnect = "{connection}"'
+        yield Place(table, partial(PostgresStore, made.connect, schema, role=OWNER))
     finally:
         made.close()
 

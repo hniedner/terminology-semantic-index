@@ -3,17 +3,36 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Generator
+from collections.abc import Iterable
 from collections.abc import Mapping
 from dataclasses import Field
 from dataclasses import asdict
+from itertools import chain
 import json
 import math
+import re
 from typing import ClassVar
+from typing import NamedTuple
 from typing import cast
 
 from .errors import IndexCompatibilityError
+from .errors import shown
 
 EACH = '*'
+
+# How long an answer can be as JSON, beside a multiple of what its objects hold if each is counted once.
+_MOST_CHARACTERS, _MOST_TIMES = 100_000_000, 100
+# What a number or an empty list counts, and from which length on a text is remembered.
+_SMALL, _LONG = 32, 1_000
+
+
+class RepeatedKeyError(ValueError):
+    """An object of a JSON document has a key twice. Python alone would keep the last value and lose the other one."""
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f'the key {shown(key)} is there twice')
+        self.key: str = key
 
 
 def read_json(document: str) -> object:
@@ -22,18 +41,47 @@ def read_json(document: str) -> object:
 
 
 def read_written_json(document: str) -> object:
-    """As ``read_json``, for a text that a person wrote: a key that an object has twice is refused."""
+    """As ``read_json``, for a text from outside: a key that an object has twice is refused."""
     return cast(
         'object',
         json.loads(document, parse_constant=_finite, parse_float=_finite, object_pairs_hook=_once),
     )
 
 
+class _Whole(NamedTuple):
+    """An object of a JSON document with everything that it holds, also what a later key of the same name replaces."""
+
+    names: list[str]
+    held: list[object]
+
+
+def _whole(pairs: list[tuple[str, object]]) -> _Whole:
+    return _Whole([name for name, _ in pairs], [value for _, value in pairs])
+
+
+def _names(document: str) -> Generator[list[str]]:
+    """The keys of each object of a JSON document, in the order in which the objects begin."""
+    left = [cast('object', json.loads(document, object_pairs_hook=_whole))]
+    while left:
+        value = left.pop()
+        if isinstance(value, _Whole):
+            yield value.names
+            value = value.held
+        if isinstance(value, list):
+            left.extend(reversed(cast('list[object]', value)))
+
+
+def place_of_repeated_key(document: str, key: str) -> int:
+    """The number of the first object that has the key twice, among those with this key in the order of the document."""
+    with_key = (names for names in _names(document) if key in names)
+    return next(number for number, names in enumerate(with_key, 1) if names.count(key) > 1)
+
+
 def _once(pairs: list[tuple[str, object]]) -> dict[str, object]:
     found: dict[str, object] = {}
     for key, value in pairs:
         if key in found:
-            raise ValueError(f'the key {key!r} is there twice')
+            raise RepeatedKeyError(key)
         found[key] = value
     return found
 
@@ -66,9 +114,46 @@ def _known_part(value: dict[str, object], known: Mapping[str, object]) -> dict[s
     return {key: _without_news(part, inner[key]) for key, part in value.items() if key in inner}
 
 
+class _Sizes:
+    """About how many characters a value has as JSON: ``of`` counts what is there several times as often as it is."""
+
+    def __init__(self) -> None:
+        self._known: dict[int, int] = {}
+        self.once: int = 0  # the same, but with each object only once
+
+    def of(self, value: object) -> int:
+        own, parts = _own_size(value), _parts(value)
+        if parts is None and own <= _LONG:
+            self.once += own
+            return own
+        if id(value) not in self._known:
+            self.once += own
+            self._known[id(value)] = own  # for one that holds itself, which JSON refuses
+            self._known[id(value)] += sum(map(self.of, parts or ()))
+        return self._known[id(value)]
+
+
+def _own_size(value: object) -> int:
+    return len(value) if isinstance(value, str) else _SMALL
+
+
+def _require_no_more_than_it_holds(value: object) -> None:
+    """Refuse what holds the same objects so often that it would be many times as long when it is written out."""
+    sizes = _Sizes()
+    if sizes.of(value) > _MOST_CHARACTERS + _MOST_TIMES * sizes.once:
+        raise ValueError
+
+
+def _parts(value: object) -> Iterable[object] | None:
+    if isinstance(value, dict):
+        return chain.from_iterable(cast('dict[object, object]', value).items())
+    return cast('Iterable[object]', value) if isinstance(value, list | tuple) else None
+
+
 def read_answer[Kind](name: str, read: Callable[[object], Kind], known: Mapping[str, object], value: object) -> Kind:
     """What another process sent, without its news, or an error that does not repeat its text."""
     try:
+        _require_no_more_than_it_holds(value)
         # Through JSON, because a value can hold what JSON has not, such as NaN, which Python also reads.
         document = cast('object', json.loads(json.dumps(value, allow_nan=False)))
         return read(_without_news(document, known))
@@ -111,6 +196,13 @@ def read_list(value: object) -> list[object]:
 def read_text(value: object) -> str:
     if not isinstance(value, str):
         raise TypeError
+    return value
+
+
+def read_build_id(value: str) -> str:
+    """The 32 lowercase hexadecimal characters that the engine gives a build."""
+    if not re.fullmatch('[0-9a-f]{32}', value):
+        raise ValueError('A build id has 32 lowercase hexadecimal characters')
     return value
 
 

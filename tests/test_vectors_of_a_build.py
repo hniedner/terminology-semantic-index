@@ -51,13 +51,13 @@ if TYPE_CHECKING:
 
 type Numbers = np.ndarray[Any, np.dtype[Any]]
 
-# The vector of the model for each of these texts, and for every other text. No length is 1, and the squares of the
-# numbers of ``huge`` and ``tiny`` do not fit into a float32.
+# The vector of the model for each of these texts, and for every other text. No length is 1, and those of
+# ``huge`` and ``tiny`` are close to the ends of what is accepted.
 VECTORS = {
     'first': (3.0, 4.0, 0.0),
     'zero': (0.0, 0.0, 0.0),
-    'huge': (3e20, 0.0, 4e20),
-    'tiny': (0.0, 3e-25, 4e-25),
+    'huge': (3e14, 0.0, 4e14),
+    'tiny': (0.0, 3e-15, 4e-15),
 }
 OTHER = (1.0, 2.0, 2.0)
 ODD_TEXT = ' line one\r\nline two\n\t"quoted" \'single\' \\n \u2028\u2029\x85 é e\u0301 日本語 עברית \U0001f600 '
@@ -105,7 +105,7 @@ def require_vectors(found: Numbers, similarity: Similarity) -> None:
         length = float(np.linalg.norm(vector))
         expected.append(vector / length if similarity == 'cosine' and length else vector)
     assert found.dtype == np.float32
-    # Relative, so that a number of 1e-25 counts as much as one of 1e20; a zero has to be exactly zero.
+    # Relative, so that a number of 1e-15 counts as much as one of 1e14; a zero has to be exactly zero.
     np.testing.assert_allclose(found, np.array(expected), rtol=1e-6, atol=0)
 
 
@@ -135,14 +135,15 @@ def test_without_a_model_every_vector_is_read_with_its_text_and_of_length_1_for_
     require_vectors(np.stack([one.vector for one in found]), similarity)
 
 
+@pytest.mark.parametrize('given', [Path, str])
 @pytest.mark.parametrize('similarity', SIMILARITIES)
 def test_an_export_is_a_new_folder_that_numpy_and_the_standard_library_read(
-    tmp_path: Path, similarity: Similarity
+    tmp_path: Path, similarity: Similarity, given: Callable[[Path], Any]
 ) -> None:
     database = Database('m')
     manifest = build_of(database, similarity)
 
-    returned = SemanticIndex(MemoryStore(database)).export_vectors(manifest.build_id, tmp_path / 'out')
+    returned = SemanticIndex(MemoryStore(database)).export_vectors(manifest.build_id, given(tmp_path / 'out'))
 
     assert returned == manifest
     assert [path.name for path in tmp_path.iterdir()] == ['out']

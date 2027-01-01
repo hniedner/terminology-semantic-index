@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from itertools import chain
 from pathlib import Path
 import re
+import tomllib
 
 import yaml
 
@@ -18,6 +20,15 @@ def test_gate_needs_every_other_job() -> None:
     """A job omitted from gate's dependencies blocks neither a merge nor a release."""
     jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
     assert set(jobs) - {'gate'} == set(jobs['gate']['needs'])
+
+
+def test_an_edit_of_a_closed_pull_request_starts_no_job() -> None:
+    """Its branch can be gone, and a red run would stand there without a reason. No other event has this state."""
+    jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
+    is_open = "github.event.pull_request.state != 'closed'"
+    assert {name: job['if'] for name, job in jobs.items()} == dict.fromkeys(jobs, is_open) | {
+        'gate': f'always() && {is_open}'
+    }
 
 
 def test_codeql_scans_pull_requests_main_and_weekly_with_job_scoped_permissions() -> None:
@@ -76,7 +87,11 @@ def test_codeql_badge_tracks_the_repository_workflow_on_main() -> None:
     ]
 
 
-def test_dependency_review_allows_numpy_licenses_without_exempting_packages_or_scopes() -> None:
+# Drivers for the tests, under the LGPL.
+EXEMPT = ['psycopg', 'psycopg-binary', 'psycopg-pool', 'psycopg2-binary']
+
+
+def test_dependency_review_exempts_only_the_drivers_of_the_tests_and_no_scope() -> None:
     workflow = yaml.safe_load((ROOT / '.github/workflows/dependency-review.yml').read_text())
     (review,) = [step for step in workflow['jobs']['dependency-review']['steps'] if step.get('id') == 'review']
     assert review['with'] == {
@@ -86,7 +101,18 @@ def test_dependency_review_allows_numpy_licenses_without_exempting_packages_or_s
             'MIT, MIT-0, Apache-2.0, BSD-2-Clause, BSD-2-Clause-Views, BSD-3-Clause, 0BSD, ISC, PSF-2.0, Python-2.0, '
             'Python-2.0.1, MPL-2.0, Unlicense, Zlib, CC0-1.0'
         ),
+        'allow-dependencies-licenses': ', '.join(f'pkg:pypi/{name}' for name in EXEMPT),
     }
+
+
+def test_the_package_itself_needs_no_driver_that_the_licence_check_exempts() -> None:
+    """The exemption has no scope of its own, so it would also pass one that became a dependency of the package."""
+    project = tomllib.loads((ROOT / 'pyproject.toml').read_text())['project']
+    needed = [*project.get('dependencies', []), *chain.from_iterable(project['optional-dependencies'].values())]
+    names = {re.split(r'[^A-Za-z0-9_.-]', one)[0].lower().replace('_', '-') for one in needed}
+
+    assert 'numpy' in names
+    assert names.isdisjoint(EXEMPT)
 
 
 def test_every_job_on_a_runner_has_a_time_limit() -> None:
@@ -230,10 +256,38 @@ def test_tag_job_checks_release_before_reporting_the_owner_candidate() -> None:
     ]
 
 
+def test_the_tests_run_on_arm_beside_all_that_run_on_x86() -> None:
+    """Without a key ``runner`` of its own, GitHub would turn the job of 3.14 into the one on ARM."""
+    jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
+    assert jobs['tests']['strategy']['matrix'] == {
+        'python': ['3.12', '3.13', '3.14', '3.15'],
+        'runner': ['ubuntu-latest'],
+        'include': [
+            {'python': '3.14', 'runner': 'ubuntu-24.04-arm'},
+            {'python': '3.15', 'runner': 'ubuntu-latest', 'numpy': '2.6.0'},
+        ],
+    }
+    assert jobs['minimum-versions']['strategy']['matrix'] == {'runner': ['ubuntu-latest', 'ubuntu-24.04-arm']}
+    assert {jobs[name]['runs-on'] for name in ('tests', 'minimum-versions')} == {'${{ matrix.runner }}'}
+
+
+def test_the_numpy_of_the_matrix_stays_until_the_tests_have_run() -> None:
+    """``uv run`` would bring back the version of the lock before the tests, and they would pass without the other."""
+    tests = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']['tests']
+    assert tests['env']['UV_NO_SYNC'] == '1'
+    commands = [step.get('run', '') for step in tests['steps']]
+    installed = commands.index('uv pip install "numpy==$NUMPY"')
+    assert tests['steps'][installed]['if'] == 'matrix.numpy'
+    assert tests['steps'][installed]['env'] == {'NUMPY': '${{ matrix.numpy }}'}
+    checked = next(at for at, command in enumerate(commands) if "os.environ['NUMPY']" in command)
+    assert commands.index('uv sync --locked') < installed < checked < commands.index('uv run --frozen pytest')
+    assert tests['steps'][checked]['env']['NUMPY'] == '${{ matrix.numpy }}'
+
+
 def test_coverage_consumes_the_single_ci_data_file_and_keeps_the_diff_gate() -> None:
     jobs = yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['jobs']
     upload = jobs['tests']['steps'][-1]
-    assert upload['if'] == "matrix.python == '3.14'"
+    assert upload['if'] == "matrix.python == '3.14' && matrix.runner == 'ubuntu-latest'"
     assert upload['with'] == {
         'name': 'coverage-tests',
         'path': '.coverage',

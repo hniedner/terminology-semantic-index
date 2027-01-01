@@ -8,6 +8,7 @@ from functools import partial
 import json
 from typing import Any
 
+from hypothesis import example
 from hypothesis import given
 from hypothesis import strategies as st
 import pytest
@@ -39,6 +40,8 @@ from terminology_semantic_index.errors import IndexReleaseError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import NoActiveIndexError
 from terminology_semantic_index.ingest import SourceRelease
+from test_catalog import A
+from test_catalog import B
 from test_catalog import completed
 from test_catalog import finished
 from test_catalog import manifest
@@ -108,7 +111,7 @@ def _with_aim(
 
 
 # Few names, so that the steps meet.
-_IDS = st.sampled_from(['a', 'b', 'c', 'd', 'e'])
+_IDS = st.sampled_from([letter * 32 for letter in 'abcde'])
 _RANKINGS = st.sampled_from(['r', 'r', 'r', 'é'])
 _KINDS: st.SearchStrategy[BuildKind] = st.sampled_from(['sample', 'production'])
 _VERSIONS = st.sampled_from(['1', '2'])
@@ -202,6 +205,31 @@ def test_no_order_of_steps_breaks_the_catalog(walk: list[Plan]) -> None:
         catalog = after
 
 
+@given(WALKS)
+@example(
+    walk=[
+        partial(_start, 'production', (SourceRelease('s', '1'),), build_id=A),
+        partial(_complete, build_id=A),
+        partial(_publish, B, 'sample', '1'),
+    ]
+)
+def test_activating_a_sample_in_any_walk_leaves_waiting_production_unchanged(walk: list[Plan]) -> None:
+    catalog = Catalog()
+    for plan in walk:
+        after = taken(plan(catalog), catalog)
+        if after is None:
+            continue
+        active = after.active
+        if active is not None and active != catalog.active and after.builds[active].manifest.kind == 'sample':
+            waiting = {
+                key: build
+                for key, build in catalog.builds.items()
+                if build.state == 'complete' and build.manifest.kind == 'production' and build.activation is None
+            }
+            assert {key: after.builds.get(key) for key in waiting} == waiting
+        catalog = after
+
+
 @given(CATALOGS, _SINGLE)
 def test_a_step_whose_answer_was_lost_can_be_repeated(catalog: Catalog, plan: Plan) -> None:
     step = plan(catalog)
@@ -254,6 +282,6 @@ def test_a_report_that_is_nested_too_deep_is_refused() -> None:
 
     # Catching the wrong error here keeps its thousand frames out of the report, which pytest needs 20 seconds to write.
     with pytest.raises((IndexBuildError, RecursionError)) as refusal:
-        _ = encode(record_report(completed(Catalog(), 'a'), 'a', 'r', report('a', nested=nested)))
+        _ = encode(record_report(completed(Catalog(), A), A, 'r', report(A, nested=nested)))
     assert refusal.type is IndexBuildError
     assert 'nested too deeply' in str(refusal.value)

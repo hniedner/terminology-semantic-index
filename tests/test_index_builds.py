@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from collections.abc import Generator
+from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC
 from datetime import datetime
+import json
+import sqlite3
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import cast
@@ -26,6 +31,7 @@ from index_subject import admit
 from index_subject import built
 from index_subject import edit
 from index_subject import fail
+from index_subject import made_by
 from index_subject import opened
 from index_subject import read
 from index_subject import record
@@ -44,6 +50,7 @@ from terminology_semantic_index.errors import IndexEvaluationError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.errors import SemanticIndexError
+from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.ingest import SourceRecord
 from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.profile import Profile
@@ -54,6 +61,8 @@ from terminology_semantic_index.store import BuildGoneError
 from terminology_semantic_index.store import Filter
 from terminology_semantic_index.store import Layout
 from terminology_semantic_index.store import RecordId
+from terminology_semantic_index.store import RecordRow
+from terminology_semantic_index.words import ANALYSER
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -145,17 +154,58 @@ def test_a_build_keeps_the_retrieval_time_of_a_release_also_after_a_rebuild(retr
     assert manifest.releases == index.rebuild(manifest.build_id).releases == (release,)
 
 
+def test_a_release_subclass_can_be_built_and_served_with_its_release_metadata() -> None:
+    class SuppliedRelease(SourceRelease):
+        __slots__ = ()
+
+    index = opened(MemoryStore(Database('first')))
+    date, retrieved_at = '2026-01-02', '2026-01-03T02:00:00+02:00'
+    release = SuppliedRelease(SOURCE, VERSION, date, retrieved_at)
+
+    manifest = built(index, [record('C1', 'alpha', source=SOURCE)], releases=(release,))
+    _ = index.activate(manifest.build_id)
+    snapshot = index.get_record_snapshot('C1', source=SOURCE)
+
+    assert snapshot.manifest.build_id == manifest.build_id
+    (stored,) = snapshot.manifest.releases
+    assert (stored.source, stored.version, stored.date, stored.retrieved_at) == (SOURCE, VERSION, date, retrieved_at)
+    assert snapshot.record is not None
+    assert (snapshot.record.key, snapshot.record.source, snapshot.record.release) == ('C1', SOURCE, VERSION)
+
+
+def test_a_long_key_that_is_there_twice_is_shown_in_part() -> None:
+    twice = [record('K' * 1_500, 'alpha'), record('K' * 1_500, 'beta')]
+
+    with pytest.raises(IndexBuildError, match='supplied twice') as refused:
+        _ = built(opened(MemoryStore(Database('m'))), twice)
+
+    assert len(str(refused.value)) < 400
+
+
 @pytest.mark.parametrize(
     ('supplied', 'release', 'told'),
     [
         (records(), SourceRelease('', VERSION), 'source and a version'),
         (records(), SourceRelease(SOURCE, ' '), 'source and a version'),
         (records(), replace(RELEASE, retrieved_at='yesterday'), 'ISO 8601'),
+        (records(), replace(RELEASE, retrieved_at=cast('Any', 7)), 'texts'),
+        (records(), replace(RELEASE, date=cast('Any', 7)), 'texts'),
+        (records(), replace(RELEASE, version=cast('Any', 7)), 'texts'),
         (records(), replace(RELEASE, retrieved_at='2026-01-03T00:00:00'), 'time zone'),
         ([], RELEASE, 'records'),
         ([record('C1', 'alpha'), record('C1', 'beta', source=SOURCE)], RELEASE, f"'C1' of '{SOURCE}'"),
     ],
-    ids=['no source', 'no version', 'not a time', 'no time zone', 'no records', 'one key twice'],
+    ids=[
+        'no source',
+        'no version',
+        'not a time',
+        'time no text',
+        'date no text',
+        'version no text',
+        'no time zone',
+        'no records',
+        'one key twice',
+    ],
 )
 def test_refused_input_leaves_no_build(supplied: list[SourceRecord], release: SourceRelease, told: str) -> None:
     database = Database('first')
@@ -238,6 +288,124 @@ def test_without_a_model_that_is_said_before_what_else_is_wrong_with_the_call(op
 
     with pytest.raises(IndexCapabilityError):
         _ = calls[operation]()
+
+
+def test_a_rebuild_of_a_build_that_lost_a_text_is_refused_and_leaves_no_build() -> None:
+    class Shortened(MemoryStore):
+        loses: bool = False
+
+        @override
+        def scan(self, build_id: str) -> Generator[RecordRow]:
+            rows = super().scan(build_id)
+            return (replace(row, fields=row.fields[:1]) for row in rows) if self.loses else rows
+
+    store = Shortened(Database('m'))
+    index = opened(store)
+    old = served(index, [record('C1', 'alpha', 'beta'), record('C2', 'gamma')]).build_id
+    store.loses = True
+
+    with pytest.raises(IndexStorageError, match=f'^Build {old} has lost records or texts') as refused:
+        _ = index.rebuild(old)
+
+    assert refused.value.location == store.location
+
+    assert [status.manifest.build_id for status in index.list_builds()] == [old]
+
+
+@pytest.mark.parametrize('wrong', ['2026-01', None])
+def test_what_is_no_release_is_refused(wrong: Any) -> None:
+    with pytest.raises(IndexBuildError, match='must be a SourceRelease'):
+        _ = opened(MemoryStore(Database('m'))).build([record('C1', 'alpha')], [wrong], PROFILE, kind='sample')
+
+
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+@pytest.mark.parametrize(
+    ('records', 'profile', 'told'),
+    [
+        (None, PROFILE, 'The records of a build must be a list, or another collection, of SourceRecord'),
+        (5, PROFILE, 'The records of a build must be a list, or another collection, of SourceRecord'),
+        ([], None, 'The profile of a build must be a Profile'),
+        ([], {'kinds': []}, 'The profile of a build must be a Profile'),
+    ],
+)
+def test_records_and_a_profile_of_another_type_are_refused_by_name(
+    operation: str, records: Any, profile: Any, told: str
+) -> None:
+    index = opened(MemoryStore(Database('m')))
+
+    with pytest.raises(IndexBuildError, match=told):
+        _ = getattr(index, operation)(records, [RELEASE], profile)
+
+
+class ByPosition:
+    """What Python can go through although it only has positions."""
+
+    def __init__(self, *held: object) -> None:
+        self.held: tuple[object, ...] = held
+
+    def __getitem__(self, position: int) -> object:
+        return self.held[position]
+
+
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+def test_records_releases_and_kinds_can_be_collections_that_only_have_positions(operation: str) -> None:
+    index = opened(MemoryStore(Database('m')))
+    profile = replace(PROFILE, kinds=cast('Any', ByPosition(*PROFILE.kinds)))
+
+    made = getattr(index, operation)(ByPosition(record('C1', 'alpha')), ByPosition(RELEASE), profile)
+
+    assert (made.counts.records, made.releases, made.profile) == (1, (RELEASE,), PROFILE)
+
+
+@pytest.mark.parametrize('operation', ['build', 'upsert_records'])
+def test_records_that_are_handed_out_only_at_the_first_request_are_all_built(operation: str) -> None:
+    class HandedOut:
+        """As the rows of a database can be."""
+
+        def __init__(self) -> None:
+            self.held: list[SourceRecord] = [record('C1', 'alpha'), record('C2', 'beta')]
+
+        def __iter__(self) -> Iterator[SourceRecord]:
+            held, self.held = self.held, []
+            return iter(held)
+
+    made = getattr(opened(MemoryStore(Database('m'))), operation)(HandedOut(), [RELEASE], PROFILE)
+
+    assert made.counts.records == 2
+
+
+@pytest.mark.parametrize('ranking', ['x', None, 0.5])
+def test_a_ranking_of_another_type_is_refused_before_anything_is_asked(ranking: Any) -> None:
+    with pytest.raises(ValueError, match='The ranking of an index must be a Ranking'):
+        _ = SemanticIndex(MemoryStore(Database('m')), ranking=ranking)
+
+
+class ReadOnce(list[Any]):
+    """It has a length, and gives what it holds only once."""
+
+    def __next__(self) -> Any:
+        if not self:
+            raise StopIteration
+        return self.pop()
+
+    @override
+    def __iter__(self) -> Any:
+        return self
+
+
+class OnlyALength:
+    def __len__(self) -> int:
+        return 1
+
+
+@pytest.mark.parametrize(
+    'releases',
+    [lambda: iter([RELEASE]), lambda: ReadOnce([RELEASE]), OnlyALength, lambda: RELEASE, lambda: None],
+    ids=['read once', 'read once with a length', 'only a length', 'a single one', 'none'],
+)
+def test_releases_that_are_no_list_are_refused_and_the_error_says_so(releases: Callable[[], Any]) -> None:
+    with pytest.raises(IndexBuildError, match='The releases of a build must be a list of SourceRelease'):
+        _ = opened(MemoryStore(Database('m'))).build([record('C1', 'alpha')], releases(), PROFILE, kind='sample')
 
 
 def test_a_rebuild_with_another_model_holds_the_same_records_under_a_new_id(tmp_path: Path) -> None:
@@ -608,6 +776,40 @@ def detailed(key: str, source: str, name: str) -> SourceRecord:
     )
 
 
+@pytest.mark.parametrize('width', [1, 128])
+def test_an_emptied_vector_is_damage_when_the_vectors_are_read(tmp_path: Path, width: int) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    index = opened(store, Model(width))
+    build_id = served(index, [record('C1', 'alpha')]).build_id
+    with closing(sqlite3.connect(store.path)) as connection, connection:
+        assert connection.execute("UPDATE vectors SET vector = x''").rowcount
+
+    with pytest.raises(IndexStorageError, match='A stored vector is damaged'):
+        _ = list(index.read_vectors(build_id))
+
+
+@pytest.mark.parametrize(
+    'statement',
+    [
+        "UPDATE fields SET text = 'al' || char(0) || 'pha'",
+        "UPDATE attributes SET value = 'li' || char(0) || 've'",
+    ],
+    ids=['text', 'attribute'],
+)
+def test_a_rebuild_takes_no_damaged_text_from_a_file(tmp_path: Path, statement: str) -> None:
+    store = SqliteStore(tmp_path / 'index.sqlite3')
+    index = opened(store)
+    build_id = served(index, [replace(record('C1', 'alpha'), attributes={'status': ['live']})]).build_id
+    with closing(sqlite3.connect(store.path)) as connection, connection:
+        assert connection.execute(statement).rowcount
+
+    with pytest.raises(IndexStorageError) as damaged:
+        _ = index.rebuild(build_id)
+
+    assert damaged.value.location == store.location
+    assert [one.manifest.build_id for one in index.list_builds()] == [build_id]
+
+
 def held_rows(store: SqliteStore, build: str) -> list[RecordRow]:
     return list(store.scan(build))
 
@@ -859,3 +1061,121 @@ def test_an_interrupt_while_space_is_given_back_is_raised_and_the_build_stays_co
     [(new, _, _)] = store.compacted
     assert listed(index)[new] == 'complete' and database.builds[new].rows
     assert index.search_build(new, 'alpha').total > 0
+
+
+@pytest.mark.parametrize('kind', ['prod', 'Sample', '', None])
+def test_a_wrong_kind_of_build_is_refused_before_anything_is_stored_or_embedded(kind: Any) -> None:
+    database, model = Database('m'), Model()
+    index = opened(MemoryStore(database), model)
+
+    with pytest.raises(ValueError) as refused:
+        _ = built(index, kind=kind)
+
+    assert 'production' in str(refused.value) and 'sample' in str(refused.value)
+    assert (model.calls, MemoryStore(database).read_catalog()) == (0, None)
+
+
+@pytest.mark.parametrize('lost', ['words', 'vectors', 'attributes'])
+def test_a_probe_notices_that_a_table_of_an_sqlite_file_is_gone(tmp_path: Path, lost: str) -> None:
+    """Also of a build whose rows this index has counted before."""
+    path = tmp_path / 'index.sqlite3'
+    index = opened(SqliteStore(path))
+    build_id = served(index).build_id
+    assert index.verify_active().modes == MODES
+    table = f'fts_{build_id}' if lost == 'words' else lost
+
+    with closing(sqlite3.connect(path)) as conn, conn:
+        _ = conn.execute(f'DROP TABLE {table}')
+
+    with pytest.raises(IndexStorageError):
+        _ = index.verify_active()
+
+
+@pytest.mark.parametrize(
+    ('version', 'affected'),
+    [
+        ((3, 37, 2), True),
+        ((3, 44, 5), True),
+        ((3, 44, 6), False),
+        ((3, 45, 0), True),
+        ((3, 46, 1), True),
+        ((3, 50, 6), True),
+        ((3, 50, 7), False),
+        ((3, 51, 0), True),
+        ((3, 51, 2), True),
+        ((3, 51, 3), False),
+        ((3, 53, 0), False),
+    ],
+)
+def test_a_build_tells_the_operator_of_a_sqlite_that_can_damage_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: tuple[int, int, int], affected: bool
+) -> None:
+    monkeypatch.setattr(sqlite3, 'sqlite_version_info', version)
+    monkeypatch.setattr(sqlite3, 'sqlite_version', '.'.join(map(str, version)))
+    events = Events()
+    index = opened(SqliteStore(tmp_path / 'index.sqlite3'), on_event=events)
+
+    build = built(index)
+
+    told = events.named('index_store_at_risk')
+    assert len(told) == affected
+    if affected:
+        assert events[0] == ('index_store_at_risk', told[0]), 'before the work'
+        assert told[0]['build_id'] == build.build_id
+        assert '.'.join(map(str, version)) in str(told[0]['reason']) and 'WAL' in str(told[0]['reason'])
+
+
+def rules_in(database: Database) -> dict[str, object]:
+    """The rule for words of each build, as the stored catalog has it."""
+    assert database.catalog is not None
+    builds = json.loads(database.catalog.document)['builds']
+    return {build_id: build['manifest'].get('words') for build_id, build in builds.items()}
+
+
+@pytest.mark.parametrize('step', ['build', 'rebuild', 'upsert_records'])
+def test_every_new_build_has_the_rule_for_words_from_its_first_entry_on(step: str) -> None:
+    database = Database('m')
+    store = Hooked(database)
+    index = opened(store)
+    first = served(index).build_id
+    seen: list[dict[str, object]] = []
+    store.actions['replaced'] = lambda: seen.append(rules_in(database))
+
+    if step == 'build':
+        made = built(index)
+    elif step == 'rebuild':
+        made = index.rebuild(first)
+    else:
+        made = index.upsert_records([record('C5', 'delta')], [RELEASE], PROFILE)
+
+    entries = [rules[made.build_id] for rules in seen if made.build_id in rules]
+    assert len(entries) >= 2 and set(entries) == {ANALYSER}  # begun, and completed
+    assert made.to_dict().get('words') == ANALYSER
+
+
+def with_old_words(database: Database, build_id: str) -> None:
+    """Store for the first record what the first rule gave for a name with a soft hyphen: two words, and the sign."""
+    rows = database.builds[build_id].rows
+    identity = RecordId('C1', SOURCE)
+    name, *others = rows[identity].fields
+    old = replace(name, words=('co', 'operate'), name='co\u00adoperate')
+    rows[identity] = replace(rows[identity], fields=(old, *others))
+
+
+@pytest.mark.parametrize('rule', [None, 'words-1', 'words-3'])
+@pytest.mark.parametrize('step', ['rebuild', 'upsert_records'])
+def test_a_build_of_another_rule_for_words_is_made_again_with_that_of_today(step: str, rule: str | None) -> None:
+    database = Database('m')
+    index = opened(MemoryStore(database))
+    old = served(index, [record('C1', 'co\u00adoperate'), record('C2', 'beta')]).build_id
+    with_old_words(database, old)
+    made_by(database, old, rule)
+
+    if step == 'rebuild':
+        made = index.activate(index.rebuild(old).build_id).manifest
+    else:
+        made = index.upsert_records([record('C3', 'gamma')], [RELEASE], PROFILE)
+
+    assert made.build_id != old and rules_in(database)[made.build_id] == ANALYSER
+    page = index.search_page('cooperate', mode='lexical')
+    assert ([hit.record.key for hit in page.hits], page.manifest.build_id) == (['C1'], made.build_id)

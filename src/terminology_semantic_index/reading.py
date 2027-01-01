@@ -5,17 +5,22 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from typing import cast
 from urllib.parse import quote
 
-from .decoding import read_json
+from .decoding import RepeatedKeyError
+from .decoding import place_of_repeated_key
 from .decoding import read_list
 from .decoding import read_positive
 from .decoding import read_text
+from .decoding import read_written_json
 from .errors import ConfigurationError
+from .errors import shown
 from .ingest import IngestError
 from .ingest import SourcePage
 from .ingest import SourceRelease
 from .ingest import reconcile_pages
+from .ingest import require_pinned_release
 from .ingest import utc_now
 from .words import is_storable
 
@@ -68,6 +73,7 @@ class Source:
 
     def read_lines(self, lines: Iterable[bytes], release: SourceRelease) -> Iterator[SourceRecord]:
         """The records of a JSON Lines file, one after the other. ``IngestError`` for one that does not fit."""
+        require_pinned_release(release)
         self._require_own(release)
         return (self.layout.read(_line(line, number), number, release) for number, line in enumerate(lines, start=1))
 
@@ -98,6 +104,8 @@ class Source:
         if self.pages is None:
             raise ConfigurationError(f'The file of the source {self.name!r} has no [pages]')
         pages = self.pages
+        if release.version in {'.', '..'}:  # which are steps in an address, also if they are encoded
+            raise IngestError('A release with this name cannot be part of an address', code='invalid_release')
         return reconcile_pages(
             release, lambda cursor: self._page(pages, release, fetch, int(cursor or 0)), progress=progress
         )
@@ -124,16 +132,30 @@ class Source:
 
 def _line(line: bytes, number: int) -> object:
     try:
-        return read_json(line.decode())
+        return read_written_json(line.decode())
+    except RepeatedKeyError as error:
+        raise IngestError(
+            f'Record {number} has the key {shown(error.key)} twice in one object', code='invalid_record', record=number
+        ) from None
     except (ValueError, RecursionError):
         raise IngestError(f'Record {number} is not JSON in UTF-8', code='invalid_record', record=number) from None
 
 
 def _answer(content: bytes) -> object:
+    if not isinstance(cast('object', content), bytes):
+        raise IngestError('The function that fetches must return the bytes of the answer', code='invalid_page')
     try:
-        return read_json(content.decode())
+        try:
+            return read_written_json(content.decode())
+        except RepeatedKeyError as error:
+            key, place = error.key, place_of_repeated_key(content.decode(), error.key)
     except (ValueError, RecursionError):
         raise IngestError('The answer of the source is not JSON in UTF-8', code='invalid_page') from None
+    raise IngestError(
+        f'The answer of the source has the key {shown(key)} twice in one object, in object {place} of those '
+        'with this key',
+        code='invalid_page',
+    )
 
 
 def _read[Value](path: Path, answer: object, read: Callable[[list[object]], Value]) -> Value:

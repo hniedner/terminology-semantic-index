@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from contextlib import contextmanager
+from contextlib import suppress
 from dataclasses import dataclass
 from dataclasses import replace
 from fnmatch import fnmatchcase
@@ -17,6 +18,7 @@ import itertools
 import json
 import re
 import threading
+from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from typing import Any
 from typing import override
@@ -30,6 +32,7 @@ from memory_store import Database
 from memory_store import Hit
 from memory_store import Index
 from memory_store import MemoryStore
+from memory_store import NarrowingStore
 from memory_store import memory_subject
 from store_contract import SMALL
 from store_contract import THREADS
@@ -302,6 +305,20 @@ class ReadsAGoneBuildAsEmpty(MemoryStore):
         return super()._rows(build_id) if build_id in self._db.builds else []
 
 
+@breaks('every_read_of_a_build_that_is_not_there_raises', raises=pytest.fail.Exception)
+class RemembersTheCandidatesOfAGoneBuild(MemoryStore):
+    @override
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._remembered: dict[str, Candidates] = {}
+
+    @override
+    def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+        if build_id not in self._remembered:
+            self._remembered[build_id] = super().candidates(build_id, words, vector, condition)
+        return self._remembered[build_id]
+
+
 @breaks('remove_may_be_repeated_and_leaves_other_builds', raises=BuildGoneError)
 class RefusesASecondRemoval(MemoryStore):
     @override
@@ -337,6 +354,15 @@ class ParsesThePayload(Altering):
     @override
     def _altered(self, row: RecordRow) -> RecordRow:
         return replace(row, payload=json.dumps(json.loads(row.payload)))
+
+
+@breaks('a_stored_value_is_never_run')
+class RunsThePayload(Altering):
+    @override
+    def _altered(self, row: RecordRow) -> RecordRow:
+        with suppress(Exception):
+            _ = eval(json.loads(row.payload))  # noqa: S307 - what the check has to notice
+        return row
 
 
 @breaks('scan_gives_the_fields_as_written_and_in_their_order')
@@ -499,7 +525,7 @@ class MatchesTheStartOfAName(MemoryStore):
 @breaks('exact_gives_the_first_kind_in_the_order_of_priority')
 class GivesTheLastKind(MemoryStore):
     @override
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         rows = self._passing(build_id, condition)
         kinds = {row.id: [one.kind for one in row.fields if self._is_named(one, name)] for row in rows}
         return {record: max(found) for record, found in kinds.items() if found}
@@ -588,6 +614,18 @@ class EmbedsAPageOfTheFieldsOfARecord(MemoryStore):
         return (one for _, fields in grouped for one in itertools.islice(fields, 1000))
 
 
+@breaks('rows_can_be_taken_in_one_thread_after_another', raises=RuntimeError)
+class EmbedsForOneThreadOnly(MemoryStore):
+    @override
+    def embedded(self, build_id: str) -> Generator[Embedded]:
+        first = None
+        for one in super().embedded(build_id):
+            first = first or threading.get_ident()
+            if threading.get_ident() != first:
+                raise RuntimeError('made in another thread')
+            yield one
+
+
 # Candidates.
 
 
@@ -640,6 +678,15 @@ class AlwaysCosine(MemoryStore):
     @override
     def _similarity(self, query: bytes, vector: bytes, similarity: str) -> float:
         return super()._similarity(query, vector, 'cosine')
+
+
+@breaks('dot_products_of_very_short_and_very_long_vectors_are_exact')
+class LosesSmallProducts(MemoryStore):
+    """Like a score of 32 bits to which 1 was added, so that it is never negative."""
+
+    @override
+    def _similarity(self, query: bytes, vector: bytes, similarity: str) -> float:
+        return float(np.float32(1 + super()._similarity(query, vector, similarity))) - 1
 
 
 @breaks('equal_vectors_have_one_similarity_however_many_are_compared')
@@ -1002,9 +1049,9 @@ class Aimed(MemoryStore):
     _read = ''
 
     @override
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
         self._read = 'exact'
-        return super().exact(build_id, name, condition)
+        return super().exact(build_id, name, condition, limit)
 
     @override
     def words(self, build_id: str, words: Sequence[str], condition: Filter) -> Generator[tuple[RecordId, int, float]]:
@@ -1032,8 +1079,8 @@ class Cuts(MemoryStore):
         return self._limit if name == self._cut_read else None
 
     @override
-    def exact(self, build_id: str, name: str, condition: Filter) -> Mapping[RecordId, int]:
-        found = super().exact(build_id, name, condition)
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
+        found = super().exact(build_id, name, condition, limit)
         return dict(itertools.islice(found.items(), self._end('exact')))
 
     @override
@@ -1179,6 +1226,13 @@ class IndexesTheBasicPlaneOnly(MemoryStore):
         return [word for word in super()._tokens(text) if max(word) <= '\uffff']
 
 
+@breaks('a_word_with_a_mark_is_kept_whole')
+class SplitsAtMarks(MemoryStore):
+    @override
+    def _tokens(self, text: str) -> list[str]:
+        return ''.join(' ' if unicodedata.category(one)[0] == 'M' else one for one in text).split()
+
+
 def folding(fold: Callable[[str], str]) -> Subject:
     class Folds(MemoryStore):
         """Compares words in another form, both of a field and of a query."""
@@ -1201,6 +1255,20 @@ for _name, _fold in {
     'nordic': lambda word: word.replace('ø', 'o'),
 }.items():
     add(f'folds_{_name}', Broken('words_are_compared_by_code_point', lambda fold=_fold: folding(fold)))
+
+
+@breaks('exact_gives_only_the_first_records_in_their_order')
+class GivesEveryRecordOfAName(MemoryStore):
+    @override
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
+        return super().exact(build_id, name, condition, 1_000_000)
+
+
+@breaks('exact_gives_only_the_first_records_in_their_order')
+class GivesTheLastRecordsOfAName(MemoryStore):
+    @override
+    def exact(self, build_id: str, name: str, condition: Filter, limit: int) -> Mapping[RecordId, int]:
+        return dict(sorted(super().exact(build_id, name, condition, 1_000_000).items())[-limit:])
 
 
 @breaks('the_longest_word_is_compared_whole')
@@ -1654,3 +1722,151 @@ class ExcludesWithoutTheCaseOfNames(MemoryStore):
         names = {name.lower(): values for name, values in condition.none_of.items()}
         lowered = replace(row, attributes={name.lower(): values for name, values in row.attributes.items()})
         return super()._passes(row, condition) and super()._passes(lowered, Filter(none_of=names))
+
+
+# The ability ``Narrowing``.
+
+
+def breaks_narrowing[S: type[NarrowingStore]](
+    check: str, *, raises: type[BaseException] = AssertionError
+) -> Callable[[S], S]:
+    def register(store: S) -> S:
+        add(store.__name__, Broken(check, lambda: replace(memory_subject(store), narrows=True), raises))
+        return store
+
+    return register
+
+
+class Narrowed(NarrowingStore):
+    """Its ``nearest`` answers something else than the true one."""
+
+    def _altered(self, found: Any) -> Any:
+        return found
+
+    @override
+    def nearest_of(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter, fields: int) -> Any:
+        return self._altered(super().nearest_of(build_id, words, vector, condition, fields))
+
+
+_ARRAYS = ('record', 'kind', 'lexical', 'similarity')
+
+
+def changed(found: Any, **values: Any) -> Any:
+    names = (*_ARRAYS, 'threshold', 'lowest', 'highest', 'total')
+    return type(found)(**({name: getattr(found, name) for name in names} | values))
+
+
+def only(found: Any, kept: Any) -> Any:
+    """The answer with these of its fields."""
+    return changed(found, **{name: getattr(found, name)[kept] for name in _ARRAYS})
+
+
+_PROMISE = 'nearest_sends_fields_as_candidates_has_them_and_says_what_it_left_out'
+
+
+@breaks_narrowing(_PROMISE)
+class LeavesOutAFieldWithAWord(Narrowed):
+    @override
+    def _altered(self, found: Any) -> Any:
+        worded = np.flatnonzero(~np.isnan(found.lexical))[:1]
+        return only(found, np.delete(np.arange(len(found.record)), worded))
+
+
+@breaks_narrowing(_PROMISE)
+class SaysThatNoFieldIsMissing(Narrowed):
+    @override
+    def _altered(self, found: Any) -> Any:
+        return changed(found, threshold=-np.inf)
+
+
+@breaks_narrowing(_PROMISE)
+class LeavesOutFieldsAtTheThreshold(Narrowed):
+    @override
+    def _altered(self, found: Any) -> Any:
+        return only(found, ~(np.isnan(found.lexical) & (found.similarity == np.float32(found.threshold))))
+
+
+@breaks_narrowing(_PROMISE)
+class LowestOfTheSentFields(Narrowed):
+    @override
+    def _altered(self, found: Any) -> Any:
+        there = found.similarity[~np.isnan(found.similarity)]
+        return changed(found, lowest=float(there.min()) if len(there) else np.nan)
+
+
+@breaks_narrowing(_PROMISE)
+class HighestOfTheFieldsWithAWord(Narrowed):
+    @override
+    def _altered(self, found: Any) -> Any:
+        there = found.similarity[~np.isnan(found.similarity) & ~np.isnan(found.lexical)]
+        return changed(found, highest=float(there.max()) if len(there) else np.nan)
+
+
+@breaks_narrowing(_PROMISE)
+class TotalOfTheSentRecords(Narrowed):
+    @override
+    def _altered(self, found: Any) -> Any:
+        return changed(found, total=len(set(found.record.tolist())))
+
+
+@breaks_narrowing(_PROMISE)
+class SortsTheFieldsOfARecordByKind(Narrowed):
+    @override
+    def _altered(self, found: Any) -> Any:
+        return only(found, np.lexsort((found.kind, found.record)))
+
+
+@breaks_narrowing('nearest_sends_far_fewer_fields_than_a_large_build_has')
+class SendsEveryField(NarrowingStore):
+    @override
+    def nearest_of(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter, fields: int) -> Any:
+        return super().nearest_of(build_id, words, vector, condition, 2**62)
+
+
+@breaks_narrowing('identify_gives_the_records_in_the_order_asked')
+class IdentifiesInTheOrderOfNumbers(NarrowingStore):
+    @override
+    def identify_in(self, build_id: str, numbers: Sequence[int]) -> list[RecordId]:
+        return super().identify_in(build_id, sorted(numbers))
+
+
+@breaks_narrowing('identify_gives_the_records_in_the_order_asked', raises=pytest.fail.Exception)
+class SkipsUnknownNumbers(NarrowingStore):
+    @override
+    def identify_in(self, build_id: str, numbers: Sequence[int]) -> list[RecordId]:
+        held = self._numbers(build_id)
+        return [held[number] for number in numbers if number in held]
+
+
+@breaks_narrowing('a_narrowed_read_of_a_build_that_is_not_there_raises', raises=pytest.fail.Exception)
+class IdentifiesNothingInAGoneBuild(NarrowingStore):
+    @override
+    def identify_in(self, build_id: str, numbers: Sequence[int]) -> list[RecordId]:
+        try:
+            return super().identify_in(build_id, numbers)
+        except BuildGoneError:
+            return []
+
+
+@breaks_narrowing('a_narrowed_read_that_a_removal_interrupts_is_complete_or_raises')
+class NarrowsARemovedBuildAsEmpty(NarrowingStore):
+    @override
+    def nearest_of(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter, fields: int) -> Any:
+        try:
+            return super().nearest_of(build_id, words, vector, condition, fields)
+        except BuildGoneError:
+            none = np.array([], dtype=np.int32)
+            return SimpleNamespace(
+                record=none,
+                kind=none.astype(np.int8),
+                lexical=none.astype(np.float64),
+                similarity=none.astype(np.float32),
+                threshold=-np.inf,
+                lowest=np.nan,
+                highest=np.nan,
+                total=0,
+            )
+
+    @override
+    def identify_in(self, build_id: str, numbers: Sequence[int]) -> list[RecordId]:
+        return super().identify_in(build_id, numbers) if numbers else []

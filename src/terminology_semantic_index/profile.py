@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from collections.abc import Iterator
 from collections.abc import Mapping
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -9,6 +11,8 @@ from dataclasses import dataclass
 import hashlib
 import json
 import re
+from typing import SupportsIndex
+from typing import cast
 
 from .decoding import read_flag
 from .decoding import read_list
@@ -23,6 +27,8 @@ __all__ = ['Profile', 'TextKind', 'TextPolicy', 'read_profile']
 ATTRIBUTE = re.compile(r'[A-Za-z0-9_-]{1,64}')
 # A store keeps the position of a kind in one signed byte.
 _MOST_KINDS = 127
+_FLAGS = ('required', 'single', 'embedded', 'words', 'exact')
+_KINDS = 'The kinds of a profile must be a tuple of TextKind, because their order counts'
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -43,6 +49,9 @@ class TextKind:
 
     def __post_init__(self) -> None:
         _require_name(self.name, 'kind of text')
+        for flag in _FLAGS:
+            if not isinstance(getattr(self, flag), bool):
+                raise ValueError(f'{flag} of the kind {self.name} must be True or False')
         if not any((self.embedded, self.words, self.exact)):
             raise ValueError(f'Texts of the kind {self.name} have no use')
 
@@ -56,6 +65,8 @@ class TextPolicy:
 
     def __post_init__(self) -> None:
         _require_name(self.name, 'text policy')
+        if not isinstance(cast('object', self.digest), str | None):
+            raise ValueError('The digest of a text policy must be a text or None')
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -71,18 +82,19 @@ class Profile:
     attributes: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        if isinstance(self.attributes, str):  # which is a sequence of its characters, as far as the type goes
-            raise ValueError('The attributes of a profile must be a tuple of names')
         # Copies in the types that a stored profile has, so that an equal one is equal.
-        object.__setattr__(self, 'kinds', tuple(self.kinds))
-        object.__setattr__(self, 'policies', dict(self.policies))
-        object.__setattr__(self, 'attributes', tuple(self.attributes))
+        object.__setattr__(
+            self, 'attributes', _ordered(self.attributes, 'The attributes of a profile must be a tuple of names')
+        )
+        object.__setattr__(self, 'kinds', _ordered(self.kinds, _KINDS))
+        object.__setattr__(self, 'policies', _own_policies(self.policies))
+        _require_only_kinds(self.kinds)
         _require_kinds(self.kinds)
         if not self.policies:
             raise ValueError('A profile needs a text policy for each source')
         for source in self.policies:
             _require_name(source, 'source')
-        if not all(map(ATTRIBUTE.fullmatch, self.attributes)):
+        if not all(map(_is_attribute, self.attributes)):
             raise ValueError('The name of an attribute has 1 to 64 ASCII letters, digits, "-" and "_"')
         _require_different(self.attributes, 'attribute')
 
@@ -93,9 +105,49 @@ class Profile:
         return hashlib.sha256(document.encode()).hexdigest()
 
 
+def _own_policies(given: object) -> dict[str, TextPolicy]:
+    policies = dict(cast('Mapping[str, object]', given)) if isinstance(given, Mapping) else {'': None}
+    if not all(isinstance(policy, TextPolicy) for policy in policies.values()):
+        raise ValueError('The policies of a profile must be a mapping of sources to a TextPolicy')
+    return cast('dict[str, TextPolicy]', policies)
+
+
+def has_kind(profile: Profile, number: object) -> bool:
+    """Whether a stored number is the place of a kind. A changed table can hold a text there."""
+    return isinstance(number, SupportsIndex) and 0 <= int(number) < len(profile.kinds)
+
+
+def _is_attribute(name: object) -> bool:
+    return isinstance(name, str) and ATTRIBUTE.fullmatch(name) is not None
+
+
+def iterator_of(value: object) -> Iterator[object] | None:
+    """What Python goes through, or None. Use only this one, because some hand out what they hold only once.
+
+    ``Iterable`` does not count a collection that has positions only.
+    """
+    try:
+        return iter(cast('Iterable[object]', value))
+    except TypeError:
+        return None
+
+
+def _ordered(given: object, message: str) -> tuple[object, ...]:
+    """A text is a sequence of its characters, as far as the type goes. A set has another order in each process."""
+    found = None if isinstance(given, str | set | frozenset) else iterator_of(given)
+    if found is None:
+        raise ValueError(message)
+    return tuple(found)
+
+
 def _require_name(name: str, what: str) -> None:
-    if not name.strip() or not is_storable(name):
+    if not isinstance(cast('object', name), str) or not name.strip() or not is_storable(name):
         raise ValueError(f'A {what} needs a name without a NUL character or a lone surrogate')
+
+
+def _require_only_kinds(kinds: Sequence[object]) -> None:
+    if not all(isinstance(kind, TextKind) for kind in kinds):
+        raise ValueError(_KINDS)
 
 
 def _require_kinds(kinds: Sequence[TextKind]) -> None:

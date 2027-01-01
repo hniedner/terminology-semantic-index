@@ -18,7 +18,8 @@ and the newest supported version. To run them here:
 podman run --detach --rm --name tsi-test-pg --publish 127.0.0.1:5432:5432 \
   --env POSTGRES_USER=tsi --env POSTGRES_PASSWORD=only-for-the-tests docker.io/pgvector/pgvector:1.0.0-pg19
 export TSI_TEST_POSTGRES=postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi
-uv run --frozen pytest tests/test_postgres_store.py
+export TSI_TEST_POSTGRES_RESTART="podman restart tsi-test-pg"
+uv run --frozen pytest tests/test_postgres_store.py tests/test_postgres_pools.py
 podman stop tsi-test-pg
 ```
 
@@ -27,7 +28,8 @@ podman run --detach --rm --name tsi-test-os --publish 127.0.0.1:9200:9200 --env 
   --env DISABLE_SECURITY_PLUGIN=true --env DISABLE_INSTALL_DEMO_CONFIG=true docker.io/opensearchproject/opensearch:3.10.1
 until curl --silent --fail http://127.0.0.1:9200/_cluster/health; do sleep 2; done
 export TSI_TEST_OPENSEARCH=http://tsi:only-for-the-tests@127.0.0.1:9200  # this server checks no password
-uv run --frozen pytest tests/test_opensearch_store.py tests/test_index_opensearch.py
+export TSI_TEST_OPENSEARCH_RESTART="podman restart tsi-test-os"
+uv run --frozen pytest tests/test_opensearch_store.py tests/test_index_opensearch.py tests/test_opensearch_clients.py
 podman stop tsi-test-os
 ```
 
@@ -40,15 +42,15 @@ podman stop tsi-test-os
 - **Release tags:** The creation ruleset allows only repository admins to bypass the `v*` tag
   creation restriction. The separate immutability ruleset has no bypass for updates, force
   pushes, or deletion of `v*` tags. The Actions workflow receives no permission to create tags.
-- **Release steps:** Set git-cliff's next version and add a dated [CHANGELOG](CHANGELOG.md)
+- **Release steps:** Set git-cliff's next version, also in the links of the [README](README.md), and add a dated [CHANGELOG](CHANGELOG.md)
   entry in the release PR. After green CI on `main`, the read-only [Tag](.github/workflows/tag.yml)
   job checks the candidate and reports the exact SHA and `v<version>` tag, or says no release
   is due. The owner creates and pushes the tag on that SHA, not whichever commit is latest.
   The [release workflow](.github/workflows/release.yml) verifies tag and version agreement and
   `main` ancestry again before publication.
 - **Rehearsal:** A manual `release.yml` run on `main` checks the planned release without
-  publishing. The unpublished setup version `0.1.0` is not a release candidate and cannot pass
-  rehearsal without the release version and a dated changelog entry.
+  publishing. Let it finish before the tag is pushed, and start none while a tag run is going: both runs of one
+  commit share the group of CI, and the later one cancels the CI of the earlier one.
 - **PyPI:** Require a reviewer for the `pypi` environment and allow deployment from `v*` tags
   only. In the [trusted publisher form](https://docs.pypi.org/trusted-publishers/adding-a-publisher/),
   enter project `terminology-semantic-index`, owner `hniedner`, repository
@@ -62,7 +64,7 @@ podman stop tsi-test-os
 
 ### Required checks
 
-After the CodeQL switch, ruleset `30165827` requires these GitHub Actions contexts:
+Ruleset `30165827` requires these GitHub Actions contexts:
 
 | Exact context | Producer |
 | --- | --- |
@@ -74,10 +76,3 @@ After the CodeQL switch, ruleset `30165827` requires these GitHub Actions contex
 [CodeQL](.github/workflows/codeql.yml) runs the default suite for Actions and Python on pull
 requests, pushes to `main`, and weekly. The workflow is separate from CI so the release workflow's
 CI call does not need `security-events: write`.
-
-For the [#1399 switch](https://github.com/CBIIT/nci-sip-mcp/issues/1399), the Coordinator waits
-for Advisor PASS with the introducing PR open, disables default setup, and reruns both jobs.
-Before editing the ruleset, confirm both uploads for the current PR merge commit under analysis
-key `.github/workflows/codeql.yml:analyze`. Then add the two `Analyze` contexts to `30165827`
-without changing `gate`, `dependency-review`, or `code_scanning`. Merge after the edit and normal
-clearance.

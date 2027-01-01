@@ -10,8 +10,12 @@ from collections import Counter
 from dataclasses import dataclass
 import hashlib
 import json
+from pathlib import Path
+from reprlib import repr as shown
 from typing import TYPE_CHECKING
+from typing import cast
 
+from .addresses import without_address
 from .catalog import Embedding
 from .decoding import read_choice
 from .decoding import read_list
@@ -23,11 +27,12 @@ from .embeddings import Similarity
 from .errors import EvaluationSetError
 from .searching import MAX_QUERY_LENGTH
 from .store import RecordId
+from .words import is_blank
 from .words import is_storable
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
     from collections.abc import Mapping
-    from pathlib import Path
 
 __all__ = [
     'EvaluationSet',
@@ -79,19 +84,26 @@ class EvaluationSet:
     vector: Floor
     hybrid: Floor
     judgments: tuple[Judgment, ...]
+    lexical: Floor | None = None
 
     def __post_init__(self) -> None:
         # Also for a set that code made or changed: what is unknown on both sides would count as equal.
         if self.model.revision is None:
             raise EvaluationSetError('model.revision must be a text that is not blank')
+        _require_lexical_floor(self.ranking, self.lexical)
         if not self.test_only:
             _require_above_0(self.vector, 'floors.vector')
             _require_above_0(self.hybrid, 'floors.hybrid')
+            if self.lexical is not None:
+                _require_above_0(self.lexical, 'floors.lexical')
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Questions:
-    """Questions with the records to find, for a comparison. They hold no floors and are bound to no build."""
+    """Questions with the records to find, for a comparison. They hold no floors and are bound to no build.
+
+    Only ``read_questions`` checks them completely, so do not make them yourself.
+    """
 
     version: str
     digest: str
@@ -104,15 +116,34 @@ def _require_above_0(floor: Floor, name: str) -> None:
             raise EvaluationSetError(f'{name}.{part} must be above 0, or the set must be test_only')
 
 
+def _require_lexical_floor(ranking: str, floor: Floor | None) -> None:
+    english = _has_english_plurals(ranking)
+    if english and floor is None:
+        raise EvaluationSetError('floors.lexical is required with ranking.plurals = english_v1')
+    if not english and floor is not None:
+        raise EvaluationSetError('floors.lexical is only allowed with ranking.plurals = english_v1')
+
+
+def _has_english_plurals(ranking: str) -> bool:
+    try:
+        parts = read_object(cast('object', json.loads(ranking)))
+    except (TypeError, ValueError):
+        raise EvaluationSetError('ranking must be a JSON object') from None
+    return parts.get('plurals') == 'english_v1'
+
+
 def load_set(path: Path) -> EvaluationSet:
     """Read a set from its file. An ``OSError`` if the file cannot be read."""
-    return read_set(path.read_bytes())
+    with without_address(path):
+        content = Path(path).read_bytes()
+    return read_set(content)
 
 
 def read_set(content: bytes) -> EvaluationSet:
     """Read a set from the bytes of its file, or raise ``EvaluationSetError``.
 
-    Every key is needed and no other is allowed, none twice. Refused are also: a wrong type; blank texts; a query that
+    Every key is needed and no other is allowed, none twice. The lexical floor is needed only for English plurals.
+    Refused are also: a wrong type; blank texts; a query that
     is longer than a search allows, or the same as another one without the blanks around both; no query, or one without
     an expected record; an expected record twice in one query, of a source that ``releases`` does not name, or without a
     source if there are several; a floor outside of 0 to 1, or of 0 in a set that is not ``test_only``, because such a
@@ -121,7 +152,8 @@ def read_set(content: bytes) -> EvaluationSet:
     document = _document(content)
     version, test_only, releases, model, profile, ranking, floors, queries = _version_1(document)
     accepted = _releases(releases)
-    vector, hybrid = _part(floors, 'floors', 'vector', 'hybrid')
+    extra = ('lexical',) if 'lexical' in _object(floors, 'floors') else ()
+    vector, hybrid, *lexical = _part(floors, 'floors', 'vector', 'hybrid', *extra)
     return EvaluationSet(
         version=_text(version, 'version'),
         digest=hashlib.sha256(content).hexdigest(),
@@ -132,13 +164,16 @@ def read_set(content: bytes) -> EvaluationSet:
         ranking=_ranking(ranking),
         vector=_floor(vector, 'floors.vector'),
         hybrid=_floor(hybrid, 'floors.hybrid'),
-        judgments=_judgments(queries, tuple(accepted)),
+        judgments=_judgments(queries, set(accepted)),
+        lexical=_floor(lexical[0], 'floors.lexical') if lexical else None,
     )
 
 
 def load_questions(path: Path) -> Questions:
     """Read questions from their file. An ``OSError`` if the file cannot be read."""
-    return read_questions(path.read_bytes())
+    with without_address(path):
+        content = Path(path).read_bytes()
+    return read_questions(content)
 
 
 def read_questions(content: bytes) -> Questions:
@@ -154,7 +189,7 @@ def read_questions(content: bytes) -> Questions:
     return Questions(
         version=_text(version, 'version'),
         digest=hashlib.sha256(content).hexdigest(),
-        judgments=_judgments(queries, named),
+        judgments=_judgments(queries, set(named)),
     )
 
 
@@ -182,7 +217,7 @@ def _version_1(document: object) -> list[object]:
 def _of_format_1(document: object, *keys: str) -> list[object]:
     number, *parts = _part(document, 'The set', 'format', *keys)
     if type(number) is not int or number != FORMAT:
-        raise EvaluationSetError(f'The set has the format {number!r}; this version of the package reads {FORMAT}')
+        raise EvaluationSetError(f'The set has the format {shown(number)}; this version of the package reads {FORMAT}')
     return parts
 
 
@@ -261,9 +296,16 @@ def _similarity(value: object) -> Similarity:
 def _ranking(value: object) -> str:
     parts = _object(value, 'ranking')
     for name, part in parts.items():
-        if isinstance(part, bool) or not isinstance(part, str | int | float):
-            raise EvaluationSetError(f'ranking.{name} must be a text or a number')
+        _require_ranking_part(name, part)
     return json.dumps(parts, sort_keys=True, separators=(',', ':'))
+
+
+def _require_ranking_part(name: str, part: object) -> None:
+    if name == 'preferred_name_first':
+        if part is not True:
+            raise EvaluationSetError('ranking.preferred_name_first must be true if present')
+    elif isinstance(part, bool) or not isinstance(part, str | int | float):
+        raise EvaluationSetError(f'ranking.{name} must be a text or a number')
 
 
 def _floor(value: object, name: str) -> Floor:
@@ -277,7 +319,7 @@ def _fraction(value: object, name: str) -> float:
     return float(value)
 
 
-def _judgments(value: object, sources: tuple[str, ...]) -> tuple[Judgment, ...]:
+def _judgments(value: object, sources: Collection[str]) -> tuple[Judgment, ...]:
     judgments = tuple(
         _judgment(query, f'queries[{number}]', sources) for number, query in enumerate(_entries(value, 'queries'))
     )
@@ -287,23 +329,31 @@ def _judgments(value: object, sources: tuple[str, ...]) -> tuple[Judgment, ...]:
     return judgments
 
 
-def _judgment(value: object, name: str, sources: tuple[str, ...]) -> Judgment:
-    query, category, expected = _part(value, name, 'query', 'category', 'expected')
-    text = _text(query, f'{name}.query')
+def _query(value: object, name: str) -> str:
+    text = _text(value, name)
+    if is_blank(text):  # which a search refuses
+        raise EvaluationSetError(f'{name} must be a text that is not blank')
     if len(text.strip()) > MAX_QUERY_LENGTH:
-        raise EvaluationSetError(f'{name}.query has more than {MAX_QUERY_LENGTH} characters')
+        raise EvaluationSetError(f'{name} has more than {MAX_QUERY_LENGTH} characters')
+    return text
+
+
+def _judgment(value: object, name: str, sources: Collection[str]) -> Judgment:
+    query, category, expected = _part(value, name, 'query', 'category', 'expected')
+    text = _query(query, f'{name}.query')
     records = tuple(_record(record, f'{name}.expected', sources) for record in _entries(expected, f'{name}.expected'))
     if len(set(records)) != len(records):
         raise EvaluationSetError(f'{name}.expected holds one record twice')
     return Judgment(query=text, category=_text(category, f'{name}.category'), expected=records)
 
 
-def _record(value: object, name: str, sources: tuple[str, ...]) -> RecordId:
+def _record(value: object, name: str, sources: Collection[str]) -> RecordId:
     if isinstance(value, str):
         if len(sources) > 1:
             raise EvaluationSetError(f'{name} needs a source for each record, because the set has several')
         return RecordId(_text(value, name), next(iter(sources)))
     source, key = _part(value, name, 'source', 'key')
-    if source not in sources:
+    named = _text(source, name)
+    if named not in sources:
         raise EvaluationSetError(f'{name} names a source that the file does not list')
-    return RecordId(_text(key, name), _text(source, name))
+    return RecordId(_text(key, name), named)

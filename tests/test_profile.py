@@ -7,7 +7,10 @@ from dataclasses import replace
 import os
 import subprocess
 import sys
+from typing import Any
+from typing import cast
 
+import numpy as np
 import pytest
 
 from terminology_semantic_index.profile import Profile
@@ -31,6 +34,18 @@ def many(number: int) -> tuple[TextKind, ...]:
 
 REFUSED: dict[str, tuple[Callable[[], object], str]] = {
     'no-kind': (lambda: one(()), 'embedded$'),
+    'one-kind-without-a-tuple': (lambda: one(cast('Any', NAME)), '^The kinds of a profile must be a tuple of TextKind'),
+    'kinds-none': (lambda: one(cast('Any', None)), '^The kinds of a profile must be a tuple of TextKind'),
+    'attributes-a-number': (lambda: one(attributes=5), '^The attributes of a profile must be a tuple of names$'),
+    'flag-a-number': (lambda: TextKind(name='x', exact=cast('Any', 1)), '^exact of the kind x must be True or False$'),
+    'flag-of-numpy': (
+        lambda: TextKind(name='x', words=cast('Any', np.bool_(True))),
+        '^words of the kind x must be True or False$',
+    ),
+    'digest-of-bytes': (
+        lambda: TextPolicy(name='p', digest=cast('Any', b'5')),
+        '^The digest of a text policy must be a text or None$',
+    ),
     'no-embedded-kind': (lambda: one((TextKind(name='code', embedded=False),)), 'embedded$'),
     'kind-without-a-use': (lambda: one((NAME, TextKind(name='x', embedded=False, words=False))), 'kind x have no use$'),
     'no-source': (lambda: one(policies={}), '^A profile needs a text policy for each source$'),
@@ -45,6 +60,19 @@ REFUSED: dict[str, tuple[Callable[[], object], str]] = {
     'attribute-dot': (lambda: one(attributes=('a.b',)), '^The name of an attribute has 1 to 64 ASCII'),
     'attribute-not-ascii': (lambda: one(attributes=('é',)), '^The name of an attribute has 1 to 64 ASCII'),
     'attribute-line-end': (lambda: one(attributes=('status\n',)), '^The name of an attribute has 1 to 64 ASCII'),
+    'kind-name-a-number': (lambda: TextKind(name=cast('Any', 5)), '^A kind of text needs a name'),
+    'kinds-of-texts': (lambda: one(cast('Any', ('name',))), '^The kinds of a profile must be a tuple of TextKind'),
+    'policy-a-text': (lambda: one(policies={'ncit': 'p'}), '^The policies of a profile must be a mapping of sources'),
+    'policies-a-list': (lambda: one(policies=['ncit']), '^The policies of a profile must be a mapping of sources'),
+    'attribute-a-number': (lambda: one(attributes=(5,)), '^The name of an attribute has 1 to 64 ASCII'),
+    'attributes-as-a-set': (
+        lambda: one(attributes={'a', 'b'}),
+        '^The attributes of a profile must be a tuple of names$',
+    ),
+    'kinds-as-a-set': (
+        lambda: one(cast('Any', frozenset({NAME}))),
+        '^The kinds of a profile must be a tuple of TextKind',
+    ),
     'attributes-as-one-text': (lambda: one(attributes='abc'), '^The attributes of a profile must be a tuple of names$'),
     'source-with-nul': (lambda: one(policies={'a\0b': TextPolicy(name='p')}), '^A source needs a name without a NUL'),
     'source-with-half-a-character': (

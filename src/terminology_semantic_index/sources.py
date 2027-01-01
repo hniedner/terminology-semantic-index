@@ -6,11 +6,13 @@ from dataclasses import asdict
 from dataclasses import fields
 import hashlib
 import json
+import pathlib
 import re
 from typing import TYPE_CHECKING
 from typing import cast
 from urllib.parse import urlsplit
 
+from .addresses import without_address
 from .errors import ConfigurationError
 from .paths import Path
 from .paths import read_path
@@ -31,10 +33,11 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
     from collections.abc import Mapping
     from collections.abc import Sequence
-    import pathlib
 
 __all__ = ['Source', 'load_source', 'profile_of', 'read_source']
 
+# Far more records than a source gives in one answer.
+_LARGEST_PAGE = 1_000_000
 _FLAGS = tuple(field.name for field in fields(TextKind) if field.name != 'name')
 
 
@@ -64,7 +67,9 @@ def _require_same_use(one: Source, other: Source) -> None:
 
 def load_source(path: pathlib.Path) -> Source:
     """Read the file of a source. An ``OSError`` if it cannot be read."""
-    return read_source(path.read_bytes())
+    with without_address(path):
+        content = pathlib.Path(path).read_bytes()
+    return read_source(content)
 
 
 def read_source(content: bytes) -> Source:
@@ -206,8 +211,8 @@ def _pages(value: object) -> Pages | None:
         return None
     table = read_table(value, 'pages.', needed=('address', 'size', 'total', 'records'))
     size = table['size']
-    if type(size) is not int or size < 1:
-        raise ConfigurationError('pages.size must be a positive whole number')
+    if type(size) is not int or not 1 <= size <= _LARGEST_PAGE:
+        raise ConfigurationError(f'pages.size must be a whole number from 1 to {_LARGEST_PAGE}')
     return Pages(
         address=_address(table, 'pages.'),
         size=size,
@@ -219,14 +224,24 @@ def _pages(value: object) -> Pages | None:
 def _address(table: Mapping[str, object], name: str) -> str:
     address = text_of(table, 'address', name)
     if not _is_safe(address):
-        raise ConfigurationError(f'{name}address must be an https address without a user name, password or fragment')
+        raise ConfigurationError(
+            f'{name}address must be an https address without a user name, password, fragment or '
+            'blank, and with the whole host'
+        )
     return address
+
+
+def _is_plain(address: str) -> bool:
+    """``urlsplit`` leaves line breaks out in silence, and they would go on to ``fetch``."""
+    return address.isprintable() and not set(address) & {' ', '#'}
 
 
 def _is_safe(address: str) -> bool:
     try:
         parts = urlsplit(address)
         _ = parts.port  # a wrong one raises
-        return parts.scheme == 'https' and bool(parts.hostname) and '@' not in parts.netloc and '#' not in address
+        # With a brace, the source could choose the server.
+        names_server = bool(parts.hostname) and not set(parts.netloc) & {'@', '{', '}'}
+        return parts.scheme == 'https' and names_server and _is_plain(address)
     except ValueError:
         return False

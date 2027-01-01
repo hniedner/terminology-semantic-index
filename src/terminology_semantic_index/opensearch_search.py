@@ -9,18 +9,24 @@ from __future__ import annotations
 from collections import Counter
 from hashlib import sha256
 from itertools import batched
+from itertools import islice
 import math
+import re
 import struct
 from typing import TYPE_CHECKING
 from typing import cast
 
 from .arrays import load_numpy
+from .completion import HEAD_LENGTH
 from .errors import IndexStorageError
 from .store import Candidates
 from .store import RecordId
+from .vectors import LONGEST
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+    from collections.abc import Iterator
+    from collections.abc import Mapping
     from collections.abc import Sequence
 
     import numpy as np
@@ -28,26 +34,38 @@ if TYPE_CHECKING:
     from .arrays import Array
     from .opensearch_requests import Json
     from .store import Filter
+    from .store import RecordRow
 
 __all__ = [
+    'NAME_PREFIX',
     'SCORED',
     'Place',
     'all_of',
     'any_of',
     'any_word',
+    'asked_of',
     'assembled',
+    'attribute_of',
     'attribute_token',
     'compared',
     'digest',
+    'not_found_by',
     'numbers_of',
     'one_of',
     'passing',
+    'products',
     'record_id',
     'record_text',
+    'ways_to',
 ]
 
 # The server takes at most this many values in one clause.
 _MOST_VALUES = 65_536
+# The fields with the words of a text and of a record.
+_BY_WORDS = frozenset({'words', 'all_words'})
+_MOST_LOOKED_FOR = 100
+# A word that every version of Python and of this package splits off alike.
+_PLAIN_WORD = re.compile(r'\b[a-z]+\b', re.IGNORECASE | re.ASCII)
 # The dot product with 64-bit numbers. The server's own function for it gave other last digits while the server warmed
 # up, which moves records from one page to another. A score must not be negative, so products below 0 become the numbers
 # between 0 and 1, and the others those from 1 on. `_product` turns that back.
@@ -58,6 +76,7 @@ _PRODUCT = (
 )
 # What a field is asked for beside its score. All of these are unique together, and give the order of the answer.
 SCORED = ('record', 'position', 'kind', 'siblings')
+NAME_PREFIX = 'name_prefix'
 
 # A record, the position of a field in it, the kind of the field, and how many fields the record has.
 type Place = tuple[str, int, int, int]
@@ -98,6 +117,56 @@ def _holds(name: str, values: Iterable[str]) -> Json:
     return one_of('attributes', [attribute_token(name, value) for value in values])
 
 
+def attribute_of(row: RecordRow) -> Json:
+    """The first attribute that this record holds. Without one, which is damage, nothing."""
+    held = (attribute_token(name, value) for name, values in row.attributes.items() for value in values)
+    return one_of('attributes', islice(held, 1))
+
+
+def ways_to(rows: Sequence[RecordRow], *, completion: bool = False) -> dict[str, Json]:
+    """For each field by which these records can be found, a query that has to find one of them.
+
+    Of the attributes and names the first one. Of the words the first plain one of every text, in both fields that
+    hold words: not every text is searched by words, so these two can only be compared with each other.
+    """
+    ways = dict(reversed([way for row in rows for way in (*_ways_by_attribute(row), *_ways_by_name(row, completion))]))
+    words = _plain_words(rows)
+    own = one_of('record', [record_text(row.id) for row in rows])
+    by_words = {'words': _way('field', own, 'words', words), 'all_words': _way('record', own, 'all_words', words)}
+    return {**ways, **by_words} if words else ways
+
+
+def _plain_words(rows: Iterable[RecordRow]) -> list[str]:
+    found = (_PLAIN_WORD.search(field.text) for row in rows for field in row.fields)
+    return list(dict.fromkeys(word[0].lower() for word in found if word))[:_MOST_LOOKED_FOR]
+
+
+def _ways_by_attribute(row: RecordRow) -> Iterator[tuple[str, Json]]:
+    own = one_of('record', [record_text(row.id)])
+    for name, values in row.attributes.items():
+        yield from (('attributes', _way('record', own, 'attributes', [attribute_token(name, one)])) for one in values)
+
+
+def _ways_by_name(row: RecordRow, completion: bool) -> Iterator[tuple[str, Json]]:
+    own = one_of('record', [record_text(row.id)])
+    for name in (field.name for field in row.fields if field.name is not None):
+        yield 'name', _way('field', own, 'name', [digest(name)])
+        yield 'all_names', _way('record', own, 'all_names', [digest(name)])
+        if completion:
+            yield NAME_PREFIX, _way('field', own, NAME_PREFIX, [name[:HEAD_LENGTH]])
+
+
+def _way(role: str, own: Json, field: str, values: Sequence[str]) -> Json:
+    return all_of([{'term': {'role': role}}, own, one_of(field, values)])
+
+
+def not_found_by(found: Mapping[str, int]) -> str | None:
+    """The first field by which nothing was found, although a record holds it."""
+    # Whether a text is searched by words shows only in the other one of the two.
+    unknown = frozenset[str]() if any(map(found.get, _BY_WORDS)) else _BY_WORDS
+    return next((field for field, number in found.items() if not number and field not in unknown), None)
+
+
 def all_of(clauses: Sequence[Json], *, scored: Json | None = None) -> Json:
     """What passes all clauses. Its score is that of ``scored``, which must match too."""
     return {'bool': {'filter': [*clauses], 'must': [] if scored is None else [scored]}}
@@ -124,14 +193,31 @@ def numbers_of(vector: bytes, similarity: str) -> list[float]:
     return [number / length for number in numbers] if length else numbers
 
 
+def asked_of(vector: bytes, similarity: str) -> tuple[list[float], float]:
+    """The numbers of the vector of a query for the script, and by how much they make a product larger.
+
+    The server keeps a score as a number of 32 bits, and beside the 1 of the script a small product would be lost. So
+    the query gets the greatest length of a vector, with which the product of the two longest ones still fits.
+    """
+    numbers = numbers_of(vector, similarity)
+    length = math.hypot(*numbers) if similarity == 'dot' else 0
+    times = LONGEST / length if length else 1.0
+    return [number * times for number in numbers], times
+
+
 def compared(vector: Sequence[float], clauses: Sequence[Json]) -> Json:
     """The fields with a vector that pass the clauses, with the similarity as their score."""
     script = {'lang': 'painless', 'source': _PRODUCT, 'params': {'q': vector}}
     return {'script_score': {'query': all_of([{'exists': {'field': 'vector'}}, *clauses]), 'script': script}}
 
 
-def assembled(fields: Sequence[tuple[Place, float]], lexical: Iterable[tuple[Place, float]]) -> Candidates:
-    """The fields in their order, each with its similarity as the script gives it, or 0 if it has no vector."""
+def assembled(
+    fields: Sequence[tuple[Place, float]], lexical: Iterable[tuple[Place, float]], times: float
+) -> Candidates:
+    """The fields in their order, each with its similarity as the script gives it, or 0 if it has no vector.
+
+    The script gives ``times`` the product, as ``asked_of`` says.
+    """
     numpy = load_numpy()
     places = [place for place, _ in fields]
     numbers = _numbered(places)
@@ -139,10 +225,18 @@ def assembled(fields: Sequence[tuple[Place, float]], lexical: Iterable[tuple[Pla
     return Candidates(
         records=list(map(record_id, numbers)),
         record=numpy.array([numbers[text] for text, *_ in places], dtype=numpy.int32),
-        kind=numpy.array([kind for _, _, kind, _ in places], dtype=numpy.int8),
+        kind=_kinds(places),
         lexical=numpy.array([by_words.get(place, math.nan) for place in places], dtype=numpy.float64),
-        similarity=_products(fields),
+        similarity=products(fields, times),
     )
+
+
+def _kinds(places: Sequence[Place]) -> Array[np.int8]:
+    numpy = load_numpy()
+    try:
+        return numpy.array([kind for _, _, kind, _ in places], dtype=numpy.int8)
+    except OverflowError:
+        raise IndexStorageError('Stored fields have an unknown kind') from None
 
 
 def _numbered(places: Sequence[Place]) -> dict[str, int]:
@@ -153,10 +247,10 @@ def _numbered(places: Sequence[Place]) -> dict[str, int]:
     return {text: number for number, text in enumerate(sizes)}
 
 
-def _products(fields: Sequence[tuple[Place, float]]) -> Array[np.float32]:
+def products(fields: Sequence[tuple[Place, float]], times: float) -> Array[np.float32]:
     """What the script compared, or NaN for 0, which it never gives."""
     numpy = load_numpy()
     moved = numpy.array([score for _, score in fields], dtype=numpy.float64)
     with numpy.errstate(divide='ignore'):
         product = numpy.where(moved >= 1, moved - 1, 1 - 1 / moved)
-    return numpy.where(numpy.equal(moved, 0), numpy.nan, product).astype(numpy.float32)
+    return numpy.where(numpy.equal(moved, 0), numpy.nan, product / times).astype(numpy.float32)

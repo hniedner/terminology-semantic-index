@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from collections.abc import Iterator
+from decimal import Decimal
+from fractions import Fraction
 import json
 import random
 import subprocess
 import sys
+from typing import Any
 from typing import Literal
+from typing import cast
 
 import numpy as np
 import pytest
@@ -76,6 +81,37 @@ def test_a_ranking_refuses_weights_outside_0_to_1_or_with_another_sum(lexical: f
         _ = Ranking(lexical_weight=lexical, vector_weight=vector)
 
 
+@pytest.mark.parametrize('kind', [np.float32, np.float64, Decimal, Fraction], ids=lambda kind: kind.__name__)
+def test_the_weights_of_a_ranking_can_be_numbers_of_any_type(kind: Callable[[Any], Any]) -> None:
+    ranking = Ranking(lexical_weight=kind(0.25), vector_weight=kind(0.75))
+
+    assert [type(weight) for weight in (ranking.lexical_weight, ranking.vector_weight)] == [float, float]
+    assert ranking.identity('store/1') == Ranking(lexical_weight=0.25, vector_weight=0.75).identity('store/1')
+
+
+@pytest.mark.parametrize(
+    ('lexical', 'vector'),
+    [
+        (np.float16(0.3), np.float16(0.7)),  # whose sum is 1.0002 with 64 bits
+        ('0.3', '0.7'),
+        (None, 1.0),
+        ([0.3], [0.7]),
+        (10**400, 0.0),
+        (np.array([0.3, 0.7]), 0.0),
+        (np.datetime64('2026-01-01'), 0.0),
+    ],
+)
+def test_weights_that_are_no_numbers_or_only_nearly_right_are_refused(lexical: Any, vector: Any) -> None:
+    with pytest.raises(ValueError, match='weights of a ranking'):
+        _ = Ranking(lexical_weight=lexical, vector_weight=vector)
+
+
+def test_the_two_weights_can_be_of_two_types() -> None:
+    ranking = Ranking(lexical_weight=cast('Any', Decimal('0.25')), vector_weight=0.75)
+
+    assert ranking == Ranking(lexical_weight=0.25, vector_weight=0.75)
+
+
 def leaves(value: object) -> Iterator[object]:
     if isinstance(value, dict):
         value = list(value.values())
@@ -131,6 +167,15 @@ def test_vector_mode_ranks_by_the_similarity_alone() -> None:
     page = rank_candidates(fields, {}, Ranking(lexical_weight=0.9, vector_weight=0.1), 'vector', ALL)
 
     assert [(hit.record, hit.score, hit.vector) for hit in page] == [(B, 1.0, 1.0), (A, 0.0, 0.0)]
+
+
+def test_similarities_that_scale_to_one_score_keep_their_order() -> None:
+    """Products of very long and very short vectors in one search: the scale from 0 to 1 cannot tell the small ones apart."""
+    fields = candidates({A: [(0, None, 1e-11)], B: [(0, None, 3e-11)], C: [(0, None, 1e6)], D: [(0, None, -1e6)]})
+
+    page = rank_candidates(fields, {}, EVEN, 'vector', ALL)
+
+    assert [(hit.record, hit.score) for hit in page] == [(C, 1.0), (B, 0.5), (A, 0.5), (D, 0.0)]
 
 
 @pytest.mark.parametrize('mode', ['vector', 'hybrid'])
@@ -241,6 +286,18 @@ def test_exact_matches_of_a_word_search_come_first_and_count_once() -> None:
     ]
 
 
+def test_a_word_score_tie_after_scaling_is_decided_by_record_not_raw_score() -> None:
+    low, high = 0.125, 2.625
+    weaker, stronger = 1.7500000000000002, 1.7500000000000004
+    score = (weaker - low) / (high - low)
+    assert weaker < stronger and score == (stronger - low) / (high - low)
+    fields = [(C, 0, stronger), (D, 0, low), (A, 0, high), (B, 1, weaker)]
+
+    page, total = rank_matches(fields, {A: 0, E: 0}, Span(2, 1))
+
+    assert (page, total) == ([Ranked(B, score, score, 0.0, 1)], 5)
+
+
 def test_a_word_search_without_a_match_is_empty() -> None:
     assert rank_matches([], {}, ALL) == ([], 0)
 
@@ -338,7 +395,7 @@ def test_a_record_without_any_similarity_is_not_on_a_page_in_vector_mode() -> No
 def test_the_identity_of_the_default_ranking_does_not_change_unnoticed() -> None:
     """Every stored admission hangs on this text. Another one needs a new evaluation of every production build."""
     assert Ranking().identity('store') == (
-        '{"fusion":1,"lexical_weight":0.3,"store":"store","vector_weight":0.7,"words":"words-1"}'
+        '{"fusion":1,"lexical_weight":0.3,"store":"store","vector_weight":0.7,"words":"words-2"}'
     )
 
 

@@ -9,6 +9,7 @@ from datetime import UTC
 from datetime import datetime
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 from typing import TYPE_CHECKING
@@ -37,6 +38,7 @@ from terminology_semantic_index.errors import EvaluationSetError
 from terminology_semantic_index.errors import IndexCapabilityError
 from terminology_semantic_index.errors import IndexCompatibilityError
 from terminology_semantic_index.errors import IndexEvaluationError
+from terminology_semantic_index.errors import IndexModelRevisionError
 from terminology_semantic_index.errors import IndexStateError
 from terminology_semantic_index.evaluation_sets import EvaluationSet
 from terminology_semantic_index.evaluation_sets import read_set
@@ -48,6 +50,8 @@ from terminology_semantic_index.sqlite_store import SqliteStore
 
 if TYPE_CHECKING:
     from terminology_semantic_index.catalog import BuildKind
+    from terminology_semantic_index.store import Candidates
+    from terminology_semantic_index.store import Filter
     from terminology_semantic_index.store import Store
 
 # A set that can admit a build needs floors above 0.
@@ -113,6 +117,29 @@ def reports(index: SemanticIndex, build_id: str) -> dict[str, Any]:
 
 def identity(index: SemanticIndex) -> str:
     return index.ranking.identity(index.store.ranking)
+
+
+def test_a_model_that_changes_between_two_questions_ends_the_evaluation() -> None:
+    class Meanwhile(MemoryStore):
+        model: Model | None = None
+
+        @override
+        def candidates(self, build_id: str, words: Sequence[str], vector: bytes, condition: Filter) -> Candidates:
+            found = super().candidates(build_id, words, vector, condition)
+            if self.model is not None:
+                self.model.revision = 'another'
+            return found
+
+    model, store = Model(), Meanwhile(Database('evaluation'))
+    index = opened(store, model)
+    build_id = built(index).build_id
+    known = passing(index)
+    store.model = model
+
+    with pytest.raises(IndexModelRevisionError):
+        _ = index.evaluate(build_id, known)
+
+    assert reports(index, build_id) == {}
 
 
 # The recorded report of the original code
@@ -259,6 +286,29 @@ def test_each_floor_of_vector_and_hybrid_search_blocks_on_its_own(
 
     assert report['passed'] is passed
     assert reports(index, build_id) == {identity(index): report}
+
+
+@pytest.mark.parametrize(('floor', 'passes'), [(0.8, True), (math.nextafter(0.8, 1.0), False)])
+def test_evaluation_admits_an_exact_mrr_floor_but_not_the_next_float(
+    tmp_path: Path, floor: float, passes: bool
+) -> None:
+    index = opened(SqliteStore(tmp_path / 'floors.sqlite3'))
+    build_id = twelve(index)
+    ranks = (10, 2, 1, 1, 1, 1, 1)
+    floors = {mode: {'hit_at_5': 0.8, 'mrr_at_10': floor} for mode in ('vector', 'hybrid')}
+    content = document(index, *(asked(f'unrelated{i}', f'K{rank:02}') for i, rank in enumerate(ranks)), floors=floors)
+
+    report: Any = index.evaluate(build_id, judged(content))
+
+    for mode in ('vector', 'hybrid'):
+        assert [row['first_expected_rank'] for row in report['results'][mode]['queries']] == list(ranks)
+    assert report['passed'] is passes
+    if passes:
+        _ = index.activate(build_id)
+    else:
+        with pytest.raises(IndexEvaluationError):
+            _ = index.activate(build_id)
+    assert report['score'] == 0.8  # (1/10 + 1/2 + 5) / 7
 
 
 class Orthogonal(Model):
@@ -458,7 +508,7 @@ def test_a_set_for_tests_only_measures_every_build_and_admits_no_production_buil
         ('fusion', True, {'set': True, 'build': 1}),
         ('fusion', 1.0, {'set': 1.0, 'build': 1}),
         ('window', 'all', {'set': 'all'}),
-        ('words', None, {'build': 'words-1'}),
+        ('words', None, {'build': 'words-2'}),
     ],
     ids=['true-is-not-1', 'nor-is-a-float', 'one-part-more', 'one-part-less'],
 )

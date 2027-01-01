@@ -11,7 +11,9 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import TYPE_CHECKING
 from typing import Any
+from typing import cast
 
 import pytest
 
@@ -25,6 +27,9 @@ from terminology_semantic_index.evaluation_sets import load_set
 from terminology_semantic_index.evaluation_sets import read_set
 from terminology_semantic_index.store import RecordId
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 DOCUMENT: dict[str, Any] = {
     'format': 1,
     'version': 'engineering-1',
@@ -32,7 +37,7 @@ DOCUMENT: dict[str, Any] = {
     'releases': {'ncit': ['26.09d', '26.11e']},
     'model': {'provider': 'hashing', 'model': 'h-128', 'revision': 'v1', 'dimensions': 128, 'similarity': 'cosine'},
     'profile': 'ab12',
-    'ranking': {'words': 'words-1', 'store': 'sqlite/1', 'fusion': 1, 'lexical_weight': 0.55, 'vector_weight': 0.45},
+    'ranking': {'words': 'words-2', 'store': 'sqlite/1', 'fusion': 1, 'lexical_weight': 0.55, 'vector_weight': 0.45},
     'floors': {'vector': {'hit_at_5': 1, 'mrr_at_10': 0.95}, 'hybrid': {'hit_at_5': 0.8, 'mrr_at_10': 0}},
     'queries': [
         {'query': ' Neoplasm ', 'category': 'name', 'expected': ['C1', {'source': 'ncit', 'key': 'C3262'}]},
@@ -76,6 +81,7 @@ def test_a_file_gives_the_set_that_it_states(tmp_path: Path) -> None:
 
     assert (
         load_set(path)
+        == load_set(cast('Any', str(path)))
         == read_set(content)
         == EvaluationSet(
             version='engineering-1',
@@ -84,7 +90,7 @@ def test_a_file_gives_the_set_that_it_states(tmp_path: Path) -> None:
             releases={'ncit': ('26.09d', '26.11e')},
             model=Embedding(provider='hashing', model='h-128', revision='v1', dimensions=128, similarity='cosine'),
             profile='ab12',
-            ranking='{"fusion":1,"lexical_weight":0.55,"store":"sqlite/1","vector_weight":0.45,"words":"words-1"}',
+            ranking='{"fusion":1,"lexical_weight":0.55,"store":"sqlite/1","vector_weight":0.45,"words":"words-2"}',
             vector=Floor(hit_at_5=1, mrr_at_10=0.95),
             hybrid=Floor(hit_at_5=0.8, mrr_at_10=0),
             judgments=(
@@ -171,7 +177,7 @@ _WRONG: dict[str, tuple[tuple[str | int, ...], tuple[object, ...]]] = {
     'category': (('queries', 0, 'category'), ('', None, 3)),
     'expected': (('queries', 0, 'expected'), ([], 'C1', None, [''], [1], [None])),
     'twice': (('queries', 0, 'expected'), (['C1', 'C1'], ['C1', {'source': 'ncit', 'key': 'C1'}])),
-    'other-source': (('queries', 0, 'expected', 1, 'source'), ('mondo', '', None)),
+    'other-source': (('queries', 0, 'expected', 1, 'source'), ('mondo', '', None, ['ncit'], {'a': 1})),
     'key': (('queries', 0, 'expected', 1, 'key'), (' ', 7, None)),
     'same-query': (('queries', 1, 'query'), ('Neoplasm', '\tNeoplasm\n')),
 }
@@ -186,7 +192,7 @@ def test_a_wrong_value_is_refused_by_its_place(path: tuple[str | int, ...], valu
     with pytest.raises(EvaluationSetError) as refusal:
         _ = read_set(changed(path, value))
 
-    start = 'The set has the format ' if path == ('format',) else place(path)
+    start = f'The set has the format {value!r};' if path == ('format',) else place(path)
     message = str(refusal.value)
     assert message.startswith(start) or message == "queries holds the query 'Neoplasm' twice"
 
@@ -240,6 +246,19 @@ def test_the_longest_query_of_a_search_is_allowed_with_blanks_around_it() -> Non
     query = ' ' + 'x' * 10_000 + '\n'
 
     assert read_set(changed(('queries', 0, 'query'), query)).judgments[0].query == query
+
+
+@pytest.mark.parametrize('query', ['', ' \n', '\u200b', '\u2060 \ufeff'])
+def test_a_query_in_which_nothing_shows_is_refused_when_the_set_is_read(query: str) -> None:
+    """A search refuses it, so the evaluation would end in the middle."""
+    with pytest.raises(EvaluationSetError, match='must be a text that is not blank'):
+        _ = read_set(changed(('queries', 0, 'query'), query))
+
+
+def test_a_key_in_which_nothing_shows_is_allowed_as_in_a_build() -> None:
+    judgments = read_set(changed(('queries', 0, 'expected', 0), '\x1b')).judgments
+
+    assert '\x1b' in {record.key for record in judgments[0].expected}
 
 
 _TEXT = json.dumps(DOCUMENT)
@@ -319,6 +338,18 @@ QUESTIONS: dict[str, Any] = {
 }
 
 
+@pytest.mark.parametrize('read', [evaluation_sets.read_set, evaluation_sets.read_questions])
+@pytest.mark.parametrize('depth', [500, 80_000])
+def test_a_deeply_nested_format_is_refused_and_not_repeated(read: Callable[[bytes], object], depth: int) -> None:
+    document = DOCUMENT if read is evaluation_sets.read_set else QUESTIONS
+    content = encoded(document).replace(b'"format": 1', b'"format": ' + b'[' * depth + b']' * depth, 1)
+
+    with pytest.raises(EvaluationSetError) as refusal:
+        _ = read(content)
+
+    assert len(str(refusal.value)) < 300
+
+
 def test_a_file_of_questions_is_read_with_the_digest_of_its_bytes(tmp_path: Path) -> None:
     content = json.dumps(QUESTIONS, indent=1).encode()
     path = tmp_path / 'questions.json'
@@ -335,6 +366,7 @@ def test_a_file_of_questions_is_read_with_the_digest_of_its_bytes(tmp_path: Path
         ),
     )
     assert evaluation_sets.load_questions(path) == read
+    assert evaluation_sets.load_questions(cast('Any', str(path))) == read
 
 
 def test_questions_about_several_sources_name_the_source_of_each_record() -> None:

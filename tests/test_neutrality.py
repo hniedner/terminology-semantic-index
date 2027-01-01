@@ -37,7 +37,7 @@ def test_the_import_rule_on_sqlite_covers_every_other_module() -> None:
     config = tomllib.loads((Path(__file__).parent.parent / 'pyproject.toml').read_text(encoding='utf-8'))
     [rule] = [entry for entry in config['tool']['importlinter']['contracts'] if 'sqlite3' in entry['forbidden_modules']]
     opens_every_store = {'__main__', 'command', 'deployment'}
-    others = {
-        module for module in MODULES if module != '__init__' and not module.startswith('sqlite_')
-    } - opens_every_store
+    sqlite_utilities = {'publication'}  # Copies SQLite data files with sqlite3.
+    others = {module for module in MODULES if module != '__init__' and not module.startswith('sqlite_')}
+    others -= opens_every_store | sqlite_utilities
     assert set(rule['source_modules']) == {f'terminology_semantic_index.{module}' for module in others}

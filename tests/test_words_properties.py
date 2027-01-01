@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import unicodedata
 
 from hypothesis import assume
@@ -9,6 +10,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from terminology_semantic_index.words import LONGEST_WORD
+from terminology_semantic_index.words import name_key
 from terminology_semantic_index.words import split_words
 
 _LETTERS = st.characters(categories=['L'], max_codepoint=0x2000)
@@ -76,3 +78,26 @@ def test_capitals_make_no_difference_where_each_letter_has_one(text: str) -> Non
 
 def test_two_forms_of_a_letter_are_the_same_word_with_a_separate_accent_too() -> None:
     assert split_words('\u03f5\u0300') == split_words('\u03b5\u0300')
+
+
+_DISORDER = st.lists(
+    st.text(
+        st.sampled_from(
+            'a\u00e9 1!\u2260\u0301\u0327\u0344\u0345\u0334\u05b0\u0f71\u0f73\u0f81\u1100\u1161\u3099\uff9e'
+        ),
+        max_size=60,
+    )
+).map(''.join)
+
+
+@given(_DISORDER)
+def test_marks_in_any_order_and_number_give_the_name_that_unicode_defines(text: str) -> None:
+    assert name_key(text) == ' '.join(unicodedata.normalize('NFC', text).casefold().split())
+
+
+def test_every_mark_that_can_be_sorted_is_a_sign_and_no_letter() -> None:
+    """So that a run of such marks is found without a list of them."""
+    for code in range(sys.maxunicode + 1):
+        parts = unicodedata.normalize('NFD', chr(code))
+        if all(map(unicodedata.combining, parts)):
+            assert code > 0x2FF and not chr(code).isalnum() and not chr(code).isspace(), hex(code)
