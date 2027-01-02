@@ -86,7 +86,7 @@ used as they are, like the arguments of the same name in Python.
 **Activating a sample keeps finished production builds that have never been active.** They take space until a production activation
 or `discard`. A 1.0.x writer on the collection still deletes them. A production activation still deletes other finished builds that
 were never active; `--keep` counts only builds that were active before. Keep samples in [a collection of their own](index.md#builds).
-Once a production build is active, `sample` is refused in its collection.
+Once a production build is active, `sample` is refused in its collection. If `--release` selects a different release from the active sample, the supplied records alone become the new sample.
 
 **Records** come over HTTPS if the source file has `[pages]`: the newest release, or the one of `--release SOURCE=VERSION`. To read a
 file of JSON lines instead, give `--records SOURCE=FILE` and `--release SOURCE=VERSION`, and `--retrieved SOURCE=TIME` if you know
@@ -119,4 +119,4 @@ build. A failure prints no result, and its last line is `{"event": "error", "cod
 - **The `code` of the error** says more than the exit code. A lock (`store_locked`) and an unsupported schema
   (`unsupported_format`) both end with 3, and only the first is worth another try. After a time limit (`store_timeout`), also 3, a step that reads may be repeated once, after a pause. Look with `tsi list` before you repeat one that writes.
 - **If nobody reads standard error any more,** the step goes on, with its result and its exit code, also if your functions print. If they write bytes to it or give it to a process, their error counts. An interrupt in the first moment, while Python still starts, ends without the last line.
-- **An interrupted `build`** leaves no build that is served. Repeat it.
+- **After an interrupted `build`,** run `tsi list` first: the build may already be complete. Repeat it only if it did not complete.
