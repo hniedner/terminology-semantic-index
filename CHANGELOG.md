@@ -7,7 +7,7 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ## [Unreleased]
 
-## [1.2.0] - 2027-01-01
+## [1.2.0] - 2027-01-02
 
 Sample updates can keep more rollback builds, and build and ranking reports give more detail.
 
