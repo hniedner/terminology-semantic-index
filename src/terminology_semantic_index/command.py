@@ -586,7 +586,7 @@ def _read_all(  # noqa: PLR0913 - the sources, their resources and the sample pr
 def _sample_reads(
     index: SemanticIndex, parts: list[_Part], fetch: Callable[[str], Fetch] | None, opened: ExitStack, profile: Profile
 ) -> list[_Read]:
-    active = index._active_sample()  # pyright: ignore[reportPrivateUsage] - CLI sample preflight before source reads
+    active = index._sample_before_input()  # pyright: ignore[reportPrivateUsage] - CLI sample preflight
     planned = [_plan_read(part, fetch, opened) for part in parts]
     _ = index._sample_to_extend(  # pyright: ignore[reportPrivateUsage] - CLI sample preflight after release discovery
         active, [release for release, _ in planned], profile

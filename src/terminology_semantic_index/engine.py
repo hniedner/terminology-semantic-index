@@ -624,7 +624,7 @@ class SemanticIndex:
         require_keep(keep)
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, 'sample')
-        _ = self._sample_to_extend(self._active_sample(), manifest.releases, manifest.profile)
+        _ = self._sample_to_extend(self._sample_before_input(), manifest.releases, manifest.profile)
         entries = _require_first(_prepare_entries(records, manifest.profile))
         supplied_by_id = {entry.id: entry for entry in entries}
         with self._waiting():
@@ -647,6 +647,11 @@ class SemanticIndex:
         if old is not None:
             with closing(self._stored(old)) as stored:
                 yield from (entry for entry in stored if entry.id not in supplied)
+
+    def _sample_before_input(self) -> Build | None:
+        """Read the catalog with build retries, without carrying those retries into the input reader."""
+        with self._waiting():
+            return self._active_sample()
 
     def _active_sample(self) -> Build | None:
         catalog = self._collection.read() if self._collection.exists() else Catalog()
