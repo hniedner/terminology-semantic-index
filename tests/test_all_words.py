@@ -1,4 +1,4 @@
-"""Lexical all-word matching keeps today's scores and requires one eligible text."""
+"""Lexical all-word and compound matching keep today's scores and require an eligible text."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from typing import override
 import pytest
 
 from index_subject import PROFILE
+from index_subject import RELEASE
 from index_subject import SOURCE
 from index_subject import built
 from index_subject import opened
@@ -32,6 +33,7 @@ from terminology_semantic_index.errors import IndexQueryError
 from terminology_semantic_index.errors import IndexStorageError
 from terminology_semantic_index.fusion import MODES
 from terminology_semantic_index.fusion import Ranking
+from terminology_semantic_index.ingest import SourceRelease
 from terminology_semantic_index.opensearch_store import OpenSearchStore
 from terminology_semantic_index.postgres_store import PostgresStore
 from terminology_semantic_index.results import Page
@@ -50,6 +52,7 @@ if TYPE_CHECKING:
     from terminology_semantic_index.engine import SemanticIndex
     from terminology_semantic_index.fusion import Mode
     from terminology_semantic_index.ingest import SourceRecord
+    from terminology_semantic_index.results import WordMatch as ResultWordMatch
 
 type WordMatch = Literal['any', 'all']
 type ScoredField = tuple[RecordId, int, float]
@@ -386,3 +389,252 @@ def test_a_singular_excluded_by_the_scoring_word_cap_is_not_an_alternative(tmp_p
     assert [hit.record.key for hit in capped.hits] == ['plural']
     assert (uncapped.words_searched, uncapped.words_not_searched, uncapped.total) == ((*room_for_one, 'neoplasm'), 0, 2)
     assert {hit.record.key for hit in uncapped.hits} == {'plural', 'singular'}
+
+
+# The baseline type does not yet name this value. Keep the red at the public query boundary.
+COMPOUND = cast('ResultWordMatch', cast('object', 'compound'))
+
+
+def compound_keys(page: Page) -> set[str]:
+    return {hit.record.key for hit in page.hits}
+
+
+def test_compound_ors_complete_clauses_in_one_text(exact_store: ExactStore) -> None:
+    index = opened(exact_store)
+    split = record('split-synonyms', 'Other', 'IL marker')
+    _ = served(
+        index,
+        [
+            record('adjacent', 'IL 2 cytokine'),
+            record('accent', 'ÍL/2 marker'),
+            record('reversed', '2 IL marker'),
+            record('apart', 'IL large 2 marker'),
+            record('gap', f'IL {"x" * 256} 2 marker'),
+            record('split-kinds', 'IL marker', '2 marker'),
+            replace(split, fields=(*split.fields, ('synonym', '2 marker'))),
+            record('left', 'IL chain'),
+            record('right', '2 chain'),
+            record('joined', 'IL2 marker'),
+            record('receptor', 'Receptor marker'),
+            record('slash', 'HER2 neu marker'),
+            record('slash-left', 'HER2 chain'),
+            record('dot', 'P V600E marker'),
+            record('chain', 'P V600E HER2 marker'),
+            record('chain-tail', 'V600E HER2 marker'),
+            record('once', 'Cell line'),
+            record('twice', 'Cell cell line'),
+            record('separated', 'Cell to cell line'),
+        ],
+    )
+    strict = {'adjacent', 'accent'}
+    loose = strict | {'reversed', 'apart', 'gap', 'split-kinds', 'split-synonyms', 'left', 'right'}
+    for query, expected in (
+        ('(IL-2)', strict),
+        ('IL[2]', loose),
+        ('IL - 2', loose),
+        ('IL--2', loose),
+        ('IL2', {'joined'}),
+        ('IL-2 receptor', strict | {'receptor'}),
+        ('IL-2 HER2/neu', strict | {'slash'}),
+        ('p.V600E', {'dot', 'chain'}),
+        ('p.V600E-HER2', {'chain'}),
+        ('cell-cell', {'twice'}),
+    ):
+        page = index.search_page(query, mode='lexical', word_match=COMPOUND)
+        assert (compound_keys(page), page.total) == (expected, len(expected)), query
+
+
+def test_plain_compound_queries_keep_any_scores_and_dropped_singletons(exact_store: ExactStore) -> None:
+    index = opened(exact_store)
+    _ = served(
+        index,
+        [record('one', 'IL marker'), record('two', '2 marker'), record('both', 'IL 2 marker')],
+    )
+    for query, dropped in (('IL 2', 0), (f'IL {"x" * 256} 2', 1)):
+        default = index.search_page(query, mode='lexical', include_matched_text=True)
+        assert (default.total, compound_keys(default), default.words_not_searched, default.word_match) == (
+            3,
+            {'one', 'two', 'both'},
+            dropped,
+            'any',
+        )
+        compound = index.search_page(query, mode='lexical', word_match=COMPOUND, include_matched_text=True)
+        assert compound == replace(default, word_match=COMPOUND)
+
+    for mode in MODES:
+        default = index.search_page('IL-2 receptor', mode=mode)
+        assert default.word_match == 'any'
+        assert default == index.search_page('IL-2 receptor', mode=mode, word_match='any')
+        assert compound_keys(default) == {'one', 'two', 'both'}
+
+
+def test_compound_gives_preferred_exact_names_then_the_filtered_word_page(exact_store: ExactStore) -> None:
+    other = 'another-source'
+    profile = replace(
+        PROFILE,
+        kinds=(replace(PROFILE.kinds[0], words=False), replace(PROFILE.kinds[1], exact=True), PROFILE.kinds[2]),
+        policies={**PROFILE.policies, other: PROFILE.policies[SOURCE]},
+    )
+    ordinary = opened(exact_store)
+    active = served(
+        ordinary,
+        [
+            record('a', 'Jewel', 'Ruby-Teal', source=SOURCE),
+            record('y', 'Ruby-Teal', source=SOURCE),
+            record('y', 'RUBY-TEAL', source=other),
+            record('0', 'Gem', 'Bright ruby teal', 'Ruby teal stone', source=SOURCE),
+            record('1', 'Another gem', 'Bright ruby teal', source=SOURCE),
+            record('retired', 'Ruby-Teal', source=SOURCE, status='Retired'),
+            record('withheld', 'Mineral', 'Bright ruby teal', source=SOURCE, status='Withheld'),
+        ],
+        profile=profile,
+        releases=(RELEASE, SourceRelease(other, 'r1')),
+    )
+    condition = Filter(any_of={'status': ('Active', 'Retired')}, none_of={'status': ('Retired',)})
+    first = ordinary.search_page('ruby-teal', mode='lexical', word_match=COMPOUND, condition=condition, limit=1)
+    assert (first.total, [hit.record.key for hit in first.hits]) == (5, ['a'])
+
+    preferred = opened(exact_store, ranking=Ranking(preferred_name_first=True))
+    expected = [
+        ('y', other, 'name', 'RUBY-TEAL'),
+        ('y', SOURCE, 'name', 'Ruby-Teal'),
+        ('a', SOURCE, 'synonym', 'Ruby-Teal'),
+        ('0', SOURCE, 'synonym', 'Bright ruby teal'),
+        ('1', SOURCE, 'synonym', 'Bright ruby teal'),
+    ]
+    for offset in (0, 2, 4, 5):
+        page = preferred.search_page(
+            'ruby-teal',
+            mode='lexical',
+            word_match=COMPOUND,
+            condition=condition,
+            offset=offset,
+            limit=2,
+            include_matched_text=True,
+        )
+        assert (page.manifest, page.total, page.word_match) == (active, 5, 'compound')
+        found = [(hit.record.key, hit.record.source, hit.matched_on, hit.matched_text) for hit in page.hits]
+        assert found == expected[offset : offset + 2]
+        assert [hit.rank for hit in page.hits] == list(range(offset + 1, min(offset + 2, 5) + 1))
+        assert all(hit.score == 1.0 for hit in page.hits if hit.rank <= 3)
+    unfiltered = ordinary.search_page('ruby-teal', mode='lexical', word_match=COMPOUND)
+    assert unfiltered.total == 7
+
+
+def test_compound_keeps_flat_word_scores_scaled_over_eligible_fields(exact_store: ExactStore) -> None:
+    index = opened(exact_store)
+    active = served(
+        index,
+        [
+            record('strong', 'Ruby teal ruby teal receptor'),
+            record('middle', 'North ruby teal reef receptor isle'),
+            record('weak', 'Of all the fine stones to be found there were two that were ruby teal'),
+            record('decoy', 'Ruby ' + 'quiet ' * 40),
+        ],
+    )
+    words = ('ruby', 'teal', 'ruby', 'teal', 'receptor')
+    with closing(exact_store.words(active.build_id, words, Filter())) as fields:
+        all_scores = list(fields)
+    assert {identity.key for identity, _, _ in all_scores} == {'strong', 'middle', 'weak', 'decoy'}
+    eligible = [row for row in all_scores if row[0].key != 'decoy']
+    assert min(all_scores, key=lambda row: row[2])[0].key == 'decoy'
+    expected = ordered_fields(eligible, {})
+    assert len({score for _, _, score in expected}) == 3
+
+    page = index.search_page('ruby-teal ruby-teal receptor', mode='lexical', word_match=COMPOUND)
+
+    assert page.total == 3
+    assert [(hit.record.key, hit.matched_on, hit.score, hit.lexical, hit.vector) for hit in page.hits] == [
+        (identity.key, PROFILE.kinds[kind].name, score, score, 0.0) for identity, kind, score in expected
+    ]
+
+
+def test_compound_matched_text_ignores_ineligible_texts_of_the_winning_kind(exact_store: ExactStore) -> None:
+    index = opened(exact_store)
+    profile = replace(PROFILE, kinds=(PROFILE.kinds[0], replace(PROFILE.kinds[1], exact=True), PROFILE.kinds[2]))
+    mineral = record('mineral', 'Mineral', 'Teal ruby stone', 'Ruby teal ore')
+    _ = served(
+        index,
+        [
+            replace(mineral, fields=(*mineral.fields, ('synonym', 'Ruby teal rock'))),
+            record('definition-only', 'Metal', 'Unknown', 'Ruby teal ore'),
+        ],
+        profile=profile,
+    )
+
+    page = index.search_page(
+        'ruby-teal', mode='lexical', word_match=COMPOUND, names_only=True, include_matched_text=True
+    )
+
+    assert page.total == 1
+    assert [(hit.record.key, hit.matched_on, hit.matched_text) for hit in page.hits] == [
+        ('mineral', 'synonym', 'Ruby teal rock')
+    ]
+
+
+def test_english_plurals_expand_compound_singletons_but_do_not_replace_phrase_parts(exact_store: ExactStore) -> None:
+    index = opened(exact_store, ranking=Ranking(plurals='english_v1'))
+    _ = served(
+        index,
+        [record('typed', 'Renal tumors there'), record('singular', 'Renal tumor here'), record('other', 'A neoplasm')],
+    )
+
+    page = index.search_page('renal-tumors neoplasms', mode='lexical', word_match=COMPOUND)
+
+    assert (page.total, compound_keys(page)) == (2, {'typed', 'other'})
+    assert page.words_searched == ('renal', 'tumors', 'neoplasms', 'tumor', 'neoplasm')
+
+
+def test_a_trailing_sign_keeps_the_whole_exact_name_but_adds_no_compound_word(exact_store: ExactStore) -> None:
+    index = opened(exact_store)
+    waiting = built(index, [record('a', 'CD8-'), record('z', 'CD8+'), record('joined', 'CD8positive')])
+
+    page = index.search_build(waiting.build_id, 'CD8+', mode='lexical', word_match=COMPOUND, include_matched_text=True)
+
+    assert (page.manifest, page.total, page.word_match) == (waiting, 2, 'compound')
+    assert [(hit.record.key, hit.matched_text) for hit in page.hits] == [('z', 'CD8+'), ('a', 'CD8-')]
+    assert Page.from_dict(json.loads(json.dumps(page.to_dict()))) == page
+
+
+def test_a_compound_can_use_the_last_two_words_but_is_never_shortened(tmp_path: Path) -> None:
+    index = opened(SqliteStore(tmp_path / 'compound.sqlite3'))
+    _ = served(index, [record('adjacent', 'Bright ruby teal'), record('ruby-only', 'Bright ruby')])
+    before = 'miss ' * 62
+    complete = index.search_page(f'{before}ruby-teal', mode='lexical', word_match=COMPOUND)
+    assert (complete.total, compound_keys(complete), complete.words_not_searched) == (1, {'adjacent'}, 0)
+
+    for query in (f'{before}miss ruby-teal', f'ruby-{"x" * 256}-teal'):
+        with pytest.raises(IndexQueryError, match='compound part') as error:
+            _ = index.search_page(query, mode='lexical', word_match=COMPOUND)
+        assert error.value.code == 'invalid_query'
+
+
+def test_compound_refuses_nonlexical_modes_and_a_store_without_the_capability() -> None:
+    index = opened(MemoryStore(Database('legacy-compound')))
+    _ = served(index, [record('split', 'Ruby', 'Teal')])
+    assert compound_keys(index.search_page('ruby-teal', mode='lexical')) == {'split'}
+
+    for mode in ('hybrid', 'vector'):
+        with pytest.raises(IndexQueryError, match='needs lexical mode') as query_error:
+            _ = index.search_page('ruby-teal', mode=mode, word_match=COMPOUND)
+        assert query_error.value.code == 'invalid_query'
+    for query in ('ruby-teal', 'ruby teal'):
+        with pytest.raises(IndexCapabilityError, match='compound') as capability_error:
+            _ = index.search_page(query, mode='lexical', word_match=COMPOUND)
+        assert capability_error.value.code == 'missing_capability'
+
+
+@pytest.mark.parametrize('exact_store', ('opensearch',), indirect=True)
+def test_opensearch_compound_verifies_beyond_the_unfiltered_candidate_window(exact_store: ExactStore) -> None:
+    index = opened(exact_store)
+    _ = served(
+        index,
+        [record(f'decoy-{number:04}', 'Teal teal teal ruby ruby ruby') for number in range(1001)]
+        + [record(f'valid-{number:04}', 'Ruby teal in an item with a long label') for number in range(1001)],
+    )
+    last = index.search_page('ruby-teal', mode='lexical', limit=1, offset=999)
+    assert (last.window, last.total, compound_keys(last)) == (1000, 2002, {'decoy-0999'})
+
+    page = index.search_page('ruby-teal', mode='lexical', word_match=COMPOUND, limit=1, offset=999)
+
+    assert (page.window, page.total, compound_keys(page)) == (1000, 1001, {'valid-0999'})

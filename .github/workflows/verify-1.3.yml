@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   focused:
+    if: ${{ !contains(github.event.head_commit.message, '[compound]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -26,3 +27,52 @@ jobs:
           mapfile -t targets < .github/verify-1.3-targets.txt
           test "${#targets[@]}" -gt 0
           uv run --frozen --python 3.14 pytest -p no:rerunfailures -q "${targets[@]}"
+
+  compound:
+    if: ${{ contains(github.event.head_commit.message, '[compound]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        store: [sqlite, postgres, opensearch]
+    services:
+      postgres:
+        image: ${{ matrix.store == 'postgres' && 'docker.io/pgvector/pgvector:0.8.0-pg15@sha256:1dec32aaba982ea73c51e93bee0319abf54150110321e24101c3d9de0b88db98' || '' }}
+        env:
+          POSTGRES_USER: tsi
+          POSTGRES_PASSWORD: only-for-the-tests
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready --host 127.0.0.1 --username tsi"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+      opensearch:
+        image: ${{ matrix.store == 'opensearch' && 'docker.io/opensearchproject/opensearch:2.19.0@sha256:1f8b88245a6af61e7aa500afe0e87d43401e4b33140bb47230a919428ce3f7cb' || '' }}
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: 'true'
+          DISABLE_INSTALL_DEMO_CONFIG: 'true'
+          OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+        ports: ['9200:9200']
+        options: >-
+          --health-cmd "curl --silent --fail http://127.0.0.1:9200/_cluster/health"
+          --health-interval 3s --health-timeout 5s --health-retries 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          enable-cache: false
+      - name: Run the compound contract on one store
+        env:
+          STORE: ${{ matrix.store }}
+        run: |
+          selection="compound and $STORE"
+          case "$STORE" in
+            sqlite) selection='compound and not postgres and not opensearch';;
+            postgres) export TSI_TEST_POSTGRES=postgresql://tsi:only-for-the-tests@127.0.0.1:5432/tsi;;
+            opensearch) export TSI_TEST_OPENSEARCH=http://tsi:only-for-the-tests@127.0.0.1:9200;;
+          esac
+          uv run --frozen --python 3.14 pytest -p no:rerunfailures -q tests/test_all_words.py -k "$selection"
