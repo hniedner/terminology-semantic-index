@@ -623,11 +623,11 @@ class SemanticIndex:
         require_keep(keep)
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, 'sample')
+        _ = self._sample_base(manifest.releases, manifest.profile)
         entries = _require_first(_prepare_entries(records, manifest.profile))
         supplied_by_id = {entry.id: entry for entry in entries}
         with self._waiting():
-            active = self._active_sample()
-            old = _of_same_releases(active, manifest)
+            active, old = self._sample_base(manifest.releases, manifest.profile)
             if old is not None:
                 manifest = self._extending(old.manifest, manifest)
             with spooled(self._kept(old, supplied_by_id)) as kept:
@@ -655,9 +655,16 @@ class SemanticIndex:
             raise IndexEvaluationError(f'A sample cannot replace production build {catalog.active}')
         return active
 
+    def _sample_base(self, releases: Sequence[SourceRelease], profile: Profile) -> tuple[Build | None, Build | None]:
+        """The active sample and, only for the same releases, the sample to extend."""
+        active = self._active_sample()
+        if active is None or _versions(active.manifest) != {release.source: release.version for release in releases}:
+            return active, None
+        if active.manifest.profile != profile:
+            raise IndexCompatibilityError(f'Sample {active.manifest.build_id} has another profile; build a new sample')
+        return active, active
+
     def _extending(self, base: Manifest, manifest: Manifest) -> Manifest:
-        if base.profile != manifest.profile:
-            raise IndexCompatibilityError(f'Sample {base.build_id} has another profile; build a new sample')
         self._require_model_of(base)
         if base.embedding is not None and base.embedding.revision != self._require_provider().revision:
             raise _other_vectors(base.build_id)
@@ -905,10 +912,6 @@ def _moment(text: str) -> datetime:
 
 def _versions(manifest: Manifest) -> dict[str, str]:
     return {release.source: release.version for release in manifest.releases}
-
-
-def _of_same_releases(active: Build | None, manifest: Manifest) -> Build | None:
-    return active if active is not None and _versions(active.manifest) == _versions(manifest) else None
 
 
 def _merged(old: Iterable[SourceRelease], new: Iterable[SourceRelease]) -> tuple[SourceRelease, ...]:

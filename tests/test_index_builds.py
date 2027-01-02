@@ -662,10 +662,16 @@ def test_a_sample_update_never_replaces_a_production_build() -> None:
     production = built(index, kind='production').build_id
     admit(database, production)
     _ = index.activate(production)
+    supplied: list[str] = []
+
+    def incoming() -> Iterator[SourceRecord]:
+        supplied.append('C9')
+        yield record('C9', 'nine')
 
     with pytest.raises(IndexEvaluationError, match=production):
-        _ = upsert(index, [record('C9', 'nine')])
+        _ = index.upsert_records(incoming(), (RELEASE,), PROFILE)
 
+    assert supplied == []
     assert listed(index) == {production: 'complete'} and list(database.builds) == [production]
 
 
