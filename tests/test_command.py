@@ -405,6 +405,19 @@ def test_sample_can_read_a_new_release_with_a_changed_profile(site: Site, tsi: T
     assert site.index().search_page('circle', mode='lexical').total == 1
 
 
+def test_sample_checks_a_changed_model_for_the_same_release_before_fetching_pages(site: Site, tsi: Tsi) -> None:
+    active = site.built(version='2', activate=True)
+    fetch = site.function('http', pages(SHAPES))
+    provider = site.function('another', PROVIDER.replace('Provider()\n', 'Provider(64)\n'))
+    file = site.deployment(fetch=fetch, provider=provider)
+
+    result = tsi('sample', file, '--release', '2')
+
+    assert active in result.failed(5, 'incompatible')
+    assert import_module(fetch.partition(':')[0]).asked == []
+    assert site.complete() == {active}
+
+
 @pytest.mark.parametrize('empty', [False, True])
 def test_a_multi_source_build_reports_which_source_contributed_no_records(site: Site, tsi: Tsi, empty: bool) -> None:
     file = site.deployment(sources=['colours.toml', 'shapes.toml'])

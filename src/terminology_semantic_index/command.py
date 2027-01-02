@@ -586,10 +586,10 @@ def _read_all(  # noqa: PLR0913 - the sources, their resources and the sample pr
 def _sample_reads(
     index: SemanticIndex, parts: list[_Part], fetch: Callable[[str], Fetch] | None, opened: ExitStack, profile: Profile
 ) -> list[_Read]:
-    _ = index._active_sample()  # pyright: ignore[reportPrivateUsage] - CLI sample preflight before source reads
+    active = index._active_sample()  # pyright: ignore[reportPrivateUsage] - CLI sample preflight before source reads
     planned = [_plan_read(part, fetch, opened) for part in parts]
-    _ = index._sample_base(  # pyright: ignore[reportPrivateUsage] - CLI sample preflight after release discovery
-        [release for release, _ in planned], profile
+    _ = index._sample_to_extend(  # pyright: ignore[reportPrivateUsage] - CLI sample preflight after release discovery
+        active, [release for release, _ in planned], profile
     )
     return [(release, read()) for release, read in planned]
 
@@ -604,9 +604,11 @@ def _plan_read(part: _Part, fetch: Callable[[str], Fetch] | None, opened: ExitSt
         return part.release, partial(part.source.read_lines, part.lines, part.release)
     fetch_of = cast('Callable[[str], Fetch]', fetch)
     source = part.source
-    get = fetch_of(source.name)
-    release = source.latest_release(get) if part.release is None else replace(part.release, retrieved_at=utc_now())
-    return release, partial(_read_pages, source, release, get, opened)
+    fetch_source = fetch_of(source.name)
+    release = (
+        source.latest_release(fetch_source) if part.release is None else replace(part.release, retrieved_at=utc_now())
+    )
+    return release, partial(_read_pages, source, release, fetch_source, opened)
 
 
 def _read_pages(source: Source, release: SourceRelease, fetch: Fetch, opened: ExitStack) -> Iterator[SourceRecord]:
