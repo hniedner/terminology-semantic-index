@@ -7,23 +7,46 @@ Each release section uses `## [X.Y.Z] - YYYY-MM-DD`, with a short summary follow
 
 ## [Unreleased]
 
+## [1.2.0] - 2027-01-02
+
+Sample updates can keep more rollback builds, and build and ranking reports give more detail.
+
+**Upgrade impact:** existing 1.0.0 and 1.1.0 builds do not need a format migration. Upgrade processes that run
+`rebuild`, `upsert_records` or `compare` before writing 1.2.0 builds that keep a copy with both name and word-search
+uses; older versions can reject that field when scanning stored records. Until those processes are upgraded, keep
+them on builds written before 1.2.0. Rebuild from the original input if an older build dropped the copy and you need
+it for names-only word search: `rebuild` reads only the stored records and cannot recover the missing text.
+
+**Security:** no security fix in this release. The
+[1.1.0 OpenSearch access guidance](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/CHANGELOG.md#110---2027-01-01)
+still applies.
+
+**What behaves differently without changing a call:**
+
+| Where | What changes |
+| --- | --- |
+| `tsi sample` | Uses the deployment's `keep` for rollback. Refuses an active production build before release discovery. For matching releases, refuses an incompatible profile or embedding provider before fetching record pages. Different releases still start a fresh sample. |
+| `upsert_records` | Checks for an active production build or incompatible same-release sample before consuming the supplied records. A same-release update preserves a known release date when the update omits it. |
+| New builds | Keep a repeated text when that copy is needed for names-only word search. |
+| OpenSearch | `search_page` and `search_build` no longer inherit a build's overload delays. Completion is unchanged. Hybrid ranking was already windowed; the package description now says so. |
+| PostgreSQL | Orphan cleanup removes only marked word-parts tables. Unmarked tables left by earlier versions are not removed automatically. |
+
+### Added
+
+- `upsert_records(..., keep=...)` sets how many earlier active builds to keep for rollback; the default remains one.
+- Builds emit `index_sources_without_records` when declared sources supply no records, without rejecting the build.
+- Evaluation and comparison reports include `searched_query` when it differs from the original question.
+
 ### Fixed
 
-- `tsi sample` honors the deployment's `keep` and preserves a known date when a local update omits it for the same release.
-- New builds keep a repeated text when that copy is needed for names-only word search. Rebuild from the original input
-  if an older build dropped it. Upgrade processes that run `rebuild`, `upsert_records` or `compare` before writing
-  affected new builds: older versions can reject the added field when scanning stored records.
-- Builds report declared sources with no records without rejecting the build.
-- Conflicting pins show the pinned build's versions. Evaluation and comparison reports show the searched query when it differs from the original question.
+- Conflicting pins show the pinned build's versions.
 - After a late failure in `verify_active`, the next search checks the build again instead of trusting the earlier check.
 - `rebuild` and `upsert_records` close the database scan if writing the temporary file fails, even if you keep the error.
-- OpenSearch `search_page` and `search_build` no longer inherit a build's overload delays. Completion is unchanged.
 - An interrupt while SQLite takes a build lease no longer leaves the stopped build looking live.
 - OpenSearch compaction keeps the `store_overloaded` code and recovery instructions when the server is busy.
 - Source release discovery ignores blank version or date entries but still rejects malformed or multiple nonblank entries.
 - SQLite search by meaning keeps the same results when NumPy is set to raise on underflow, without changing those settings.
 - Vector exports accept folder names up to the filesystem's limit without using a longer name for the temporary folder.
-- PostgreSQL sweeps only marked word-parts tables. Unmarked tables left by earlier versions are not removed automatically.
 
 ## [1.1.0] - 2027-01-01
 

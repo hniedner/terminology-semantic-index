@@ -9,7 +9,7 @@ and their keys are the joint: `fetch` and `fetch_sync` take them as `ranked` and
 Clone or download this repository, then enter the [sample folder](../examples/table/) (`examples/table`). Run the commands there in an active Python 3.12 or later virtual environment:
 
 ```bash
-python -m pip install 'terminology-semantic-index[index]==1.1.0' 'datatables-backend[sqlalchemy]==2.8.4'
+python -m pip install 'terminology-semantic-index[index]==1.2.0' 'datatables-backend[sqlalchemy]==2.8.4'
 tsi sample deployment.toml --records colours.jsonl --release 2026-01
 ```
 
