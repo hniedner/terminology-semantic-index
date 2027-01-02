@@ -86,7 +86,7 @@ used as they are, like the arguments of the same name in Python.
 **Activating a sample keeps finished production builds that have never been active.** They take space until a production activation
 or `discard`. A 1.0.x writer on the collection still deletes them. A production activation still deletes other finished builds that
 were never active; `--keep` counts only builds that were active before. Keep samples in [a collection of their own](index.md#builds).
-Once a production build is active, `sample` is refused in its collection. If `--release` selects a different release from the active sample, the supplied records alone become the new sample.
+Once a production build is active, `sample` is refused in its collection. If any source's release differs from the active sample, whether discovered or set by `--release`, the supplied records alone become the new sample.
 
 **Records** come over HTTPS if the source file has `[pages]`: the newest release, or the one of `--release SOURCE=VERSION`. To read a
 file of JSON lines instead, give `--records SOURCE=FILE` and `--release SOURCE=VERSION`, and `--retrieved SOURCE=TIME` if you know
