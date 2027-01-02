@@ -361,6 +361,63 @@ def test_a_local_sample_update_keeps_the_date_from_the_same_paged_release(site: 
     assert updated['releases'] == [{'source': 'colours', 'version': '2', 'date': '2026-02-01', 'retrieved_at': None}]
 
 
+def test_sample_refuses_an_active_production_build_without_fetching(site: Site, tsi: Tsi) -> None:
+    production = site.built(kind='production', activate=True)
+    before = site.listed()
+    fetch = site.function('http', pages(COLOURS))
+    file = site.deployment(fetch=fetch)
+
+    result = tsi('sample', file)
+
+    assert production in result.failed(5, 'evaluation_required')
+    assert import_module(fetch.partition(':')[0]).asked == []
+    assert site.listed() == before
+
+
+@pytest.mark.parametrize('stated', [False, True], ids=['discovered-release', 'stated-release'])
+def test_sample_checks_a_changed_profile_for_the_same_release_before_fetching_pages(
+    site: Site, tsi: Tsi, stated: bool
+) -> None:
+    active = site.built(version='2', activate=True)
+    path = site.etc / 'colours.toml'
+    _ = path.write_text(path.read_text().replace('colours-1', 'colours-2'))
+    fetch = site.function('http', pages(SHAPES))
+    file = site.deployment(fetch=fetch)
+
+    result = tsi('sample', file, *(['--release', '2'] if stated else []))
+
+    assert active in result.failed(5, 'incompatible')
+    asked = import_module(fetch.partition(':')[0]).asked
+    assert asked == ([] if stated else ['https://colours.test/releases'])
+    assert site.complete() == {active}
+
+
+def test_sample_can_read_a_new_release_with_a_changed_profile(site: Site, tsi: Tsi) -> None:
+    _ = site.built(version='1', activate=True)
+    path = site.etc / 'colours.toml'
+    _ = path.write_text(path.read_text().replace('colours-1', 'colours-2'))
+    file = site.deployment(fetch=site.function('http', pages({'C': 'circle'})))
+
+    sample = tsi('sample', file).succeeded()
+
+    assert sample['counts']['records'] == 1
+    assert site.listed()[sample['build_id']]['active'] is True
+    assert site.index().search_page('circle', mode='lexical').total == 1
+
+
+def test_sample_checks_a_changed_model_for_the_same_release_before_fetching_pages(site: Site, tsi: Tsi) -> None:
+    active = site.built(version='2', activate=True)
+    fetch = site.function('http', pages(SHAPES))
+    provider = site.function('another', PROVIDER.replace('Provider()\n', 'Provider(64)\n'))
+    file = site.deployment(fetch=fetch, provider=provider)
+
+    result = tsi('sample', file, '--release', '2')
+
+    assert active in result.failed(5, 'incompatible')
+    assert import_module(fetch.partition(':')[0]).asked == []
+    assert site.complete() == {active}
+
+
 @pytest.mark.parametrize('empty', [False, True])
 def test_a_multi_source_build_reports_which_source_contributed_no_records(site: Site, tsi: Tsi, empty: bool) -> None:
     file = site.deployment(sources=['colours.toml', 'shapes.toml'])

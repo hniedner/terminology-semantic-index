@@ -617,19 +617,21 @@ class SemanticIndex:
         """Add records to the active sample, or replace them there, and activate the result.
 
         Of several records with one key the last one counts. If no sample of these releases is active, the records are a
-        new sample. Keep ``keep`` earlier active builds for rollback. It is refused if a production build is active,
-        or if another build is active at the end.
+        new sample. Keep ``keep`` earlier active builds for rollback. The active build and its compatibility are
+        checked before consuming records and again before writing. Publication fails if the active build changed
+        while writing.
         """
         require_keep(keep)
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, 'sample')
+        _ = self._sample_to_extend(self._sample_before_input(), manifest.releases, manifest.profile)
         entries = _require_first(_prepare_entries(records, manifest.profile))
         supplied_by_id = {entry.id: entry for entry in entries}
         with self._waiting():
             active = self._active_sample()
-            old = _of_same_releases(active, manifest)
+            old = self._sample_to_extend(active, manifest.releases, manifest.profile)
             if old is not None:
-                manifest = self._extending(old.manifest, manifest)
+                manifest = replace(manifest, releases=_merged(old.manifest.releases, manifest.releases))
             with spooled(self._kept(old, supplied_by_id)) as kept:
                 before, after = self._build(
                     manifest,
@@ -646,6 +648,11 @@ class SemanticIndex:
             with closing(self._stored(old)) as stored:
                 yield from (entry for entry in stored if entry.id not in supplied)
 
+    def _sample_before_input(self) -> Build | None:
+        """Read the catalog with build retries, without carrying those retries into the input reader."""
+        with self._waiting():
+            return self._active_sample()
+
     def _active_sample(self) -> Build | None:
         catalog = self._collection.read() if self._collection.exists() else Catalog()
         if catalog.active is None:
@@ -655,13 +662,21 @@ class SemanticIndex:
             raise IndexEvaluationError(f'A sample cannot replace production build {catalog.active}')
         return active
 
-    def _extending(self, base: Manifest, manifest: Manifest) -> Manifest:
-        if base.profile != manifest.profile:
-            raise IndexCompatibilityError(f'Sample {base.build_id} has another profile; build a new sample')
+    def _sample_to_extend(
+        self, active: Build | None, releases: Sequence[SourceRelease], profile: Profile
+    ) -> Build | None:
+        """Check the profile and model only when keeping records from the active sample."""
+        if active is None or _versions(active.manifest) != {release.source: release.version for release in releases}:
+            return None
+        if active.manifest.profile != profile:
+            raise IndexCompatibilityError(f'Sample {active.manifest.build_id} has another profile; build a new sample')
+        self._require_sample_model(active.manifest)
+        return active
+
+    def _require_sample_model(self, base: Manifest) -> None:
         self._require_model_of(base)
         if base.embedding is not None and base.embedding.revision != self._require_provider().revision:
             raise _other_vectors(base.build_id)
-        return replace(manifest, releases=_merged(base.releases, manifest.releases))
 
     def read_vectors(self, build_id: str) -> Generator[EmbeddedText]:
         """Every embedded text of a complete build with its vector, in the order of key and source, and then as written.
@@ -905,10 +920,6 @@ def _moment(text: str) -> datetime:
 
 def _versions(manifest: Manifest) -> dict[str, str]:
     return {release.source: release.version for release in manifest.releases}
-
-
-def _of_same_releases(active: Build | None, manifest: Manifest) -> Build | None:
-    return active if active is not None and _versions(active.manifest) == _versions(manifest) else None
 
 
 def _merged(old: Iterable[SourceRelease], new: Iterable[SourceRelease]) -> tuple[SourceRelease, ...]:
