@@ -5,6 +5,7 @@ from dataclasses import replace
 import traceback
 from types import MappingProxyType
 from typing import Any
+from typing import Literal
 from typing import cast
 
 import pytest
@@ -86,7 +87,8 @@ def test_release_repr_keeps_the_concrete_type_name() -> None:
     )
 
 
-def test_progress_is_reported_every_tenth_page_and_at_completion() -> None:
+@pytest.mark.parametrize('kind', ['function', 'falsey_callable', 'none', 'false'])
+def test_progress_is_reported_every_tenth_page_and_at_completion(kind: str) -> None:
     total = 11
     rows = tuple(SourceRecord(str(number), ()) for number in range(total))
     updates: list[tuple[int, int, int]] = []
@@ -99,9 +101,23 @@ def test_progress_is_reported_every_tenth_page_and_at_completion() -> None:
     def progress(pages_read: int, records_read: int, expected_total: int) -> None:
         updates.append((pages_read, records_read, expected_total))
 
-    with reconcile_pages(RELEASE, read, progress=progress) as records:
+    class FalseyProgress:
+        def __bool__(self) -> bool:
+            return False
+
+        def __call__(self, pages_read: int, records_read: int, expected_total: int) -> None:
+            progress(pages_read, records_read, expected_total)
+
+    callbacks: dict[str, Callable[[int, int, int], None] | Literal[False] | None] = {
+        'function': progress,
+        'falsey_callable': FalseyProgress(),
+        'none': None,
+        'false': False,
+    }
+    with reconcile_pages(RELEASE, read, progress=callbacks[kind]) as records:
         assert tuple(records) == rows
-    assert updates == [(10, 10, 11), (11, 11, 11)]
+    expected = [] if kind in {'none', 'false'} else [(10, 10, 11), (11, 11, 11)]
+    assert updates == expected
 
 
 @pytest.mark.parametrize('release', [replace(RELEASE, source=' \t'), replace(RELEASE, version='')])

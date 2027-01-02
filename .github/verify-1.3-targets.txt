@@ -1,0 +1,2 @@
+tests/test_ingest.py::test_progress_is_reported_every_tenth_page_and_at_completion
+tests/test_postgres_crowded.py::test_a_removal_probe_timeout_reports_timeout_with_the_first_failure_as_cause

@@ -250,6 +250,30 @@ def test_a_refused_removal_probe_preserves_the_statement_failure_and_its_retry_r
     lending.require_each_given_back_before_the_next()
 
 
+def test_a_removal_probe_timeout_reports_timeout_with_the_first_failure_as_cause() -> None:
+    failure = of_psycopg('XX000', 'the first statement failed')
+    lending = Lending(answering('total', failure))
+    connects = 0
+
+    def connect() -> Any:
+        nonlocal connects
+        connects += 1
+        if connects == 2:
+            raise TimeoutError('the removal probe timed out')
+        return lending.connect()
+
+    store = PostgresStore(connect, 'terms', role=OWNER)
+    with pytest.raises(StoreTimeoutError) as refused:
+        _ = CALLS['total'](store)
+
+    assert refused.value.code == 'store_timeout'
+    first = refused.value.__cause__
+    assert isinstance(first, IndexStorageError) and first.code == 'storage'
+    assert 'the first statement failed' in str(first)
+    assert connects == 2
+    lending.require_each_given_back_before_the_next()
+
+
 # What is not repeated.
 
 
