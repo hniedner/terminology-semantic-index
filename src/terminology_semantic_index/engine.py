@@ -191,7 +191,7 @@ class SemanticIndex:
     ``provider`` is the model. Without one, listing, checking, activating, rolling back, discarding and the search by
     words work. ``on_event`` gets the name of an event and its details as plain data. An error in it ends the operation,
     but undoes nothing that is done. An event is sent at most once: if the answer of the database is lost, a repeated
-    activation finds its work done and says nothing. The numbers of the activations in ``list_builds`` are complete.
+    activation finds its work done and says nothing. ``list_builds`` gives each listed build's latest activation only.
     """
 
     def __init__(
@@ -552,9 +552,8 @@ class SemanticIndex:
         """Embed and store the records as a new complete build, which is not active yet.
 
         A build for production needs an evaluation before it can be activated; ``kind='sample'`` needs none.
-        A build that fails or is interrupted is discarded. After an interrupt at the very end, also in the minutes in
-        which a store makes the build smaller, the list can hold it as complete; the next activation removes it, like
-        every other build that is not activated.
+        Before completion, a failure or interrupt triggers an attempt to discard the build. An interrupt during
+        compaction can leave it complete. Check ``list_builds`` before rebuilding and discard it if unwanted.
         """
         _ = self._require_provider()
         manifest = _new_manifest(releases, profile, kind)
@@ -791,7 +790,7 @@ class SemanticIndex:
         return Activation(manifest=manifest, pending=self._collection.remove_leftovers(after))
 
     def discard_build(self, build_id: str) -> None:
-        """Give up a build that is neither active nor kept for a rollback, and delete its rows."""
+        """Mark a build that is neither active nor kept as discarded and attempt to delete its rows."""
         _, after = self._collection.step(partial(discard, build_id=build_id))
         _ = self._collection.remove_leftovers(after)
 

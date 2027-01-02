@@ -14,7 +14,9 @@ words, by meaning, or by both, and every answer names the release that it comes 
 - **Your model:** the package loads none. You pass an object of a small class that turns texts into vectors.
 - **Safe releases:** a build is complete or not visible. A production build is served only after it passed an evaluation, and
   one call goes back to the build before it.
-- **Exact and repeatable:** all vectors are compared, and the same query on the same build gives the same pages.
+- **Exhaustive vector comparison:** vector and hybrid searches compare every vector that passes the filter, so time grows
+  with the index. On OpenSearch, hybrid ranking can miss records outside both candidate windows. With 214,000 records
+  and 932,000 texts, a hybrid search [took 1.4 to 2.9 seconds](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/docs/adopting.md#size-and-time), depending on the store.
 
 Start with the [overview and example](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/docs/index.md).
 
@@ -45,10 +47,10 @@ Contributions are welcome; see [Contributing](https://github.com/hniedner/termin
 **What the package does not do**
 
 - **It knows no users.** A filter is a condition of a search and no protection: whoever can choose it can leave it out. The page [who can send what, and what must never happen](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/docs/trust.md) says what your service has to do.
-- **Every search compares every vector that passes the filter.** So results are exact, and the time grows with the index: [measured](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/docs/adopting.md#size-and-time) with 214,000 records and 932,000 texts, a hybrid search takes 1.4 to 2.9 seconds, depending on the store.
+- **OpenSearch hybrid ranking is windowed.** It combines up to 1,000 candidates by words and 1,000 by vector before [ranking](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/docs/design.md#rules-for-every-store); a record outside both windows can be missed unless its whole name matches.
 - **A build is made whole.** No record of it can be added or changed later; a new release of your data is a new build.
 - **A value that somebody changes in the database is not noticed.** Rows that are lost are.
-- **`total` is not a number of hits in vector and hybrid mode:** it counts every record that passes the filter. Only a search by words counts what holds a word of the query.
+- **`total` in vector and hybrid mode** counts every record that passes the filter. In lexical mode it counts distinct records that also meet the selected word rule or match the whole name.
 - The package brings no model, no HTTP service and no sign-in. Read the [known limits](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/docs/adopting.md#what-fits-and-what-does-not) before you choose a store.
 
 **What it refuses, so that you are not surprised:** a blank query in vector and hybrid mode, and hybrid is the default; another model than that of the build, a filter with more than 500 attributes, more than 65,536 values or values that can be read only once, a source in which an object has a key twice, one array that a model returns for several texts (found in most cases), vectors of more than 65,536 numbers, a text with a NUL character, a PostgreSQL connection whose encoding is not UTF8 or that is in the middle of a transaction, a PostgreSQL role to which a policy of row-level security applies, and a store that is damaged. Each has an error with a [code](https://github.com/hniedner/terminology-semantic-index/blob/v1.1.0/docs/adopting.md#codes-of-errors).
