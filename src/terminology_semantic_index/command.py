@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from contextlib import redirect_stderr
 from contextlib import redirect_stdout
 from dataclasses import replace
+from functools import partial
 from io import StringIO
 from itertools import chain
 import json
@@ -457,7 +458,7 @@ def _build(deployment: Deployment, given: _Given) -> _Result:
 
 
 def _sample(deployment: Deployment, given: _Given) -> _Result:
-    with _supplied(deployment, given) as (index, records, releases, profile):
+    with _supplied(deployment, given, sample=True) as (index, records, releases, profile):
         return _Result(index.upsert_records(records, releases, profile, keep=deployment.keep).to_dict())
 
 
@@ -465,6 +466,8 @@ def _sample(deployment: Deployment, given: _Given) -> _Result:
 
 
 type _Supplied = tuple[SemanticIndex, Iterable[SourceRecord], list[SourceRelease], Profile]
+type _Read = tuple[SourceRelease, Iterator[SourceRecord]]
+type _ReadPlan = tuple[SourceRelease, Callable[[], Iterator[SourceRecord]]]
 
 
 class _Part(NamedTuple):
@@ -476,7 +479,7 @@ class _Part(NamedTuple):
 
 
 @contextmanager
-def _supplied(deployment: Deployment, given: _Given) -> Generator[_Supplied]:
+def _supplied(deployment: Deployment, given: _Given, *, sample: bool = False) -> Generator[_Supplied]:
     """The records of all sources with their releases. What can be wrong in the call is checked before any is read."""
     sources = deployment.read_sources()
     profile = profile_of(sources)
@@ -486,8 +489,7 @@ def _supplied(deployment: Deployment, given: _Given) -> Generator[_Supplied]:
         parts = _parts(sources, names, given, opened)
         fetch = _fetch(deployment, parts)
         index = _embedding(deployment)
-        read = [_read(part, fetch, opened) for part in parts]
-        yield index, chain.from_iterable(records for _, records in read), [release for release, _ in read], profile
+        yield _read_all(index, parts, fetch, opened, profile, sample=sample)
 
 
 def _fetch(deployment: Deployment, parts: list[_Part]) -> Callable[[str], Fetch] | None:
@@ -564,23 +566,56 @@ def _split(value: str, names: list[str]) -> tuple[str, str]:
     return '', ''
 
 
-type _Read = tuple[SourceRelease, Iterator[SourceRecord]]
+def _read_all(  # noqa: PLR0913 - the sources, their resources and the sample preflight
+    index: SemanticIndex,
+    parts: list[_Part],
+    fetch: Callable[[str], Fetch] | None,
+    opened: ExitStack,
+    profile: Profile,
+    *,
+    sample: bool,
+) -> _Supplied:
+    reads = (
+        _sample_reads(index, parts, fetch, opened, profile)
+        if sample
+        else [_read(part, fetch, opened) for part in parts]
+    )
+    return index, chain.from_iterable(records for _, records in reads), [release for release, _ in reads], profile
+
+
+def _sample_reads(
+    index: SemanticIndex, parts: list[_Part], fetch: Callable[[str], Fetch] | None, opened: ExitStack, profile: Profile
+) -> list[_Read]:
+    active = index._sample_before_input()  # pyright: ignore[reportPrivateUsage] - CLI sample preflight
+    planned = [_plan_read(part, fetch, opened) for part in parts]
+    _ = index._sample_to_extend(  # pyright: ignore[reportPrivateUsage] - CLI sample preflight after release discovery
+        active, [release for release, _ in planned], profile
+    )
+    return [(release, read()) for release, read in planned]
 
 
 def _read(part: _Part, fetch: Callable[[str], Fetch] | None, opened: ExitStack) -> _Read:
+    release, read = _plan_read(part, fetch, opened)
+    return release, read()
+
+
+def _plan_read(part: _Part, fetch: Callable[[str], Fetch] | None, opened: ExitStack) -> _ReadPlan:
     if part.lines is not None and part.release is not None:
-        return part.release, part.source.read_lines(part.lines, part.release)
+        return part.release, partial(part.source.read_lines, part.lines, part.release)
     fetch_of = cast('Callable[[str], Fetch]', fetch)
-    return _read_pages(part.source, part.release, fetch_of(part.source.name), opened)
+    source = part.source
+    fetch_source = fetch_of(source.name)
+    release = (
+        source.latest_release(fetch_source) if part.release is None else replace(part.release, retrieved_at=utc_now())
+    )
+    return release, partial(_read_pages, source, release, fetch_source, opened)
 
 
-def _read_pages(source: Source, stated: SourceRelease | None, fetch: Fetch, opened: ExitStack) -> _Read:
-    release = source.latest_release(fetch) if stated is None else replace(stated, retrieved_at=utc_now())
-
+def _read_pages(source: Source, release: SourceRelease, fetch: Fetch, opened: ExitStack) -> Iterator[SourceRecord]:
     def progress(pages: int, records: int, total: int) -> None:
         _say('source_read', {'source': source.name, 'pages': pages, 'records': records, 'total': total})
 
-    return release, opened.enter_context(source.read_pages(release, fetch, progress=progress))
+    return opened.enter_context(source.read_pages(release, fetch, progress=progress))
 
 
 _STEPS: dict[str, tuple[Callable[[Deployment, _Given], _Result], str]] = {
@@ -595,5 +630,5 @@ _STEPS: dict[str, tuple[Callable[[Deployment, _Given], _Result], str]] = {
     'discard': (_discard, 'Delete a build that is neither active nor kept.'),
     'rebuild': (_rebuild, 'Embed the stored records of a build again.'),
     'export': (_export, 'Write the embedded texts of a build with their vectors into a new folder.'),
-    'sample': (_sample, 'Add records to the active sample, and activate it.'),
+    'sample': (_sample, 'Update the active sample, or use only the supplied records for a different release.'),
 }
